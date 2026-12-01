@@ -26,6 +26,7 @@ function world(over = {}) {
     if (rel === '/api/models/assignments') return st.assignmentsStatus === 200 ? { admin: true, services: [{ id: 'embedding', model: st.embedModel, state: 'ready', canChange: true, managed: st.managed }, { id: 'reranker', model: null, state: 'off', canChange: true }] } : json({ error: 'x' }, st.assignmentsStatus);
     if (rel === '/api/models/delete' && method === 'POST') {
       st.deletes++;
+      if (st.refuseWith && st.deletes === 1) return json({ error: 'refused', errorId: st.refuseWith }, 409);
       if (st.refuseAlways || st.deletes <= st.refuseFirst) return json({ error: 'refused', errorId: 'modelInUse' }, 409);
       st.models = st.models.filter((m) => m.name !== body.name);
       const cleared = Object.entries(st.roles).filter(([, v]) => v === body.name).map(([k]) => k);
@@ -46,7 +47,8 @@ async function engine(d) {
   await d.mount(d.React.createElement(ShellContext.Provider, { value: shell }, d.React.createElement(EngineSurface)));
   await d.settle(120);
 }
-const pick = async (d, name) => { await d.click(d.qa('tbody tr').find((r) => r.textContent.includes(name))); await d.settle(); };
+// Each model is a row that opens to its controls (2026-12-01 redesign: no side card; the controls sit in the opened row).
+const pick = async (d, name) => { const b = d.q(`[data-model="${name}"] > button`); if (b.getAttribute('aria-expanded') !== 'true') await d.click(b); await d.settle(); };
 const open = async (d, name) => { await pick(d, name); await d.click(d.q(`button[aria-label="Delete ${name}"]`)); await d.settle(120); };
 const deleteCalls = (d) => d.requests.filter((r) => r.url === '/api/models/delete').length;
 const fast = async () => { (await server.ssrLoadModule('/src/v2/data/engine-admin.ts')).RELEASE_RETRY.waitMs = 5; };
@@ -101,7 +103,8 @@ test('the service lets go slowly: Delete waits with a plain message and tries ag
     await d.click(dialogButton(d, 'Delete for good'));
     await d.settle(1);
     assert.match(d.text(), /Waiting for the service to let go of this model…/);
-    await d.settle(200);
+    // Wait for the retries instead of a fixed pause: a loaded build machine runs the timers late (#160).
+    for (let end = Date.now() + 10000; Date.now() < end && !/plain-7b was deleted/.test(d.text()); ) await d.settle(25);
     assert.equal(deleteCalls(d), 4, 'three refusals, then the delete');
     assert.equal(st.models.some((m) => m.name === 'plain-7b'), false);
     assert.match(d.text(), /plain-7b was deleted/);
@@ -131,6 +134,7 @@ test('a model opened as "in use" whose service has already let go can still be d
     await engine(d);
     await open(d, 'embed-small');
     assert.match(d.text(), /has just stopped using this model/);
+    assert.match(d.text(), /permanently deletes its downloaded files from this server’s disk/, 'a downloaded model: the engine deletes its files');
     await d.click(dialogButton(d, 'Delete for good'));
     await d.settle(250);
     assert.equal(deleteCalls(d), 3);
@@ -143,6 +147,58 @@ test('a model opened as "in use" whose service has already let go can still be d
     assert.match(d.text(), /Choose a different model for that service first/);
     assert.equal(dialogButton(d, 'Delete for good'), undefined);
     assert.equal(deleteCalls(d), 0);
+  });
+});
+
+test('a folder model a service is letting go of: the confirm runs the same file check, so it never promises a deletion it cannot do', async () => {
+  await fast();
+  const folder = { name: 'embed-folder', sizeGB: 0.6, loaded: true, labels: ['embedding'], maxContext: 8192, suggested: false, sidecarProtected: true, source: 'preset', canDelete: false };
+  const st = world({ models: [...MODELS(), folder] });
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+    await engine(d);
+    await open(d, 'embed-folder');
+    assert.match(d.text(), /has just stopped using this model/);
+    assert.match(d.text(), /cannot find the file for embed-folder in its models folder, so it cannot delete it from here/);
+    assert.doesNotMatch(d.q('[role="alertdialog"]').textContent, /permanently deletes/);
+    assert.equal(dialogButton(d, 'Delete for good'), undefined);
+    assert.equal(deleteCalls(d), 0);
+  });
+});
+
+// The system model is deleted by name with its confirmation; a refusal keeps its own meaning (#164 re-check).
+const LAYA = { name: 'laya-router', sizeGB: 1.2, loaded: false, labels: [], maxContext: 8192, suggested: false, source: 'cache', system: true };
+
+test('system model: Delete goes by name with confirmSystem, and a modelInUse refusal is waited out and retried the same way', async () => {
+  await fast();
+  const st = world({ models: [...MODELS(), LAYA], refuseFirst: 2 });
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+    await engine(d);
+    await open(d, 'laya-router');
+    assert.match(d.q('[role="alertdialog"]').textContent, /auto routing[\s\S]*permanently deletes its downloaded files/);
+    await d.click(dialogButton(d, 'Delete for good'));
+    for (let end = Date.now() + 10000; Date.now() < end && !/laya-router was deleted/.test(d.text()); ) await d.settle(25);
+    const bodies = d.requests.filter((r) => r.url === '/api/models/delete').map((r) => r.body);
+    assert.deepEqual(bodies, [1, 2, 3].map(() => ({ name: 'laya-router', confirmSystem: true })), 'two refusals, then the delete, all by name');
+    assert.equal(d.requests.some((r) => r.url === '/api/model-manager/models/delete'), false);
+    assert.match(d.text(), /laya-router was deleted/);
+  });
+});
+
+test('a systemModel refusal switches to the plain system explanation instead of a generic failure', async () => {
+  const st = world({ refuseWith: 'systemModel' });
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+    await engine(d);
+    await open(d, 'plain-7b');
+    await d.click(dialogButton(d, 'Delete for good'));
+    await d.settle(150);
+    const dialog = d.q('[role="alertdialog"]').textContent;
+    assert.match(dialog, /Noevia uses this model itself to check messages before they are sent \(auto routing\)/);
+    assert.doesNotMatch(dialog, /could not be deleted/);
+    assert.ok(st.models.some((m) => m.name === 'plain-7b'), 'nothing deleted yet');
+    await d.click(dialogButton(d, 'Delete for good'));
+    await d.settle(150);
+    assert.deepEqual(d.requests.filter((r) => r.url === '/api/models/delete').at(-1).body, { name: 'plain-7b', confirmSystem: true });
+    assert.match(d.text(), /plain-7b was deleted/);
   });
 });
 

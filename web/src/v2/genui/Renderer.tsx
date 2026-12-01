@@ -14,7 +14,7 @@ import '../i18n/chat';
 
 export type { UiEvent };
 type Emit = (event: UiEvent['event'], value: Record<string, unknown>, nodeId: string) => void;
-const card = 'rounded-lg border border-border bg-surface p-3 sm:p-4';
+const card = 'rounded-lg bg-surface p-3 sm:p-4';
 const heading = 'mb-2 text-sm font-medium text-fg';
 
 function Choices({ n, done, emit }: { n: ChoicesNode; done?: Record<string, unknown>; emit: Emit }) {
@@ -29,11 +29,11 @@ function Choices({ n, done, emit }: { n: ChoicesNode; done?: Record<string, unkn
       <div className="flex flex-col gap-2">
         {n.options.map((o) => {
           const on = chosen.includes(o.id);
-          const base = cn('flex min-h-11 w-full items-start gap-3 rounded-md border px-3 py-2 text-left text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring', on ? 'border-brand bg-selected' : 'border-border bg-elevated', locked ? 'cursor-default opacity-80' : 'hover:bg-hover');
+          const base = cn('flex min-h-11 w-full items-start gap-3 rounded-md px-3 py-2 text-left text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring bg-field', on ? 'bg-selected ring-2 ring-brand' : 'bg-elevated', locked ? 'cursor-default opacity-80' : 'hover:bg-hover');
           const text = <span className="min-w-0 flex-1"><span className="block break-words text-fg">{o.label}</span>{o.description && <span className="block break-words text-xs text-fg-muted">{o.description}</span>}</span>;
           return n.mode === 'single' ? (
             <button key={o.id} type="button" className={base} aria-pressed={on} disabled={locked} onClick={() => emit('choice', { selected: [o.id], labels: [o.label] }, n.id)}>
-              <span aria-hidden className={cn('mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border', on ? 'border-brand bg-brand text-brand-fg' : 'border-border-strong')}>{on && <Check className="size-3" />}</span>{text}
+              <span aria-hidden className={cn('mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-field', on ? 'bg-brand text-brand-fg ring-2 ring-brand' : '')}>{on && <Check className="size-3" />}</span>{text}
             </button>
           ) : (
             <label key={o.id} className={cn(base, 'cursor-pointer', locked && 'cursor-default')}>
@@ -43,7 +43,7 @@ function Choices({ n, done, emit }: { n: ChoicesNode; done?: Record<string, unkn
         })}
       </div>
       {n.mode === 'multi' && !locked && <Button size="lg" className="self-start" disabled={picked.length === 0} onClick={() => emit('choice', { selected: picked, labels: picked.map(label) }, n.id)}>{n.submitLabel || t('chat.genui.confirm')}</Button>}
-      {locked && <p role="status" className="text-xs text-fg-muted">You chose: {(done?.labels as string[] | undefined)?.join(', ')}</p>}
+      {locked && <p role="status" className="text-xs text-fg-muted">{t('chat.genui.youChose', { choices: (done?.labels as string[] | undefined)?.join(', ') ?? '' })}</p>}
     </fieldset>
   );
 }
@@ -84,8 +84,8 @@ function Form({ n, done, emit }: { n: FormNode; done?: Record<string, unknown>; 
               <>
                 <label htmlFor={fid} className="text-sm text-fg-muted">{f.label}{f.required && <span aria-hidden> *</span>}</label>
                 {f.kind === 'select' ? (
-                  <select {...common} className="h-11 w-full rounded-md border border-border bg-elevated px-3 text-sm text-fg outline-none focus-visible:border-brand" value={String(shown[f.id] ?? '')} onChange={(e) => setVals((v) => ({ ...v, [f.id]: e.target.value }))}>
-                    <option value="">Select…</option>
+                  <select {...common} className="h-11 w-full rounded-md bg-field px-3 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand" value={String(shown[f.id] ?? '')} onChange={(e) => setVals((v) => ({ ...v, [f.id]: e.target.value }))}>
+                    <option value="">{t('chat.genui.select')}</option>
                     {f.options!.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
                   </select>
                 ) : (
@@ -120,7 +120,7 @@ function Checklist({ n, emit }: { n: ChecklistNode; emit: Emit }) {
 
 function Table({ n }: { n: Extract<UiNode, { type: 'table' }> }) {
   return (
-    <div className="max-w-full overflow-x-auto rounded-md border border-border" tabIndex={0} role="region" aria-label={n.title || t('chat.genui.table')}>
+    <div className="max-w-full overflow-x-auto rounded-md bg-field" tabIndex={0} role="region" aria-label={n.title || t('chat.genui.table')}>
       <table className="w-full border-collapse text-left text-sm">
         {n.title && <caption className="px-3 py-2 text-left text-sm font-medium text-fg">{n.title}</caption>}
         <thead className="bg-elevated text-fg-muted"><tr>{n.columns.map((c) => <th key={c.id} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">{c.label}</th>)}</tr></thead>
@@ -194,7 +194,7 @@ function Code({ title, text, diff }: { title?: string; text: string; diff?: bool
   return (
     <figure className="m-0 min-w-0">
       {title && <figcaption className={heading}>{title}</figcaption>}
-      <pre tabIndex={0} aria-label={title || (diff ? t('chat.genui.diff') : t('chat.genui.code'))} className="max-w-full overflow-x-auto rounded-md border border-border bg-elevated p-3 font-mono text-xs leading-relaxed text-fg">
+      <pre tabIndex={0} aria-label={title || (diff ? t('chat.genui.diff') : t('chat.genui.code'))} className="max-w-full overflow-x-auto rounded-md bg-elevated p-3 font-mono text-xs leading-relaxed text-fg">
         {diff ? text.split('\n').map((l, i) => <div key={i} className={cn('whitespace-pre', l.startsWith('+') && 'bg-success/15 text-success', l.startsWith('-') && 'bg-danger/15 text-danger')}>{l || ' '}</div>) : <code>{text}</code>}
       </pre>
     </figure>

@@ -35,6 +35,7 @@ import { t, useT } from '../i18n';
 import { formatClock, formatCount, formatMonthDay } from '../i18n/format';
 import '../i18n/agents';
 import '../i18n/common';
+import { toolListRetryDelay } from '../data/tool-list-retry';
 import {
   useAgentsBackend,
   type AgentsBackendState,
@@ -113,24 +114,25 @@ function HarnessChooser({
   const [localModel, setLocalModel] = useState(MODELS[0].id);
   const local = HARNESSES.filter((h) => h.group === 'local');
   const subs = PROVIDERS.filter((p) => p.id !== 'local-b50');
+  const t = useT();
   // The chooser grows the composer upward; on small screens that pushes it above the fold, so
   // bring it into view when it first appears.
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { ref.current?.scrollIntoView({ block: 'nearest' }); }, []);
   return (
-    <div ref={ref} className="flex scroll-my-4 flex-col gap-3 rounded-md border border-border p-3" role="group" aria-label="Run this with">
+    <div ref={ref} className="flex scroll-my-4 flex-col gap-3 rounded-md p-3 bg-field" role="group" aria-label={t('agents.harness.runWith')}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <span className="block text-sm font-medium">Run this with…</span>
+          <span className="block text-sm font-medium">{t('agents.harness.runWith')}</span>
           <span className="block truncate text-xs text-fg-subtle">“{task}”</span>
         </div>
         <label className="flex min-h-touch shrink-0 cursor-pointer items-center gap-2 text-xs text-fg-muted">
-          <Switch aria-label="Remember for this project" /> remember for this project
+          <Switch aria-label={t('agents.harness.remember')} /> {t('agents.harness.remember')}
         </label>
       </div>
       <RadioGroup value={value} onValueChange={onChange} className="grid gap-3 md:grid-cols-2">
         <div className="flex flex-col gap-1 rounded-md bg-surface p-2">
-          <span className="px-1.5 text-xs text-fg-subtle">Local</span>
+          <span className="px-1.5 text-xs text-fg-subtle">{t('agents.harness.local')}</span>
           {local.map((h) => (
             <label key={h.id} className={cn('flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors duration-instant hover:bg-hover', value === h.id && 'bg-selected')}>
               <RadioGroupItem value={h.id} aria-label={h.name} />
@@ -138,9 +140,9 @@ function HarnessChooser({
             </label>
           ))}
           <div className="mt-1 flex items-center gap-2 border-t border-border px-1.5 pt-2 text-xs text-fg-muted">
-            <span>Model</span>
+            <span>{t('agents.harness.model')}</span>
             <Select value={localModel} onValueChange={setLocalModel}>
-              <SelectTrigger aria-label="Local model" className="h-6 px-1.5 text-xs"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('agents.harness.localModel')} className="h-6 px-1.5 text-xs"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {MODELS.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
               </SelectContent>
@@ -148,21 +150,21 @@ function HarnessChooser({
           </div>
         </div>
         <div className="flex flex-col gap-1 rounded-md bg-surface p-2">
-          <span className="px-1.5 text-xs text-fg-subtle">Your subscriptions</span>
+          <span className="px-1.5 text-xs text-fg-subtle">{t('agents.harness.subscriptions')}</span>
           {subs.map((p) => (
             <label key={p.id} className={cn('flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors duration-instant', p.state === 'connected' ? 'cursor-pointer hover:bg-hover' : 'opacity-70', value === p.id && 'bg-selected')}>
               <RadioGroupItem value={p.id} aria-label={p.name} disabled={p.state !== 'connected'} />
               <span className="min-w-0 flex-1 truncate text-sm">{p.name}</span>
               <StatusDot state={p.state} />
-              <span className="shrink-0 text-xs text-fg-subtle">{p.state === 'connected' ? 'connected' : 'connect…'}</span>
+              <span className="shrink-0 text-xs text-fg-subtle">{p.state === 'connected' ? t('agents.harness.connected') : t('agents.harness.connect')}</span>
             </label>
           ))}
-          <span className="mt-auto border-t border-border px-1.5 pt-2 text-xs text-fg-subtle">uses your plan · no API key stored</span>
+          <span className="mt-auto border-t border-border px-1.5 pt-2 text-xs text-fg-subtle">{t('agents.harness.planOnly')}</span>
         </div>
       </RadioGroup>
       <div className="flex justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>
-        <Button size="sm" onClick={onStart}>Start ↵</Button>
+        <Button variant="ghost" size="sm" onClick={onCancel}>{t('common.cancel')}</Button>
+        <Button size="sm" onClick={onStart}>{t('agents.harness.start')}</Button>
       </div>
     </div>
   );
@@ -213,7 +215,7 @@ function RemoteDesktop() {
         <span className="flex-1 font-medium">Desktop container</span>
         <Badge variant={control ? 'warning' : 'outline'}>{control ? 'You have control' : 'Agent driving'}</Badge>
       </div>
-      <div className={cn('flex aspect-video flex-col overflow-hidden rounded-md border bg-bg transition-colors duration-fast', control ? 'border-warning' : 'border-border')}>
+      <div className={cn('flex aspect-video flex-col overflow-hidden rounded-md bg-bg transition-colors duration-fast', control ? 'bg-warning/10' : '')}>
         <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-2 text-xs text-fg-subtle">
           <StatusDot state={control ? 'waiting' : 'running'} />
           <Globe className="size-3 shrink-0" />
@@ -227,7 +229,7 @@ function RemoteDesktop() {
           <span className="font-mono text-xs text-fg-subtle">1280×720 · Chromium sandbox</span>
         </div>
       </div>
-      <div className="flex min-h-touch items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 py-2">
+      <div className="flex min-h-touch items-center justify-between gap-2 rounded-md bg-bg px-3 py-2">
         <label className="flex flex-1 cursor-pointer items-center justify-between gap-3 text-sm">
           <span className="flex items-center gap-2"><Hand className="size-4 text-fg-muted" strokeWidth={1.75} /> {control ? 'You have control' : 'Take control'}</span>
           <Switch checked={control} onCheckedChange={setControl} aria-label="You have control" />
@@ -288,7 +290,7 @@ function RunView({ harness, task }: { harness: string; task: string }) {
       </Card>
       {started && <FlowGate />}
       {started && (
-        <Card className="border-warning">
+        <Card className="bg-warning/10">
           <CardHeader><CardTitle>Researcher wants to write a file</CardTitle><StatusDot state="waiting" /></CardHeader>
           <pre className="overflow-x-auto rounded-md bg-bg p-2 font-mono text-xs text-fg-muted">{`write_file\n  path: HomeLab/pages/weekly-2026-48.md\n  bytes: 1,284`}</pre>
           <div className="flex flex-wrap gap-2">
@@ -399,7 +401,7 @@ function TaskChip({ link, onOpen }: { link: TaskLink; onOpen: (id: string) => vo
     <button
       type="button"
       onClick={() => onOpen(link.id)}
-      className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border border-border bg-bg px-2.5 text-xs text-fg-muted transition-colors duration-instant hover:border-border-strong hover:text-fg"
+      className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-bg px-2.5 text-xs text-fg-muted transition-colors duration-instant hover:text-fg"
     >
       {link.state && <TaskDot state={link.state} />}
       <span className="truncate">{link.title}</span>
@@ -423,7 +425,7 @@ function FeedCardShell({ item, children, tone, live, onDismiss }: { item: FeedIt
   const t = useT();
   const Icon = FEED_ICON[item.kind];
   return (
-    <article className={cn('flex animate-message-in flex-col gap-2.5 rounded-lg border bg-surface p-4', tone === 'warning' ? 'border-warning' : 'border-border')}>
+    <article className={cn('flex animate-message-in flex-col gap-2.5 rounded-lg bg-surface p-4', tone === 'warning' ? 'bg-warning/10' : '')}>
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Icon className={cn('size-4 shrink-0', item.kind === 'briefing' ? 'text-brand' : 'text-fg-muted')} strokeWidth={1.75} />
         <h3 className="min-w-0 flex-1 basis-40 text-sm font-medium sm:truncate">{item.title}</h3>
@@ -552,8 +554,8 @@ function ChannelPills({ channels, value, onChange, onAdd }: { channels: string[]
       aria-checked={value === id}
       onClick={() => onChange(id)}
       className={cn(
-        'inline-flex h-7 shrink-0 items-center rounded-full border px-3 text-xs transition-colors duration-instant',
-        value === id ? 'border-transparent bg-selected font-medium text-fg' : 'border-border text-fg-muted hover:border-border-strong hover:text-fg',
+        'inline-flex h-7 shrink-0 items-center rounded-full px-3 text-xs transition-colors duration-instant bg-field',
+        value === id ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:text-fg',
       )}
     >
       {label}
@@ -568,7 +570,7 @@ function ChannelPills({ channels, value, onChange, onAdd }: { channels: string[]
           autoFocus
           aria-label="New channel name"
           placeholder="channel-name"
-          className="h-7 w-36 rounded-full border border-border-strong bg-bg px-3 font-mono text-xs text-fg outline-none"
+          className="h-7 w-36 rounded-full bg-field px-3 font-mono text-xs text-fg outline-none"
           onBlur={() => setAdding(false)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') setAdding(false);
@@ -763,7 +765,7 @@ function FeedTab({
         {rest.length > 0 && <h2 className="text-xs font-medium text-fg-subtle">{t('agents.feed.updates')}</h2>}
         {rest.map((f) => <FeedCard key={f.id} item={f} onTask={onTask} onBrowser={onBrowser} live={live} onDecide={onDecideApproval} onDismiss={live ? (id) => void dismiss(id) : undefined} />)}
         {items.length === 0 && (
-          <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-sm text-fg-subtle">
+          <p className="rounded-lg px-4 py-6 text-center text-sm text-fg-subtle bg-surface">
             {channel === 'all' ? t('agents.feed.empty') : t('agents.feed.emptyChannel', { channel })}
           </p>
         )}
@@ -887,7 +889,7 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   if (approval === undefined) return <p className="pb-2 text-xs text-fg-subtle">{t('agents.code.loading')}</p>;
   if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
-    <div className="mb-2 flex flex-col gap-2 rounded-md border border-warning p-3 text-sm">
+    <div className="mb-2 flex flex-col gap-2 rounded-md p-3 text-sm bg-warning/10">
       <span className="font-medium">{approval.title}</span>
       {approval.command && <code className="break-words rounded-sm bg-surface px-2 py-1 font-mono text-xs">{approval.command}</code>}
       {approval.paths.length > 0 && <span className="break-words font-mono text-xs text-fg-muted">{approval.paths.join(', ')}</span>}
@@ -917,7 +919,7 @@ function LiveCodeTasks() {
     try { await cancelTask(row.projectId, row.id); await refresh(); } catch (e) { setFailure(plainError(e, t('agents.code.cancelFailed'))); } finally { setBusy(null); }
   };
   return (
-    <section aria-label={t('agents.code.title')} className="flex flex-col gap-2 rounded-lg border border-border p-3">
+    <section aria-label={t('agents.code.title')} className="flex flex-col gap-2 rounded-lg p-3 bg-surface">
       <h2 className="flex items-center gap-2 text-sm font-medium">{t('agents.code.title')}<span className="ml-auto text-xs font-normal text-fg-subtle">{waiting > 0 ? t('agents.code.runningWaiting', { running: tasks.length - waiting, waiting }) : t('agents.code.running', { running: tasks.length - waiting })}</span></h2>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
@@ -1050,7 +1052,7 @@ export function TasksTab({
           <span className="flex items-center gap-1.5"><TaskDot state="needs-input" /> {t.plural('agents.tasks.needsInput', counts.input)}</span>
         </span>
       </div>
-      <ul aria-label={t('agents.tasks.listAria')} ref={listRef} tabIndex={-1} className="flex flex-col rounded-lg border border-border outline-none">
+      <ul aria-label={t('agents.tasks.listAria')} ref={listRef} tabIndex={-1} className="flex flex-col rounded-lg outline-none bg-field">
         {shown.map((row) => (
           <li
             key={row.id}
@@ -1103,7 +1105,7 @@ export function TasksTab({
       </ul>
       {!live && (
         <form
-          className="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2 shadow-raised focus-within:ring-1 focus-within:ring-border-strong"
+          className="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2 shadow-raised focus-within:ring-2 focus-within:ring-ring"
           onSubmit={(e) => { e.preventDefault(); add(); }}
         >
           <Plus className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
@@ -1179,8 +1181,8 @@ function OutputsTab({ onOpen, selected }: { onOpen: (o: AgentOutput) => void; se
               onClick={() => onOpen(o)}
               aria-pressed={selected === o.id}
               className={cn(
-                'flex flex-col gap-2 rounded-lg border bg-surface p-3 text-left transition-colors duration-instant hover:border-border-strong',
-                selected === o.id ? 'border-brand' : 'border-border',
+                'flex flex-col gap-2 rounded-lg bg-surface p-3 text-left transition-colors duration-instant',
+                selected === o.id ? 'ring-2 ring-brand' : '',
               )}
             >
               <span className="flex items-center gap-2">
@@ -1212,26 +1214,36 @@ function LiveTools() {
   const t = useT();
   const [boxes, setBoxes] = useState<PermittedBox[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The server says "being prepared" with Retry-After; the wait is capped, then the page says so instead of polling forever.
+  const [stalled, setStalled] = useState(false);
   useEffect(() => {
     let live = true;
     let timer = 0;
-    const load = () => fetchPermittedTools(null, 'chat').then((r) => { if (live) { setBoxes(r.boxes); setError(null); } }).catch((e: unknown) => {
+    let retries = 0;
+    const load = () => fetchPermittedTools(null, 'chat').then((r) => { if (live) { setBoxes(r.boxes); setError(null); setStalled(false); } }).catch((e: unknown) => {
       if (!live) return;
-      if (e instanceof ToolsPreparingError) { timer = window.setTimeout(load, Math.max(1000, e.retryAfterMs)); return; }
+      if (e instanceof ToolsPreparingError) {
+        const delay = toolListRetryDelay(retries, e.retryAfterMs);
+        if (delay === null) { setStalled(true); return; }
+        retries += 1;
+        timer = window.setTimeout(load, delay);
+        return;
+      }
       setError(e instanceof Error ? e.message : t('agents.tools.readFailed'));
     });
     void load();
     return () => { live = false; window.clearTimeout(timer); };
   }, []);
   return (
-    <section aria-label={t('agents.tools.title')} className="flex flex-col gap-1 rounded-lg border border-border bg-surface p-3">
+    <section aria-label={t('agents.tools.title')} className="flex flex-col gap-1 rounded-lg bg-surface p-3">
       <header className="flex items-center gap-2 pb-1">
         <Wrench className="size-4 shrink-0 text-fg-muted" strokeWidth={1.75} />
         <h2 className="flex-1 text-sm font-medium">{t('agents.tools.title')}</h2>
         <Badge variant="success">{t('agents.tools.live')}</Badge>
       </header>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-      {!error && !boxes && <p className="text-sm text-fg-subtle">{t('agents.tools.reading')}</p>}
+      {stalled && <p role="alert" className="text-sm text-danger">{t('agents.tools.stillPreparing')}</p>}
+      {!error && !stalled && !boxes && <p className="text-sm text-fg-subtle">{t('agents.tools.reading')}</p>}
       {boxes?.length === 0 && <p className="text-sm text-fg-subtle">{t('agents.tools.none')}</p>}
       {boxes?.map((b) => (
         <Collapsible key={b.id}>
@@ -1270,7 +1282,7 @@ export function AccessTab({ lean }: { lean?: boolean }) {
       {ACCESS.map((g) => {
         const Icon = ACCESS_ICON[g.icon];
         return (
-          <section key={g.id} aria-label={g.title} className={cn('flex flex-col gap-1 rounded-lg border bg-surface p-3', g.icon === 'vault' ? 'border-brand' : 'border-border')}>
+          <section key={g.id} aria-label={g.title} className={cn('flex flex-col gap-1 rounded-lg bg-surface p-3', g.icon === 'vault' ? 'ring-2 ring-brand' : '')}>
             <header className="flex items-center gap-2 pb-1">
               <Icon className="size-4 shrink-0 text-fg-muted" strokeWidth={1.75} />
               <h3 className="flex-1 text-sm font-medium">{g.title}</h3>
@@ -1289,7 +1301,7 @@ export function AccessTab({ lean }: { lean?: boolean }) {
           </section>
         );
       })}
-      <section aria-label="Subscriptions" className="flex flex-col gap-1 rounded-lg border border-border bg-surface p-3">
+      <section aria-label="Subscriptions" className="flex flex-col gap-1 rounded-lg bg-surface p-3">
         <header className="flex items-center gap-2 pb-1">
           <Shield className="size-4 shrink-0 text-fg-muted" strokeWidth={1.75} />
           <h3 className="flex-1 text-sm font-medium">Subscriptions & harnesses</h3>
@@ -1308,7 +1320,7 @@ export function AccessTab({ lean }: { lean?: boolean }) {
       <section aria-label="Suggested connectors" className="flex flex-col gap-1">
         <h3 className="flex items-center gap-2 px-1 pb-1 text-sm font-medium"><Plug className="size-4 text-fg-muted" strokeWidth={1.75} /> Suggested connectors (MCP)</h3>
         {SUGGESTED_CONNECTORS.map((c) => (
-          <div key={c.id} className="flex items-center gap-3 rounded-md border border-border px-3 py-2">
+          <div key={c.id} className="flex items-center gap-3 rounded-md px-3 py-2 bg-field">
             <span className="min-w-0 flex-1">
               <span className="block text-sm">{c.name}</span>
               <span className="block text-xs text-fg-subtle">{c.hint}</span>
@@ -1340,7 +1352,7 @@ function OutputPreview({ output }: { output: AgentOutput }) {
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{output.title}</span>
       </div>
       <span className="text-xs text-fg-subtle">{output.agent} · {output.when} · #{output.channel}</span>
-      <pre className="overflow-x-auto rounded-md border border-border bg-bg p-3 font-mono text-xs whitespace-pre-wrap text-fg-muted">{output.preview}</pre>
+      <pre className="overflow-x-auto rounded-md bg-bg p-3 font-mono text-xs whitespace-pre-wrap text-fg-muted">{output.preview}</pre>
       <div className="flex gap-2">
         <Button
           size="sm"
@@ -1382,7 +1394,7 @@ function DiffBlock({ diff }: { diff: { file: string; lines: { kind: 'same' | 'ad
   const add = diff.lines.filter((l) => l.kind === 'add').length;
   const del = diff.lines.filter((l) => l.kind === 'del').length;
   return (
-    <figure className="overflow-hidden rounded-md border border-border bg-bg">
+    <figure className="overflow-hidden rounded-md bg-bg">
       <figcaption className="flex items-center gap-2 border-b border-border px-2.5 py-1.5 font-mono text-xs text-fg-subtle">
         <FileText className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{diff.file}</span>
@@ -1400,11 +1412,11 @@ function DiffBlock({ diff }: { diff: { file: string; lines: { kind: 'same' | 'ad
 }
 
 const FLOW_TONE: Record<FlowStepState, string> = {
-  done: 'border-border text-fg-muted',
-  running: 'border-success text-fg',
-  gate: 'border-warning text-fg',
-  pending: 'border-dashed border-border text-fg-subtle',
-  failed: 'border-danger text-fg',
+  done: 'text-fg-muted',
+  running: 'text-fg bg-success/10',
+  gate: 'text-fg bg-warning/10',
+  pending: 'text-fg-subtle',
+  failed: 'text-fg bg-danger/10',
 };
 
 /** n8n-style flow with an approval gate: the run stops at the gate until you let it through. */
@@ -1424,7 +1436,7 @@ function FlowGate() {
       <ol aria-label="Run steps" className="flex flex-wrap items-center gap-1.5">
         {steps.map((st, i) => (
           <li key={st.id} className="flex items-center gap-1.5">
-            <span className={cn('flex flex-col rounded-md border px-2 py-1', FLOW_TONE[st.state])}>
+            <span className={cn('flex flex-col rounded-md px-2 py-1 bg-field', FLOW_TONE[st.state])}>
               <span className="flex items-center gap-1.5 text-xs font-medium">
                 {st.state === 'gate' ? <Lock className="size-3 text-warning" /> : st.state === 'done' ? <Check className="size-3 text-fg-subtle" /> : st.state === 'running' ? <StatusDot state="running" className="motion-safe:animate-pulse" /> : <Minus className="size-3" />}
                 {st.label}
@@ -1466,7 +1478,7 @@ function AwaySummary({
   const lines = live && summary ? summary.away.lines : AWAY.lines;
 
   return (
-    <section aria-label={t('agents.away.title')} className="flex animate-message-in flex-col gap-3 rounded-lg border border-brand bg-surface p-4">
+    <section aria-label={t('agents.away.title')} className="flex animate-message-in flex-col gap-3 rounded-lg p-4 bg-brand/10">
       <header className="flex items-center gap-2">
         <Coffee className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
         <h2 className="flex-1 text-sm font-medium">
@@ -1623,17 +1635,26 @@ function Pane({ title, aside, className, children }: { title: string; aside?: Re
   );
 }
 
+/** Sample session that owns RUN_TREE, TOOL_LOG and the flow gate. */
+const SAMPLE_RUN_TASK = 't2';
+
 /** Operator Console: sessions · live subagent run tree · workspace files with previews. */
-function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask[] }) {
+export function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask[] }) {
+  const t = useT();
   const taskList = tasks ?? TASKS;
   const isMobile = useIsMobile();
-  const [session, setSession] = useState(focus ?? taskList[0]?.id ?? 't2');
+  // Live mode opens on the first live run (or nothing yet); only sample mode opens on the sample session.
+  const [session, setSession] = useState(focus ?? (tasks ? taskList.find((x) => !x.archived)?.id ?? '' : SAMPLE_RUN_TASK));
   const [node, setNode] = useState(RUN_TREE.id);
   const [file, setFile] = useState(WORKSPACE[0].path);
   const [pane, setPane] = useState<'sessions' | 'run' | 'files'>('run');
   useEffect(() => { if (focus) setSession(focus); }, [focus]);
   const current = WORKSPACE.find((f) => f.path === file) ?? WORKSPACE[0];
-  const sess = taskList.find((t) => t.id === session);
+  // Live runs can arrive after mount: fall back to the first live run instead of selecting nothing.
+  // In live mode an archived match counts as missing (it has no Sessions row to highlight).
+  const sess = taskList.find((t) => t.id === session && !(tasks && t.archived)) ?? (tasks ? taskList.find((t) => !t.archived) : undefined);
+  // The sample run tree, tool log and gate belong to one sample session only; never show them for other or live sessions.
+  const hasRunDetail = !tasks && sess?.id === SAMPLE_RUN_TASK;
   const show = (p: typeof pane) => !isMobile || pane === p;
 
   return (
@@ -1649,7 +1670,7 @@ function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask
             <ul className="flex flex-col gap-0.5">
               {taskList.filter((t) => !t.archived).map((t) => (
                 <li key={t.id}>
-                  <button type="button" aria-pressed={session === t.id} onClick={() => { setSession(t.id); if (isMobile) setPane('run'); }} className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover', session === t.id && 'bg-selected')}>
+                  <button type="button" aria-pressed={sess?.id === t.id} onClick={() => { setSession(t.id); if (isMobile) setPane('run'); }} className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover', sess?.id === t.id && 'bg-selected')}>
                     <TaskDot state={t.state} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm">{t.title}</span>
@@ -1664,11 +1685,12 @@ function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask
         )}
         {show('run') && (
           <Pane title={sess ? sess.title : 'Run'} aside={sess && <span className="flex items-center gap-1.5"><TaskDot state={sess.state} /> {taskLabel(sess.state)}</span>} className="flex-1">
+            {hasRunDetail ? (
             <div className="flex flex-col gap-4 p-1">
               <TreeNode node={RUN_TREE} selected={node} onSelect={setNode} />
               <div className="flex flex-col gap-1">
                 <h3 className="px-1 text-xs font-medium text-fg-muted">Live tool calls</h3>
-                <ol aria-label="Tool calls" className="flex flex-col rounded-md border border-border bg-bg font-mono text-xs">
+                <ol aria-label="Tool calls" className="flex flex-col rounded-md bg-bg font-mono text-xs">
                   {TOOL_LOG.map((l) => (
                     <li key={l.id} className="flex items-center gap-2 border-b border-border px-2 py-1.5 last:border-b-0">
                       <span className="shrink-0 text-fg-subtle tabular-nums">{l.at}</span>
@@ -1681,10 +1703,19 @@ function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask
               </div>
               <FlowGate />
             </div>
+            ) : (
+              <p data-testid="console-no-run-detail" className="px-2 py-6 text-sm text-fg-subtle">
+                {sess ? t('agents.console.noRunDetail') : t('agents.console.pickSession')}
+              </p>
+            )}
           </Pane>
         )}
         {show('files') && (
           <Pane title="Workspace" className={cn(isMobile ? 'flex-1' : 'w-80 shrink-0 border-l border-border')}>
+            {tasks ? (
+              // Live runs have no workspace file listing yet: never show the sample files (or their Download) for a real session.
+              <p data-testid="console-no-files" className="px-2 py-6 text-sm text-fg-subtle">{t('agents.console.noFiles')}</p>
+            ) : (<>
             <ul aria-label="Workspace files" className="flex flex-col gap-0.5 pb-2">
               {WORKSPACE.map((f) => {
                 const Icon = FILE_ICON[f.kind];
@@ -1705,9 +1736,10 @@ function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask
             </ul>
             <div className="flex flex-col gap-2 border-t border-border pt-2">
               <span className="truncate px-1 font-mono text-xs text-fg-subtle">{current.path}</span>
-              <pre aria-label="File preview" className="overflow-x-auto rounded-md border border-border bg-bg p-3 font-mono text-xs whitespace-pre-wrap text-fg-muted">{current.preview}</pre>
+              <pre aria-label="File preview" className="overflow-x-auto rounded-md bg-bg p-3 font-mono text-xs whitespace-pre-wrap text-fg-muted">{current.preview}</pre>
               <Button size="sm" variant="outline" onClick={() => downloadText(current.path.split('/').pop()!, current.preview)}><Download /> Download</Button>
             </div>
+            </>)}
           </Pane>
         )}
       </div>
@@ -1753,9 +1785,10 @@ export function AgentsSurface() {
   const onTask = (id: string) => { setFocusTask(id); go('agents', 'tasks'); };
   const inspector = unfinished ? <Inspector tab={inspectorTab} onTab={setInspectorTab} output={output} /> : undefined;
 
+  // A failed first read is not "no agent runner": show the real error in place of the sample claim.
   const previewBanner = live || !unfinished
     ? undefined
-    : 'Sample data: the server has no agent runner, scheduler, daily brief or notifications yet, so Approve/Deny here do nothing real. Code tasks are under Tasks.';
+    : backend.error ? <span role="alert" className="text-danger">{backend.error}</span> : 'Sample data: the server has no agent runner, scheduler, daily brief or notifications yet, so Approve/Deny here do nothing real. Code tasks are under Tasks.';
 
   const header = (
     <header className="flex items-center gap-3">
@@ -1782,7 +1815,7 @@ export function AgentsSurface() {
 
   const tabBody = (t: AgentTab) => (
     <>
-      {backend.error && <p role="alert" className="mb-2 text-sm text-danger">{backend.error}</p>}
+      {backend.error && (live || !unfinished) && <p role="alert" className="mb-2 text-sm text-danger">{backend.error}</p>}
       {t === 'feed' && (
         <FeedTab
           channels={channels}
@@ -1865,7 +1898,7 @@ export function AgentsSurface() {
       <Column width="composer" className="flex flex-col gap-6 py-8">
         {header}
         <Tabs value={tab} onValueChange={(v) => go('agents', v)}>
-          <TabsList>
+          <TabsList className="max-w-full overflow-x-auto">
             {tabs.includes('feed') && <TabsTrigger value="feed">{t('agents.tab.feed')}</TabsTrigger>}
             <TabsTrigger value="tasks">{t('agents.tab.tasks')}</TabsTrigger>
             {tabs.includes('outputs') && <TabsTrigger value="outputs">{t('agents.tab.outputs')}</TabsTrigger>}

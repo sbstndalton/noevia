@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Cpu, Library, MoreHorizontal, Settings, Users } from 'lucide-react';
+import { Cpu, FolderKanban, Library, MoreHorizontal, Settings, Users } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
@@ -40,9 +40,10 @@ import '../i18n/shell';
 import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
 
-const TABS: Surface[] = ['chat', 'agents', 'projects', 'diary'];
+// Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More. Projects lives under More.
+const TABS: Surface[] = ['chat', 'agents', 'diary'];
 /** Surfaces the phone's More button holds (the tab bar has no room for them). */
-const MORE_SURFACES: Surface[] = ['engine', 'spaces', 'coworkers'];
+const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'coworkers'];
 
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
@@ -236,7 +237,8 @@ export function AppShell() {
                 <SheetTitle>Noevia</SheetTitle>
                 <SheetDescription>{t('shell.sheetDescription')}</SheetDescription>
                 <ScrollArea className="flex-1 px-2">
-                  <RailSections surface={surface} collapsed={false} rail={layout.rail} onNavigate={() => setHistoryOpen(false)} />
+                  {/* Chat, Agents, Diary and More live in the bottom bar, so the sidebar keeps only chats and projects. */}
+                  <RailSections surface={surface} collapsed={false} rail={layout.rail.filter((e) => e.id !== 'surfaces')} onNavigate={() => setHistoryOpen(false)} />
                 </ScrollArea>
               </SheetContent>
             </Sheet>
@@ -245,6 +247,12 @@ export function AppShell() {
                 <DrawerTitle>{t('shell.nav.more')}</DrawerTitle>
                 <DrawerDescription>{t('shell.moreDescription')}</DrawerDescription>
                 <div className="flex flex-col gap-1 p-2">
+                  <div className="px-3 pb-1 pt-2 text-xs font-medium text-fg-subtle">{t('shell.more.workspace')}</div>
+                  {surfaceVisible('projects', facts) && (
+                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('projects'); setMoreOpen(false); }}>
+                      <FolderKanban className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'projects')}
+                    </button>
+                  )}
                   {surfaceVisible('spaces', facts) && (
                     <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('spaces'); setMoreOpen(false); }}>
                       <Library className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'spaces')}
@@ -258,6 +266,7 @@ export function AppShell() {
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('engine'); setMoreOpen(false); }}>
                     <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
                   </button>
+                  <div className="px-3 pb-1 pt-3 text-xs font-medium text-fg-subtle">{t('shell.more.app')}</div>
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setMoreOpen(false); setSettingsOpen(true); }}>
                     <Settings className="size-5 text-fg-muted" strokeWidth={1.75} /> {t('common.settings')}
                   </button>

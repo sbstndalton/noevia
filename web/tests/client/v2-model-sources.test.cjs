@@ -33,7 +33,7 @@ function world({ project, ...over } = {}) {
     if (rel === '/api/models/installed') return MODELS;
     if (rel === '/api/providers' && method === 'GET') return { providers: w.providers };
     if (rel === '/api/auto-roles') return { configured: true, roles: { fast: 'Local-Small', smart: 'Local-27B' }, machineModels: MACHINES };
-    if (rel === '/api/reasoning-settings') return { default: 'default', effort: 'default', mode: 'real', admin: true };
+    if (rel.split('?')[0] === '/api/reasoning-settings') return { default: 'default', effort: 'default', mode: 'real', admin: true }; // the picker asks with ?projectId=
     if (rel === '/api/providers/chatgpt/models') return { models: w.accountModels };
     if (rel === '/api/providers/chatgpt/models?refresh=1') return w.throttled ? json({ models: w.accountModels, throttled: true }) : { models: [...w.accountModels, 'gpt-6'], throttled: false };
     return undefined;

@@ -173,12 +173,14 @@ const handler = (rel) => (rel === '/api/workspace' ? WS : undefined);
 test('through the shell: #/settings/<page> opens that Settings page once and puts the address back to chat home', async () => {
   await withDom(server, { role: 'admin', hash: '#/settings/backups', handler }, async (d) => {
     await shell(d);
+    for (let end = Date.now() + 15000; Date.now() < end && !d.q('nav[aria-label="Settings pages"] [aria-current="page"]'); ) await d.settle(50); // the Settings dialog is a lazy chunk (#160)
     assert.ok(d.q('[role="dialog"]'), 'Settings is open');
     assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim().startsWith('Backups'), true);
     assert.equal(d.w.location.hash, '#/chat', 'Back and reload do not repeat the command');
   });
   await withDom(server, { role: 'member', hash: '#/settings/backups', handler }, async (d) => {
     await shell(d);
+    for (let end = Date.now() + 15000; Date.now() < end && !d.q('nav[aria-label="Settings pages"] [aria-current="page"]'); ) await d.settle(50); // the Settings dialog is a lazy chunk (#160)
     assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim().startsWith('Appearance'), true, 'an administrator page falls back to the first page for a member');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0, 'and a member sends no administrator request');
   });

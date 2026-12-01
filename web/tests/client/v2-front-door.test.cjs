@@ -288,8 +288,9 @@ test('the Settings dialog search narrows the page list by task word, shows why, 
     await d.settle();
     assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.startsWith('Account'), true, 'Enter opens the first match');
     await d.setValue(d.q('nav[aria-label="Settings pages"] input[aria-label="Search settings"]'), 'zzzz');
-    assert.match(d.q('nav[aria-label="Settings pages"] [role="status"]').textContent, /No page matches that/);
-    await d.click(d.byText('nav[aria-label="Settings pages"] button', 'Clear search'));
+    assert.match(d.q('[data-testid="settings-no-match"][role="status"]').textContent, /No page matches that/);
+    assert.equal(d.qa('[role="status"]').length, 1, 'exactly one status region announces the no-match state');
+    await d.click(d.byText('[data-testid="settings-no-match"] button', 'Clear search'));
     assert.ok(navButtons(d).length >= 14, 'every page is back');
   });
 });
@@ -299,7 +300,7 @@ test('a member searches only the pages offered to a member: an administrator pag
     await openDialog(d);
     const box = d.q('nav[aria-label="Settings pages"] input[aria-label="Search settings"]');
     await d.setValue(box, 'invite');
-    assert.match(d.q('nav[aria-label="Settings pages"] [role="status"]').textContent, /No page matches that/);
+    assert.match(d.q('[data-testid="settings-no-match"][role="status"]').textContent, /No page matches that/);
     await d.setValue(d.q('nav[aria-label="Settings pages"] input[aria-label="Search settings"]'), 'backup');
     assert.deepEqual(navButtons(d).filter((x) => !x.startsWith('Clear')), [], 'Backups is an administrator page; no other page has that word for a member');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0);

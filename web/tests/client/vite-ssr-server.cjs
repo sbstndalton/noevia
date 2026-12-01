@@ -38,9 +38,17 @@ function armWatchdog(env = process.env) {
 }
 
 /** The options every client test server gets on top of the test's own (these always win). */
+// Each test process gets its own Vite cache folder. With one shared node_modules/.vite, parallel test files raced on
+// Vite's deps_temp -> deps rename (ENOTEMPTY on slow build machines, e.g. the N5 gate run of #157).
+const path = require('node:path');
+const fs = require('node:fs');
+const TEST_CACHE_DIR = path.join(__dirname, '..', '..', 'node_modules', '.vite-tests', String(process.pid));
+process.once('exit', () => { try { fs.rmSync(TEST_CACHE_DIR, { recursive: true, force: true }); } catch { /* best effort */ } });
+
 function hermeticOptions(config = {}) {
   return {
     ...config,
+    cacheDir: TEST_CACHE_DIR,
     server: { ...(config.server || {}), middlewareMode: true, hmr: false, ws: false, watch: null },
     optimizeDeps: { ...(config.optimizeDeps || {}), noDiscovery: true, include: [] },
   };

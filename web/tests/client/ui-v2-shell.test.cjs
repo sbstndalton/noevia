@@ -92,7 +92,9 @@ test('the five core surfaces, the two the server may add (Spaces, Coworkers), an
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
   assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'coworkers'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'projects', 'diary'\]/);
+  // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More; Projects sits under More with the other surfaces.
+  assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);
+  assert.match(shell, /const MORE_SURFACES: Surface\[\] = \['projects', 'engine', 'spaces', 'coworkers'\]/);
   assert.match(shell, /More/);
 });
 
@@ -397,5 +399,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(read('surfaces', 'Agents.tsx'), /disabled title="Sample card: no agent is connected yet" onClick=\{\(\) => setSampleDecided\('approved'\)\}/);
   assert.match(read('surfaces', 'Agents.tsx'), /disabled title="Sample card: no agent is connected yet" onClick=\{\(\) => setSampleDecided\('denied'\)\}/);
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);
-  assert.match(read('surfaces', 'Chat.tsx'), /useChat\(chatId, row, !!sub && !started, started\?\.projectId \?\? freshHere\?\.projectId \?\? null\)/);
+  // The open chat's own project wins; a chat that has no row yet is filed where it was started (looked up for the chat open now).
+  assert.match(read('surfaces', 'Chat.tsx'), /const started = peekProjectChat\(chatId\);/);
+  assert.match(read('surfaces', 'Chat.tsx'), /useChat\(chatId, row, !!sub && !started, row \? row\.projectId \?\? null : started\?\.projectId \?\? freshHere\?\.projectId \?\? null\)/);
 });

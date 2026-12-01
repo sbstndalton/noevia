@@ -33,7 +33,7 @@ The v2 sign-in screen handles passkey sign-in (primary when the browser supports
 password behind "Use a password instead"), invitation links (`?invite=<token>`) and recovery links (`?recovery=<token>`).
 The token is read once, taken off the address bar and kept only in memory (`data/session.tsx`). Rules and plain-words error
 mapping: `lib/get-in-model.ts`; passkey ceremonies: `data/passkeys.ts`; forms: `shell/GetIn.tsx`. Settings > Security adds a named
-passkey in place. First-run setup of a brand-new server still happens on the classic page. Tests: `tests/client/v2-get-in.test.cjs`.
+passkey in place. First-run setup of a brand-new server is the v2 setup wizard (`shell/SetupWizard.tsx`). Tests: `tests/client/v2-get-in.test.cjs`.
 
 ## Projects (2026-11-29)
 

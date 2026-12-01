@@ -36,8 +36,12 @@
   --overlay: #00000080;
   --ambient-pct: 16%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
-  --shadow-raised: 0 0 0 1px var(--border), 0 2px 8px #0000001f;
-  --shadow-overlay: 0 0 0 0.5px #ffffff14, 0 4px 12px #00000066, 0 16px 40px #00000080;
+  /* Shapes are told apart by TONE, never by an outline (2026-11-30, owner): --surface and --elevated are solid steps up from --bg,
+     --field is a translucent wash (inputs, chips, tonal buttons) that lifts off whatever it sits on. Only floating layers get a shadow. */
+  --field: color-mix(in oklab, var(--text) 7%, transparent);
+  --field-hover: color-mix(in oklab, var(--text) 11%, transparent);
+  --shadow-raised: 0 2px 8px #0000001f;
+  --shadow-overlay: 0 4px 12px #00000066, 0 16px 40px #00000080;
 }
 
 [data-theme="light"] {
@@ -60,8 +64,10 @@
   --overlay: #0000004d;
   --ambient-pct: 9%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
-  --shadow-raised: 0 0 0 1px var(--border), 0 1px 4px #0000000f;
-  --shadow-overlay: 0 0 0 0.5px #0000001f, 0 4px 12px #0000001a, 0 16px 40px #0000001f;
+  --field: color-mix(in oklab, var(--text) 5.5%, transparent);
+  --field-hover: color-mix(in oklab, var(--text) 9%, transparent);
+  --shadow-raised: 0 1px 4px #0000000f;
+  --shadow-overlay: 0 4px 12px #0000001a, 0 16px 40px #0000001f;
 }
 
 /* Curated presets. "burgundy" (the default) is the two blocks above. Contrast floors for every block
@@ -283,6 +289,26 @@
   --accent-fg: #ffffff;
 }
 
+/* Tone ladder for every curated preset (and the default), derived from the preset's own canvas and text so each of the ten reads the
+   same: a card is a clear but soft step above the page, a floating layer one step more. Theme Studio keeps its own picked surface. */
+[data-theme="dark"]:not([data-custom]) {
+  --surface: color-mix(in oklab, var(--bg) 95%, var(--text));
+  --elevated: color-mix(in oklab, var(--bg) 91%, var(--text));
+}
+[data-theme="light"]:not([data-custom]) {
+  --surface: color-mix(in oklab, var(--bg) 95%, var(--text));
+}
+
+/* True black (Settings > Appearance, dark only): the canvas is #000 for every preset and for Theme Studio colours; only the background role
+   changes. Surfaces step up from black in the preset's own text tint (the oklab mix is perceptual, so 20% and 26% land near sRGB 20 and 34, about 8% and
+   13% lighter than black), still told apart by tone and never by an outline. */
+:root[data-theme="dark"][data-oled] {
+  --bg: #000000;
+  --surface: color-mix(in oklab, #000000 80%, var(--text));
+  --elevated: color-mix(in oklab, #000000 74%, var(--text));
+  --border: color-mix(in oklab, #000000 78%, var(--text));
+}
+
 /* Theme Studio: four picked colours (inline on :root), everything else derived so text stays legible. */
 :root[data-custom] {
   --elevated: color-mix(in oklab, var(--surface) 90%, var(--text));
@@ -362,6 +388,8 @@
 
 @media (pointer: coarse) {
   :root { --control-h: 44px; }
+  /* iOS Safari zooms the page on focus when a text field's font is under 16px (the v2 inputs use text-sm). */
+  input, textarea, select { font-size: max(16px, 1em); }
 }
 
 /* Print (a chat as a document): let the page grow past the viewport instead of clipping to one screen. */
@@ -404,6 +432,8 @@
   --color-elevated: var(--elevated);
   --color-hover: var(--hover);
   --color-selected: var(--selected);
+  --color-field: var(--field);
+  --color-field-hover: var(--field-hover);
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
   --color-fg: var(--text);

@@ -352,4 +352,10 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.scope.using": "Verwendet: {tools}",
   "chat.scope.skill": "Skill: {name}",
   "chat.scope.allTools": "alle Werkzeuge",
+  "chat.genui.youChose": "Du hast gewählt: {choices}",
+  "chat.genui.select": "Auswählen…",
+  "chat.model.loadError": "Modelle konnten nicht geladen werden. Schließen und erneut öffnen.",
+  "chat.model.effortLoadError": "Aufwand konnte nicht geladen werden. Schließen und erneut öffnen.",
+  "chat.approval.sendFailed": "Die Entscheidung konnte nicht gesendet werden",
+  "chat.routing.decideError": "Deine Wahl konnte nicht gesendet werden. Versuch es noch einmal.",
 };

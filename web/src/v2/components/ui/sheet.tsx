@@ -21,8 +21,8 @@ function SheetContent({ className, children, side = 'left', ...props }: React.Co
           'fixed inset-y-0 z-overlay flex w-4/5 max-w-sm flex-col bg-surface text-fg shadow-overlay duration-sheet ease-snap pt-safe pb-safe',
           'data-[state=open]:animate-in data-[state=closed]:animate-out',
           side === 'left'
-            ? 'left-0 border-r border-border data-[state=open]:slide-in-from-left data-[state=closed]:slide-out-to-left'
-            : 'right-0 border-l border-border data-[state=open]:slide-in-from-right data-[state=closed]:slide-out-to-right',
+            ? 'left-0 data-[state=open]:slide-in-from-left data-[state=closed]:slide-out-to-left'
+            : 'right-0 data-[state=open]:slide-in-from-right data-[state=closed]:slide-out-to-right',
           className,
         )}
         {...props}

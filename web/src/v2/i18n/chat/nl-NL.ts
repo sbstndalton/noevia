@@ -352,4 +352,10 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.scope.using": "Gebruikt: {tools}",
   "chat.scope.skill": "Skill: {name}",
   "chat.scope.allTools": "alle tools",
+  "chat.genui.youChose": "Je koos: {choices}",
+  "chat.genui.select": "Selecteer…",
+  "chat.model.loadError": "Modellen konden niet worden geladen. Sluit en open opnieuw om het te proberen.",
+  "chat.model.effortLoadError": "Inspanning kon niet worden geladen. Sluit en open opnieuw om het te proberen.",
+  "chat.approval.sendFailed": "De beslissing kon niet worden verstuurd",
+  "chat.routing.decideError": "Je keuze kon niet worden verzonden. Probeer het opnieuw.",
 };

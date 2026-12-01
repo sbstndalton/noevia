@@ -53,6 +53,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   freeRef.current = freeChats;
   const queue = useRef(new Map<string, Promise<void>>());
   const request = useRef(0);
+  // A list write rebuilds the whole list from local state, so it may only run once a GET has
+  // succeeded; before that the local list is empty and would overwrite the server's.
+  const listsReady = useRef(false);
+  // Writers waiting for the first successful read: resolved true when a read succeeds, false when a read fails.
+  const readyWaiters = useRef<Array<(ok: boolean) => void>>([]);
+  const settleReady = (ok: boolean) => {
+    const waiting = readyWaiters.current;
+    readyWaiters.current = [];
+    for (const wake of waiting) wake(ok);
+  };
 
   const refresh = useCallback(async () => {
     const mine = ++request.current;
@@ -65,8 +75,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setProjects(projectsRef.current);
       setFreeChats(freeRef.current);
       setError(null);
+      listsReady.current = true;
+      settleReady(true);
     } catch (e) {
-      if (mine === request.current) setError(e instanceof Error ? e.message : t('shell.workspace.loadFailed'));
+      if (mine === request.current) { setError(e instanceof Error ? e.message : t('shell.workspace.loadFailed')); settleReady(false); }
     } finally {
       if (mine === request.current) setLoaded(true);
     }
@@ -99,7 +111,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       try { await task(); } catch (e) { setError(e instanceof Error ? `${t('shell.workspace.changeFailed')} ${e.message}` : t('shell.workspace.changeFailed')); throw e; }
     });
 
+  // Waits for the first read that succeeds (ours or a newer one that supersedes it); a failed read refuses the write.
+  const readyLists = async () => {
+    if (listsReady.current) return;
+    const settled = new Promise<boolean>((resolve) => readyWaiters.current.push(resolve));
+    void refresh();
+    await settled;
+    if (!listsReady.current) throw new Error(t('shell.workspace.listsNotLoaded'));
+  };
+
   const patchChat = useCallback((chat: ChatRow, patch: Partial<ChatMeta>) => run(chat.projectId, async () => {
+    await readyLists();
     const list = listOf(chat.projectId);
     if (!list?.some((c) => c.id === chat.id)) return;
     const saved = typeof patch.title === 'string' ? { ...patch, title: patch.title.slice(0, 120) } : patch;
@@ -107,6 +129,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }), []);
 
   const upsertChat = useCallback((projectId: string | null, chatId: string, make: (existing: ChatMeta | undefined) => ChatMeta) => run(projectId, async () => {
+    await readyLists();
     const list = listOf(projectId);
     if (!list) return;
     await writeList(projectId, upsertChatMeta(list, chatId, make));
@@ -114,7 +137,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const deleteChat = useCallback((chat: ChatRow) => run(chat.projectId, async () => {
     await (chat.projectId ? deleteProjectChat(chat.projectId, chat.id) : deleteFreeChat(chat.id));
-    request.current += 1;
+    // Before the first successful read, bumping would drop the read that waiting writers depend on (a pre-load read may still show the chat until the next read).
+    if (listsReady.current) request.current += 1;
     if (chat.projectId === null) { freeRef.current = freeRef.current.filter((c) => c.id !== chat.id); setFreeChats(freeRef.current); }
     else {
       projectsRef.current = projectsRef.current.map((p) => (p.id === chat.projectId ? { ...p, chats: (p.chats || []).filter((c) => c.id !== chat.id) } : p));

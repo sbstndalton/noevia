@@ -8,8 +8,9 @@ import { Switch } from '../components/ui/switch';
 import { Row, Section, Choice } from './settings-ui';
 import { ConnectorsSection } from './ConnectorsSection';
 import { StorageSection } from './StorageSection';
-import { ProvidersSection } from './ProvidersSection';
-import { ChatGptSection } from './ChatGptSection';
+import { useShell } from './shell-context';
+import { go } from './routes';
+import '../i18n/engine';
 import {
   apiFetch, fetchAutoRoles, fetchFramingPreferences, fetchInstalledModels, fetchProfile,
   fetchReasoningSettings, fetchRoutingDefault, fetchRoutingMode, fetchVaultMirrorPreferences, putRoutingDefault, revokeSession,
@@ -32,8 +33,8 @@ import { t as tNow, useT, type V2Key } from '../i18n';
 import { formatDateTime } from '../i18n/format';
 import { notificationsEnabled, setNotificationsEnabled } from '../../shared/notify';
 
-// Settings pages on the live endpoints. Connections (storage sign-in, Google Drive, Nextcloud, ChatGPT and AI services) are built here
-// in v2 (ConnectorsSection, StorageSection, ProvidersSection, ChatGptSection); nothing sends the person to another page.
+// Settings pages on the live endpoints. Connections (storage sign-in, Google Drive, Nextcloud) are built here in v2 (ConnectorsSection,
+// StorageSection). ChatGPT and AI services live on Models & connections (surfaces/EngineConnections.tsx); Integrations links there.
 
 /** The sentence a failure carries for the person: the server's own wording (#863) when it sent one, else the message. */
 function userFacingMessage(e: unknown): string | undefined {
@@ -52,10 +53,16 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[] = []): [T | null, (v
   const [error, setError] = useState('');
   useEffect(() => {
     let live = true;
-    load().then((v) => { if (live) setValue(v); }).catch(() => { if (live) setError(tNow('settings.loadFailed')); });
+    load().then((v) => { if (live) { setValue(v); setError(''); } }).catch(() => { if (live) setError(tNow('settings.loadFailed')); });
     return () => { live = false; };
   }, deps);
   return [value, setValue, error];
+}
+
+/** Shown in place of a control whose settings failed to load, so no false default is presented as the real value. */
+function LoadFailed() {
+  const t = useT();
+  return <p className="text-xs text-danger">{t('settings.loadFailed')}</p>;
 }
 
 const when = (ms: number) => formatDateTime(ms);
@@ -76,7 +83,7 @@ function PreferencesSection({ act }: { act: (fn: () => Promise<unknown>, done: s
   return (
     <Section title={t('settings.prefs.title')} hint={t('settings.prefs.hint')}>
       <Row label={t('settings.prefs.sendWith')} hint={prefs.sendKey === 'enter' ? t('settings.prefs.sendEnter') : t('settings.prefs.sendMod')}>
-        <span role="radiogroup" aria-label={t('settings.prefs.sendWith')} className="inline-flex rounded-md border border-border p-0.5 text-sm">
+        <span role="radiogroup" aria-label={t('settings.prefs.sendWith')} className="inline-flex rounded-md p-0.5 text-sm bg-field">
           {([['enter', 'Enter'], ['mod-enter', '⌘/Ctrl+Enter']] as const).map(([id, label]) => (
             <button key={id} type="button" role="radio" aria-checked={prefs.sendKey === id} onClick={() => void act(() => savePreferences({ sendKey: id }), t('settings.prefs.sendSaved'))}
               className={cn('h-7 rounded-sm px-2.5', prefs.sendKey === id ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg')}>{label}</button>
@@ -203,30 +210,40 @@ export function AccountPane() {
         )}
       </Section>
       {(status || error) && <p role="status" className="text-xs text-fg-muted">{(typeof status === 'function' ? status() : status) || error}</p>}
-      <Button variant="secondary" className="self-start" onClick={() => void signOut()}><LogOut /> {t('common.signOut')}</Button>
+      <Button variant="secondary" className="self-start" onClick={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}><LogOut /> {t('common.signOut')}</Button>
     </>
   );
 }
 
 export { ConnectorsSection } from './ConnectorsSection';
 
-/** Integrations: storage, Google Drive and Nextcloud, ChatGPT and AI services, each with its own connect, repair and disconnect (G9, G10, G12). */
+/** Integrations: storage, Google Drive and Nextcloud, each with its own connect, repair and disconnect (G9, G10). AI services, cloud
+ *  accounts (ChatGPT included) and engine addresses moved to Models & connections, so there is one place for everything that runs AI. */
 export function IntegrationsPane() {
   return (
     <>
       <StorageSection />
       <ConnectorsSection />
-      <ChatGptSection />
-      <ProvidersSection />
+      <AiServicesMoved />
     </>
+  );
+}
+
+function AiServicesMoved() {
+  const t = useT();
+  const shell = useShell();
+  return (
+    <Section title={t('account.prov.title')} hint={t('engine.conn.movedHint')}>
+      <Button variant="secondary" className="self-start" onClick={() => { shell.closeSettings?.(); go('engine', 'connections'); }}>{t('engine.conn.openPage')}</Button>
+    </Section>
   );
 }
 
 export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
   const t = useT();
   const [routing, setRouting, routingError] = useLoad<RoutingModeSettings>(fetchRoutingMode);
-  const [framing, setFraming] = useLoad<FramingPreferences>(fetchFramingPreferences);
-  const [mirror, setMirror] = useLoad(fetchVaultMirrorPreferences);
+  const [framing, setFraming, framingError] = useLoad<FramingPreferences>(fetchFramingPreferences);
+  const [mirror, setMirror, mirrorError] = useLoad(fetchVaultMirrorPreferences);
   const [status, setStatus] = useState('');
   const fail = (e: unknown) => setStatus(plainError(e, t('common.didNotSave')));
   const mode = (routing?.storedMode ?? routing?.mode ?? 'local') as 'local' | 'cloud' | 'hybrid';
@@ -241,7 +258,7 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
     <>
       <Section title={t('settings.privacy.whereTitle')} hint={t('settings.privacy.whereHint')}>
         {routing?.enabled === false && <p className="text-xs text-fg-subtle">{t('settings.privacy.cloudOff')}</p>}
-        {routingError && <p className="text-xs text-danger">{routingError}</p>}
+        {routingError && <LoadFailed />}
         {routing?.enabled && (
           <>
             <Choice label={t('settings.privacy.routing')} value={mode} onChange={(v) => saveRouting({ mode: v })}
@@ -252,18 +269,25 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
         )}
       </Section>
       <Section title={t('settings.privacy.organising')}>
-        <Row label={t('settings.privacy.acceptTags')} hint={t('settings.privacy.acceptTagsHint')}>
-          <Switch aria-label={t('settings.privacy.acceptTags')} checked={!!framing?.autoAccept} disabled={!framing}
-            onCheckedChange={(v) => void saveFramingPreferences({ autoAccept: v }).then((r) => setFraming(r)).catch(fail)} />
-        </Row>
-        <Row label={t('settings.privacy.keepThinking')} hint={t('settings.privacy.keepThinkingHint')}>
-          <Switch aria-label={t('settings.privacy.keepThinking')} checked={!!framing?.keepReasoningTraces} disabled={!framing}
-            onCheckedChange={(v) => void saveFramingPreferences({ keepReasoningTraces: v }).then((r) => setFraming(r)).catch(fail)} />
-        </Row>
-        <Row label={t('settings.privacy.mirror')} hint={mirror && !mirror.available ? t('settings.privacy.mirrorNeeds') : t('settings.privacy.mirrorHint')}>
-          <Switch aria-label={t('settings.privacy.mirror')} checked={!!mirror?.enabled} disabled={!mirror?.available}
-            onCheckedChange={(v) => void saveVaultMirrorPreferences({ enabled: v }).then((r) => setMirror(r)).catch(fail)} />
-        </Row>
+        {framingError || mirrorError ? <LoadFailed /> : null}
+        {!framingError && (
+          <>
+            <Row label={t('settings.privacy.acceptTags')} hint={t('settings.privacy.acceptTagsHint')}>
+              <Switch aria-label={t('settings.privacy.acceptTags')} checked={!!framing?.autoAccept} disabled={!framing}
+                onCheckedChange={(v) => void saveFramingPreferences({ autoAccept: v }).then((r) => setFraming(r)).catch(fail)} />
+            </Row>
+            <Row label={t('settings.privacy.keepThinking')} hint={t('settings.privacy.keepThinkingHint')}>
+              <Switch aria-label={t('settings.privacy.keepThinking')} checked={!!framing?.keepReasoningTraces} disabled={!framing}
+                onCheckedChange={(v) => void saveFramingPreferences({ keepReasoningTraces: v }).then((r) => setFraming(r)).catch(fail)} />
+            </Row>
+          </>
+        )}
+        {!mirrorError && (
+          <Row label={t('settings.privacy.mirror')} hint={mirror && !mirror.available ? t('settings.privacy.mirrorNeeds') : t('settings.privacy.mirrorHint')}>
+            <Switch aria-label={t('settings.privacy.mirror')} checked={!!mirror?.enabled} disabled={!mirror?.available}
+              onCheckedChange={(v) => void saveVaultMirrorPreferences({ enabled: v }).then((r) => setMirror(r)).catch(fail)} />
+          </Row>
+        )}
       </Section>
       <Section title={t('settingsPage.yourData')} hint={t('settings.privacy.dataHint')}>
         {onOpenData && <Button variant="secondary" className="self-start" onClick={onOpenData}>{t('settings.privacy.openData')}</Button>}
@@ -277,12 +301,12 @@ export function EnginePane() {
   const t = useT();
   const { user } = useSession();
   const admin = user.role === 'admin';
-  const [routing, setRouting] = useLoad(fetchRoutingDefault);
-  const [reasoning, setReasoning] = useLoad(() => fetchReasoningSettings(null));
-  const [sampling, setSampling] = useLoad<{ enabled: boolean; admin: boolean }>(() => apiFetch('/api/sampling-settings').then((r) => { if (!r.ok) throw new Error('unavailable'); return r.json(); }));
+  const [routing, setRouting, routingError] = useLoad(fetchRoutingDefault);
+  const [reasoning, setReasoning, reasoningError] = useLoad(() => fetchReasoningSettings(null));
+  const [sampling, setSampling, samplingError] = useLoad<{ enabled: boolean; admin: boolean }>(() => apiFetch('/api/sampling-settings').then((r) => { if (!r.ok) throw new Error('unavailable'); return r.json(); }));
   const [roles] = useLoad(fetchAutoRoles);
   const [tick, setTick] = useState(0);
-  const [models] = useLoad<InstalledModel[]>(fetchInstalledModels, [tick]);
+  const [models, , modelsError] = useLoad<InstalledModel[]>(fetchInstalledModels, [tick]);
   const [status, setStatus] = useState('');
   const fail = (e: unknown) => setStatus(plainError(e, t('common.didNotSave')));
   const put = async (url: string, body: unknown) => {
@@ -293,9 +317,11 @@ export function EnginePane() {
   return (
     <>
       <Section title={t('settings.engine.routingTitle')} hint={t('settings.engine.routingHint')}>
-        <Choice label={t('settings.engine.newChats')} value={routing?.routing ?? 'auto'} disabled={!routing}
-          onChange={(v) => void putRoutingDefault(v).then((r) => { setRouting({ routing: r.routing }); setStatus(t('settings.saved')); }).catch(fail)}
-          options={[['auto', t('settings.engine.routeAuto')], ['manual', t('settings.engine.routeManual')]] as const} />
+        {routingError ? <LoadFailed /> : (
+          <Choice label={t('settings.engine.newChats')} value={routing?.routing ?? 'auto'} disabled={!routing}
+            onChange={(v) => void putRoutingDefault(v).then((r) => { setRouting({ routing: r.routing }); setStatus(t('settings.saved')); }).catch(fail)}
+            options={[['auto', t('settings.engine.routeAuto')], ['manual', t('settings.engine.routeManual')]] as const} />
+        )}
         {roles?.roles && (
           <div className="grid grid-cols-2 gap-2 text-sm">
             {(['fast', 'smart', 'code', 'vision'] as const).filter((r) => roles.roles?.[r]).map((r) => (
@@ -305,18 +331,22 @@ export function EnginePane() {
         )}
       </Section>
       <Section title={t('settings.engine.thinking')} hint={admin ? t('settings.engine.thinkingHint') : t('settings.engine.thinkingMember')}>
-        <Choice label={t('settings.engine.effort')} value={(reasoning?.default ?? 'default') as 'default' | 'low' | 'high'} disabled={!reasoning?.admin}
-          onChange={(v) => void put('/api/reasoning-settings', { default: v }).then(() => { invalidateReasoningSettings(); setReasoning({ ...reasoning!, default: v }); setStatus(t('settings.saved')); }).catch(fail)}
-          options={[['default', t('settings.engine.effortAuto')], ['low', t('settings.engine.effortLow')], ['high', t('settings.engine.effortHigh')]] as const} />
+        {reasoningError ? <LoadFailed /> : (
+          <Choice label={t('settings.engine.effort')} value={(reasoning?.default ?? 'default') as 'default' | 'low' | 'high'} disabled={!reasoning?.admin}
+            onChange={(v) => void put('/api/reasoning-settings', { default: v }).then(() => { invalidateReasoningSettings(); setReasoning({ ...reasoning!, default: v }); setStatus(t('settings.saved')); }).catch(fail)}
+            options={[['default', t('settings.engine.effortAuto')], ['low', t('settings.engine.effortLow')], ['high', t('settings.engine.effortHigh')]] as const} />
+        )}
       </Section>
       <Section title={t('settings.engine.sampling')}>
-        <Row label={t('settings.engine.samplingLabel')} hint={t('settings.engine.samplingHint')}>
-          <Switch aria-label={t('settings.engine.samplingLabel')} checked={!!sampling?.enabled} disabled={!sampling?.admin}
-            onCheckedChange={(v) => void put('/api/sampling-settings', { enabled: v }).then(() => { setSampling({ ...sampling!, enabled: v }); setStatus(t('settings.saved')); }).catch(fail)} />
-        </Row>
+        {samplingError ? <LoadFailed /> : (
+          <Row label={t('settings.engine.samplingLabel')} hint={t('settings.engine.samplingHint')}>
+            <Switch aria-label={t('settings.engine.samplingLabel')} checked={!!sampling?.enabled} disabled={!sampling?.admin}
+              onCheckedChange={(v) => void put('/api/sampling-settings', { enabled: v }).then(() => { setSampling({ ...sampling!, enabled: v }); setStatus(t('settings.saved')); }).catch(fail)} />
+          </Row>
+        )}
       </Section>
       <Section title={t('settings.engine.mtpTitle')} hint={t('settings.engine.mtpHint')}>
-        {mtpModels.length === 0 && <p className="text-xs text-fg-subtle">{t('settings.engine.mtpNone')}</p>}
+        {modelsError ? <LoadFailed /> : mtpModels.length === 0 && <p className="text-xs text-fg-subtle">{t('settings.engine.mtpNone')}</p>}
         {mtpModels.map((m) => (
           <Row key={m.name} label={modelDisplayName(m.name)} hint={m.mtp?.reason || undefined}>
             <Switch aria-label={t('settings.engine.mtpFor', { model: modelDisplayName(m.name) })} checked={!!m.mtp?.enabled} disabled={!admin}

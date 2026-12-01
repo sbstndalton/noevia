@@ -117,6 +117,9 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
     // to lose before its account exists, and a refused setup code must not throw the person out of it.
     const dropped = () => {
       if (phaseKind.current === 'setup' || phaseKind.current === 'account-changed') return;
+      // On the sign-in screen there is no session to lose: a refused credential is a 401 too, and wiping the tab's marker here
+      // would undo the restore the sign-in itself does (the tab's previous account must stay named for the other tabs).
+      if (phaseKind.current === 'signed-out') return;
       // The session is gone, so what this account typed or opened must not wait on the device for the next person (as signing out does).
       clearDeviceState();
       setPhase({ kind: 'signed-out', error: t('auth.session.ended') });
@@ -183,8 +186,11 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
 
   const onLeaveLink = useCallback(() => { setLink(null); setPhase({ kind: 'signed-out' }); }, []);
 
+  // The server session stays live until logout resolves: a failed logout keeps the app on screen so the
+  // person can retry. logout (api.ts) releases the tab's account and device state only on success.
   const signOut = useCallback(async () => {
-    try { await logout(); } finally { setPhase({ kind: 'signed-out' }); }
+    await logout();
+    setPhase({ kind: 'signed-out' });
   }, []);
 
   // The guided screen ends by reading the account again, so the page opens as what the server now says (finished, signed in).

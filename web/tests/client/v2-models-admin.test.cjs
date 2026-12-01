@@ -78,7 +78,8 @@ async function engine(d, { open = true } = {}) {
   await d.mount(d.React.createElement(ShellContext.Provider, { value: shell }, d.React.createElement(EngineSurface)));
   await d.settle(120);
 }
-const pick = async (d, name) => { await d.click(d.qa('tbody tr').find((r) => r.textContent.includes(name))); await d.settle(); };
+// Each model is a row that opens to its controls (2026-12-01 redesign: no side card; the controls sit in the opened row).
+const pick = async (d, name) => { const b = d.q(`[data-model="${name}"] > button`); if (b.getAttribute('aria-expanded') !== 'true') await d.click(b); await d.settle(); };
 
 test('an administrator picks a model and sees Load or Unload and Delete; a member sees none and sends no model-admin request', async () => {
   const w = world();
@@ -153,7 +154,9 @@ test('Delete: the confirm names the model, the space freed and "cannot be undone
     await pick(d, 'qwen-27b');
     await d.click(d.q('button[aria-label="Delete qwen-27b"]'));
     await d.settle();
-    assert.match(d.text(), /Delete qwen-27b\?/);
+    // The confirm names the model and its size, and says the file goes for good (#2026-12-01: Delete states what it really does).
+    assert.match(d.text(), /Delete qwen-27b \(17\.1 GB\)\?/);
+    assert.match(d.text(), /Removes qwen-27b from the list and permanently deletes its downloaded files/);
     assert.match(d.text(), /frees about 17\.1 GB/);
     assert.match(d.text(), /cannot be undone/);
     assert.equal(d.requests.some((r) => r.url === '/api/models/delete'), false);
@@ -175,7 +178,7 @@ test('Delete by name: confirmed delete sends classic\'s body, the model leaves t
     await d.settle(150);
     assert.deepEqual(d.requests.find((r) => r.url === '/api/models/delete').body, { name: 'qwen-27b' });
     assert.equal(w.st.models.some((m) => m.name === 'qwen-27b'), false);
-    assert.doesNotMatch(d.qa('tbody tr').map((r) => r.textContent).join('|'), /qwen-27b/);
+    assert.equal(d.q('[data-model="qwen-27b"]'), null);
     assert.match(d.text(), /qwen-27b was deleted/);
     assert.match(d.text(), /Smart was cleared from auto-routing, which will pick another model/);
   });
@@ -248,20 +251,40 @@ test('a failed Delete keeps the dialog open with plain words and the model stays
   });
 });
 
-test('Clean up missing files: names the models, confirms with the consequence, then removes them', async () => {
+// Changed on purpose (2026-12-01): a model whose file the app cannot find is "not found by the app", never "gone from the disk" (the file
+// may sit in a folder the app does not scan). The clean-up lives inside the folded group, lists exactly what it removes and says no file is touched.
+const openNotFound = async (d) => { await d.click(d.q('button[aria-controls="v2-models-notFound-list"]')); await d.settle(); };
+
+test('Not found by the app: a folded group with a count and a plain explanation; never "gone from the disk"', async () => {
   const w = world();
   await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
     await engine(d);
-    assert.match(d.text(), /1 model is listed but its file is gone from the disk: gone-3b/);
-    await d.click(d.byText('button', 'Clean up missing files'));
-    assert.match(d.text(), /Remove 1 leftover entry\?/);
-    assert.match(d.text(), /cannot be undone/);
+    const head = d.q('button[aria-controls="v2-models-notFound-list"]');
+    assert.match(head.textContent, /Not found by the app\s*1/);
+    assert.equal(head.getAttribute('aria-expanded'), 'false');
+    assert.equal(d.q('[data-model="gone-3b"]'), null, 'folded by default');
+    assert.match(d.text(), /The files may still be on disk/);
+    assert.doesNotMatch(d.text(), /gone from the disk|file missing/);
+    await openNotFound(d);
+    assert.ok(d.q('[data-model="gone-3b"]'));
+  });
+});
+
+test('Clean up: lists exactly the entries it removes, says no file is touched, confirms, then removes only those entries', async () => {
+  const w = world();
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
+    await engine(d);
+    await openNotFound(d);
+    await d.click(d.byText('button', 'Remove 1 entry from the list'));
+    assert.match(d.text(), /Remove 1 entry from the list\?/);
+    assert.deepEqual(d.qa('[role="alertdialog"] ul[aria-label="Entries that will be removed"] li').map((li) => li.textContent), ['gone-3b']);
+    assert.match(d.q('[role="alertdialog"]').textContent, /No file on disk is touched/);
     assert.equal(d.requests.some((r) => r.url === '/api/models/prune-missing'), false);
-    await d.click(dialogButton(d, 'Remove entries'));
+    await d.click(dialogButton(d, 'Remove entries only'));
     await d.settle(150);
     assert.equal(d.requests.filter((r) => r.url === '/api/models/prune-missing').length, 1);
-    assert.match(d.text(), /Removed 1 entry whose file was gone/);
-    assert.equal(d.byText('button', 'Clean up missing files'), undefined);
+    assert.match(d.text(), /Removed 1 entry from the list\. No file was touched\./);
+    assert.equal(d.q('button[aria-controls="v2-models-notFound-list"]'), null);
   });
 });
 
@@ -270,8 +293,9 @@ test('Clean up: an untrusted model folder and "nothing removed" are worded plain
     const w = world({ pruneMode: mode });
     await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
       await engine(d);
-      await d.click(d.byText('button', 'Clean up missing files'));
-      await d.click(dialogButton(d, 'Remove entries'));
+      await openNotFound(d);
+      await d.click(d.byText('button', 'Remove 1 entry from the list'));
+      await d.click(dialogButton(d, 'Remove entries only'));
       await d.settle(150);
       assert.match(d.text(), says);
       assert.ok(w.st.models.some((m) => m.missingFile), 'the entry is still listed');
@@ -279,9 +303,108 @@ test('Clean up: an untrusted model folder and "nothing removed" are worded plain
   }
 });
 
-test('Memory budget: shows the current value and range, refuses bad numbers before sending, saves classic\'s body', async () => {
+test('Delete of a not-found model says it only removes the entry and that the file is not deleted', async () => {
   const w = world();
   await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
+    await engine(d);
+    await openNotFound(d);
+    await pick(d, 'gone-3b');
+    await d.click(d.q('button[aria-label="Delete gone-3b"]'));
+    await d.settle(120);
+    const dialog = d.q('[role="alertdialog"]').textContent;
+    assert.match(dialog, /Remove gone-3b from the list\?/);
+    assert.match(dialog, /removes only the list entry and its saved settings\. The file is not deleted/);
+    await d.click(dialogButton(d, 'Remove from list'));
+    await d.settle(150);
+    assert.deepEqual(d.requests.find((r) => r.url === '/api/models/delete').body, { name: 'gone-3b' });
+    assert.match(d.text(), /gone-3b was removed from the list\. No file was deleted\./);
+  });
+});
+
+test('Delete of a folder model whose file the scan cannot name: says it cannot delete it and offers no Delete button', async () => {
+  const w = world();
+  const handler = (rel, method, body) => (rel === '/api/model-manager/models' && method === 'GET' ? { models: [], unregistered: [] } : w.handler(rel, method, body));
+  await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {
+    await engine(d);
+    await pick(d, 'flash-9b');
+    await d.click(d.q('button[aria-label="Delete flash-9b"]'));
+    await d.settle(120);
+    assert.match(d.q('[role="alertdialog"]').textContent, /cannot find the file for flash-9b in its models folder, so it cannot delete it from here\. Nothing will be removed/);
+    assert.equal(dialogButton(d, 'Delete for good'), undefined);
+    assert.ok(dialogButton(d, 'Close'));
+  });
+});
+
+// The system model's confirm uses the same file check as every other delete: it promises a deletion from disk only when one will happen.
+test('Delete of the system model: a downloaded one says its files are deleted and goes by name with the system confirmation', async () => {
+  const w = world({ models: [...MODELS(), { name: 'laya-router', sizeGB: 1.2, loaded: false, labels: [], maxContext: 8192, suggested: false, source: 'cache', system: true }] });
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
+    await engine(d);
+    await pick(d, 'laya-router');
+    await d.click(d.q('button[aria-label="Delete laya-router"]'));
+    await d.settle(120);
+    const dialog = d.q('[role="alertdialog"]').textContent;
+    assert.match(dialog, /check messages before they are sent \(auto routing\)/);
+    assert.match(dialog, /Removes laya-router from the list and permanently deletes its downloaded files from this server’s disk/);
+    await d.click(dialogButton(d, 'Delete for good'));
+    await d.settle(150);
+    assert.deepEqual(d.requests.find((r) => r.url === '/api/models/delete').body, { name: 'laya-router', confirmSystem: true });
+  });
+});
+
+test('Delete of the system model kept in the models folder: it goes by name only, so the confirm says the file would not be removed and offers no Delete', async () => {
+  const w = world({ models: MODELS().map((m) => (m.name === 'flash-9b' ? { ...m, system: true } : m)) });
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
+    await engine(d);
+    await pick(d, 'flash-9b');
+    await d.click(d.q('button[aria-label="Delete flash-9b"]'));
+    await d.settle(120);
+    const dialog = d.q('[role="alertdialog"]').textContent;
+    assert.match(dialog, /auto routing/);
+    assert.match(dialog, /flash-9b is kept in the models folder, and the system model can only be deleted by name[\s\S]*Nothing will be removed/);
+    assert.doesNotMatch(dialog, /permanently deletes|Also remove its saved settings/);
+    assert.equal(dialogButton(d, 'Delete for good'), undefined);
+    assert.equal(d.requests.some((r) => r.url === '/api/models/delete' || r.url === '/api/model-manager/models/delete'), false);
+  });
+});
+
+// Focus after a dialog whose opener may be gone: the result notice, never the document body.
+test('after a delete or a clean-up the focus lands on the result notice', async () => {
+  const w = world();
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
+    await engine(d);
+    await pick(d, 'qwen-27b');
+    await d.click(d.q('button[aria-label="Delete qwen-27b"]'));
+    await d.settle();
+    await d.click(dialogButton(d, 'Delete for good'));
+    await d.settle(150);
+    assert.equal(d.w.document.activeElement?.id, 'v2-engine-notice');
+    assert.match(d.w.document.activeElement.textContent, /qwen-27b was deleted/);
+    await openNotFound(d);
+    await d.click(d.byText('button', 'Remove 1 entry from the list'));
+    await d.click(dialogButton(d, 'Remove entries only'));
+    await d.settle(150);
+    assert.equal(d.w.document.activeElement?.id, 'v2-engine-notice');
+    assert.match(d.w.document.activeElement.textContent, /Removed 1 entry from the list/);
+  });
+  // Keep it (nothing changed) gives focus back to the button that opened the dialog, as before.
+  const w2 = world();
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: w2.handler }, async (d) => {
+    await engine(d);
+    await pick(d, 'qwen-27b');
+    const opener = d.q('button[aria-label="Delete qwen-27b"]');
+    opener.focus();
+    await d.click(opener);
+    await d.settle();
+    await d.click(dialogButton(d, 'Keep it'));
+    await d.settle(60);
+    assert.equal(d.w.document.activeElement, opener);
+  });
+});
+
+test('Memory budget: shows the current value and range, refuses bad numbers before sending, saves classic\'s body', async () => {
+  const w = world();
+  await withDom(server, { role: 'admin', hash: '#/engine/memory', handler: w.handler }, async (d) => {
     await engine(d);
     const t = d.text();
     assert.match(t, /Now: 24 GiB/);
@@ -302,7 +425,7 @@ test('Memory budget: shows the current value and range, refuses bad numbers befo
 
 test('a failed budget save keeps the typed value and says so plainly; a failed read keeps the page with Try again; a server without it hides the section', async () => {
   const w = world({ failBudgetSave: true });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/memory', handler: w.handler }, async (d) => {
     await engine(d);
     await d.setValue(d.q('input[type="number"]'), '32');
     await d.click(d.byText('button', 'Save budget'));
@@ -313,19 +436,18 @@ test('a failed budget save keeps the typed value and says so plainly; a failed r
     assert.match(d.text(), /Now: 24 GiB/);
   });
   const w2 = world({ failBudgetRead: true });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: w2.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/memory', handler: w2.handler }, async (d) => {
     await engine(d);
     assert.match(d.text(), /memory budget could not be loaded/);
     assert.doesNotMatch(d.text(), /\/api\/|HTTP 500/);
-    assert.ok(d.byText('button', 'Reload model settings'), 'the rest of the page still works');
-    assert.match(d.text(), /qwen-27b/);
+    assert.ok(d.byText('button', 'Reload model settings'), 'the rest of the area still works');
     w2.st.failBudgetRead = false;
     await d.click(d.byText('button', 'Try again'));
     await d.settle(120);
     assert.match(d.text(), /Now: 24 GiB/);
   });
   const w3 = world({ hideBudget: true });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: w3.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/memory', handler: w3.handler }, async (d) => {
     await engine(d);
     assert.doesNotMatch(d.text(), /Memory budget/);
     assert.match(d.text(), /Unload idle models/);
@@ -334,7 +456,7 @@ test('a failed budget save keeps the typed value and says so plainly; a failed r
 
 test('Idle unload: shows the current time, saves the chosen one, says when it is not live yet, and Apply now confirms before unloading', async () => {
   const w = world({ loadedAtReload: ['qwen-27b'] });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/memory', handler: w.handler }, async (d) => {
     await engine(d);
     assert.match(d.text(), /After 30 minutes idle/);
     const select = d.q('select');
@@ -359,7 +481,7 @@ test('Idle unload: shows the current time, saves the chosen one, says when it is
 
 test('Reload model settings: a loaded model is reported first; "Unload them and apply" needs a confirm', async () => {
   const w = world({ loadedAtReload: ['qwen-27b'] });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/memory', handler: w.handler }, async (d) => {
     await engine(d);
     await d.click(d.byText('button', 'Reload model settings'));
     await d.settle(120);

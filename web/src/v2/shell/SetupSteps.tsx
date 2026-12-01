@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { KeyRound, Monitor, Moon, Sun } from 'lucide-react';
 import { createProvider, putRoutingDefault, saveStorage, testProvider, updateFeatures } from '../../shared/api';
 import { Button } from '../components/ui/button';
+import { SecretInput } from '../components/SecretInput';
 import { Input } from '../components/ui/input';
 import { Switch } from '../components/ui/switch';
 import { cn } from '../lib/utils';
@@ -73,7 +74,7 @@ export function ProviderStep({ onDone, onSkip }: { onDone: () => void; onSkip: (
       </label>
       <Field label={t('account.prov.name')} hint={t('account.prov.nameHint')}><Input value={label} maxLength={80} onChange={(e) => setLabel(e.target.value)} /></Field>
       <Field label={t('account.prov.url')} hint={t('account.prov.urlHint')}><Input value={baseUrl} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => { setBaseUrl(e.target.value); setError(''); }} /></Field>
-      <Field label={t('account.prov.key')} hint={t('account.prov.keyHint')}><Input type="password" autoComplete="new-password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></Field>
+      <Field label={t('account.prov.key')} hint={t('account.prov.keyHint')}><SecretInput value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></Field>
       <Field label={t('account.prov.model')} hint={t('account.prov.modelHint')}><Input value={model} onChange={(e) => setModel(e.target.value)} /></Field>
       {error && <ErrorLine>{error}</ErrorLine>}
       <Actions>

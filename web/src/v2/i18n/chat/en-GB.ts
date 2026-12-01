@@ -351,5 +351,11 @@ export const EN_GB_CHAT = {
   "chat.scope.using": "Using: {tools}",
   "chat.scope.skill": "Skill: {name}",
   "chat.scope.allTools": "all tools",
+  "chat.genui.youChose": "You chose: {choices}",
+  "chat.genui.select": "Select…",
+  "chat.model.loadError": "Models could not be loaded. Close and reopen to retry.",
+  "chat.model.effortLoadError": "Effort could not be loaded. Close and reopen to retry.",
+  "chat.approval.sendFailed": "Could not send the decision",
+  "chat.routing.decideError": "Could not send your choice. Try again.",
 };
 export type ChatKey = keyof typeof EN_GB_CHAT;

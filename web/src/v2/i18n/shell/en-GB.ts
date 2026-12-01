@@ -3,7 +3,7 @@ export const EN_GB_SHELL = {
   "shell.nav.chat": "Chat",
   "shell.nav.projects": "Projects",
   "shell.nav.diary": "Diary",
-  "shell.nav.engine": "Engine",
+  "shell.nav.engine": "Models",
   "shell.nav.spaces": "Spaces",
   "shell.nav.coworkers": "Coworkers",
   "shell.nav.more": "More",
@@ -39,7 +39,7 @@ export const EN_GB_SHELL = {
   "shell.nav.agents": "Agents",
   "shell.nav.main": "Main",
   "shell.sheetDescription": "History and projects",
-  "shell.moreDescription": "Spaces, coworkers, engine, settings and account",
+  "shell.moreDescription": "Projects, spaces, coworkers, models, settings and account",
   "shell.notice.spaces": "Spaces are not available on this Noevia. You are on the chat page instead.",
   "shell.notice.coworkers": "Coworkers are not available on this Noevia. You are on the chat page instead.",
   "rail.dailyBrief": "Daily brief",
@@ -105,5 +105,10 @@ export const EN_GB_SHELL = {
   "shell.workspace.loadFailed": "Could not load your chats.",
   "shell.workspace.changeFailed": "Change did not save.",
   "shell.activeTaskStatusFailed": "Code task status could not be loaded right now.",
+  "shell.workspace.listsNotLoaded": "Your chats have not loaded, so this change was not saved.",
+  "shell.more.workspace": "Workspace",
+  "shell.more.app": "App",
+  "shell.signOutFailed": "Could not sign out. Please retry.",
+  "rail.searchChatsFailed": "Could not search chats. Try again.",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

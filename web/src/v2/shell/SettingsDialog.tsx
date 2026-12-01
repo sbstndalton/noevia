@@ -82,7 +82,7 @@ function Segmented<T extends string>({ label, options, value, onChange }: {
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs text-fg-muted">{label}</span>
-      <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1 rounded-lg border border-border bg-surface p-1">
+      <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1 rounded-lg bg-surface p-1">
         {options.map((o) => (
           <button
             key={o.id}
@@ -108,13 +108,13 @@ function ColorField({ label, value, onChange }: { label: string; value: string; 
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
   return (
-    <label className="flex items-center gap-3 rounded-lg border border-border bg-surface p-2">
+    <label className="flex items-center gap-3 rounded-lg bg-surface p-2">
       <input
         type="color"
         aria-label={t('settings.color.aria', { label })}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="size-8 shrink-0 cursor-pointer rounded-md border border-border bg-transparent p-0"
+        className="size-8 shrink-0 cursor-pointer rounded-md bg-field p-0"
       />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="text-xs text-fg-muted">{label}</span>
@@ -141,10 +141,10 @@ function PresetCard({ id, label, mode, active, onPick }: { id: string; label: st
       type="button"
       aria-pressed={active}
       onClick={onPick}
-      className={cn('group flex flex-col gap-2 rounded-lg border border-border p-2 text-left text-sm hover:bg-hover', active && 'border-brand')}
+      className={cn('group flex flex-col gap-2 rounded-lg p-2 text-left text-sm hover:bg-hover bg-field', active && 'ring-2 ring-brand')}
     >
       {/* The preview resolves the preset's own tokens: tokens.css [data-theme][data-preset] blocks match any element. */}
-      <span data-theme={mode} data-preset={id} className="flex h-16 w-full flex-col gap-1.5 overflow-hidden rounded-md border border-border bg-bg p-2">
+      <span data-theme={mode} data-preset={id} className="flex h-16 w-full flex-col gap-1.5 overflow-hidden rounded-md bg-bg p-2">
         <span className="flex items-center gap-1.5">
           <span className="size-2.5 rounded-full bg-brand" />
           <span className="h-1.5 w-10 rounded-full bg-fg" />
@@ -207,8 +207,8 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
                 setTheme(id as ThemeChoice);
               }}
               className={cn(
-                'flex flex-col items-center gap-2 rounded-lg border border-border p-4 text-sm hover:bg-hover',
-                theme === id && custom === null && 'border-brand',
+                'flex flex-col items-center gap-2 rounded-lg p-4 text-sm hover:bg-hover bg-surface',
+                theme === id && custom === null && 'ring-2 ring-brand',
               )}
             >
               <Icon className="size-5 text-fg-muted" strokeWidth={1.75} />
@@ -244,12 +244,12 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
         <div className="flex flex-wrap items-center justify-between gap-2">
           {custom ? (
             issues.length ? (
-              <span role="status" className="inline-flex items-center gap-1.5 rounded-full border border-warning px-2.5 py-0.5 text-xs text-warning">
+              <span role="status" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs text-warning bg-warning/10">
                 <AlertTriangle className="size-3.5" strokeWidth={2} />
                 {t('settings.contrast.low', { issues: issues.map((i) => t('settings.contrast.issue', { name: CONTRAST_KEYS[i.label] ? t(CONTRAST_KEYS[i.label]) : i.label.toLowerCase(), ratio: formatFixed(i.ratio, 1), floor: formatCount(i.floor, t.locale, 1) })).join(' · ') })}
               </span>
             ) : (
-              <span role="status" className="inline-flex items-center gap-1.5 rounded-full border border-success px-2.5 py-0.5 text-xs text-success">
+              <span role="status" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs text-success bg-success/10">
                 <Check className="size-3.5" strokeWidth={2} /> {t('settings.contrast.ok')}
               </span>
             )
@@ -260,7 +260,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
             type="button"
             disabled={!custom}
             onClick={() => set('custom', null)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-sm text-fg-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-sm text-fg-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-50 bg-field"
           >
             <RotateCcw className="size-3.5" strokeWidth={1.75} /> {t('settings.studio.reset')}
           </button>
@@ -296,7 +296,7 @@ function ResetUiButton({ onReset }: { onReset: () => void }) {
     <div className="flex flex-col gap-2 border-t border-border pt-4">
       <AlertDialog>
         <AlertDialogTrigger asChild>
-          <Button variant="outline" className="self-start border-danger text-danger hover:bg-hover">
+          <Button variant="outline" className="self-start text-danger hover:bg-hover bg-danger/10">
             <RotateCcw strokeWidth={1.75} /> {t('settings.reset.button')}
           </Button>
         </AlertDialogTrigger>
@@ -325,7 +325,7 @@ function AgentModeSketch({ mode }: { mode: AgentMode }) {
         <span className="flex gap-1 self-end"><span className="size-1 rounded-full bg-success" /><span className="size-1 rounded-full bg-warning" /><span className="size-1 rounded-full bg-fg-subtle" /></span>
         <span className={cn(bar, 'h-1.5 w-3/4')} />
         <span className={cn(bar, 'h-1.5 w-1/2 self-end')} />
-        <span className="h-2.5 rounded-sm border border-border" />
+        <span className="h-2.5 rounded-sm bg-field" />
       </div>
     );
   }
@@ -334,15 +334,15 @@ function AgentModeSketch({ mode }: { mode: AgentMode }) {
       <div aria-hidden className="grid h-16 grid-cols-3 gap-1 rounded-md bg-bg p-2">
         <span className="flex flex-col gap-1"><span className={cn(bar, 'h-1.5')} /><span className={cn(bar, 'h-1.5')} /><span className={cn(bar, 'h-1.5 w-2/3')} /></span>
         <span className="flex flex-col gap-1 border-x border-border px-1"><span className={cn(bar, 'h-1.5 w-2/3')} /><span className={cn(bar, 'ml-1 h-1.5 w-2/3')} /><span className={cn(bar, 'ml-2 h-1.5 w-1/2')} /></span>
-        <span className="flex flex-col gap-1"><span className={cn(bar, 'h-1.5 w-1/2')} /><span className="flex-1 rounded-sm border border-border" /></span>
+        <span className="flex flex-col gap-1"><span className={cn(bar, 'h-1.5 w-1/2')} /><span className="flex-1 rounded-sm bg-field" /></span>
       </div>
     );
   }
   return (
     <div aria-hidden className="flex h-16 flex-col gap-1 rounded-md bg-bg p-2">
-      <span className="h-3 rounded-sm border border-brand" />
+      <span className="h-3 rounded-sm bg-brand/10" />
       <span className="flex gap-1"><span className="h-1.5 w-6 rounded-full bg-selected" /><span className="h-1.5 w-6 rounded-full bg-border" /><span className="h-1.5 w-6 rounded-full bg-border" /></span>
-      <span className="h-3 rounded-sm border border-warning" />
+      <span className="h-3 rounded-sm bg-warning/10" />
     </div>
   );
 }
@@ -358,8 +358,8 @@ function AgentModePicker({ value, onChange }: { value: AgentMode; onChange: (m: 
           aria-checked={value === m.id}
           onClick={() => onChange(m.id)}
           className={cn(
-            'flex flex-col gap-2 rounded-lg border p-2 text-left transition-colors duration-fast hover:bg-hover',
-            value === m.id ? 'border-brand' : 'border-border',
+            'flex flex-col gap-2 rounded-lg p-2 text-left transition-colors duration-fast hover:bg-hover bg-field',
+            value === m.id ? 'ring-2 ring-brand' : '',
           )}
         >
           <AgentModeSketch mode={m.id} />
@@ -425,8 +425,8 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
                 }}
                 onDragEnd={() => setDragFrom(null)}
                 className={cn(
-                  'flex min-h-touch items-center gap-2 rounded-lg border border-border bg-surface p-2 transition-colors duration-fast',
-                  dragFrom === i && 'border-brand',
+                  'flex min-h-touch items-center gap-2 rounded-lg bg-surface p-2 transition-colors duration-fast',
+                  dragFrom === i && 'ring-2 ring-brand',
                   entry.visible === false && 'text-fg-subtle',
                 )}
               >
@@ -502,10 +502,18 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
   const categories = CATEGORIES.filter((c) => isAdmin || !(ADMIN_ONLY as readonly string[]).includes(c));
   // A page that is not offered to this person (a stored or requested administrator page) falls back to the first one.
   const cat = categories.includes(chosen) ? chosen : categories[0];
-  // A16: find a page by what you want to do. The page you are on stays open whatever is typed.
+  // A16: find a page by what you want to do. The page you are on stays open while the list still shows it.
   const [query, setQuery] = useState('');
   // A page is found by its name in the interface language as well as by its English name and task words.
-  const matches = searchSettings(categories, query).concat(query.trim() ? categories.filter((c) => settingsPageLabel(t, c).toLowerCase().includes(query.trim().toLowerCase()) && !searchSettings(categories, query).some((m) => m.id === c)).map((id) => ({ id, via: null })) : []);
+  const findPages = (q: string) => searchSettings(categories, q).concat(q.trim() ? categories.filter((c) => settingsPageLabel(t, c).toLowerCase().includes(q.trim().toLowerCase()) && !searchSettings(categories, q).some((m) => m.id === c)).map((id) => ({ id, via: null })) : []);
+  const matches = findPages(query);
+  const noMatch = !!query.trim() && matches.length === 0;
+  // Typing that hides the open page opens the first match, so the page on screen is always one the list shows.
+  const searchFor = (next: string) => {
+    setQuery(next);
+    const found = findPages(next);
+    if (next.trim() && found.length && !found.some((m) => m.id === cat)) setCat(found[0].id as (typeof CATEGORIES)[number]);
+  };
   useEffect(() => { if (!open) setQuery(''); }, [open]);
   const search = (
     <div className="relative">
@@ -516,7 +524,7 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
         placeholder={t('settings.search')}
         value={query}
         className="pl-8"
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => searchFor(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && matches[0]) { e.preventDefault(); setCat(matches[0].id as (typeof CATEGORIES)[number]); } }}
       />
     </div>
@@ -541,7 +549,6 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
                 {!matches.some((m) => m.id === cat) && <option value={cat}>{settingsPageLabel(t, cat)}</option>}
               </select>
             </label>
-            {query.trim() && matches.length === 0 && <p role="status" className="text-xs text-fg-subtle">{t('settings.noMatch')}</p>}
           </div>
           <nav aria-label={t('settings.pagesNav')} className="hidden shrink-0 flex-col gap-0.5 overflow-y-auto bg-surface p-2 md:flex md:w-48">
             <div className="pb-1.5">{search}</div>
@@ -558,17 +565,17 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
                 {m.via && <span id={`settings-match-${m.id}`} aria-hidden className="text-xs font-normal text-fg-subtle">{t('rail.matchesWord', { word: m.via })}</span>}
               </button>
             ))}
-            {query.trim() && matches.length === 0 && (
-              <div role="status" className="flex flex-col gap-2 p-2 text-xs text-fg-subtle">
-                <span>{t('settings.noMatch')}</span>
-                <Button size="sm" variant="outline" className="self-start" onClick={() => setQuery('')}>{t('settings.clearSearch')}</Button>
-              </div>
-            )}
           </nav>
           <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
-            <DialogTitle>{settingsPageLabel(t, cat)}</DialogTitle>
+            <DialogTitle className={noMatch ? 'sr-only' : undefined}>{settingsPageLabel(t, cat)}</DialogTitle>
             <DialogDescription className="sr-only">{t('settings.pageDescription', { page: settingsPageLabel(t, cat) })}</DialogDescription>
-            {cat === 'Appearance' || cat === 'Layout' ? (
+            {/* A search that finds nothing hides the page behind it, so what is on screen always matches the list. */}
+            {noMatch ? (
+              <div role="status" data-testid="settings-no-match" className="flex flex-col items-start gap-3 text-sm text-fg-muted">
+                <p>{t('settings.noMatch')}</p>
+                <Button size="sm" variant="outline" onClick={() => setQuery('')}>{t('settings.clearSearch')}</Button>
+              </div>
+            ) : cat === 'Appearance' || cat === 'Layout' ? (
               <>
                 {cat === 'Appearance' ? <AppearancePane themeState={themeState} /> : <LayoutPane layoutState={layoutState} />}
                 <ResetUiButton onReset={onResetUi} />

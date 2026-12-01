@@ -31,21 +31,24 @@ const EFFORTS = [
 ] as const satisfies readonly { id: string; label: V2Key; hint: V2Key }[];
 type Effort = (typeof EFFORTS)[number]['id'];
 
-export function useChatModels() {
-  const [models, setModels] = useState<InstalledModel[] | null>(null);
+export function useChatModels(): { models: InstalledModel[] | null; failed: boolean } {
+  const [state, setState] = useState<{ models: InstalledModel[] | null; failed: boolean }>({ models: null, failed: false });
   useEffect(() => {
     let live = true;
-    fetchInstalledModels().then((rows) => { if (live) setModels(chatGenerationModels(rows.filter((m) => !m.system && !m.failed && !m.missingFile)) ?? []); }).catch(() => { if (live) setModels([]); });
+    fetchInstalledModels()
+      .then((rows) => { if (live) setState({ models: chatGenerationModels(rows.filter((m) => !m.system && !m.failed && !m.missingFile)) ?? [], failed: false }); })
+      .catch(() => { if (live) setState({ models: [], failed: true }); });
     return () => { live = false; };
   }, []);
-  return models;
+  return state;
 }
 
 function PickerList({ project, onDone }: { project: Project | null; onDone: () => void }) {
   const t = useT();
-  const models = useChatModels();
+  const { models, failed: modelsFailed } = useChatModels();
   const { refresh } = useWorkspace();
   const [effort, setEffort] = useState<{ value: Effort; admin: boolean } | null>(null);
+  const [effortFailed, setEffortFailed] = useState(false);
   const [error, setError] = useState('');
   // A project chat can also run on a cloud service, on another machine, or with the long-context profile (C13): asked for only here, when the list is open.
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -64,7 +67,7 @@ function PickerList({ project, onDone }: { project: Project | null; onDone: () =
       if (!live) return;
       const value = (project ? project.reasoningEffort ?? 'default' : s.default) as Effort;
       setEffort({ value: EFFORTS.some((e) => e.id === value) ? value : 'default', admin: s.admin });
-    }).catch(() => undefined);
+    }).catch(() => { if (live) setEffortFailed(true); });
     return () => { live = false; };
   }, [project]);
   const auto = !project || project.routing !== 'manual';
@@ -113,7 +116,8 @@ function PickerList({ project, onDone }: { project: Project | null; onDone: () =
       </button>
       {project && source === 'chatgpt' && <AccountModels key={providerId} project={project} busy={busy} onPick={(m) => void save({ routing: 'manual', model: m }, true)} />}
       {project && source === 'hosted' && <HostedModel key={providerId} project={project} busy={busy} onSet={(m) => void save({ routing: 'manual', model: m }, true)} />}
-      {source === 'local' && models === null && <span className="px-2 py-2 text-xs text-fg-subtle">{t('chat.model.loading')}</span>}
+      {source === 'local' && models === null && !modelsFailed && <span className="px-2 py-2 text-xs text-fg-subtle">{t('chat.model.loading')}</span>}
+      {source === 'local' && modelsFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.loadError')}</p>}
       {source === 'local' && models?.map((m) => (
         <button key={m.name} type="button" disabled={!project || busy} onClick={() => void pickModel(m.name)} className="flex items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover disabled:hover:bg-transparent">
           <span className="min-w-0 flex-1">
@@ -133,6 +137,7 @@ function PickerList({ project, onDone }: { project: Project | null; onDone: () =
           {effort?.value === e.id && <Check className="size-4 text-brand" />}
         </button>
       ))}
+      {effortFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.effortLoadError')}</p>}
       {error && <p role="alert" className="px-2 py-1 text-xs text-danger">{error}</p>}
       <div className="my-1 h-px bg-border" />
       <button type="button" onClick={() => { onDone(); go('engine'); }} className="flex h-row items-center rounded-md px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg">{t('chat.model.moreInEngine')}</button>

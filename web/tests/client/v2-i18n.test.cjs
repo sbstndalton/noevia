@@ -303,6 +303,8 @@ function shellStub(saved) {
     if (rel === '/api/account/preferences' && method === 'GET') return { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: saved.locale };
     if (rel === '/api/account/preferences' && method === 'PUT') { saved.puts.push(body); if (body.locale) saved.locale = body.locale; return { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: saved.locale }; }
     if (rel.startsWith('/api/account/profile')) return { user: { id: 'u1', username: 'someone', displayName: 'Someone', role: 'member', diaryEnabled: false }, sessions: [], passkeys: [] };
+    // An empty account, read successfully: the rail says "no chats yet" only for a list that loaded.
+    if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     return undefined;
   };
 }
@@ -418,12 +420,21 @@ async function shows(lang, locale, spec) {
 }
 
 const EMPTY = () => undefined;
+/** Settings panes show a control only once its setting has loaded (a failed read is said, not shown as a default): answer those reads. */
+const PANE_SETTINGS = (rel) => ({
+  '/api/chat-framing/preferences': { autoAccept: false, keepReasoningTraces: false },
+  '/api/chat-vault-mirror/preferences': { enabled: false, available: false },
+  '/api/routing-default': { routing: 'auto' },
+  '/api/reasoning-settings': { default: 'default', effort: 'default', mode: 'auto', admin: false },
+  '/api/sampling-settings': { enabled: false, admin: false },
+  '/api/models/installed': [],
+})[rel];
 const KITCHEN = { id: 'p1', name: 'Kitchen', goal: 'Meal plans', instructions: '', memories: ['Prefer short answers'], files: [], chats: [], createdAt: 1, updatedAt: 1 };
 const workspaceStub = (rel) => (rel === '/api/workspace' ? { projects: [KITCHEN], freeChats: [] } : rel === '/api/features' ? { flags: {} } : undefined);
 const CODE_STATE = { available: true, repositories: [{ id: 'noevia-web' }], harnesses: [{ id: 'pi', label: 'pi' }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'network'], defaultCapabilities: ['read_repository'], tasks: [], network: true, sandboxed: true, promptPreparation: [{ id: 'direct', label: 'direct', reason: '' }, { id: 'planner', label: 'planner', reason: '' }] };
 const PHASE_B_SCREENS = [
-  { name: 'PrivacyPane', module: '/src/v2/shell/SettingsPanes.tsx', handler: EMPTY, keys: ['settings.privacy.organising', 'settings.privacy.acceptTags', 'settings.privacy.mirror', 'settings.privacy.dataHint'] },
-  { name: 'EnginePane', module: '/src/v2/shell/SettingsPanes.tsx', handler: EMPTY, keys: ['settings.engine.routingTitle', 'settings.engine.thinking', 'settings.engine.sampling', 'settings.engine.mtpTitle', 'settings.engine.mtpNone'] },
+  { name: 'PrivacyPane', module: '/src/v2/shell/SettingsPanes.tsx', handler: PANE_SETTINGS, keys: ['settings.privacy.organising', 'settings.privacy.acceptTags', 'settings.privacy.mirror', 'settings.privacy.dataHint'] },
+  { name: 'EnginePane', module: '/src/v2/shell/SettingsPanes.tsx', handler: PANE_SETTINGS, keys: ['settings.engine.routingTitle', 'settings.engine.thinking', 'settings.engine.sampling', 'settings.engine.mtpTitle', 'settings.engine.mtpNone'] },
   { name: 'IntegrationsPane', module: '/src/v2/shell/SettingsPanes.tsx', handler: EMPTY, keys: ['account.storage.title', 'account.conn.title', 'account.prov.title'] },
   { name: 'DevicesPane', module: '/src/v2/shell/DevicesPane.tsx', keys: ['account.devices.connectTitle', 'account.devices.connectHint', 'account.devices.giveName', 'account.devices.appPasswordsTitle', 'account.devices.makeTitle', 'account.devices.whereUsed'],
     handler: (rel) => (rel === '/api/profile/sharing' ? { available: true, scope: 'off', endpointScope: 'lan', cleartext: true, url: 'http://x.local/dav/sam', eligible: true } : rel === '/api/profile/app-passwords' ? { appPasswords: [] } : rel === '/api/features' ? { flags: { nativeClientAuth: false } } : undefined) },
@@ -530,12 +541,14 @@ const CONVERTED = [
   { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
   { file: 'lib/diary-model.ts' }, { file: 'lib/diary-files-model.ts' }, { file: 'lib/diary-storage-model.ts' }, { file: 'data/diary-api.ts' },
   // The Agents sample screens (run, plan, remote browser, routines, outputs, access rules, console, stream) show only behind "Show unfinished features"; their words stay English.
-  { file: 'surfaces/Agents.tsx', allow: ["Choose how this agent asks for permission", "Run this with", "Run this with…", "Remember for this project", "Local model", "Your subscriptions", "Preview of the remote browser, not connected yet.", "Desktop container", "Reload page", "Live view of the sandboxed browser appears here in Phase 3.", "You have control", "Read this week's changed notes in the HomeLab vault", "Search the web with SearXNG for anything referenced but missing", "Draft a summary page and stage it for your approval", "Edit plan", "Researcher wants to write a file", "Approve once", "Always for this run", "Open in Remote Browser", "Sample card: no agent is connected yet", "New channel name", "New channel", "New task", "Choose project", "Sample tasks", "Open run", "Mark resolved", "Add a task...", "Add a task", "Task channel", "Scheduled routines", "Example outputs; agents do not file real ones here yet.", "Output type", "Sample access rules", "What an always-on agent could be given. These switches are samples and change nothing yet.", "Never in model context", "Subscriptions & harnesses", "Suggested connectors", "Suggested connectors (MCP)", "Add an MCP server by URL", "Run tree", "Remote browser", "Example run, not one of your agents.", "Run flow", "Run progress", "Run steps", "Open the gate", "Working in the background", "Agent stream", "Message the always-on agent…", "Console pane", "Live tool calls", "Tool calls", "Workspace files", "File preview", "Sample data: the server has no agent runner, scheduler, daily brief or notifications yet, so Approve/Deny here do nothing real. Code tasks are under Tasks.", "Access & connectors", "Agents · Operator Console"] },
+  { file: 'surfaces/Agents.tsx', allow: ["Choose how this agent asks for permission", "Preview of the remote browser, not connected yet.", "Desktop container", "Reload page", "Live view of the sandboxed browser appears here in Phase 3.", "You have control", "Read this week's changed notes in the HomeLab vault", "Search the web with SearXNG for anything referenced but missing", "Draft a summary page and stage it for your approval", "Edit plan", "Researcher wants to write a file", "Approve once", "Always for this run", "Open in Remote Browser", "Sample card: no agent is connected yet", "New channel name", "New channel", "New task", "Choose project", "Sample tasks", "Open run", "Mark resolved", "Add a task...", "Add a task", "Task channel", "Scheduled routines", "Example outputs; agents do not file real ones here yet.", "Output type", "Sample access rules", "What an always-on agent could be given. These switches are samples and change nothing yet.", "Never in model context", "Subscriptions & harnesses", "Suggested connectors", "Suggested connectors (MCP)", "Add an MCP server by URL", "Run tree", "Remote browser", "Example run, not one of your agents.", "Run flow", "Run progress", "Run steps", "Open the gate", "Working in the background", "Agent stream", "Message the always-on agent…", "Console pane", "Live tool calls", "Tool calls", "Workspace files", "File preview", "Sample data: the server has no agent runner, scheduler, daily brief or notifications yet, so Approve/Deny here do nothing real. Code tasks are under Tasks.", "Access & connectors", "Agents · Operator Console"] },
   // These two files are reached by the always-loaded availability probe, so they do not register the `agents` words themselves (that would put them in the first-paint chunk): the Agents surface does.
   { file: 'data/agents-parse.ts', registeredBy: 'surfaces/Agents.tsx' }, { file: 'data/agents-api.ts', registeredBy: 'surfaces/Agents.tsx' },
   // The Engine sample tabs (downloads, auto-tune, usage with sample numbers) are the same kind of preview.
-  { file: 'surfaces/Engine.tsx', allow: ["The values below are sample numbers and overrides are not saved yet.", "Search Hugging Face or paste a GGUF link", "Search Hugging Face", "Start auto-tune", "Start an auto-tune run?", "Host MS02, both B50 GPUs. About 25 minutes. Chat on local models is paused while it runs.", "Start run", "Revert to last config", "Preview only: no run was started. Phase 2 wires this to the auto-tune script.", "Activity · last 20 weeks", "Usage over the last 20 weeks"] },
+  { file: 'surfaces/Engine.tsx', allow: ["Search Hugging Face or paste a GGUF link", "Search Hugging Face", "Start auto-tune", "Start an auto-tune run?", "Host MS02, both B50 GPUs. About 25 minutes. Chat on local models is paused while it runs.", "Start run", "Revert to last config", "Preview only: no run was started. Phase 2 wires this to the auto-tune script.", "Activity · last 20 weeks", "Usage over the last 20 weeks"] },
   { file: 'surfaces/EngineAdmin.tsx' }, { file: 'data/engine-api.ts' }, { file: 'data/engine-admin.ts' },
+  // Models & connections (2026-12-01): Get a model (the paste field) and Connections (cloud accounts, services, machines).
+  { file: 'surfaces/EngineGet.tsx' }, { file: 'surfaces/EngineConnections.tsx' },
   { file: 'surfaces/Spaces.tsx' }, { file: 'surfaces/SpacePageEditor.tsx' }, { file: 'surfaces/space-parts.tsx' }, { file: 'lib/spaces-model.ts' },
   { file: 'surfaces/Coworkers.tsx' }, { file: 'surfaces/CoworkerForm.tsx' }, { file: 'lib/coworkers-model.ts' },
   { file: 'data/open-approvals.ts' }, { file: 'genui/Renderer.tsx' },

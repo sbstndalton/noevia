@@ -92,7 +92,16 @@ const state = {
     { name: 'Synthetic-Flash', sizeGB: 9.4, loaded: false, labels: [], maxContext: 65536, suggested: false, source: 'cache' },
     { name: 'Synthetic-Embed', sizeGB: 0.6, loaded: true, labels: ['embedding'], maxContext: 8192, suggested: false, sidecarProtected: true },
     { name: 'Synthetic-Gone-3B', sizeGB: null, loaded: false, failed: true, missingFile: true, labels: [], maxContext: null, suggested: false },
+    // Models & connections: more entries whose file the app cannot see (the library folder case), so the folded group shows a count.
+    ...Array.from({ length: Number(process.env.QA_MISSING || 0) }, (_, i) => ({ name: `Synthetic-Library-${i + 1}`, sizeGB: null, loaded: false, failed: true, missingFile: true, labels: [], maxContext: null, suggested: false })),
   ],
+  // Get a model: one repository the paste field can look up, a download queue and the models disk.
+  hfRepo: { repo: 'synthetic/Tiny-GGUF', groups: [
+    { shardBase: '', shards: null, bytes: 2.49e9, quant: 'Q4_K_M', projector: false, files: [{ path: 'Tiny-Q4_K_M.gguf', bytes: 2.49e9 }], fit: [{ name: 'GPU', verdict: 'fits' }] },
+    { shardBase: '', shards: null, bytes: 4.28e9, quant: 'Q8_0', projector: false, files: [{ path: 'Tiny-Q8_0.gguf', bytes: 4.28e9 }], fit: [{ name: 'GPU', verdict: 'tight' }] },
+    { shardBase: 'BF16/Tiny-BF16', shards: 2, bytes: 16.1e9, quant: 'BF16', projector: false, files: [{ path: 'BF16/Tiny-BF16-00001-of-00002.gguf', bytes: 8e9 }], fit: [{ name: 'GPU', verdict: 'oom' }] },
+  ] },
+  dlJobs: [],
   inferenceBudget: { budgetGib: 24, source: 'deployment', defaultGib: 24, minGib: 4, maxGib: 96 },
   idleUnload: { seconds: 900, source: 'default', fallbackSeconds: null, defaultSeconds: 900, minSeconds: 60, maxSeconds: 86400, applied: true },
   // G16 Backups and G15 Web address (administrator only; synthetic). State lives in memory, so Back up now, Check, Connect and the
@@ -708,6 +717,20 @@ http.createServer(async (req, res) => {
   if (p === '/api/model-manager/models' && req.method === 'GET') {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     return json({ models: [], unregistered: [] });
+  }
+  if (p === '/api/model-manager/search/repo' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    const repo = url.searchParams.get('repo') || '';
+    return json(repo.toLowerCase() === state.hfRepo.repo.toLowerCase() ? state.hfRepo : { repo, groups: [], error: '404 Client Error' });
+  }
+  if (p === '/api/model-manager/overview' && req.method === 'GET') return json({ modelsDir: { path: '/models', disk: { free: 412e9 } } });
+  if (p === '/api/model-manager/downloads' && req.method === 'POST') { const f = b.path || b.filename || `${b.shardBase}-00001-of-00002.gguf`; state.dlJobs.push({ id: `qa-dl-${state.dlJobs.length + 1}`, repo: b.repo || b.url, filename: f, status: 'downloading', pct: 12, speedH: '48 MB/s', etaH: '2 min' }); return json({ queued: [f] }); }
+  if (p === '/api/model-manager/downloads' && req.method === 'GET') return json({ jobs: state.dlJobs });
+  if (p === '/api/models/machines' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    return json({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
+      services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
+      health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
   }
   if (p === '/api/models/assignments' && req.method === 'GET') return process.env.QA_RELEASE === '1' ? json({ admin: true, services: [{ id: 'embedding', model: 'Synthetic-Other', state: 'ready', canChange: true, managed: true }, { id: 'reranker', model: null, state: 'off', canChange: true }] }) : json({ error: 'Not found.' }, 404);
   if (p === '/api/models/prune-missing' && req.method === 'POST') {

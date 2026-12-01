@@ -53,3 +53,11 @@ test('#1785 reopen: a title after a later turn is adopted over the title derived
  assert.equal(result.adoptGeneratedTitle(first,first,'Synthetic Notes'),'Synthetic Notes');
  assert.equal(result.adoptGeneratedTitle(first,'QA-1785 now list three facts.','Synthetic Notes'),null,'judged against the follow-up it is refused: the old bug');
 });
+
+// #3418: a project chat's row exists before its first send, with no title, so the first prompt must name it.
+test('#3418 a chat row with no title takes its first prompt as the title',()=>{
+ assert.equal(result.titleAfterSend('',[],undefined,'Plan the Q3 launch'),'Plan the Q3 launch');
+ assert.equal(result.titleAfterSend(undefined,[],[],'Plan the Q3 launch'),'Plan the Q3 launch');
+ assert.equal(result.titleAfterSend('',[],undefined,'x'.repeat(120)),'x'.repeat(79)+'…');
+ assert.equal(result.titleAfterSend('Custom name',[],undefined,'Plan the Q3 launch'),'Custom name');
+});

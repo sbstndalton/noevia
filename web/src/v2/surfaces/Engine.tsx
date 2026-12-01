@@ -1,14 +1,13 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { plainError } from '../lib/errors';
-import { CheckCircle2, Circle, Download, Loader2, Pause, RotateCcw, X } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, Circle, Download, Loader2, Pause, X } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { Button } from '../components/ui/button';
+import { Button, buttonVariants } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { go, useSubroute } from '../shell/routes';
 import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { Progress } from '../components/ui/progress';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -16,105 +15,163 @@ import {
 } from '../components/ui/alert-dialog';
 import { StatusDot } from '../components/StatusDot';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
-import { useShell } from '../shell/shell-context';
-import { fetchInstalledModels, fetchUsage } from '../../shared/api';
+import { fetchAutoRoles, fetchInstalledModels, fetchUsage, setAutoRoles } from '../../shared/api';
 import { fetchMachines, type MachineServiceId, type MachinesView } from '../../shared/machines-api';
 import type { InstalledModel, UsageSummary } from '../../shared/types';
-import { isSleeping } from '../../shared/model-residency';
+import type { AutoRoles } from '../../shared/api';
+import { isResident, isSleeping } from '../../shared/model-residency';
+import { isSystemModel } from '../../shared/model-system';
+import { isChatGenerationModel } from '../../shared/model-kind';
 import { useShowUnfinished } from '../lib/unfinished';
 import { t, useT } from '../i18n';
 import { formatDay, formatFixed, formatSizeGB } from '../i18n/format';
 import '../i18n/engine';
 import '../i18n/common';
-import { useModelsChanged } from '../../shared/models-changed';
+import { notifyModelsChanged, useModelsChanged } from '../../shared/models-changed';
 import { CleanUpMissing, MemoryAndIdle, ModelAdminControls, type Notice } from './EngineAdmin';
+import { GetModel } from './EngineGet';
+import { Connections } from './EngineConnections';
 import { SessionContext } from '../data/session';
-import { EngineAccessError, cancelDownloadJob, fetchAutotuneStatus, fetchDownloadJobs, type DownloadJob, type TuneStatus } from '../data/engine-api';
+import { EngineAccessError, cancelDownloadJob, fetchAutotuneStatus, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob, type TuneStatus } from '../data/engine-api';
+import { isModelFile, sectionFor } from '../data/hf-paste';
 import { compactCount, usageGrid } from '../data/usage-grid';
-import { useEngineStats } from '../data/engine-status';
+import { useEngineStatsState } from '../data/engine-status';
 import {
-  AUTOTUNE_STEPS, CARD_DEFAULTS, DOWNLOADS, ENGINE_MODELS, MACHINES, SEARCH_RESULTS, USAGE_GRID, USAGE_STATS,
+  AUTOTUNE_STEPS, DOWNLOADS, ENGINE_MODELS, MACHINES, SEARCH_RESULTS, USAGE_GRID, USAGE_STATS,
 } from '../data/mock';
 
 type EngineModel = InstalledModel;
 const gb = (v: number | null) => (v == null ? '—' : formatSizeGB(v));
 /** The state of an installed model, in one word. */
-const modelState = (m: EngineModel, failedWord: 'engine.st.failed' | 'engine.st.failedLoad'): string => (m.missingFile ? t('engine.st.fileMissing') : m.failed ? t(failedWord) : isSleeping(m) ? t('engine.st.asleep') : m.loaded ? t('engine.st.loaded') : t('engine.st.ready'));
+const modelState = (m: EngineModel, failedWord: 'engine.st.failed' | 'engine.st.failedLoad'): string => (m.missingFile ? t('engine.st.notFound') : m.failed ? t(failedWord) : isSleeping(m) ? t('engine.st.asleep') : m.loaded ? t('engine.st.loaded') : t('engine.st.ready'));
 const ctxLabel = (v: number | null) => (v == null ? '—' : v >= 1024 ? `${Math.round(v / 1024)}K` : String(v));
 
-/** The card with sample sampling numbers and overrides that save nothing: only with "Show unfinished features". */
-function SampleModelCard({ model }: { model: EngineModel }) {
-  const [values, setValues] = useState(() => Object.fromEntries(CARD_DEFAULTS.map((c) => [c.key, c.override])));
+type ModelGroup = 'loaded' | 'ready' | 'notFound';
+const groupOf = (m: EngineModel): ModelGroup => (m.missingFile ? 'notFound' : isResident(m) ? 'loaded' : 'ready');
+const CHAT_ROLES = ['fast', 'smart', 'vision', 'code', 'creative'] as const;
+type ChatRole = (typeof CHAT_ROLES)[number];
+const ROLE_KEY = { fast: 'engine.role.fast', smart: 'engine.role.smart', vision: 'engine.role.vision', code: 'engine.role.code', creative: 'engine.role.creative' } as const;
+/** The chat roles (Fast, Smart, …) that name this model in auto-routing. */
+const rolesOf = (roles: AutoRoles | null, name: string): ChatRole[] => (roles ? CHAT_ROLES.filter((r) => roles[r] === name) : []);
+const dotFor = (m: EngineModel) => (m.missingFile ? 'disconnected' as const : m.failed ? 'busy' as const : isResident(m) ? 'running' as const : 'idle' as const);
+
+/** "Use it for": point one chat role at this model (PUT /api/auto-roles with the whole set, as Settings does). Administrators only. */
+function RolePicker({ model, roles, onSaved }: { model: EngineModel; roles: AutoRoles | null; onSaved: () => void }) {
+  const t = useT();
+  const [role, setRole] = useState<ChatRole>('smart');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<Notice | null>(null);
+  if (!roles) return null;
+  const held = rolesOf(roles, model.name);
+  const save = async () => {
+    if (busy) return;
+    setBusy(true); setNote(null);
+    try {
+      await setAutoRoles({ ...roles, [role]: model.name });
+      setNote({ ok: true, text: t('engine.row.roleSaved', { name: model.name, role: t(ROLE_KEY[role]) }) });
+      onSaved();
+    } catch (e) { setNote({ ok: false, text: plainError(e, t('engine.row.roleFailed')) }); } finally { setBusy(false); }
+  };
   return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <div className="break-words text-lg font-heading">{model.name}</div>
-        <div className="text-xs text-fg-subtle">{gb(model.sizeGB)} · {ctxLabel(model.maxContext)} context · {model.loaded ? 'loaded' : 'not loaded'}</div>
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex min-w-0 flex-col gap-1 text-xs text-fg-muted">
+          {t('engine.row.useFor')}
+          <select value={role} disabled={busy} onChange={(e) => { setRole(e.target.value as ChatRole); setNote(null); }}
+            className="min-h-touch w-full max-w-xs rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand">
+            {CHAT_ROLES.map((r) => <option key={r} value={r}>{t(ROLE_KEY[r])}{roles[r] && roles[r] !== model.name ? ` · ${t('engine.row.nowModel', { model: roles[r]! })}` : ''}</option>)}
+          </select>
+        </label>
+        <Button variant="outline" disabled={busy || held.includes(role)} onClick={() => void save()}>{busy ? t('common.saving') : t('engine.row.setRole')}</Button>
       </div>
-      <p className="rounded-md border border-border bg-surface px-3 py-2 text-xs text-fg-muted"><strong className="font-medium text-fg">Preview.</strong> The values below are sample numbers and overrides are not saved yet.</p>
-      <div className="flex flex-col gap-2">
-        {CARD_DEFAULTS.map((c) => {
-          const overridden = !!values[c.key];
-          return (
-            <div key={c.key} className="grid grid-cols-5 items-center gap-2 text-sm">
-              <span className={cn('col-span-2 flex items-center gap-1.5', overridden ? 'text-fg' : 'text-fg-muted')}>
-                <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', overridden ? 'bg-brand' : 'bg-transparent')} />
-                {c.key}
-              </span>
-              <Input
-                aria-label={`${c.key} override`}
-                placeholder={c.card}
-                value={values[c.key]}
-                onChange={(e) => setValues({ ...values, [c.key]: e.target.value })}
-                className={cn('col-span-2 h-8 font-mono text-xs tabular-nums', overridden && 'border-brand/50')}
-              />
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`Reset ${c.key} to card default`}
-                disabled={!overridden}
-                onClick={() => setValues({ ...values, [c.key]: '' })}
-              ><RotateCcw /></Button>
-            </div>
-          );
-        })}
-      </div>
+      {note && <p role={note.ok ? 'status' : 'alert'} className={cn('text-xs', note.ok ? 'text-fg-muted' : 'text-danger')}>{note.text}</p>}
     </div>
   );
 }
 
-function Models({ models, error, onPick, selected }: { models: InstalledModel[] | null; error: string | null; onPick: (m: EngineModel) => void; selected: string | null }) {
+function ModelRow({ model, roles, admin, open, onToggle, onChanged, onNotice }: {
+  model: EngineModel; roles: AutoRoles | null; admin: boolean; open: boolean; onToggle: () => void; onChanged: () => void; onNotice: (n: Notice) => void;
+}) {
   const t = useT();
-  const { setInspectorOpen } = useShell();
-  if (error) return <p role="alert" className="rounded-lg border border-danger px-3 py-4 text-sm text-danger">{error}</p>;
-  if (!models) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.loadingModels')}</p>;
-  if (models.length === 0) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.noModels')}</p>;
+  const held = rolesOf(roles, model.name);
+  const panel = `v2-model-${model.name.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+  const meta = model.missingFile && model.sizeGB == null ? t('engine.st.notFound') : [gb(model.sizeGB), model.maxContext != null ? t('engine.row.context', { n: ctxLabel(model.maxContext) }) : null].filter(Boolean).join(' · ');
+  const canHoldRole = !model.missingFile && !model.servedElsewhere && !model.sidecarProtected && !isSystemModel(model.name);
   return (
-    <div className="overflow-x-auto rounded-lg border border-border focus-visible:ring-2 focus-visible:ring-ring" tabIndex={0} role="region" aria-label={t('engine.installed')}>
-      <table className="w-full text-sm">
-        <thead className="text-left text-xs text-fg-subtle">
-          <tr className="border-b border-border">
-            {(['engine.col.name', 'engine.col.size', 'engine.col.context', 'engine.col.roles', 'engine.col.status'] as const).map((h) => <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 font-normal">{t(h)}</th>)}
-          </tr>
-        </thead>
-        <tbody>
-          {models.map((m) => (
-            <tr
-              key={m.name}
-              tabIndex={0}
-              onClick={() => { onPick(m); setInspectorOpen(true); }}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(m); setInspectorOpen(true); } }}
-              className={cn('cursor-pointer border-b border-border last:border-b-0 hover:bg-hover', selected === m.name && 'bg-selected')}
-            >
-              <td className="whitespace-nowrap px-3 py-2">{m.name}</td>
-              <td className="whitespace-nowrap px-3 py-2 text-fg-muted">{gb(m.sizeGB)}</td>
-              <td className="whitespace-nowrap px-3 py-2 text-fg-muted">{ctxLabel(m.maxContext)}</td>
-              <td className="px-3 py-2"><span className="flex flex-wrap gap-1 whitespace-nowrap">{m.labels.map((r) => <Badge key={r} variant="outline">{r}</Badge>)}{m.suggested && <Badge variant="outline">{t('engine.suggested')}</Badge>}</span></td>
-              <td className="whitespace-nowrap px-3 py-2"><span className="flex items-center gap-1.5 text-fg-muted"><StatusDot state={m.failed || m.missingFile ? 'disconnected' : m.loaded ? 'running' : 'idle'} />{modelState(m, 'engine.st.failed')}</span></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <li data-model={model.name} className={cn('rounded-lg bg-field', open && 'ring-1 ring-border')}>
+      <button type="button" aria-expanded={open} aria-controls={panel} onClick={onToggle}
+        className="flex min-h-touch w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2.5 text-left outline-none transition-colors duration-fast hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
+        <StatusDot state={dotFor(model)} />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-sm font-medium text-fg" title={model.name}>{model.name}</span>
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-subtle">
+            <span className="tabular-nums">{meta}</span>
+            {held.map((r) => <Badge key={r} variant="default">{t(ROLE_KEY[r])}</Badge>)}
+            {model.suggested && <Badge variant="outline">{t('engine.suggested')}</Badge>}
+          </span>
+        </span>
+        {!model.missingFile && <span className="hidden shrink-0 text-xs text-fg-muted sm:inline">{modelState(model, 'engine.st.failed')}</span>}
+        <ChevronDown aria-hidden className={cn('size-4 shrink-0 text-fg-subtle transition-transform duration-fast', open && 'rotate-180')} />
+      </button>
+      {open && (
+        <div id={panel} className="flex flex-col gap-3 border-t border-border px-3 pb-3 pt-3">
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4">
+            <div><dt className="text-fg-subtle">{t('engine.col.status')}</dt><dd className="text-fg">{modelState(model, 'engine.st.failedLoad')}</dd></div>
+            <div><dt className="text-fg-subtle">{t('engine.col.size')}</dt><dd className="tabular-nums text-fg">{gb(model.sizeGB)}</dd></div>
+            <div><dt className="text-fg-subtle">{t('engine.col.context')}</dt><dd className="tabular-nums text-fg">{model.maxContext != null ? t('engine.row.tokens', { n: ctxLabel(model.maxContext) }) : '—'}</dd></div>
+            <div><dt className="text-fg-subtle">{t('engine.col.roles')}</dt><dd className="text-fg">{held.length ? held.map((r) => t(ROLE_KEY[r])).join(', ') : t('engine.row.noRole')}</dd></div>
+          </dl>
+          {model.labels.length > 0 && <p className="text-xs text-fg-subtle">{t('engine.row.reported', { labels: model.labels.join(', ') })}</p>}
+          {admin && <ModelAdminControls model={model} onChanged={onChanged} onNotice={onNotice} />}
+          {admin && canHoldRole && <RolePicker model={model} roles={roles} onSaved={() => { notifyModelsChanged(); onChanged(); }} />}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** The models on this server, grouped by state: loaded now, ready, and the entries whose file the app cannot find (folded away). */
+function Models({ models, error, roles, admin, onChanged, onNotice }: { models: InstalledModel[] | null; error: string | null; roles: AutoRoles | null; admin: boolean; onChanged: () => void; onNotice: (n: Notice) => void }) {
+  const t = useT();
+  const [open, setOpen] = useState<string | null>(null);
+  const [showMissing, setShowMissing] = useState(false);
+  if (error) return <p role="alert" className="rounded-lg px-3 py-4 text-sm text-danger bg-danger/10">{error}</p>;
+  if (!models) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.loadingModels')}</p>;
+  if (models.length === 0) return <p className="px-1 py-4 text-sm text-fg-subtle">{admin ? t('engine.grp.emptyAdmin') : t('engine.noModels')}</p>;
+  const by = (g: ModelGroup) => models.filter((m) => groupOf(m) === g);
+  const row = (m: EngineModel) => <ModelRow key={m.name} model={m} roles={roles} admin={admin} open={open === m.name} onToggle={() => setOpen(open === m.name ? null : m.name)} onChanged={onChanged} onNotice={onNotice} />;
+  const missing = by('notFound');
+  const group = (g: Exclude<ModelGroup, 'notFound'>, title: string, empty: string) => {
+    const list = by(g);
+    return (
+      <section aria-labelledby={`v2-models-${g}`} className="flex flex-col gap-2">
+        <h2 id={`v2-models-${g}`} tabIndex={-1} className="flex items-baseline gap-2 text-sm font-medium text-fg outline-none">{title}<span className="text-xs font-normal tabular-nums text-fg-subtle">{list.length}</span></h2>
+        {list.length === 0 ? <p className="text-xs text-fg-subtle">{empty}</p> : <ul className="flex flex-col gap-1.5">{list.map(row)}</ul>}
+      </section>
+    );
+  };
+  return (
+    <div role="region" aria-label={t('engine.installed')} className="flex flex-col gap-6">
+      {group('loaded', t('engine.grp.loaded'), t('engine.grp.loadedEmpty'))}
+      {group('ready', t('engine.grp.ready'), t('engine.grp.readyEmpty'))}
+      {missing.length > 0 && (
+        <section aria-labelledby="v2-models-notFound" className="flex flex-col gap-2">
+          <h2 id="v2-models-notFound" className="text-sm font-medium text-fg">
+            <button type="button" aria-expanded={showMissing} aria-controls="v2-models-notFound-list" onClick={() => setShowMissing(!showMissing)}
+              className="-mx-1 flex min-h-touch items-center gap-2 rounded-md px-1 text-left outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring">
+              <ChevronRight aria-hidden className={cn('size-4 text-fg-subtle transition-transform duration-fast', showMissing && 'rotate-90')} />
+              {t('engine.grp.notFound')}<span className="text-xs font-normal tabular-nums text-fg-subtle">{missing.length}</span>
+            </button>
+          </h2>
+          <p className="text-xs text-fg-subtle">{t('engine.nf.explain')}</p>
+          {showMissing && (
+            <div id="v2-models-notFound-list" className="flex flex-col gap-2">
+              {admin && <CleanUpMissing models={models} onChanged={onChanged} onNotice={onNotice} />}
+              <ul className="flex flex-col gap-1.5">{missing.map(row)}</ul>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -163,7 +220,7 @@ function SampleAutoTune() {
     <div className="flex flex-col gap-6">
       <div className="grid gap-3 md:grid-cols-3">
         {AUTOTUNE_CANDIDATES.map((c) => (
-          <Card key={c.id} className={cn(c.status === 'leader' && 'border-brand/50')}>
+          <Card key={c.id} className={cn(c.status === 'leader' && 'ring-2 ring-brand')}>
             <CardHeader>
               <CardTitle className="text-xs font-medium">{c.name}</CardTitle>
               {c.status === 'leader' ? <Badge variant="success">Leader</Badge>
@@ -187,7 +244,7 @@ function SampleAutoTune() {
           </div>
         ))}
       </div>
-      <pre className="h-32 overflow-y-auto rounded-md border border-border bg-surface p-3 font-mono text-xs text-fg-muted">
+      <pre className="h-32 overflow-y-auto rounded-md bg-surface p-3 font-mono text-xs text-fg-muted">
 {`[ae-plan] Qwen3.8 27B Q8_0 · 2× B50 split 52/48
 [bench] cand 1  prompt 49152  pp 612 t/s  tg 41.2 t/s
 [bench] cand 2  prompt 49152  pp 590 t/s  tg 43.0 t/s
@@ -325,49 +382,86 @@ function usePolled<T>(load: () => Promise<T>, pollMs: number, keepPolling: (v: T
 }
 
 
-function RealModelCard({ model, readOnly, onChanged, onNotice }: { model: EngineModel; readOnly: boolean; onChanged?: () => void; onNotice?: (n: Notice) => void }) {
-  const t = useT();
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div>
-        <div className="break-words text-lg font-heading">{model.name}</div>
-        <div className="text-xs text-fg-subtle">{t('engine.card.meta', { size: gb(model.sizeGB), context: ctxLabel(model.maxContext), status: modelState(model, 'engine.st.failedLoad') })}</div>
-      </div>
-      {model.labels.length > 0 && <span className="flex flex-wrap gap-1">{model.labels.map((r) => <Badge key={r} variant="outline">{r}</Badge>)}</span>}
-      {!readOnly && <ModelAdminControls model={model} onChanged={onChanged ?? (() => undefined)} onNotice={onNotice ?? (() => undefined)} />}
-    </div>
-  );
-}
-
 const jobStatus = (status: string): string => (status === 'queued' ? t('engine.job.queued') : status === 'done' ? t('engine.job.done') : status === 'canceled' || status === 'cancelled' ? t('engine.job.cancelled') : status);
 
-function RealDownloads() {
+function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void; refreshKey?: number }) {
   const t = useT();
   const { data: jobs, error, reload } = usePolled(fetchDownloadJobs, 3000, (v) => v.some((j) => j.status === 'queued' || j.status === 'downloading'));
   const [failure, setFailure] = useState('');
   const [cancelling, setCancelling] = useState<string | null>(null);
+  const [asking, setAsking] = useState<DownloadJob | null>(null);
+  const [setUp, setSetUp] = useState<Notice | null>(null);
+  // A new download was queued: read the list again (the page keeps this list mounted, so what it is watching and its messages stay).
+  const firstKey = useRef(refreshKey);
+  useEffect(() => { if (refreshKey !== firstKey.current) reload(); }, [refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A finished download becomes a model: safe starting settings once, then the engine re-reads its list (classic's DownloadTab did the
+  // same). That covers a download this page watched finish, and one that finished while nobody watched (already done on the first read)
+  // whose file the models folder still has without settings (the scan's `unregistered` list). A model deleted later is in neither the list
+  // nor that scan, so it is never set up again; a scan that cannot be read sets nothing up.
+  const watching = useRef(new Set<string>());
+  const seen = useRef(new Set<string>());
+  useEffect(() => {
+    if (!jobs) return;
+    const setUpJob = (j: DownloadJob, watched: boolean) => {
+      const name = j.filename.split('/').pop() ?? j.filename;
+      void setUpDownloaded(j.filename).then((r) => {
+        // One nobody watched that turns out to be set up already (409) needs no message: nothing changed.
+        if (!watched && r === 'exists') return;
+        setSetUp({ ok: r !== 'failed', text: r === 'ready' || r === 'exists' ? t('engine.get.setUpReady', { name }) : r === 'afterUnload' ? t('engine.get.setUpLater', { name }) : r === 'savedNoReload' ? t('engine.get.setUpNoReload', { name }) : t('engine.get.setUpFailed', { name }) });
+        notifyModelsChanged(); onFinished?.();
+      });
+    };
+    const unwatched: DownloadJob[] = [];
+    for (const j of jobs) {
+      if (j.status === 'queued' || j.status === 'downloading') { watching.current.add(j.id); seen.current.add(j.id); continue; }
+      const finishedModel = j.status === 'done' && isModelFile(j.filename);
+      if (watching.current.has(j.id)) { watching.current.delete(j.id); seen.current.add(j.id); if (finishedModel) setUpJob(j, true); continue; }
+      if (seen.current.has(j.id)) continue;
+      seen.current.add(j.id);
+      if (finishedModel) unwatched.push(j);
+    }
+    if (unwatched.length) {
+      void fetchUnregistered().then((names) => {
+        for (const j of unwatched) if (names.includes(sectionFor(j.filename))) setUpJob(j, false);
+      }).catch(() => undefined);
+    }
+  }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error && !jobs) return <p role="alert" className="rounded-lg border border-border px-3 py-4 text-sm text-fg-muted">{error}</p>;
   if (!jobs) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.dl.reading')}</p>;
   const running = (j: DownloadJob) => j.status === 'queued' || j.status === 'downloading';
   const shown = [...jobs.filter(running), ...jobs.filter((j) => !running(j)).slice(0, 5)];
-  const cancel = (id: string) => { if (cancelling) return; setFailure(''); setCancelling(id); void cancelDownloadJob(id).then(reload).catch((e: unknown) => setFailure(plainError(e, t('engine.dl.cancelFailed')))).finally(() => setCancelling(null)); };
+  const cancel = (id: string) => { if (cancelling) return; setFailure(''); setCancelling(id); void cancelDownloadJob(id).then(reload).catch((e: unknown) => setFailure(plainError(e, t('engine.dl.cancelFailed')))).finally(() => { setCancelling(null); setAsking(null); }); };
+  const jobName = (j: DownloadJob) => j.filename || j.repo;
   return (
     <div className="flex flex-col gap-4">
       <h2 className="text-sm font-medium">{t('engine.dl.title')}</h2>
       {shown.length === 0 && <p className="text-sm text-fg-subtle">{t('engine.dl.none')}</p>}
+      {setUp && <p role={setUp.ok ? 'status' : 'alert'} className={cn('text-sm', setUp.ok ? 'text-fg-muted' : 'text-danger')}>{setUp.text}</p>}
       {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
       {shown.map((j) => (
         <div key={j.id} className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2 text-sm">
-            <span className="flex-1 truncate" title={j.repo}>{j.filename || j.repo}</span>
+            <span className="flex-1 truncate" title={j.repo}>{jobName(j)}</span>
             <span className="text-xs text-fg-subtle">
               {j.status === 'downloading' ? `${Math.round(j.pct)}%${j.etaH ? ` · ${j.etaH}` : ''}` : j.status === 'error' ? (j.error ? t('engine.job.failedWhy', { why: plainError(new Error(j.error), t('engine.job.didNotFinish')) }) : t('engine.job.failed')) : jobStatus(j.status)}
             </span>
-            {running(j) && <Button size="icon-sm" variant="ghost" disabled={cancelling !== null} aria-label={t('engine.dl.cancelName', { name: j.filename || j.repo })} onClick={() => cancel(j.id)}><X /></Button>}
+            {running(j) && <Button size="icon-sm" variant="ghost" disabled={cancelling !== null} aria-label={t('engine.dl.cancelName', { name: jobName(j) })} onClick={() => { setFailure(''); setAsking(j); }}><X /></Button>}
           </div>
           {j.status === 'downloading' && <Progress value={j.pct} aria-label={t('engine.dl.progressName', { name: j.filename })} />}
         </div>
       ))}
+      <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !cancelling) setAsking(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="break-words">{t('engine.dl.cancelTitle', { name: asking ? jobName(asking) : '' })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('engine.dl.cancelBody')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={cancelling !== null}>{t('engine.dl.keepGoing')}</AlertDialogCancel>
+            <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} disabled={cancelling !== null} onClick={(e) => { e.preventDefault(); if (asking) cancel(asking.id); }}>{cancelling ? t('engine.dl.cancelling') : t('engine.dl.cancelConfirm')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -502,17 +596,44 @@ function RealUsage() {
   );
 }
 
-export function Downloads() { return useShowUnfinished() ? <SampleDownloads /> : <RealDownloads />; }
+export function Downloads({ onFinished, refreshKey }: { onFinished?: () => void; refreshKey?: number } = {}) { return useShowUnfinished() ? <SampleDownloads /> : <RealDownloads onFinished={onFinished} refreshKey={refreshKey} />; }
 export function AutoTune({ model }: { model: string }) { return useShowUnfinished() ? <SampleAutoTune /> : <RealAutoTune key={model} model={model} />; }
+
+/** The models an auto-tune can be for: chat models with a file here that the engine runs itself (not embedding, reranking or system ones). */
+export const tunableModels = (models: readonly InstalledModel[] | null): InstalledModel[] => (models ?? []).filter((m) => !m.missingFile && !m.servedElsewhere && !m.sidecarProtected && isChatGenerationModel(m.name, m.labels));
+
+/** Auto-tune for one chosen model (the classic page tuned the selected model): Smart's model first, else the first chat model. */
+function AutoTunePicker({ models, roles }: { models: InstalledModel[] | null; roles: AutoRoles | null }) {
+  const t = useT();
+  const list = tunableModels(models);
+  const fallback = (roles?.smart && list.some((m) => m.name === roles.smart) ? roles.smart : list[0]?.name) ?? '';
+  const [picked, setPicked] = useState<string | null>(null);
+  const model = picked && list.some((m) => m.name === picked) ? picked : fallback;
+  if (!models) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.loadingModels')}</p>;
+  if (list.length === 0) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.tune.noChatModels')}</p>;
+  return (
+    <div className="flex flex-col gap-4">
+      <label className="flex min-w-0 flex-col gap-1 text-xs text-fg-muted">
+        {t('engine.tune.modelLabel')}
+        <select value={model} onChange={(e) => setPicked(e.target.value)}
+          className="min-h-touch w-full max-w-sm rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand">
+          {list.map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}
+        </select>
+      </label>
+      <AutoTune model={model} />
+    </div>
+  );
+}
 export function Machines() { return useShowUnfinished() ? <SampleMachines /> : <RealMachines />; }
 export function Usage() { return useShowUnfinished() ? <SampleUsage /> : <RealUsage />; }
-export function ModelCard({ model, readOnly = false, onChanged, onNotice }: { model: EngineModel; readOnly?: boolean; onChanged?: () => void; onNotice?: (n: Notice) => void }) { return useShowUnfinished() ? <SampleModelCard model={model} /> : <RealModelCard model={model} readOnly={readOnly} onChanged={onChanged} onNotice={onNotice} />; }
 
 /** The live engine strip, from GET /api/stats: up or down, tokens per second, GPU load, VRAM and memory. */
 function TelemetryStrip() {
   const t = useT();
-  const stats = useEngineStats(15_000);
-  if (!stats) return <p className="rounded-lg border border-border bg-surface p-3 text-sm text-fg-subtle">{t('engine.tel.reading')}</p>;
+  const { stats, failed } = useEngineStatsState(15_000);
+  if (!stats) return failed
+    ? <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{t('engine.tel.failed')}</p>
+    : <p className="rounded-lg bg-surface p-3 text-sm text-fg-subtle">{t('engine.tel.reading')}</p>;
   const cell = (label: string, value: string, pct: number | null) => (
     <div className="flex flex-col justify-center gap-1.5">
       <span className={cn('flex gap-x-3 text-xs tabular-nums', pct == null ? 'flex-col gap-y-1' : 'justify-between')}><span className="font-medium text-fg">{label}</span><span className="font-mono text-fg-muted">{value.split(' · ').map((v, i) => <span key={i} className="whitespace-nowrap">{i ? ' · ' : ''}{v}</span>)}</span></span>
@@ -520,7 +641,7 @@ function TelemetryStrip() {
     </div>
   );
   return (
-    <div className="grid gap-3 rounded-lg border border-border bg-surface p-3 md:grid-cols-3">
+    <div className="grid gap-3 rounded-lg bg-surface p-3 md:grid-cols-3">
       <div className="flex flex-col justify-center gap-0.5">
         <span className="flex items-center gap-1.5 text-sm font-medium">
           <StatusDot state={stats.up ? 'running' : 'disconnected'} /> {stats.up ? t('engine.tel.up') : t('engine.tel.down')}
@@ -536,26 +657,31 @@ function TelemetryStrip() {
   );
 }
 
-const ENGINE_TABS = ['models', 'downloads', 'autotune', 'machines', 'usage'];
-/** Members see the installed models (read only) and their own usage; the admin tabs stay with administrators. */
-export const MEMBER_ENGINE_TABS = ['models', 'usage'];
+/** The page's places: three main sections, then the secondary areas (reached from the "More" links, not tabs of the same weight). The
+ *  old addresses still land: #/engine/downloads opens Get a model, #/engine/machines opens Connections. */
+const MAIN_TABS = ['models', 'get', 'connections'] as const;
+const ENGINE_TABS = ['models', 'get', 'connections', 'autotune', 'memory', 'usage'];
+const ALIASES: Record<string, string> = { downloads: 'get', machines: 'connections' };
+/** Members see the models (read only), their own cloud accounts and their usage; everything else stays with administrators. */
+export const MEMBER_ENGINE_TABS = ['models', 'connections', 'usage'];
 
 export function EngineSurface() {
   const t = useT();
   const [models, setModels] = useState<InstalledModel[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [model, setModel] = useState<EngineModel | null>(null);
+  const [roles, setRoles] = useState<AutoRoles | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const sub = useSubroute();
+  const [queuedCount, setQueuedCount] = useState(0);
+  const raw = useSubroute();
+  const sub = ALIASES[raw] ?? raw;
   const unfinished = useShowUnfinished();
   // No session around the screen counts as a member (the safe side); the real app always has one.
   const session = useContext(SessionContext);
   const isAdmin = session ? session.user.role === 'admin' : false;
   const allowedTabs = isAdmin ? ENGINE_TABS : MEMBER_ENGINE_TABS;
   const tab = allowedTabs.includes(sub) ? sub : 'models';
-  const setTab = (t: string) => go('engine', t === 'models' ? undefined : t);
-  // Read the list (again). After a load, unload, delete or clean-up the model service is asked afresh, and the card follows the model
-  // it was showing: the new row for it, or the first one when it is gone. A failed re-read keeps the list that is on screen.
+  const setTab = (next: string) => go('engine', next === 'models' ? undefined : next);
+  // Read the list (again) after a load, unload, delete, role change or clean-up. A failed re-read keeps the list that is on screen.
   const asked = useRef(0);
   const haveList = useRef(false);
   const refresh = useCallback(() => {
@@ -563,43 +689,68 @@ export function EngineSurface() {
     fetchInstalledModels().then((rows) => {
       if (mine !== asked.current) return;
       haveList.current = true; setModels(rows); setError(null);
-      setModel((cur) => (cur ? rows.find((r) => r.name === cur.name) ?? rows.find((r) => r.loaded) ?? rows[0] ?? null : rows.find((r) => r.loaded) ?? rows[0] ?? null));
     }).catch((e: unknown) => { if (mine === asked.current && !haveList.current) setError(plainError(e, t('engine.listFailed'))); });
-  }, []);
+    // The chat roles each model holds (administrators set them here); a member's page does not ask.
+    if (isAdmin) fetchAutoRoles().then((r) => { if (mine === asked.current) setRoles(r.roles); }).catch(() => undefined);
+  }, [isAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { refresh(); return () => { asked.current += 1; }; }, [refresh]);
   // Something else changed the list (a download finished, a model was registered): ask again.
   useModelsChanged(refresh);
+  const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
+  const main = ([['models', t('engine.tab.models')], ['get', t('engine.tab.get')], ['connections', t('engine.tab.connections')]] as const).filter(([id]) => allowedTabs.includes(id));
+  const more = ([['autotune', t('engine.tab.autotune')], ['memory', t('engine.tab.memory')], ['usage', t('engine.tab.usage')]] as const).filter(([id]) => allowedTabs.includes(id));
+  const secondary = !(MAIN_TABS as readonly string[]).includes(tab);
   return (
     <SurfaceLayout
-      title={t('engine.title')}
-      preview={unfinished && tab !== 'models' ? 'Downloads, auto-tune, machines and usage show sample data here; the Models list and the strip above are live.' : undefined}
-      inspectorTitle={tab === 'models' && model ? t('engine.modelCard') : undefined}
-      inspector={tab === 'models' && model ? <ModelCard key={model.name} model={model} readOnly={!isAdmin} onChanged={refresh} onNotice={setNotice} /> : undefined}
+      title={t('engine.page.title')}
+      preview={unfinished && (tab === 'get' || tab === 'autotune' || tab === 'usage') ? 'Downloads, auto-tune and usage show sample data here; the model list, connections and the strip above are live.' : undefined}
     >
       <Column width="page" className="flex flex-col gap-6 py-10">
-        <h1 className="font-display text-display">{isAdmin ? t('engine.localEngine') : t('engine.models')}</h1>
-        {!isAdmin && <p className="text-sm text-fg-muted">{t('engine.memberNote')}</p>}
+        <header className="flex flex-col gap-2">
+          <h1 className="font-display text-display">{t('engine.page.title')}</h1>
+          <p className="max-w-prose text-sm text-fg-muted">{isAdmin ? t('engine.page.lede') : t('engine.memberNote')}</p>
+          {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
+        </header>
         <TelemetryStrip />
-        <Tabs value={tab} onValueChange={setTab}>
-          <TabsList className="max-w-full overflow-x-auto">
-            <TabsTrigger value="models">{t('engine.tab.models')}</TabsTrigger>
-            {isAdmin && <TabsTrigger value="downloads">{t('engine.tab.downloads')}</TabsTrigger>}
-            {isAdmin && <TabsTrigger value="autotune">{t('engine.tab.autotune')}</TabsTrigger>}
-            {isAdmin && <TabsTrigger value="machines">{t('engine.tab.machines')}</TabsTrigger>}
-            <TabsTrigger value="usage">{t('engine.tab.usage')}</TabsTrigger>
-          </TabsList>
-          <TabsContent value="models">
-            {isAdmin && notice && <p role={notice.ok ? 'status' : 'alert'} className={cn('mb-3 break-words text-sm', notice.ok ? 'text-fg-muted' : 'text-danger')}>{notice.text}</p>}
-            {isAdmin && models && <div className="mb-3 flex flex-col gap-3"><CleanUpMissing models={models} onChanged={refresh} onNotice={setNotice} /></div>}
-            <Models models={models} error={error} onPick={setModel} selected={model?.name ?? null} />
-            {isAdmin && models && models.length > 0 && <p className="mt-2 text-xs text-fg-subtle">{t('engine.selectHint')}</p>}
-            {isAdmin && <MemoryAndIdle onChanged={refresh} />}
-          </TabsContent>
-          {isAdmin && <TabsContent value="downloads"><Downloads /></TabsContent>}
-          {isAdmin && <TabsContent value="autotune"><AutoTune model={model?.name ?? ''} /></TabsContent>}
-          {isAdmin && <TabsContent value="machines"><Machines /></TabsContent>}
-          <TabsContent value="usage"><Usage /></TabsContent>
-        </Tabs>
+        {/* Page navigation, not tabs: each section is its own address (#/engine/<section>) and only the open one is rendered, so these are
+            buttons with aria-current rather than tab roles whose aria-controls would point at panels that do not exist. */}
+        <nav aria-label={t('engine.page.navAria')} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <span className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1">
+            {main.map(([id, label]) => (
+              <button key={id} type="button" data-section={id} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}
+                className={cn('inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm text-fg-muted outline-none transition-colors duration-fast hover:text-fg focus-visible:ring-2 focus-visible:ring-ring', tab === id && 'bg-selected font-medium text-fg')}>
+                {label}
+              </button>
+            ))}
+          </span>
+          <span className="flex flex-wrap items-center gap-1 text-xs text-fg-subtle">
+            <span className="mr-1">{t('engine.page.more')}</span>
+            {more.map(([id, label]) => (
+              <Button key={id} size="sm" variant="ghost" data-more={id} aria-current={tab === id ? 'page' : undefined} className={cn('px-2 text-xs font-normal', tab === id && 'bg-selected text-fg')} onClick={() => setTab(id)}>{label}</Button>
+            ))}
+          </span>
+        </nav>
+        {secondary && (
+          <Button variant="link" className="-mt-3 h-auto self-start px-0 text-xs" onClick={() => setTab('models')}>{t('engine.page.back')}</Button>
+        )}
+        {tab === 'models' && (
+          <div className="flex flex-col gap-3">
+            {/* Where focus lands after a delete or clean-up dialog closes (the row that opened it may be gone). */}
+            {isAdmin && notice && <p id="v2-engine-notice" tabIndex={-1} role={notice.ok ? 'status' : 'alert'} className={cn('break-words text-sm outline-none', notice.ok ? 'text-fg-muted' : 'text-danger')}>{notice.text}</p>}
+            {isAdmin && <p className="text-xs text-fg-subtle">{t('engine.selectHint2')}</p>}
+            <Models models={models} error={error} roles={roles} admin={isAdmin} onChanged={refresh} onNotice={setNotice} />
+          </div>
+        )}
+        {tab === 'get' && isAdmin && (
+          <div className="flex flex-col gap-8">
+            <GetModel onQueued={() => setQueuedCount((n) => n + 1)} />
+            <Downloads refreshKey={queuedCount} onFinished={refresh} />
+          </div>
+        )}
+        {tab === 'connections' && <Connections isAdmin={isAdmin} models={models} roles={roles} />}
+        {tab === 'autotune' && isAdmin && <AutoTunePicker models={models} roles={roles} />}
+        {tab === 'memory' && isAdmin && <MemoryAndIdle onChanged={refresh} />}
+        {tab === 'usage' && <Usage />}
       </Column>
     </SurfaceLayout>
   );

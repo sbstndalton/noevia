@@ -352,4 +352,10 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.scope.using": "In uso: {tools}",
   "chat.scope.skill": "Skill: {name}",
   "chat.scope.allTools": "tutti gli strumenti",
+  "chat.genui.youChose": "Hai scelto: {choices}",
+  "chat.genui.select": "Seleziona…",
+  "chat.model.loadError": "Impossibile caricare i modelli. Chiudi e riapri per riprovare.",
+  "chat.model.effortLoadError": "Impossibile caricare lo sforzo. Chiudi e riapri per riprovare.",
+  "chat.approval.sendFailed": "Impossibile inviare la decisione",
+  "chat.routing.decideError": "Impossibile inviare la tua scelta. Riprova.",
 };

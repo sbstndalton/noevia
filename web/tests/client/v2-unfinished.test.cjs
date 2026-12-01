@@ -277,7 +277,7 @@ test('Engine wiring: the routes the classic Models page already uses', () => {
   assert.match(engine, /fetchUsage\(\)/);
   assert.match(engine, /fetchMachines\(\)/);
   assert.match(engine, /engine\.dl\.none/);
-  assert.match(engine, /preview=\{unfinished && tab !== 'models'/);
+  assert.match(engine, /preview=\{unfinished && \(tab === 'get' \|\| tab === 'autotune' \|\| tab === 'usage'\)/);
 });
 
 test('usage heat map: real days in, calendar-aligned levels out, no invented activity', () => {
@@ -301,7 +301,8 @@ test('usage heat map: real days in, calendar-aligned levels out, no invented act
 
 test('Settings > Integrations lists Google Drive and Nextcloud from GET /api/connectors', async () => {
   assert.match(read('data', 'connections-api.ts'), /call<\{ connectors\?: unknown \}>\('\/api\/connectors'\)/);
-  assert.match(read('shell', 'SettingsPanes.tsx'), /<ConnectorsSection \/>\s*<ChatGptSection \/>/);
+  // AI services (ChatGPT included) moved to Models & connections on 2026-12-01; Integrations points there.
+  assert.match(read('shell', 'SettingsPanes.tsx'), /<ConnectorsSection \/>\s*<AiServicesMoved \/>/);
   await withV2(async ({ React, load, render }) => {
     const { ConnectorsSection } = await load('/src/v2/shell/SettingsPanes.tsx');
     const html = render(React.createElement(ConnectorsSection), false);
@@ -330,7 +331,7 @@ test('whole shell, rendered: the rail offers only what is real, and the switch b
     const member = rail(render(shell(), false, { user: { role: 'member', diaryEnabled: false } }));
     assert.match(member, /New chat/);
     for (const re of [/Scheduled/, /Daily brief/, /Agents/, /Diary/]) assert.doesNotMatch(member, re, `a member sees no ${re}`);
-    assert.match(member, /Engine/);
+    assert.match(member, />Models</, 'the Engine page is called Models in the navigation (2026-12-01)');
     assert.doesNotMatch(member, />Chat</, 'New chat is the one chat door in the rail');
     // The same member once the Agents backend answers: Agents and the daily brief appear, Scheduled still has no backend.
     const withBackend = rail(render(shell(), false, { user: { role: 'member', diaryEnabled: true }, agentsAvailable: true }));
@@ -427,11 +428,13 @@ test('compactCount never prints 1000.0 K and the shell fixes an unknown hash typ
   assert.match(read('shell', 'AppShell.tsx'), /addEventListener\('hashchange', fix\)/);
 });
 
-test('members get a read-only Models page: only Models and Usage tabs, no change links; administrators keep all five', () => {
+test('members get a read-only Models page: Models, their own Connections and Usage; administrators keep every area', () => {
   const src = read('surfaces', 'Engine.tsx');
-  assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'usage'\]/);
-  assert.match(src, /allowedTabs\.includes\(sub\)/, 'a member deep link to #/engine/machines falls back to Models');
-  for (const t of ['downloads', 'autotune', 'machines']) assert.match(src, new RegExp(`\\{isAdmin && <TabsTrigger value="${t}">`), t);
+  assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'connections', 'usage'\]/);
+  assert.match(src, /allowedTabs\.includes\(sub\)/, 'a member deep link to #/engine/autotune falls back to Models');
+  // The main sections are filtered by the same allowed list (Get a model is not a member area).
+  assert.match(src, /\['get', t\('engine\.tab\.get'\)\][\s\S]*?\.filter\(\(\[id\]\) => allowedTabs\.includes\(id\)\)/);
+  for (const t of ['get', 'autotune', 'memory']) assert.match(src, new RegExp(`\\{tab === '${t}' && isAdmin && `), t);
   assert.match(src, /engine\.memberNote/);
   assert.doesNotMatch(src, /ClassicModelsLink|href="\/models"/, 'no link to the classic Models page');
   assert.match(src, /session \? session\.user\.role === 'admin' : false/, 'no session = member, the safe side');

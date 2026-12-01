@@ -1,0 +1,112 @@
+'use strict';
+// v2 sign-in (src/v2/data/session.tsx) binds the tab to its account the way the legacy AuthGate does
+// (#1643, #791, #905): the "signing in" marker goes out before the credential, the account is claimed
+// on success, another tab's account change unmounts the v2 app, and the cached preferences of the
+// previous account do not survive a dropped session or a sign-in as someone else.
+// Rendered through the real SessionGate in an isolated jsdom realm with synthetic accounts only.
+const nodeTest = require('node:test');
+const test = (name, fn) => nodeTest(name, { timeout: 20000 }, fn);
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { JSDOM, VirtualConsole } = require('jsdom');
+const { build } = require('esbuild');
+
+const MARKER = 'noevia:session-account';
+const PREFS = 'noevia:account-preferences';
+const A = { id: 'synthetic-user-a', username: 'synthetic-a', displayName: 'Synthetic A', role: 'member', disabled: false, diaryEnabled: false, onboarded: true };
+const B = { ...A, id: 'synthetic-user-b', username: 'synthetic-b', displayName: 'Synthetic B' };
+const CACHED_PREFS = JSON.stringify({ notifications: { replyFinished: false, approvalNeeded: false }, sendKey: 'mod-enter', locale: 'de-DE' });
+
+let bundle;
+async function mount(t, { probe = 401, login = null } = {}) {
+  bundle ??= build({
+    stdin: {
+      contents: `import {act} from 'react'; import {createRoot} from 'react-dom/client'; import {SessionGate} from './src/v2/data/session';
+        const root=createRoot(document.getElementById('root'));
+        let props=null;
+        export async function render(){await act(async()=>{root.render(<SessionGate signIn={(p)=>{props=p; return <div id="signin">{p.error ?? ''}</div>;}}><div id="app">app</div></SessionGate>);await new Promise(r=>setTimeout(r,0));});}
+        export async function submit(u,p){await act(async()=>{await props.onSubmit(u,p);});}
+        export async function settle(){await act(async()=>{await new Promise(r=>setTimeout(r,10));});}
+        export async function close(){await act(async()=>root.unmount());}`,
+      resolveDir: path.resolve(__dirname, '../..'), loader: 'tsx',
+    },
+    jsx: 'automatic', bundle: true, write: false, format: 'iife', globalName: 'SessionFixture', platform: 'browser',
+    loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"test"' }, logLevel: 'silent',
+  });
+  const code = (await bundle).outputFiles[0].text;
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
+  const w = dom.window;
+  w.IS_REACT_ACT_ENVIRONMENT = true;
+  w.MessageChannel = class { constructor() { this.port1 = { onmessage: null }; this.port2 = { postMessage: () => w.setTimeout(() => this.port1.onmessage?.(), 0) }; } };
+  for (const key of ['Headers', 'Response', 'TextEncoder', 'TextDecoder', 'ReadableStream']) w[key] = globalThis[key];
+  w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  w.indexedDB = undefined;
+  const requests = [];
+  const answer = (method, url) => {
+    if (method === 'GET' && url === '/api/auth/session') return probe === 401 ? { status: 401, body: { error: 'Not signed in.' } } : { status: 200, body: { user: probe } };
+    if (method === 'POST' && url === '/api/auth/login/password') return login ?? { status: 401, body: { error: 'Invalid username or password.' } };
+    throw Error(`unexpected synthetic ${method} ${url}`);
+  };
+  w.fetch = async (input, init = {}) => {
+    const url = String(input), method = (init.method || 'GET').toUpperCase();
+    requests.push({ url, method, marker: w.localStorage.getItem(MARKER) });
+    const { status, body } = answer(method, url);
+    return new w.Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  };
+  w.eval(code);
+  t.after(async () => { await w.SessionFixture.close(); w.close(); });
+  return { w, requests, render: w.SessionFixture.render, submit: w.SessionFixture.submit, settle: w.SessionFixture.settle };
+}
+
+const appShown = (w) => w.document.getElementById('app') !== null;
+const signInText = (w) => w.document.getElementById('signin')?.textContent ?? null;
+
+test('a sign-in marks the tab as signing in before the credential goes out, and binds the tab to the new account', async (t) => {
+  const fx = await mount(t, { probe: 401, login: { status: 200, body: { user: B } } });
+  await fx.render();
+  assert.equal(appShown(fx.w), false, 'the app must not show before a sign-in');
+  await fx.submit(B.username, 'synthetic-password');
+  const login = fx.requests.find((r) => r.url === '/api/auth/login/password');
+  assert.ok(login, 'the sign-in request was not sent');
+  assert.ok(String(login.marker).startsWith('signing-in:'), `other tabs were not told a sign-in is in flight (marker: ${login.marker})`);
+  assert.equal(appShown(fx.w), true, 'the app did not open after a successful sign-in');
+  assert.equal(fx.w.localStorage.getItem(MARKER), B.id, 'the tab is not bound to the account it signed in as');
+});
+
+test('a refused sign-in restores the marker the tab had before it', async (t) => {
+  const fx = await mount(t, { probe: 401 });
+  await fx.render();
+  fx.w.localStorage.setItem(MARKER, A.id);
+  await fx.submit(A.username, 'wrong-password');
+  assert.equal(fx.w.localStorage.getItem(MARKER), A.id, 'a refused sign-in left the signing-in marker behind');
+  assert.equal(appShown(fx.w), false);
+  assert.ok(signInText(fx.w), 'the sign-in screen did not show the refusal');
+});
+
+test('an account change in another tab unmounts the v2 app', async (t) => {
+  const fx = await mount(t, { probe: A });
+  await fx.render();
+  assert.equal(appShown(fx.w), true, 'the signed-in app should show');
+  assert.equal(fx.w.localStorage.getItem(MARKER), A.id, 'the tab did not bind to its account on load');
+  fx.w.localStorage.setItem(MARKER, B.id);
+  fx.w.dispatchEvent(new fx.w.StorageEvent('storage', { key: MARKER, newValue: B.id }));
+  await fx.settle();
+  assert.equal(appShown(fx.w), false, 'the app stayed on screen after another tab signed in as someone else');
+});
+
+test('a dropped session drops the cached preferences of the account it belonged to', async (t) => {
+  const fx = await mount(t, { probe: A });
+  await fx.render();
+  fx.w.localStorage.setItem(PREFS, CACHED_PREFS);
+  fx.w.dispatchEvent(new fx.w.Event('cowork:unauthorized'));
+  assert.equal(fx.w.localStorage.getItem(PREFS), null, 'the previous account preferences survived a dropped session');
+});
+
+test('signing in as someone else does not keep the previous account cached preferences', async (t) => {
+  const fx = await mount(t, { probe: 401, login: { status: 200, body: { user: B } } });
+  await fx.render();
+  fx.w.localStorage.setItem(PREFS, CACHED_PREFS);
+  await fx.submit(B.username, 'synthetic-password');
+  assert.equal(appShown(fx.w), true);
+  assert.equal(fx.w.localStorage.getItem(PREFS), null, 'the previous account preferences survived a sign-in as someone else');
+});

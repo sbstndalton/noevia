@@ -57,10 +57,12 @@ export type Appearance = {
   radius: (typeof RADII)[number]['id'];
   /** Forces the reduced-motion look; off follows the system setting (tokens.css `[data-motion="reduce"]`). */
   reduceMotion: boolean;
+  /** Dark mode only: the page background is pure black (OLED) and surfaces step up from it (tokens.css `[data-oled]`). */
+  trueBlack: boolean;
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false,
+  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: false,
 };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
@@ -149,12 +151,16 @@ export function useTheme(): {
     const mql = window.matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
       const ds = root.dataset;
+      const resolved = custom ? (luminance(custom.bg) > 0.4 ? 'light' : 'dark') : resolveMode(theme, mql.matches);
+      const oled = appearance.trueBlack && resolved === 'dark';
+      if (oled) ds.oled = 'on'; else delete ds.oled;
       if (custom) {
         ds.theme = luminance(custom.bg) > 0.4 ? 'light' : 'dark';
         ds.custom = 'on';
         ds.accentFg = contrast(toHex([17, 17, 17]), custom.accent) >= contrast(toHex([255, 255, 255]), custom.accent) ? 'dark' : 'light';
         delete ds.preset;
-        for (const k of CUSTOM_KEYS) root.style.setProperty(`--${k}`, custom[k]);
+        // True black takes the page and surface colours from tokens.css, so the picked bg/surface are not set inline.
+        for (const k of CUSTOM_KEYS) if (oled && (k === 'bg' || k === 'surface')) root.style.removeProperty(`--${k}`); else root.style.setProperty(`--${k}`, custom[k]);
       } else {
         ds.theme = resolveMode(theme, mql.matches);
         delete ds.custom;
@@ -175,7 +181,7 @@ export function useTheme(): {
     apply();
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion]);
+  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion, appearance.trueBlack]);
 
   return { theme, setTheme, appearance, setAppearance, mode };
 }

@@ -78,11 +78,11 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
   return (
     <div className={cn('flex w-full flex-col', className)}>
       {topBar && (
-        <div className="mx-3 flex items-center gap-2 rounded-t-lg border border-b-0 border-border bg-surface px-3 py-1.5 text-xs text-fg-muted">
+        <div className="mx-3 flex items-center gap-2 rounded-t-lg bg-surface px-3 py-1.5 text-xs text-fg-muted">
           {topBar}
         </div>
       )}
-      <div className="forced-outline flex flex-col gap-2.5 rounded-xl bg-elevated px-4 py-3 shadow-raised transition-shadow duration-fast focus-within:ring-1 focus-within:ring-border-strong">
+      <div className="forced-outline flex flex-col gap-2.5 rounded-xl bg-elevated px-4 py-3 shadow-raised transition-shadow duration-fast focus-within:ring-2 focus-within:ring-ring">
         {inline}
         {project && !attachments && <Later fallback={null}><ProjectUploadStrip project={project} inputRef={fileInput} /></Later>}
         {attachments && (

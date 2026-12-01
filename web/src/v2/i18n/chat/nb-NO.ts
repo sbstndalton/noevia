@@ -352,4 +352,10 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.scope.using": "Bruker: {tools}",
   "chat.scope.skill": "Ferdighet: {name}",
   "chat.scope.allTools": "alle verktøy",
+  "chat.genui.youChose": "Du valgte: {choices}",
+  "chat.genui.select": "Velg…",
+  "chat.model.loadError": "Modellene kunne ikke lastes. Lukk og åpne på nytt for å prøve igjen.",
+  "chat.model.effortLoadError": "Innsatsen kunne ikke lastes. Lukk og åpne på nytt for å prøve igjen.",
+  "chat.approval.sendFailed": "Kunne ikke sende avgjørelsen",
+  "chat.routing.decideError": "Kunne ikke sende valget ditt. Prøv igjen.",
 };

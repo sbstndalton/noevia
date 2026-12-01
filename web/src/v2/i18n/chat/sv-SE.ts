@@ -352,4 +352,10 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.scope.using": "Använder: {tools}",
   "chat.scope.skill": "Färdighet: {name}",
   "chat.scope.allTools": "alla verktyg",
+  "chat.genui.youChose": "Du valde: {choices}",
+  "chat.genui.select": "Välj…",
+  "chat.model.loadError": "Modellerna kunde inte läsas in. Stäng och öppna igen för att försöka igen.",
+  "chat.model.effortLoadError": "Ansträngningen kunde inte läsas in. Stäng och öppna igen för att försöka igen.",
+  "chat.approval.sendFailed": "Beslutet kunde inte skickas",
+  "chat.routing.decideError": "Ditt val kunde inte skickas. Försök igen.",
 };

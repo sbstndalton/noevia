@@ -55,6 +55,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const [loading, setLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const historyFailedRef = useRef(false);
   const ref = useRef<Message[]>([]);
   const revision = useRef<string | null>(null);
   const saves = useRef<Promise<void>>(Promise.resolve());
@@ -79,8 +81,10 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     abort.current?.abort();
     loadedFor.current = chatId;
     revision.current = null;
+    historyFailedRef.current = false;
+    setHistoryFailed(false);
     setSaveError(null);
-    if (!existing) { setMessages([]); return; }
+    if (!existing) { setLoading(false); setMessages([]); return; }
     let live = true;
     setLoading(true);
     setMessages([]);
@@ -90,14 +94,18 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         revision.current = rev;
         setMessages(withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
       })
-      .catch(() => { if (live) setSaveError(t('chat.loadFailed')); })
+      // The history is unknown, so nothing may be saved over it (a send would overwrite the stored chat).
+      .catch(() => { if (live) { historyFailedRef.current = true; setHistoryFailed(true); setSaveError(t('chat.loadFailed')); } })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [chatId, existing, setMessages]);
 
   useEffect(() => () => abort.current?.abort(), []);
 
+  // Only the chat that is open is saved: a reply that ends after the person switched chats must not write its transcript under the old id.
   const persist = useCallback((id: string, msgs: Message[]) => {
+    if (loadedFor.current !== id) return;
+    if (historyFailedRef.current) return;
     const run = async () => {
       let next = entriesFor(msgs);
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -111,12 +119,17 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           if (loadedFor.current === id) setMessages(withStoredAnswers(merged.map((h) => messageFromEntry(h, uid())), uid));
         }
       }
+      // Three conflicts in a row: nothing was saved. Throwing reaches the save error line below.
+      throw new Error('conflict');
     };
     saves.current = saves.current.then(run).catch(() => setSaveError(t('chat.saveFailed')));
   }, [setMessages]);
 
   const send = useCallback(async (text: string, base?: Message[], turn: Turn = {}) => {
-    if (abort.current && !abort.current.signal.aborted && streaming) return;
+    // A stream in flight (its controller registered below, before any await) blocks a second send; the render-time `streaming` is stale here.
+    if (abort.current && !abort.current.signal.aborted) return;
+    // A chat whose history failed to load is not sent to: a save would overwrite the stored transcript.
+    if (historyFailedRef.current) { setSaveError(t('chat.loadFailed')); return; }
     const before = base ?? ref.current;
     const variantFields = turn.variantOf?.kind === 'answer' ? answersBeforeRegenerate(turn.variantOf.user, turn.variantOf.reply)
       : turn.variantOf?.kind === 'branch' ? branchesBeforeEdit(turn.variantOf.user, turn.variantOf.tail) : {};
@@ -131,13 +144,13 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     persist(chatId, [...before, userMsg]);
     const sentAt = Date.now();
     const prior = ref.current;
+    const controller = new AbortController();
+    abort.current = controller;
+    setStreaming(true);
     await upsertChat(home, chatId, (meta) => meta
       ? { ...meta, title: titleAfterSend(meta.title, prior, base, text), preview: text.slice(0, 200), updatedAt: sentAt }
       : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt }).catch(() => undefined);
 
-    const controller = new AbortController();
-    abort.current = controller;
-    setStreaming(true);
     const startedAt = Date.now();
     let acc = '';
     let reasoning = '';
@@ -251,6 +264,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           patchReply(replyId, (m) => ({ ...m, interrupted: true }));
         } else if (controller.signal.aborted) {
           // Stop: keep what streamed in, marked stopped, never an error (#1784).
+          // The stored sender stays the language-neutral token; the sender line words it when drawn (senderLabelText).
           patchReply(replyId, (m) => (m.content ? { ...m, stopped: true } : { ...m, senderLabel: STOPPED_SENDER }));
         } else {
           patchReply(replyId, (m) => failedReply(m, failureCopy(err, sharedT, Boolean(m.content.trim()))));
@@ -260,7 +274,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     } finally {
       settle();
     }
-  }, [chatId, home, patchChat, patchReply, persist, setMessages, streaming, upsertChat]);
+  }, [chatId, home, patchChat, patchReply, persist, setMessages, upsertChat]);
 
   const stop = useCallback(() => abort.current?.abort(), []);
 
@@ -356,5 +370,5 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     }, [setMessages]),
   });
 
-  return { chatId, messages, loading, streaming, saveError, approvalsElsewhere, send, sendTask, rerunTask, stop, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting };
+  return { chatId, messages, loading, streaming, saveError, historyFailed, approvalsElsewhere, send, sendTask, rerunTask, stop, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting };
 }

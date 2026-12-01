@@ -537,7 +537,9 @@ test('Integrations as a whole page: a member sends zero /api/admin/*, sees no Ch
       await d.mount(d.React.createElement(IntegrationsPane));
       await d.settle(150);
       for (const re of [/Storage/, /Google Drive and Nextcloud/, /AI services/]) assert.match(d.text(), re);
-      assert.equal(/ChatGPT subscription/.test(d.text()), role === 'admin');
+      // Since 2026-12-01 the ChatGPT card and AI services live on Models & connections; Integrations only points there.
+      assert.doesNotMatch(d.text(), /ChatGPT subscription/);
+      assert.match(d.text(), /Open Models & connections/);
       assert.equal(adminCalls(d).length, 0);
       assert.equal(d.qa('a').filter((a) => /^\/(settings|customise)/.test(a.getAttribute('href') || '')).length, 0, 'no link out to the classic pages');
     });

@@ -119,7 +119,7 @@ function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide: (appr
   return (
     <ul aria-label={t('chat.toolsUsed')} className="flex flex-col gap-1">
       {calls.map((c, i) => (
-        <li key={`${c.name}-${i}`} className="rounded-md border border-border bg-surface text-sm">
+        <li key={`${c.name}-${i}`} className="rounded-md bg-surface text-sm">
           <Collapsible>
             <CollapsibleTrigger className="group/tool flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-fg-muted hover:text-fg">
               <Wrench className="size-3.5 shrink-0" strokeWidth={1.75} />
@@ -200,18 +200,20 @@ function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?:
   const cutOff = !live && last && (m.interrupted || m.stopped);
   const answers = answerCount(prev);
   const unfinished = useShowUnfinished();
+  const [actionError, setActionError] = useState<string | null>(null);
   return (
     <div className="group flex flex-col gap-2" data-role="assistant">
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
-      {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => undefined)} />}
+      {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
+      {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
       {m.warning && <p className="text-sm text-warning">{m.warning}</p>}
       {m.coworkTask && <Later><TaskCard task={m.coworkTask} disabled={chat.streaming} onRetry={() => { if (prev) chat.rerunTask(prev.content, m.coworkTask!.repository); }} /></Later>}
       {m.routePending && (
-        <div className="flex flex-col gap-2 rounded-md border border-warning p-3 text-sm">
+        <div className="flex flex-col gap-2 rounded-md p-3 text-sm bg-warning/10">
           <span>{t('chat.routing.sensitive')}</span>
           <span className="flex gap-2">
-            <Button size="sm" variant="secondary" onClick={() => void chat.decideRouting(m.id, m.routePending!.id, 'local')}>{t('chat.routing.keepLocal')}</Button>
-            <Button size="sm" variant="ghost" onClick={() => void chat.decideRouting(m.id, m.routePending!.id, 'cloud')}>{t('chat.routing.sendCloud')}</Button>
+            <Button size="sm" variant="secondary" onClick={() => void chat.decideRouting(m.id, m.routePending!.id, 'local').catch(() => setActionError(t('chat.routing.decideError')))}>{t('chat.routing.keepLocal')}</Button>
+            <Button size="sm" variant="ghost" onClick={() => void chat.decideRouting(m.id, m.routePending!.id, 'cloud').catch(() => setActionError(t('chat.routing.decideError')))}>{t('chat.routing.sendCloud')}</Button>
           </span>
         </div>
       )}
@@ -230,12 +232,12 @@ function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?:
         <div role="group" aria-label={t('chat.sources')} className="flex flex-wrap items-center gap-1.5 text-xs text-fg-subtle">
           <span aria-hidden>{t('chat.sources')}</span>
           {sourceChips(m.sources, project.files).map((c) => (
-            <span key={c.file} title={c.snippet ? `${c.path}\n${c.snippet}` : c.path} className={cn('rounded-full border border-border px-2 py-0.5 text-fg-muted', c.available ? '' : 'line-through')}>{c.label}</span>
+            <span key={c.file} title={c.snippet ? `${c.path}\n${c.snippet}` : c.path} className={cn('rounded-full px-2 py-0.5 text-fg-muted bg-field', c.available ? '' : 'line-through')}>{c.label}</span>
           ))}
         </div>
       )}
       {m.error && (
-        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-danger px-3 py-2 text-sm text-danger">
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-sm text-danger bg-danger/10">
           <span className="flex-1">{m.failure || m.content || t('chat.replyFailed')}</span>
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
@@ -314,9 +316,10 @@ export function ChatSurface() {
   // C23: a new chat that has no address yet keeps its half-typed message under one shared key.
   const draftKey = sub || 'new-chat';
   const row = chats.find((c) => c.id === chatId) ?? null;
-  // A chat started from a project page is filed in that project from its first message.
-  const [started] = useState(() => peekProjectChat(chatId));
-  const chat = useChat(chatId, row, !!sub && !started, started?.projectId ?? freshHere?.projectId ?? null);
+  // A chat started from a project page is filed in that project from its first message. Looked up for the chat open now
+  // (this surface stays mounted when another chat opens, so a value kept from the first render would belong to an earlier chat).
+  const started = peekProjectChat(chatId);
+  const chat = useChat(chatId, row, !!sub && !started, row ? row.projectId ?? null : started?.projectId ?? freshHere?.projectId ?? null);
   // C17: chat organising (suggested project and tags) is the server's switch; off means no request of its own.
   const framing = useFeature('chatFraming').on;
   const frame = useChatFrame(framing);
@@ -406,7 +409,7 @@ export function ChatSurface() {
     setSkillPin('');
   };
 
-  const empty = messages.length === 0 && !chat.loading;
+  const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
   // C31: a server with no model installed says why a first reply cannot start, once and plainly (a failed read says nothing).
   const [noModel, setNoModel] = useState(false);
   useEffect(() => {
@@ -497,7 +500,12 @@ export function ChatSurface() {
             )}
           </div>
           {chat.saveError && <p role="status" className="px-4 pb-1 text-center text-xs text-danger">{chat.saveError}</p>}
-          <Column width="composer" className="pb-4 print:hidden"><ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} busy={context.busy} project={project} attachments={attachments} tools={mode === 'chat' ? { projectId: project?.id ?? null } : undefined} draftKey={draftKey} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} /></Column>
+          <Column width="composer" className="pb-4 print:hidden">
+            {/* A chat whose history did not load cannot take a message: inert, so nothing typed here is sent and lost. The error above says why. */}
+            <div inert={chat.historyFailed} className={chat.historyFailed ? 'opacity-50' : undefined}>
+              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} busy={context.busy} project={project} attachments={attachments} tools={mode === 'chat' ? { projectId: project?.id ?? null } : undefined} draftKey={draftKey} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
+            </div>
+          </Column>
         </>
       )}
       {drop.over && (

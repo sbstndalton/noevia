@@ -150,7 +150,7 @@ test('a failed Spaces read leaves the app usable and offers Try again', async ()
     await d.settle(150);
     assert.match(d.q('main [role=alert]').textContent, /Spaces could not be loaded/);
     assert.doesNotMatch(d.text(), /boom|\/api\/|500/);
-    assert.ok(railNames(d).includes('Projects') || railNames(d).includes('Engine'), 'the rail is still there');
+    assert.ok(railNames(d).includes('Projects') || railNames(d).includes('Models'), 'the rail is still there');
     world.failList = null;
     await d.click(d.byText('main button', 'Try again'));
     await d.settle(150);

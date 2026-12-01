@@ -259,6 +259,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   }, []);
   const [query, setQuery] = useState<string | null>(null);
   const [textHits, setTextHits] = useState<Set<string>>(new Set());
+  const [searchFailed, setSearchFailed] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ChatRow | null>(null);
   const framing = useFeature('chatFraming').on;
@@ -290,9 +291,10 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const textQuery = (tagQuery ? parsed.text : q).toLowerCase();
   // #1450 parity: titles match here, message text on the server (debounced).
   useEffect(() => {
+    setSearchFailed(false);
     if (tagQuery || q.length < 2) { setTextHits(new Set()); return; }
     let live = true;
-    const id = window.setTimeout(() => { searchChatText(q).then((r) => { if (live) setTextHits(new Set(r.chats)); }).catch(() => undefined); }, 250);
+    const id = window.setTimeout(() => { searchChatText(q).then((r) => { if (live) setTextHits(new Set(r.chats)); }).catch(() => { if (live) { setTextHits(new Set()); setSearchFailed(true); } }); }, 250);
     return () => { live = false; window.clearTimeout(id); };
   }, [q, tagQuery]);
   const projectName = (c: ChatRow) => projects.find((p) => p.id === c.projectId)?.name;
@@ -332,7 +334,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           autoFocus
           defaultValue={c.title}
           aria-label={t('rail.chatName')}
-          className="h-6 min-w-0 flex-1 rounded-sm border border-border-strong bg-bg px-1.5 text-sm text-fg outline-none"
+          className="h-6 min-w-0 flex-1 rounded-sm bg-field px-1.5 text-sm text-fg outline-none"
           onBlur={(e) => { const title = e.currentTarget.value.trim(); if (title && title !== c.title) patch(c, { title }); setRenaming(null); }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') e.currentTarget.blur();
@@ -384,7 +386,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
         {showArchived ? t('rail.headingArchived') : t('rail.headingAll')}
       </SectionLabel>
       {query !== null && (
-        <label className="mx-1 mb-1 flex h-8 items-center gap-2 rounded-md border border-border bg-bg px-2 focus-within:border-brand">
+        <label className="mx-1 mb-1 flex h-8 items-center gap-2 rounded-md bg-bg px-2 focus-within:ring-2 focus-within:ring-brand">
           <Search className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
           <input
             ref={searchRef}
@@ -439,8 +441,9 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
       {pinned.map(row)}
       {pinned.length > 0 && rest.length > 0 && <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.recent')}</span>}
       {rest.map(row)}
+      {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
-      {visible.length === 0 && (
+      {visible.length === 0 && !error && (
         <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t(destinations.length || fileMatches.length || (wantPages && pageHits.length) ? 'rail.noMatchSeeAbove' : 'rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
       )}
       <button type="button" onClick={() => setShowArchived(!showArchived)} className={cn(LIST_ROW, 'text-xs text-fg-subtle')}>
@@ -506,7 +509,7 @@ export function AccountRow({ collapsed, onSettings }: { collapsed: boolean; onSe
           <DropdownMenuLabel>{user.role === 'admin' ? t('rail.userAdmin', { username: user.username }) : user.username}</DropdownMenuLabel>
           <DropdownMenuItem onSelect={onSettings}><Settings /> {t('common.settings')}</DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => void signOut()}><LogOut /> {t('common.signOut')}</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}><LogOut /> {t('common.signOut')}</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <Button variant="ghost" size="icon-sm" aria-label={t('common.settings')} onClick={onSettings}>
@@ -524,7 +527,7 @@ export function Rail({
     <nav
       aria-label={t('shell.nav.main')}
       className={cn(
-        'flex h-full shrink-0 flex-col border-r border-border bg-surface print:hidden transition-width duration-sheet ease-snap',
+        'flex h-full shrink-0 flex-col bg-surface print:hidden transition-width duration-sheet ease-snap',
         collapsed ? 'w-rail-collapsed' : 'w-rail',
       )}
     >
