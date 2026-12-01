@@ -1009,7 +1009,9 @@ pub fn options(
         }
         let is_url = boxes.get(b).is_some_and(|(kind, _)| *kind == url_kind);
         let key = if preferred_tool {
-            (0, 0, i)
+            // Preferred tools also spread one per box (a lookup frame prefers search and drive: the cap must keep a
+            // tool of each, not three search tools and no drive tool).
+            (0, nth + usize::from(is_url), i)
         } else if b == boxes.len() {
             (1, usize::MAX, i)
         } else {

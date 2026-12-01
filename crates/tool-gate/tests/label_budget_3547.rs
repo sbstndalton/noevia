@@ -134,6 +134,24 @@ fn shaped(prefer: &[&str], limits: Limits) -> (usize, Vec<Opt>) {
     options(&offered, prefer, None, Some(limits), &boxes(), &mut work()).unwrap()
 }
 
+/// Like `shaped`, with the question hint a chat frame adds (core `gateBias`).
+fn shaped_hint(prefer: &[&str], hint: &str, limits: Limits) -> (usize, Vec<Opt>) {
+    let tools = offered_tools();
+    let offered = Offered::new(&tools, &mut work()).unwrap();
+    let prefer: Vec<Option<Vec<u16>>> = prefer.iter().map(|k| Some(units(k))).collect();
+    let prefer = (!prefer.is_empty()).then_some(prefer.as_slice());
+    let hint = units(hint);
+    options(
+        &offered,
+        prefer,
+        Some(hint.as_slice()),
+        Some(limits),
+        &boxes(),
+        &mut work(),
+    )
+    .unwrap()
+}
+
 /// The stub decision model: the tool whose label shows a keyword, else `none`.
 fn stub_pick(opts: &[Opt], keywords: &[&str]) -> String {
     let mut best: Option<(usize, String)> = None;
@@ -302,4 +320,37 @@ fn without_limits_every_tool_is_offered_with_its_name() {
     let (trimmed, opts) = options(&offered, None, None, None, &boxes(), &mut work()).unwrap();
     assert_eq!(trimmed, 0);
     assert_eq!(opts.len(), tools.len() + 1);
+}
+
+/// R1: a lookup-framed chat. core `gateBias("search")` is exactly `{ prefer: ["search", "drive"], hint: "The user
+/// framed this chat as a lookup." }`. The hint shortens the budget, so the cap is 3 tools; the preferred tools must
+/// spread one per box, or the three search tools fill it and the Drive tool is dropped.
+#[test]
+fn a_lookup_frame_keeps_a_drive_tool_with_the_search_tool() {
+    const HINT: &str = "The user framed this chat as a lookup.";
+    for limits in [
+        PROD,
+        Limits {
+            max_choice: 360.0,
+            ..PROD
+        },
+    ] {
+        let (_, opts) = shaped_hint(&["search", "drive"], HINT, limits);
+        let ids: Vec<String> = opts.iter().map(|o| text(&o.id)).collect();
+        assert_eq!(ids[0], "tavily_search", "{ids:?}");
+        assert!(
+            ids.contains(&"drive_search_files".to_string()),
+            "a lookup frame dropped the Drive tools: {ids:?}"
+        );
+        assert_eq!(ids.last().unwrap(), "none", "{ids:?}");
+        // The Drive question still gets its tool.
+        let got = stub_pick(&opts, &["google drive", "documents"]);
+        assert_eq!(got, "drive_search_files", "{ids:?}");
+        // And the web question still gets a search tool.
+        let got = stub_pick(&opts, &["news", "current"]);
+        assert!(
+            ["tavily_search", "web_search"].contains(&got.as_str()),
+            "{got}"
+        );
+    }
 }
