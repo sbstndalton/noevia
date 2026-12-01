@@ -51,7 +51,9 @@ async function withDom(server, { role = 'admin', hash = '#/chat', handler = () =
   const { SessionContext } = await ssr('/src/v2/data/session.tsx');
   const { ShellContext } = await ssr('/src/v2/shell/shell-context.tsx');
   const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: {}, setLayout() {} };
-  const session = { user: { id: 'u1', username: 'someone', displayName: 'Someone', role }, signOut: async () => {} };
+  const session = { user: { id: 'u1', username: 'someone', displayName: 'Someone', role }, signOut: async () => {}, setDiaryEnabled() {} };
+  // The real SessionProvider tells the Code request helpers who this is; the harness mounts the context directly, so it does the same.
+  (await ssr('/src/shared/code/api.ts')).setCodeActor(role === 'admin');
   const settle = async (ms = 60) => {
     await act(async () => { await new Promise((r) => setTimeout(r, ms)); });
     // A screen fetched on first use (React.lazy, src/v2/shell/lazy.tsx) shows its Loading note until its chunk arrives; on a busy machine that takes longer than any fixed pause.

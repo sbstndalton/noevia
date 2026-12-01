@@ -29,14 +29,14 @@ export function ComposerChips({ items, inProject, disabled, onRemove }: { items:
   const t = useT();
   if (!items.length) return null;
   return (
-    <ul aria-label={t('chat.attach.filesOnMessage')} className="flex flex-wrap gap-1.5">
+    <ul aria-label={t('chat.attach.filesOnMessage')} className="flex flex-wrap gap-1.5 phone:gap-y-5">
       {items.map((a) => {
         const Icon = a.image ? ImageIcon : FileText;
         return (
           <li key={a.name} className="inline-flex max-w-64 items-center gap-1 rounded-full bg-surface py-0.5 pl-2.5 pr-0.5 text-xs text-fg">
             <Icon className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
             <span className="truncate" title={a.name}>{a.name}</span>
-            <Button variant="ghost" size="icon-sm" className="size-6 rounded-full" disabled={disabled} aria-label={removeHint(inProject, a.name)} onClick={() => onRemove(a.name)}><X className="size-3" /></Button>
+            <Button variant="ghost" size="chip" disabled={disabled} aria-label={removeHint(inProject, a.name)} onClick={() => onRemove(a.name)}><X className="size-3" /></Button>
           </li>
         );
       })}

@@ -10,7 +10,7 @@ function SelectTrigger({ className, children, ...props }: React.ComponentProps<t
   return (
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
-      className={cn('inline-flex h-8 items-center gap-1 rounded-md px-2 text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring', className)}
+      className={cn('inline-flex h-8 phone:min-h-touch items-center gap-1 rounded-md px-2 text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring', className)}
       {...props}
     >
       {children}
@@ -39,7 +39,7 @@ function SelectItem({ className, children, ...props }: React.ComponentProps<type
   return (
     <SelectPrimitive.Item
       data-slot="select-item"
-      className={cn('relative flex h-row cursor-default items-center rounded-md pr-8 pl-2 text-sm outline-none select-none data-[highlighted]:bg-hover', className)}
+      className={cn('relative flex h-row phone:min-h-touch cursor-default items-center rounded-md pr-8 pl-2 text-sm outline-none select-none data-[highlighted]:bg-hover', className)}
       {...props}
     >
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>

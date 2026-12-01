@@ -18,7 +18,7 @@ export function RouteFallbackNote({ reply }: { reply: { routeFallbacks?: unknown
       <ul className="flex min-w-0 flex-col gap-0.5 text-xs text-fg-muted">
         {notes.map((s, i) => <li key={i} className="break-words">{s}</li>)}
       </ul>
-      {openSettings && <Button size="sm" variant="secondary" className="min-h-touch sm:min-h-8" onClick={() => openSettings('Engine')}>{t('chat.route.fallback.choose')}</Button>}
+      {openSettings && <Button size="sm" variant="secondary" className="min-h-touch md:min-h-8" onClick={() => openSettings('Engine')}>{t('chat.route.fallback.choose')}</Button>}
     </div>
   );
 }

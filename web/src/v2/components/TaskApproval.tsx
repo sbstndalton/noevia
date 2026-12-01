@@ -28,7 +28,8 @@ function PlanApproval({ approval }: { approval: CodeApproval }) {
 
 /** What the task asks permission for, with the answers classic offers: Allow once, Decline and (where it applies) Allow for this task. A finished,
  *  reviewed change and a proposed plan have their own cards. The click answers the card that is on screen, by its id. */
-export function TaskApproval({ approval, busy, onDecide }: { approval: CodeApproval; busy: boolean; onDecide: Decide }) {
+/** Without `onDecide` the card is read-only (a member reading their project's task): the same words and verdict, no answer buttons, no hint about answering. */
+export function TaskApproval({ approval, busy, onDecide }: { approval: CodeApproval; busy: boolean; onDecide?: Decide }) {
   const t = useT();
   const id = approval.id; // bound to the card on screen, so a click answers this card and no later one
   const label = KNOWN_ACTIONS.has(approval.action) ? actionLabel(approval.action) : t('projects.approval.permission');
@@ -53,17 +54,17 @@ export function TaskApproval({ approval, busy, onDecide }: { approval: CodeAppro
       {noChange ? (
         <>
           <p className="text-fg-muted">{t('projects.approval.noChange')}</p>
-          <div className="flex flex-wrap gap-2"><Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('deny', id)}>{t('common.close')}</Button></div>
+          {onDecide && <div className="flex flex-wrap gap-2"><Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('deny', id)}>{t('common.close')}</Button></div>}
         </>
-      ) : (
+      ) : !onDecide ? null : (
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('approve', id)}>{review ? acceptLabel(approval) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce')}</Button>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</Button>
           {hasStandingAnswer(approval) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => onDecide('approve_all', id)}>{t('projects.approval.allowTask')}</Button>}
         </div>
       )}
-      {review && !noChange && <p className="text-xs text-fg-subtle">{t('projects.approval.advice')}</p>}
-      {!hasStandingAnswer(approval) && !review && !plan && <p className="text-xs text-fg-subtle">{t('projects.approval.everyTime')}</p>}
+      {onDecide && review && !noChange && <p className="text-xs text-fg-subtle">{t('projects.approval.advice')}</p>}
+      {onDecide && !hasStandingAnswer(approval) && !review && !plan && <p className="text-xs text-fg-subtle">{t('projects.approval.everyTime')}</p>}
     </div>
   );
 }

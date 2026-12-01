@@ -19,11 +19,11 @@ const CodeTab = lazyNamed(() => import('./ProjectCode'), 'CodeTab');
 export type ProjectTab = 'overview' | 'research' | 'browser' | 'code';
 
 /** The tabs a project shows. Overview is always there. Research, Browser and Code appear only once their own access check has said yes
- *  (feature switch on, an administrator, the server answered); a tab the address asks for before that is held on Overview, then opens. */
+ *  (feature switch on, the server answered; for Code a member's own project answers too, read-only); a tab the address asks for before that is held on Overview, then opens. */
 export function useProjectTabs(project: Project, t: Translate): { tabs: { id: ProjectTab; label: string }[]; active: ProjectTab; panel: (id: ProjectTab) => ReactNode } {
   const research = useProjectGate('deepResearch', project.id, fetchResearch);
   const browser = useProjectGate('browserExecutor', project.id, fetchBrowser);
-  const code = useProjectGate('codeHarness', project.id, fetchCode);
+  const code = useProjectGate('codeHarness', project.id, fetchCode, { membersRead: true });
   const parts = useHashParts();
   const requested = parts[1] as ProjectTab | undefined;
   const allowed: Record<Exclude<ProjectTab, 'overview'>, GateAccess> = { research: research.access, browser: browser.access, code: code.access };
@@ -35,7 +35,7 @@ export function useProjectTabs(project: Project, t: Translate): { tabs: { id: Pr
   const panel = (id: ProjectTab): ReactNode => {
     if (id === 'research' && research.data) return <Later><ResearchTab key={project.id} project={project} initial={research.data} /></Later>;
     if (id === 'browser' && browser.data) return <Later><BrowserTab key={project.id} project={project} initial={browser.data} /></Later>;
-    if (id === 'code' && code.data) return <Later><CodeTab key={project.id} project={project} initial={code.data} /></Later>;
+    if (id === 'code' && code.data) return <Later><CodeTab key={project.id} project={project} initial={code.data} canAct={code.canAct} /></Later>;
     return null;
   };
   return { tabs, active, panel };

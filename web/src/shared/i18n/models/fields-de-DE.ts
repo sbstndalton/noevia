@@ -169,7 +169,7 @@ export const DE_DE_FIELDS: Partial<Record<keyof typeof EN_GB_FIELDS, string>> = 
   'mm.field.reasoning.label': "Reasoning / Denken aktivieren",
   'mm.field.reasoning.help': "Ob das Modell seinen Reasoning-Modus (Denken) nutzt. „auto“ = aus dem Chat-Template erkannt (für die meisten Reasoning-Modelle der richtige Standard). „on“ erzwingt Denken immer, „off“ überspringt es für geringere Latenz.",
   'mm.field.reasoning-format.label': "Ausgabeformat des Reasonings",
-  'mm.field.reasoning-format.help': "Wie Gedanken in Antworten erscheinen. „deepseek“ = Gedanken in message.reasoning_content (OpenAI-kompatible Clients wie OpenWebUI blenden sie aus). „deepseek-legacy“ = behält <think>-Tags zusätzlich im Inhalt. „none“ = roh, ungeparst. Standard: auto.",
+  'mm.field.reasoning-format.help': "Wie Gedanken in Antworten erscheinen. Die Gedanken stehen in message.reasoning_content (OpenAI-kompatible Clients wie OpenWebUI blenden sie aus); die ältere Variante behält zusätzlich <think>-Tags im Inhalt. „none“ = roh, ungeparst. Standard: auto.",
   'mm.field.reasoning-budget.label': "Token-Budget fürs Reasoning",
   'mm.field.reasoning-budget.help': "Maximale Tokens, die das Modell pro Antwort für Reasoning ausgeben darf. -1 = unbegrenzt (Standard), 0 = Denken ganz überspringen, N>0 = harte Obergrenze. Grobe Zuordnung zu OpenAI-„reasoning_effort“: low ≈ 512, medium ≈ 2048, high ≈ 8192 oder -1.",
   'mm.field.reasoning-budget-message.label': "Abbruchnachricht bei Reasoning-Budget",

@@ -454,6 +454,10 @@ export interface InstalledModel {
   mtp?: {supported:boolean;enabled:boolean;reason:string};
   /** #1179: true when the model is the system routing model (the decision role, as the server reports it); absent on older servers. */
   system?: boolean;
+  /** #228: the server's own answer to "can this model answer a chat". Only an exact `false` hides it from the pickers; absent (an older server) hides nothing. */
+  chatCapable?: boolean;
+  /** #228: the server's own answer to "can this model be served right now". Only an exact `false` hides it from the pickers; absent hides nothing. */
+  servable?: boolean;
   name: string;
   sizeGB: number | null;
   loaded: boolean;

@@ -169,7 +169,7 @@ export const NL_NL_FIELDS: Partial<Record<keyof typeof EN_GB_FIELDS, string>> = 
   'mm.field.reasoning.label': "Redeneren / denken inschakelen",
   'mm.field.reasoning.help': "Of het model zijn redeneermodus (denken) gebruikt. \"auto\" = herkend uit het chattemplate (de juiste standaard voor de meeste redeneermodellen). Forceer \"on\" om altijd te denken, \"off\" om het denken over te slaan voor lagere latentie.",
   'mm.field.reasoning-format.label': "Uitvoerformaat van redeneren",
-  'mm.field.reasoning-format.help': "Hoe gedachten in antwoorden verschijnen. \"deepseek\" = gedachten in message.reasoning_content (OpenAI-compatibele clients zoals OpenWebUI verbergen ze). \"deepseek-legacy\" = behoudt ook <think>-tags in de inhoud. \"none\" = ruw, niet geparseerd. Standaard: auto.",
+  'mm.field.reasoning-format.help': "Hoe gedachten in antwoorden verschijnen. De opties met een apart veld zetten gedachten in message.reasoning_content (OpenAI-compatibele clients zoals OpenWebUI verbergen ze); de oudere behoudt ook <think>-tags in de inhoud. \"none\" = ruw, niet geparseerd. Standaard: auto.",
   'mm.field.reasoning-budget.label': "Tokenbudget voor redeneren",
   'mm.field.reasoning-budget.help': "Max. tokens die het model per antwoord aan redeneren mag besteden. -1 = onbeperkt (standaard), 0 = denken helemaal overslaan, N>0 = harde limiet. Grove vertaling naar OpenAI's \"reasoning_effort\": low ≈ 512, medium ≈ 2048, high ≈ 8192 of -1.",
   'mm.field.reasoning-budget-message.label': "Afkapbericht bij redeneerbudget",

@@ -14,7 +14,7 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..', '..');
 const OLD_BRAND = /cowork(?!er)/gi; // "cowork", "Cowork", "COWORK", but not "coworker"/"Coworkers"
-const OLD_MODELS = /(?<![a-z])(laya|kev)(?![a-z])/gi;
+const OLD_MODELS = /(?<![a-z])(laya|kev|qwen[0-9.a-z-]*|gemma[0-9.a-z-]*|mistral|inkling|lfm2|deepseek[a-z-]*|llama-[0-9]+)(?![a-z])/gi;
 const OLD_FEATURE = /coworker/gi; // "Coworkers", "coworker", "COWORKER_NAME_MAX", "sidebar.coworkers"
 
 // Files where the legacy names are allowed: the one place the client keeps them.
@@ -95,8 +95,8 @@ test('the legacy Assistants list holds only the old address segment and search w
 
 test('the guard itself catches the old names, the old feature name in any case, and leaves look-alikes alone', () => {
   const hit = (s, res = [OLD_BRAND, OLD_MODELS]) => res.some((re) => { re.lastIndex = 0; return re.test(s); });
-  for (const bad of ['Cowork task', "mode: 'cowork'", 'COWORK_VERSION', 'cowork-web', 'Decisions (Laya/Kev)', 'laya_router', 'kev-1b']) assert.equal(hit(bad), true, bad);
-  for (const fine of ['Coworkers', 'coworker', 'System one', 'kevlar', 'playa']) assert.equal(hit(fine), false, fine);
+  for (const bad of ['Cowork task', "mode: 'cowork'", 'COWORK_VERSION', 'cowork-web', 'Decisions (Laya/Kev)', 'laya_router', 'kev-1b', 'qwen3-8b', 'Gemma', 'deepseek-legacy']) assert.equal(hit(bad), true, bad);
+  for (const fine of ['Coworkers', 'coworker', 'System one', 'kevlar', 'playa', 'displayable', 'balayage', 'llama-bench']) assert.equal(hit(fine), false, fine);
   for (const bad of ['Coworkers', 'coworker', 'sidebar.coworkers', 'COWORKER_NAME_MAX', 'CoworkerForm', '#/coworkers/x']) assert.equal(hit(bad, [OLD_FEATURE]), true, bad);
   for (const fine of ['Assistants', 'assistant', 'cowork', 'co-worker']) assert.equal(hit(fine, [OLD_FEATURE]), false, fine);
 });

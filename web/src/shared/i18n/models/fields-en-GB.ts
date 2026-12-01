@@ -170,7 +170,7 @@ export const EN_GB_FIELDS = {
   'mm.field.reasoning.label': "Enable reasoning / thinking",
   'mm.field.reasoning.help': "Whether the model uses its reasoning (thinking) mode. 'auto' = detected from the chat template (the right default for most reasoning models). Force 'on' to always think, 'off' to skip thinking for lower latency.",
   'mm.field.reasoning-format.label': "Reasoning output format",
-  'mm.field.reasoning-format.help': "How thoughts appear in responses. 'deepseek' = thoughts in message.reasoning_content (OpenAI-compatible clients like OpenWebUI hide them). 'deepseek-legacy' = keeps <think> tags in content too. 'none' = raw, unparsed. Default: auto.",
+  'mm.field.reasoning-format.help': "How thoughts appear in responses. The separate-field options put thoughts in message.reasoning_content (OpenAI-compatible clients like OpenWebUI hide them); the legacy one keeps <think> tags in content too. 'none' = raw, unparsed. Default: auto.",
   'mm.field.reasoning-budget.label': "Reasoning token budget",
   'mm.field.reasoning-budget.help': "Max tokens the model can spend on reasoning per response. -1 = unlimited (default), 0 = skip thinking entirely, N>0 = hard cap. Rough map to OpenAI 'reasoning_effort': low ≈ 512, medium ≈ 2048, high ≈ 8192 or -1.",
   'mm.field.reasoning-budget-message.label': "Reasoning-budget cutoff message",

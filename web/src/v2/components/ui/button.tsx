@@ -17,12 +17,15 @@ const buttonVariants = cva(
         link: 'text-brand underline-offset-4 hover:underline',
       },
       size: {
-        default: 'h-control px-4',
-        sm: 'h-8 px-3',
-        lg: 'h-11 px-6',
-        icon: 'size-control',
-        'icon-sm': 'size-8',
-        round: 'size-8 rounded-full',
+        // #230: on the phone layout every size has a 44 x 44 px box (the min-h-touch and min-w-touch utilities under the phone variant); desktop sizes are unchanged.
+        default: 'h-control px-4 phone:min-h-touch phone:min-w-touch',
+        sm: 'h-8 px-3 phone:min-h-touch phone:min-w-touch',
+        lg: 'h-11 px-6 phone:min-w-touch',
+        icon: 'size-control phone:min-h-touch phone:min-w-touch',
+        'icon-sm': 'size-8 phone:min-h-touch phone:min-w-touch',
+        round: 'size-8 rounded-full phone:min-h-touch phone:min-w-touch',
+        // A small remove button inside a chip: the chip keeps its size, the hit area grows to 44 x 44 around it (phone:tap, an ::after).
+        chip: 'size-6 rounded-full phone:tap',
       },
     },
     defaultVariants: { variant: 'default', size: 'default' },
@@ -38,9 +41,9 @@ function Button({
 }: React.ComponentProps<'button'> & VariantProps<typeof buttonVariants> & { asChild?: boolean }) {
   const Comp = asChild ? Slot.Root : 'button';
   // Icon-only buttons have no visible text: give them a hover tooltip from their accessible name.
-  const iconOnly = size === 'icon' || size === 'icon-sm' || size === 'round';
+  const iconOnly = size === 'icon' || size === 'icon-sm' || size === 'round' || size === 'chip';
   const title = props.title ?? (iconOnly && typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined);
-  return <Comp data-slot="button" className={cn(buttonVariants({ variant, size, className }))} {...props} title={title} />;
+  return <Comp data-slot="button" data-tap={size === 'chip' ? 'own' : undefined} className={cn(buttonVariants({ variant, size, className }))} {...props} title={title} />;
 }
 
 export { Button, buttonVariants };

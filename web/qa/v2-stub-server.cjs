@@ -5,13 +5,14 @@
 //   npm run build && node qa/v2-stub-server.cjs [port]   → http://127.0.0.1:<port>/ui-v2.html
 //   QA_SETUP=1 starts as a brand-new server (the first-run wizard; setup code qa-setup-code); QA_ONBOARD=member|admin|both makes that account's start unfinished so the guided walk-through shows after sign-in.
 //   QA_NATIVE=1 turns native-app sign-ins on (Settings > Devices lists two synthetic apps, revocable); QA_SHARING=off|lan|unavailable sets file sharing (default off: Connect a device turns it on); QA_FAIL_DEVICES=1 makes app-password and native-app writes answer 500.
-//   QA_FRAMING=1 turns chat organising on (tags on two chats, a link between them, a suggested project and tags after a new chat's first message); QA_CONTEXT=<percent> sets how full the chat memory reads (default 38; Compact lowers it to 30); QA_SKILLS=1 gives the QA HomeLab project one reviewed skill to pin; QA_CODE=1 turns the code harness on (Task mode in the QA HomeLab project, a task that waits for permission); QA_ENGINE_VIEW=1 turns the `engineView` switch on (Engine > Live) and adds the synthetic data it reads: a varying reply speed, a flagged system model, a loaded model whose name only looks like a system one, and the service assignments; QA_ENGINE_VIEW=1 also serves GET /api/engine/devices in the shape the Backend plan gives (admin: full readings; member: the reduced answer), with QA_ENGINE_NODEVICES=1 answering 404 (the route is not there) and QA_ENGINE_DEVICES_FAIL=1 answering 500; QA_ENGINE_MACHINES_FAIL=1 makes the machines list (GET /api/models/machines) answer 500, so the Live section's "Machines list unavailable" path can be seen; QA_ENGINE_DEVICES_STALE=1 freezing measuredAt at a time a minute before the stub started (a server whose readings stopped moving: the screen must say 'Stale reading'); otherwise measuredAt is the time of each read; QA_RELEASE=1 makes deleting Synthetic-Embed refuse 'in use' six times before it goes through (the wait-for-release state).
+//   QA_FRAMING=1 turns chat organising on (tags on two chats, a link between them, a suggested project and tags after a new chat's first message); QA_CONTEXT=<percent> sets how full the chat memory reads (default 38; Compact lowers it to 30); QA_SKILLS=1 gives the QA HomeLab project one reviewed skill to pin; QA_CODE=1 turns the code harness on (Task mode in the QA HomeLab project, a task that waits for permission); QA_ENGINE_VIEW=1 turns the `engineView` switch on (Engine > Live) and adds the synthetic data it reads: a varying reply speed, a flagged system model, a loaded model whose name only looks like a system one, and the service assignments; QA_ENGINE_VIEW=1 also serves GET /api/engine/devices in the shape the Backend plan gives (admin: full readings; member: the reduced answer), with QA_ENGINE_NODEVICES=1 answering 404 (the route is not there) and QA_ENGINE_DEVICES_FAIL=1 answering 500; QA_ENGINE_MACHINES_FAIL=1 makes the machines list (GET /api/models/machines) answer 500, so the Live section's "Machines list unavailable" path can be seen; QA_ENGINE_PLACEMENT=measured|estimated|wide|nolayers|off serves GET /api/engine/placement (administrators; a member gets 403) with a per-layer list for the layer strip (see the route); QA_ENGINE_DEVICES_STALE=1 freezing measuredAt at a time a minute before the stub started (a server whose readings stopped moving: the screen must say 'Stale reading'); otherwise measuredAt is the time of each read; QA_RELEASE=1 makes deleting Synthetic-Embed refuse 'in use' six times before it goes through (the wait-for-release state).
 //   QA_CONNECT=drive|nextcloud sets how Settings > Integrations starts (drive: Drive connected with a backup copy switch; default: Drive not connected, Nextcloud sign-in needs repair); QA_CHATGPT=1 turns Sign in with ChatGPT on (device code QA-CHATGPT-1234, approved on the third check); QA_FAIL_CONNECT=1 makes every connection write answer 500.
 //   QA_VERSION=<id> makes /version.json report that build (a page built with another STAMP_VERSION then reloads once, as a phone home-screen app does after a deploy); old addresses such as /c/<chat> answer with the page.
 //   QA_SPACES=off|fail and QA_ASSISTANTS=off|fail: Spaces and Assistants are on by default (two Spaces with pages, one assistant); off makes /api/spaces or /api/specialists answer 404 like an older server (the rail entry is absent), fail makes them answer 500. POST /api/qa-spaces {externalEdit:{space,page,title?,content?}} edits a page as another tab would (its version moves on), {failNext:'save'|'save-409'} refuses the next page write, {deletePage:{space,page}} removes one.
 //   QA_STORAGE=down|slow|legacy|backup-failed sets the Diary's storage health (down: the status read and every Diary write answer 503; slow: the status read takes 3.5 s; legacy: the old Diary on the server's own disk, with the copy offer, 3 synthetic files; backup-failed: the backup line fails); POST /api/qa-diary {storage:'ok'|'down'|'slow'|'legacy'|'backup-failed'} changes it while the page is open.
 //   Project tabs (D8 to D11, synthetic; state in memory, QA project 'QA HomeLab'): QA_RESEARCH=1|off|fail|unavailable (deepResearch switch on / off / the research routes answer 500 / research cannot start; a started job runs 9 s: three questions, then a saved report file; stopping it offers a partial report; QA_FAIL_RESEARCH=1 makes a start answer 500); QA_BROWSER=1|off|noproxy|down (browserExecutor on / off / no network proxy set up / proxy not answering; a started task asks to submit a form after 3 s, then finishes 3 s after the answer); QA_SKILLS=1 also serves the skills list (a skill to review, one on, one with scripts, one that needs fixing; QA_SKILLS_CONFLICT=1 makes the first switch answer 409 with a changed file); QA_CODE=1 turns the code harness on and QA_PIPELINE=1 also adds a planned, audited task with its accept card (plan, audit, evidence, reviewer findings, merge offered); the harness's own start also works (POST /api/projects/proj-qa1/code).
 //   QA_SYNC=1 gives the QA project one linked folder (its sources/sync route counts calls: /api/qa-sync-count); QA_APPEARANCE=light|dark|system is the account's saved appearance (/api/profile/appearance); a message containing 'review-events' streams the routing, scope, remembered-route and first-word events.
+//   QA_MANY_SESSIONS=1 makes Settings > Account list 307 synthetic signed-in devices with one flagged `current: true` (#231); QA_MANY_SESSIONS=noflag lists the same 307 with no `current` flag.
 //   QA_NOMODEL=1 makes the server report no installed model (the chat home says why a first reply cannot start).
 //   Settings > Automatic roles: QA_ROLE_GONE=code,vision starts those roles on a model that is gone; QA_ROLE_MACHINE=smart starts them on a model another machine serves (a save naming it is refused 400); QA_FAILED_LOAD=1 adds an installed model whose last load failed (offered, saveable); QA_ROLE_SYSTEM=creative starts those roles on the system model (flagged `system`: installed, but not a chat model, so the row says so and a save clears it or blocks); POST /api/qa-roles {moveToMachine:{model,roles:['smart']}} moves a model to another machine while the page is open.
 //   Chat and gone roles (#3505): QA_ROLE_FALLBACK=1 makes every reply say Smart's gone model was replaced (meta `fallbacks` and `routingDecision.fallbacks`; =bare sends only the meta list); QA_ROLES_STALE=1 makes every chat send answer the 409 `auto_roles_stale` with `missing` (=old: the English sentence only, no code).
@@ -32,6 +33,15 @@ function zipStored(name, content) {
   return Buffer.concat([local, nm, data, cen, nm, end]);
 }
 
+// #231: QA_MANY_SESSIONS=1 answers 307 synthetic sessions, one flagged `current: true` and placed mid-list; QA_MANY_SESSIONS=noflag
+// answers the same 307 with no `current` flag (an older server). Unset: the two-session default.
+function qaSessions(now) {
+  const mode = process.env.QA_MANY_SESSIONS || '';
+  if (mode !== '1' && mode !== 'noflag') return [{ id: 's1', createdAt: now, lastSeenAt: now, expiresAt: now + 1e9, current: true }, { id: 's2', createdAt: now, lastSeenAt: now - 3600000, expiresAt: now + 1e9, userAgent: 'QA other browser' }];
+  return Array.from({ length: 307 }, (_, i) => ({ id: `qa-s${i + 1}`, createdAt: now - (i + 1) * 90000, lastSeenAt: now - (i + 1) * 60000, expiresAt: now + 1e9, userAgent: `QA automated browser ${i + 1}`,
+    ...(mode === '1' && i === 149 ? { current: true } : {}) }));
+}
+
 const PORT = Number(process.argv[2] || process.env.QA_PORT || 31520);
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 // Two synthetic accounts, both with the password qa-v2-password: qa-v2 (administrator) and qa-member (a member, who must see no admin pages).
@@ -43,10 +53,15 @@ const ONBOARD = process.env.QA_ONBOARD || '';
 if (ONBOARD === 'member' || ONBOARD === 'both') ACCOUNTS['qa-member'].onboarded = false;
 if (ONBOARD === 'admin' || ONBOARD === 'both') ACCOUNTS['qa-v2'].onboarded = false;
 let USER = ACCOUNTS['qa-v2'];
-const CODE_ON = process.env.QA_CODE === '1' || process.env.QA_PIPELINE === '1';
+// QA_MEMBER_CODE=1 (#218): the harness is on and a member's read of their own project's Code tab answers 200 (a repository, two tasks, one with a diff to read); every start, approve and cancel from a member still answers 403 (counted at /api/qa-member-acts). Without it a member's read answers 403, as the server did before the read-only view.
+const MEMBER_CODE = process.env.QA_MEMBER_CODE === '1';
+const CODE_ON = process.env.QA_CODE === '1' || process.env.QA_PIPELINE === '1' || MEMBER_CODE;
 const RESEARCH = process.env.QA_RESEARCH || '';
 const BROWSER = process.env.QA_BROWSER || '';
 const ENGINE_VIEW = process.env.QA_ENGINE_VIEW === '1';
+// QA_ENGINE_PLACEMENT (see the /api/engine/placement route): measured (the default), estimated, wide, nolayers or off.
+const PLACEMENT = process.env.QA_ENGINE_PLACEMENT || 'measured';
+const PLACEMENT_NAMED = ENGINE_VIEW && ['measured', 'estimated', 'wide'].includes(process.env.QA_ENGINE_PLACEMENT || '');
 const STUB_STARTED = Date.now();
 const now = Date.now();
 const state = {
@@ -378,7 +393,7 @@ http.createServer(async (req, res) => {
     return json({ user: USER });
   }
   if (!state.signedIn) return json({ error: 'not signed in' }, 401);
-  if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }], sessions: [{ id: 's1', createdAt: now, lastSeenAt: now, expiresAt: now + 1e9, current: true }, { id: 's2', createdAt: now, lastSeenAt: now - 3600000, expiresAt: now + 1e9, userAgent: 'QA other browser' }] });
+  if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }], sessions: qaSessions(now) });
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
   if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW } });
@@ -416,7 +431,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/freechats') { state.freeChats = b.chats; return json({ ok: true }); }
   let m;
   if ((m = /^\/api\/projects\/([^/]+)\/chats$/.exec(p))) { const pr = state.projects.find((x) => x.id === m[1]); if (pr) pr.chats = b.chats; return json({ ok: true }); }
-  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) { const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]); Object.assign(pr || {}, b); return json({ ok: true }); }
+  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) { const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]); Object.assign(pr || {}, b); if (pr && b.model === null) delete pr.model; /* #228: model:null clears the stored model, as the real server does */ return json({ ok: true }); }
   // Project files (v2 Projects): upload runs as a job the page polls; a name already stored is refused as classic's server does; synthetic only.
   if ((m = /^\/api\/projects\/([^/]+)\/upload$/.exec(p)) && req.method === 'POST') {
     const pr = state.projects.find((x) => x.id === m[1]) || Object.values(state.contexts).find((x) => x.id === m[1]);
@@ -692,6 +707,14 @@ http.createServer(async (req, res) => {
       approval: P.status === 'waiting_approval' ? { id: 'ap-qa-pipe', action: 'review_change', title: 'Accept the change', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/fix-login', baseSha: '0000000bbbb2222', headSha: '2222222cccc4444', files: ['src/login.js', 'test/login.test.js'] }, diff: null,
         review: { status: 'completed', reviewer: 'planner', baseSha: '0000000bbbb2222', headSha: '2222222cccc4444', verdict: 'approve', summary: 'The change does what the plan says.', findings }, verdict: { verdict: 'approve', summary: 'The change does what the plan says.', findings: 2 }, audit, evidence: { revision: 2, headSha: '2222222cccc4444', planHash: 'hhhhhhhhhhhhhhhhhh', tests, completeness: null }, merge: { into: 'main', from: 'task/fix-login', to: '2222222cccc4444' }, mergeWithheld: null } : null };
   };
+  const memberTasks = () => [{ id: 'qa-m1', status: 'waiting_approval', stage: 'edit', updatedAt: Date.now() - 30000, title: 'Tidy the readme', branch: 'task/tidy-readme' }, { id: 'qa-m2', status: 'completed', stage: null, updatedAt: Date.now() - 3600000, title: 'Rename the helper', branch: 'task/rename-helper' }].map(codeTaskView);
+  if (p === '/api/qa-member-acts') return json({ count: state.memberActs || 0 });
+  if (CODE_ON && USER.role !== 'admin' && /^\/api\/projects\/proj-qa1\/code(\/|$)/.test(p)) {
+    if (!MEMBER_CODE || req.method !== 'GET') { if (req.method !== 'GET') state.memberActs = (state.memberActs || 0) + 1; return json({ error: 'Administrator required' }, 403); }
+    if (p === '/api/projects/proj-qa1/code') return json({ ...CODE_STATE(), tasks: memberTasks() });
+    const mt = memberTasks().find((x) => p === `/api/projects/proj-qa1/code/${x.id}`);
+    return mt ? json(mt) : json({ error: 'not found' }, 404);
+  }
   if (p === '/api/projects/proj-qa1/code' && req.method === 'GET') return CODE_ON ? json(CODE_STATE()) : json({ error: 'Not found.' }, 404);
   if (p === '/api/projects/proj-qa1/code' && req.method === 'POST') {
     if (!CODE_ON) return json({ error: 'Not found.' }, 404);
@@ -792,8 +815,27 @@ http.createServer(async (req, res) => {
     const measuredAt = process.env.QA_ENGINE_DEVICES_STALE === '1' ? new Date(STUB_STARTED - 60_000).toISOString() : new Date().toISOString();
     return json({ measuredAt, machines: [
       { machineId: 'server', name: 'This server', kind: 'server', source: 'local', reason: null, devices: admin ? devices : devices.map(reduced) },
-      { machineId: 'local', name: 'Local engine', kind: 'engine', source: 'none', reason: 'noExporter', devices: [] },
+      PLACEMENT_NAMED
+        ? { machineId: 'local', name: 'Local engine', kind: 'engine', source: 'agent', reason: null, devices: [{ id: 'gpu0', kind: 'gpu', name: 'Synthetic GPU A', memTotalBytes: 17179869184, memUsedBytes: 12884901888 }, { id: 'gpu1', kind: 'gpu', name: 'Synthetic GPU B', memTotalBytes: 17179869184, memUsedBytes: 6442450944 }, { id: 'ram', kind: 'ram', name: 'RAM', memTotalBytes: 68719476736, memUsedBytes: 8589934592 }] }
+        : { machineId: 'local', name: 'Local engine', kind: 'engine', source: 'none', reason: 'noExporter', devices: [] },
       { machineId: 'qa-m1', name: 'Garage box', kind: 'engine', source: 'none', reason: 'noExporter', devices: [] },
+    ] });
+  }
+  // Engine > Live layer strip (synthetic; GET /api/engine/placement, the Backend plan's #9, administrators only: a member gets 403). One resident model spread over two devices
+  // with a per-layer list (48 layers, 32 on the first device and 16 on the second) and one without a list (so its row has no strip). QA_ENGINE_PLACEMENT=estimated labels the
+  // numbers an estimate (the layer map is then 'derived'); =wide spreads 160 layers over three devices (the strip groups them into runs); =off answers 404 (the route is not there);
+  // =nolayers leaves every list out (nothing is drawn). With any of the first three set, the local engine machine also reports its devices, so the strip can name them from data.
+  if (p === '/api/engine/placement' && req.method === 'GET' && ENGINE_VIEW) {
+    if (PLACEMENT === 'off') return json({ error: 'not_found' }, 404);
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    const GIB = 1073741824;
+    const estimated = PLACEMENT === 'estimated';
+    const split = PLACEMENT === 'wide' ? [['gpu0', 90], ['gpu1', 50], ['ram', 20]] : [['gpu0', 32], ['gpu1', 16]];
+    const layers = split.flatMap(([deviceId, n], k) => Array.from({ length: n }, (_, j) => ({ i: split.slice(0, k).reduce((a, [, m]) => a + m, 0) + j, deviceId, expertsDeviceId: null })));
+    const withLayers = PLACEMENT !== 'nolayers';
+    return json({ version: 'pl-qa-1', models: [
+      { model: 'Synthetic-27B', machineId: 'local', roles: ['smart'], parts: split.map(([deviceId, n]) => ({ deviceId, weightsBytes: Math.round(n * 0.2 * GIB), kvBytes: Math.round(n * 0.04 * GIB), computeBytes: 300000000 })), spill: { ramBytes: 0, ssdBytes: 0 }, ctx: 32768, kvType: 'q8_0', splitMode: 'layer', source: estimated ? 'estimated' : 'measured', ...(withLayers ? { layers, layersSource: estimated ? 'derived' : 'measured' } : {}) },
+      { model: 'Synthetic-Embed', machineId: 'local', roles: ['embedding'], parts: [{ deviceId: 'gpu0', weightsBytes: 600000000, kvBytes: 0, computeBytes: 12000000 }], spill: { ramBytes: 0, ssdBytes: 0 }, ctx: 8192, kvType: 'f16', splitMode: 'none', source: 'measured' },
     ] });
   }
   if (p === '/api/models/assignments' && req.method === 'GET' && ENGINE_VIEW) return json({ admin: USER.role === 'admin', services: [{ id: 'embedding', model: 'Synthetic-Embed', state: 'active', canChange: false }, { id: 'reranker', model: null, state: 'off', canChange: false }, { id: 'decision', model: 'Synthetic-Router', state: 'active', canChange: false }, { id: 'sensitivity', model: null, state: 'active', canChange: false, shared: true }] });

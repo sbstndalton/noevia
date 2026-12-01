@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { usePref } from '../lib/persist';
-import { segTones } from '../lib/seg-tones';
+import { segDeviceTones, segTones } from '../lib/seg-tones';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 
@@ -107,16 +107,34 @@ export function mix(a: string, b: string, weightA: number): string {
 
 export type ContrastIssue = { label: string; ratio: number; floor: number };
 
-/** Readability problems with a custom palette (floors from OPUS-DESIGN-SPEC §2). */
+/** Share of the text colour in each translucent wash (tokens.css: --field 7% dark / 5.5% light, :root[data-custom] --selected 13%, --elevated 10%). */
+const WASH = { field: { dark: 0.07, light: 0.055 }, selected: 0.13, elevated: 0.1 } as const;
+
+/**
+ * Readability problems with a custom palette (floors from OPUS-DESIGN-SPEC §2). Besides text on the page, every muted-text pair the app really paints
+ * is checked, each over the card (--surface) and, where the chip also sits on the page, over the page too; the worst backdrop is the one reported:
+ *  - muted text (text-fg-muted) on the card, as in cards, rows, hints and the Engine memory note;
+ *  - muted text on the --field wash (outline badges, frame/route chips, #tag chips, pipeline steps, tonal inputs) over the card and over the page;
+ *  - muted text on --elevated (table headers in generated UI, the quick-toggle pills);
+ *  - the role chip: default Badge text (text-fg) on its --selected wash, over the card (Engine > Live roles).
+ */
 export function contrastIssues(c: CustomColors): ContrastIssue[] {
-  const checks: [string, string, string, number][] = [
-    ['Text on background', c.text, c.bg, 7],
-    ['Text on surface', c.text, c.surface, 4.5],
-    ['Muted text', mix(c.text, c.bg, 0.78), c.bg, 4.5],
-    ['Subtle text', mix(c.text, c.bg, 0.64), c.bg, 4.5],
-    ['Accent on background', c.accent, c.bg, 3],
+  const muted = mix(c.text, c.bg, 0.78);
+  const dark = luminance(c.bg) <= 0.4;
+  const field = (base: string) => mix(c.text, base, dark ? WASH.field.dark : WASH.field.light);
+  const worst = (fg: string, bgs: string[]) => Math.min(...bgs.map((bg) => contrast(fg, bg)));
+  const checks: [string, number, number][] = [
+    ['Text on background', contrast(c.text, c.bg), 7],
+    ['Text on surface', contrast(c.text, c.surface), 4.5],
+    ['Muted text', contrast(muted, c.bg), 4.5],
+    ['Muted text on surface', contrast(muted, c.surface), 4.5],
+    ['Muted text on chip', worst(muted, [field(c.surface), field(c.bg)]), 4.5],
+    ['Muted text on raised card', contrast(muted, mix(c.surface, c.text, 1 - WASH.elevated)), 4.5],
+    ['Role chip text', contrast(c.text, mix(c.text, c.surface, WASH.selected)), 4.5],
+    ['Subtle text', contrast(mix(c.text, c.bg, 0.64), c.bg), 4.5],
+    ['Accent on background', contrast(c.accent, c.bg), 3],
   ];
-  return checks.map(([label, fg, bg, floor]) => ({ label, ratio: contrast(fg, bg), floor })).filter((i) => i.ratio < i.floor);
+  return checks.map(([label, ratio, floor]) => ({ label, ratio, floor })).filter((i) => i.ratio < i.floor);
 }
 
 /** The preset's palette as it resolves now, read from tokens.css through a probe element. */
@@ -143,14 +161,16 @@ export function customRootState(custom: CustomColors, trueBlack: boolean) {
   const oled = trueBlack && mode === 'dark';
   const accentFg: 'dark' | 'light' = contrast(toHex([17, 17, 17]), custom.accent) >= contrast(toHex([255, 255, 255]), custom.accent) ? 'dark' : 'light';
   const tones = segTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
+  const devices = segDeviceTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
   const vars: Record<string, string | null> = {
     // True black takes the page and surface colours from tokens.css, so the picked bg/surface are not set inline.
     '--bg': oled ? null : custom.bg, '--surface': oled ? null : custom.surface, '--text': custom.text, '--accent': custom.accent,
     '--seg-model': tones?.model ?? null, '--seg-kv': tones?.kv ?? null, '--seg-track': tones?.track ?? null,
+    '--seg-dev-3': devices?.[0] ?? null, '--seg-dev-4': devices?.[1] ?? null, '--seg-dev-5': devices?.[2] ?? null, '--seg-dev-6': devices?.[3] ?? null,
   };
   return { mode, oled, accentFg, vars };
 }
-const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track'] as const;
+const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track', '--seg-dev-3', '--seg-dev-4', '--seg-dev-5', '--seg-dev-6'] as const;
 
 const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dark' =>
   choice === 'system' ? (prefersLight ? 'light' : 'dark') : choice;

@@ -200,7 +200,7 @@ export function AssistantForm({ mode, spaces: known, onSaved, onDeleted, onClose
                   <span id="asst-default-space" className="text-sm font-medium">{t('spaces.asst.form.defaultSpace')}</span>
                   <RadioGroup aria-labelledby="asst-default-space" value={draft.defaultSpace ?? ''} disabled={busy} onValueChange={(v) => edit({ defaultSpace: v || null })}>
                     {[{ id: '', name: t('spaces.asst.form.none') }, ...draft.spaces.map((id) => ({ id, name: spaces?.find((s) => s.id === id)?.name ?? t('spaces.asst.spaceGone') }))].map((o) => (
-                      <label key={o.id || 'none'} className="flex min-h-8 min-w-0 items-center gap-2 text-sm"><RadioGroupItem value={o.id} /><span className="min-w-0 break-words">{o.name}</span></label>
+                      <label key={o.id || 'none'} className="flex min-h-8 phone:min-h-touch min-w-0 items-center gap-2 text-sm"><RadioGroupItem value={o.id} /><span className="min-w-0 break-words">{o.name}</span></label>
                     ))}
                   </RadioGroup>
                 </div>

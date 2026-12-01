@@ -169,7 +169,7 @@ export const PT_BR_FIELDS: Partial<Record<keyof typeof EN_GB_FIELDS, string>> = 
   'mm.field.reasoning.label': "Ativar raciocínio / pensamento",
   'mm.field.reasoning.help': "Se o modelo usa seu modo de raciocínio (pensamento). \"auto\" = detectado a partir do template de chat (o padrão certo para a maioria dos modelos de raciocínio). Force \"on\" para sempre pensar, \"off\" para pular o pensamento e reduzir a latência.",
   'mm.field.reasoning-format.label': "Formato de saída do raciocínio",
-  'mm.field.reasoning-format.help': "Como os pensamentos aparecem nas respostas. \"deepseek\" = pensamentos em message.reasoning_content (clientes compatíveis com OpenAI, como o OpenWebUI, os ocultam). \"deepseek-legacy\" = mantém também as tags <think> no conteúdo. \"none\" = bruto, sem análise. Padrão: auto.",
+  'mm.field.reasoning-format.help': "Como os pensamentos aparecem nas respostas. As opções de campo separado colocam os pensamentos em message.reasoning_content (clientes compatíveis com OpenAI, como o OpenWebUI, os ocultam); a antiga mantém também as tags <think> no conteúdo. \"none\" = bruto, sem análise. Padrão: auto.",
   'mm.field.reasoning-budget.label': "Orçamento de tokens de raciocínio",
   'mm.field.reasoning-budget.help': "Máximo de tokens que o modelo pode gastar raciocinando por resposta. -1 = ilimitado (padrão), 0 = pular totalmente o pensamento, N>0 = limite rígido. Correspondência aproximada com o \"reasoning_effort\" da OpenAI: low ≈ 512, medium ≈ 2048, high ≈ 8192 ou -1.",
   'mm.field.reasoning-budget-message.label': "Mensagem de corte do orçamento de raciocínio",

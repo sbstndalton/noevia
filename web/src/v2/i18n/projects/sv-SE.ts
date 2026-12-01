@@ -416,6 +416,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.sitesHint": "Avgränsa dem med kommatecken. Allt annat blockeras av nätverksproxyn.",
   "projects.code.startTask": "Starta uppgift",
   "projects.code.onePerProject": "Bara en uppgift körs åt gången per projekt.",
+  "projects.code.onlyAdminActs": "Bara en administratör kan starta eller besvara uppgifter.",
   "projects.code.tasksAria": "Kodningsuppgifter",
   "projects.code.tasks": "Uppgifter",
   "projects.code.countWaiting.one": "1 väntar på ditt beslut",

@@ -9,7 +9,7 @@ function RadioGroupItem({ className, ...props }: React.ComponentProps<typeof Rad
   return (
     <RadioGroupPrimitive.Item
       data-slot="radio-group-item"
-      className={cn('flex size-4 shrink-0 items-center justify-center rounded-full bg-selected outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=checked]:bg-selected', className)}
+      className={cn('phone:tap flex size-4 shrink-0 items-center justify-center rounded-full bg-selected outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=checked]:bg-selected', className)}
       {...props}
     >
       <RadioGroupPrimitive.Indicator className="size-2 rounded-full bg-brand" />

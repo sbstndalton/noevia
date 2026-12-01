@@ -416,6 +416,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.sitesHint": "Trenne sie mit Kommas. Alles andere blockiert der Netzwerk-Proxy.",
   "projects.code.startTask": "Aufgabe starten",
   "projects.code.onePerProject": "Pro Projekt läuft jeweils nur eine Aufgabe.",
+  "projects.code.onlyAdminActs": "Nur ein Administrator kann Aufgaben starten oder beantworten.",
   "projects.code.tasksAria": "Coding-Aufgaben",
   "projects.code.tasks": "Aufgaben",
   "projects.code.countWaiting.one": "1 wartet auf deine Entscheidung",

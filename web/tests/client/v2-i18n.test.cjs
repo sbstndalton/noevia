@@ -412,10 +412,10 @@ async function shows(lang, locale, spec) {
       const own = table(area, locale)[key];
       assert.ok(own, `${locale} has ${key}`);
       const mine = own.replace(/\{count\}/g, '0'), en = table(area, 'en-GB')[key].replace(/\{count\}/g, '0'); // a plural on a screen with none of the thing shows 0
-      assert.ok(text.includes(mine), `${spec.name} ${locale}: shows "${mine}" (${key})`);
-      if (mine !== en && en.length > 8 && !mine.includes(en)) assert.ok(!text.includes(en), `${spec.name} ${locale}: no English "${en}"`);
+      assert.ok(text.includes(mine), `${spec.label || spec.name} ${locale}: shows "${mine}" (${key})`);
+      if (mine !== en && en.length > 8 && !mine.includes(en)) assert.ok(!text.includes(en), `${spec.label || spec.name} ${locale}: no English "${en}"`);
     }
-    assert.deepEqual(rawKeys(d), [], `${spec.name} ${locale}: no raw key`);
+    assert.deepEqual(rawKeys(d), [], `${spec.label || spec.name} ${locale}: no raw key`);
   });
 }
 
@@ -450,7 +450,8 @@ const PHASE_B_SCREENS = [
   // Projects: the list, a project page (instructions, memory, skills, files) and the three tabs.
   { name: 'ProjectsSurface', module: '/src/v2/surfaces/Projects.tsx', workspace: true, handler: workspaceStub, keys: ['projects.lib.yours', 'projects.lib.archived', 'projects.lib.search', 'projects.lib.chats.other'] },
   { name: 'ProjectsSurface', module: '/src/v2/surfaces/Projects.tsx', workspace: true, hash: '#/projects/p1', handler: workspaceStub, keys: ['projects.cards.instructions', 'projects.cards.instrHint', 'projects.cards.onlyYou', 'projects.cards.memHint', 'projects.files.title', 'projects.files.none', 'projects.skill.title', 'projects.skill.intro', 'projects.home.chats', 'projects.home.noChats'] },
-  { name: 'CodeTab', module: '/src/v2/surfaces/ProjectCode.tsx', workspace: true, props: { project: KITCHEN, initial: CODE_STATE }, handler: EMPTY, role: 'admin', keys: ['projects.code.title', 'projects.code.intro', 'projects.code.repository', 'projects.code.sandboxNet', 'projects.code.mayDo', 'projects.action.edit_file', 'projects.code.startTask', 'projects.code.noTasks'] },
+  { name: 'CodeTab', module: '/src/v2/surfaces/ProjectCode.tsx', workspace: true, props: { project: KITCHEN, initial: CODE_STATE, canAct: true }, handler: EMPTY, role: 'admin', keys: ['projects.code.title', 'projects.code.intro', 'projects.code.repository', 'projects.code.sandboxNet', 'projects.code.mayDo', 'projects.action.edit_file', 'projects.code.startTask', 'projects.code.noTasks'] },
+  { name: 'CodeTab', label: 'CodeTab (member, read-only)', module: '/src/v2/surfaces/ProjectCode.tsx', workspace: true, props: { project: KITCHEN, initial: CODE_STATE, canAct: false }, handler: EMPTY, role: 'member', keys: ['projects.code.title', 'projects.code.repository', 'projects.code.onlyAdminActs', 'projects.code.noTasks'] },
   { name: 'ResearchTab', module: '/src/v2/surfaces/ProjectResearch.tsx', workspace: true, props: { project: KITCHEN, initial: { available: true, reason: null, budget: { maxWebCalls: 20, maxMs: 600000, resultsPerQuery: 5 }, jobs: [] } }, handler: EMPTY, role: 'admin', keys: ['projects.research.title', 'projects.research.intro', 'projects.research.whatFind', 'projects.research.draftFirst', 'projects.research.noJobs', 'projects.research.limits'] },
   { name: 'BrowserTab', module: '/src/v2/surfaces/ProjectBrowser.tsx', workspace: true, props: { project: KITCHEN, initial: { available: true, network: true, networkState: 'ready', tasks: [] } }, handler: EMPTY, role: 'admin', keys: ['projects.browser.title', 'projects.browser.intro', 'projects.code.sites', 'projects.browser.sitesHint', 'projects.browser.open', 'projects.browser.noTasks'] },
   { name: 'SetupWizard', module: '/src/v2/shell/SetupWizard.tsx', props: { mode: 'fresh', onFinished() {}, onSignOut: async () => {} }, handler: EMPTY, keys: ['setup.title.welcome', 'setup.welcome', 'setup.getStarted'] },
@@ -546,7 +547,7 @@ const CONVERTED = [
   { file: 'data/agents-parse.ts', registeredBy: 'surfaces/Agents.tsx' }, { file: 'data/agents-api.ts', registeredBy: 'surfaces/Agents.tsx' },
   // The Engine sample tabs (downloads, auto-tune, usage with sample numbers) are the same kind of preview.
   { file: 'surfaces/Engine.tsx', allow: ["Search Hugging Face or paste a GGUF link", "Search Hugging Face", "Start auto-tune", "Start an auto-tune run?", "Host MS02, both B50 GPUs. About 25 minutes. Chat on local models is paused while it runs.", "Start run", "Revert to last config", "Preview only: no run was started. Phase 2 wires this to the auto-tune script.", "Activity · last 20 weeks", "Usage over the last 20 weeks"] },
-  { file: 'surfaces/EngineAdmin.tsx' }, { file: 'surfaces/EngineLive.tsx' }, { file: 'surfaces/EngineDevices.tsx' }, { file: 'data/poll.ts' }, { file: 'data/engine-api.ts' }, { file: 'data/engine-admin.ts' },
+  { file: 'surfaces/EngineAdmin.tsx' }, { file: 'surfaces/EngineLive.tsx' }, { file: 'surfaces/EngineDevices.tsx' }, { file: 'surfaces/LayerStrip.tsx' }, { file: 'data/poll.ts' }, { file: 'data/engine-api.ts' }, { file: 'data/engine-admin.ts' },
   // Models & connections (2026-12-01): Get a model (the paste field) and Connections (cloud accounts, services, machines).
   { file: 'surfaces/EngineGet.tsx' }, { file: 'surfaces/EngineConnections.tsx' },
   { file: 'surfaces/Spaces.tsx' }, { file: 'surfaces/SpacePageEditor.tsx' }, { file: 'surfaces/space-parts.tsx' }, { file: 'lib/spaces-model.ts' },

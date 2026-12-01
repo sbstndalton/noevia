@@ -416,6 +416,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.sitesHint": "Scheid ze met komma’s. Al het andere wordt door de netwerkproxy geblokkeerd.",
   "projects.code.startTask": "Taak starten",
   "projects.code.onePerProject": "Er loopt per project maar één taak tegelijk.",
+  "projects.code.onlyAdminActs": "Alleen een beheerder kan taken starten of beantwoorden.",
   "projects.code.tasksAria": "Codeertaken",
   "projects.code.tasks": "Taken",
   "projects.code.countWaiting.one": "1 wacht op je beslissing",

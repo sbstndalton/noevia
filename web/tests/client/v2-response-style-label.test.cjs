@@ -91,6 +91,8 @@ for (const [locale, label] of Object.entries(LABELS)) {
   test(`${locale}: the Settings list and the page heading say "${label}"`, async () => {
     await withDom(server, { role: 'member', language: locale, handler }, async (d) => {
       await openSettings(d, 'Assistant');
+      // Wait for the words to appear instead of a fixed pause: on a busy machine the language file and the lazy page arrive late (#160).
+      await d.waitFor(() => d.qa('button').some((b) => b.textContent.trim() === label) && d.q('[role=dialog] h2')?.textContent.trim() === label, { what: `the "${label}" list entry and heading` });
       const buttons = d.qa('button').map((b) => b.textContent.trim());
       assert.ok(buttons.includes(label), `${locale}: the list has a "${label}" entry (${buttons.slice(0, 12).join(' | ')})`);
       assert.equal(d.q('[role=dialog] h2')?.textContent.trim(), label, `${locale}: the heading`);
@@ -104,12 +106,13 @@ test('searching the old word in Settings still shows the page (by its id), and t
     await openSettings(d, 'Appearance');
     const box = d.q('input[type=search]');
     assert.ok(box, 'the settings search box');
+    const found = () => d.qa('button').some((b) => b.textContent.trim().startsWith('Antwortstil'));
     await d.setValue(box, 'assistant');
-    await d.settle();
-    assert.ok(d.qa('button').some((b) => b.textContent.trim().startsWith('Antwortstil')), 'the old English word still finds "Antwortstil"');
+    await d.waitFor(found, { what: 'the old English word to find "Antwortstil"' });
+    assert.ok(found(), 'the old English word still finds "Antwortstil"');
     await d.setValue(box, 'antwort');
-    await d.settle();
-    assert.ok(d.qa('button').some((b) => b.textContent.trim().startsWith('Antwortstil')), 'the new word finds it');
+    await d.waitFor(found, { what: 'the new word to find "Antwortstil"' });
+    assert.ok(found(), 'the new word finds it');
   });
 });
 

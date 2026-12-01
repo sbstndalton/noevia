@@ -144,11 +144,22 @@ test('the same list inside routingDecision shows the note and the route "why" pa
     const why = d.qa('button').find((b) => /^Why Smart\?$/.test(b.textContent.trim()));
     assert.ok(why, 'the reply also has its "Why Smart?" line');
     await d.click(why);
-    const lists = d.qa('ul[aria-label="Replaced models"]');
-    assert.equal(lists.length, 1, 'the panel lists it');
-    assert.match(lists[0].textContent, SENTENCE);
-    assert.equal(d.qa('li').filter((li) => SENTENCE.test(li.textContent)).length, 2, 'once beside the route, once in the panel');
+    assert.equal(d.qa('li').filter((li) => SENTENCE.test(li.textContent)).length, 1, 'the sentence is on screen once, under the reply, not again in the panel');
+    assert.equal(d.qa('[aria-label="Replaced models"]').length, 1, 'only the note under the reply carries the Replaced models label');
   });
+});
+
+test('a "Why" panel shown without the note under its reply still says the replaced role; with the note shown below it leaves the sentence out', async () => {
+  const decision = { ...DECISION, fallbacks: [FB] };
+  for (const [props, want, why] of [[{}, 1, 'no note below: the panel keeps the sentence'], [{ noteShownBelow: true }, 0, 'note shown below: the panel leaves it out']]) {
+    await withDom(server, { hash: '#/chat/c1', handler: world({ events: [] }) }, async (d) => {
+      const { RouteWhy } = await d.ssr('/src/v2/components/RouteWhy.tsx');
+      await d.mount(d.React.createElement(RouteWhy, { decision, ...props }));
+      await d.click(d.qa('button').find((b) => /^Why Smart\?$/.test(b.textContent.trim())));
+      assert.ok(d.qa('p').some((p) => /scored|chose|picked|Smart/i.test(p.textContent)), 'the panel is open');
+      assert.equal(d.qa('li').filter((li) => SENTENCE.test(li.textContent)).length, want, why);
+    });
+  }
 });
 
 test('the note is saved with the reply and shows again when the chat is opened later (a turn with no decision keeps it too)', async () => {

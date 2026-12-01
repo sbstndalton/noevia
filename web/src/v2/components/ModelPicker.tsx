@@ -6,7 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchReasoningSettings, saveProjectConfig } from '../../shared/api';
 import { invalidateReasoningSettings } from '../../shared/model-reads';
-import { chatGenerationModels } from '../../shared/model-kind';
+import { chatGenerationModels, isListableChatRow } from '../../shared/model-kind';
 import { modelDisplayName } from '../../shared/model-display-name';
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
@@ -36,7 +36,7 @@ export function useChatModels(): { models: InstalledModel[] | null; failed: bool
   useEffect(() => {
     let live = true;
     fetchInstalledModels()
-      .then((rows) => { if (live) setState({ models: chatGenerationModels(rows.filter((m) => !m.system && !m.failed && !m.missingFile)) ?? [], failed: false }); })
+      .then((rows) => { if (live) setState({ models: chatGenerationModels(rows.filter((m) => !m.system && !m.failed && !m.missingFile && isListableChatRow(m))) ?? [], failed: false }); })
       .catch(() => { if (live) setState({ models: [], failed: true }); });
     return () => { live = false; };
   }, []);
@@ -82,7 +82,7 @@ function PickerList({ project, onDone }: { project: Project | null; onDone: () =
       if (close) onDone();
     } catch (e) { setError(plainError(e, PICK_WORDS.failed)); } finally { setBusy(false); }
   };
-  const pickModel = (model: string | null) => save(model ? { routing: 'manual', model } : { routing: 'auto' }, true);
+  const pickModel = (model: string | null) => save(model ? { routing: 'manual', model } : { routing: 'auto', model: null }, true);
   const providerId = activeProviderId(project, providers);
   const source = modelSource(providers.find((p) => p.id === providerId));
   const answering = [roles?.roles?.fast, roles?.roles?.smart, roles?.roles?.code];

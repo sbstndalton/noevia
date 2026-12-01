@@ -416,6 +416,7 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.sitesHint": "Sepáralos con comas. Todo lo demás lo bloquea el proxy de red.",
   "projects.code.startTask": "Iniciar tarea",
   "projects.code.onePerProject": "Solo se ejecuta una tarea a la vez por proyecto.",
+  "projects.code.onlyAdminActs": "Solo un administrador puede iniciar o responder tareas.",
   "projects.code.tasksAria": "Tareas de código",
   "projects.code.tasks": "Tareas",
   "projects.code.countWaiting.one": "1 espera tu decisión",

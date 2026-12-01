@@ -416,6 +416,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.sitesHint": "Separali con virgole. Tutto il resto è bloccato dal proxy di rete.",
   "projects.code.startTask": "Avvia attività",
   "projects.code.onePerProject": "Viene eseguita una sola attività alla volta per progetto.",
+  "projects.code.onlyAdminActs": "Solo un amministratore può avviare le attività o rispondere.",
   "projects.code.tasksAria": "Attività di codice",
   "projects.code.tasks": "Attività",
   "projects.code.countWaiting.one": "1 attende la tua decisione",

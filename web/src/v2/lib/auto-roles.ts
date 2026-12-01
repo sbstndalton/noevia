@@ -1,6 +1,6 @@
 import type { AutoRoles } from '../../shared/api';
 import type { InstalledModel } from '../../shared/types';
-import { isChatGenerationModel } from '../../shared/model-kind';
+import { isChatGenerationModel, isListableChatRow } from '../../shared/model-kind';
 
 // The rules behind Settings > Models & routing > Automatic roles. Pure, so the whole-body save (the part that is easy to get
 // wrong) is tested without a screen. The server (noevia-rs auto_roles_routes.rs, `prepared`) rejects the WHOLE save when any role
@@ -73,7 +73,7 @@ export const canHoldRole = (m: InstalledModel): boolean => isChatModel(m);
 
 /** Whether a model is worth offering for a role: it can hold one, its file is there and it runs on this engine (a model served elsewhere is
  *  handled by the machine path and is not offered; it is never called "not a chat model" for that). */
-export const offeredForRole = (m: InstalledModel): boolean => canHoldRole(m) && !m.missingFile && !m.servedElsewhere;
+export const offeredForRole = (m: InstalledModel): boolean => canHoldRole(m) && !m.missingFile && !m.servedElsewhere && isListableChatRow(m);
 
 /** The installed models a role can hold (see offeredForRole). Vision lists vision models first. */
 export function roleChoices(rows: readonly InstalledModel[], role?: RoleId): InstalledModel[] {

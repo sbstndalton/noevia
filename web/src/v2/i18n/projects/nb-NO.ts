@@ -416,6 +416,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.sitesHint": "Skill dem med komma. Alt annet blokkeres av nettverksproxyen.",
   "projects.code.startTask": "Start oppgave",
   "projects.code.onePerProject": "Bare én oppgave kjører om gangen per prosjekt.",
+  "projects.code.onlyAdminActs": "Bare en administrator kan starte eller svare på oppgaver.",
   "projects.code.tasksAria": "Kodeoppgaver",
   "projects.code.tasks": "Oppgaver",
   "projects.code.countWaiting.one": "1 venter på avgjørelsen din",

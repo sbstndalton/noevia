@@ -29,7 +29,7 @@ export function ContextMeter({ state, disabled }: { state: ContextState; disable
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Popover>
           <PopoverTrigger asChild>
-            <button type="button" className="inline-flex min-h-8 min-w-0 items-center gap-2 rounded-md px-1.5 text-left hover:bg-hover hover:text-fg" aria-label={view ? t('chat.memory.ariaPercent', { percent: formatPct(view.percent) }) : t('chat.memory.ariaNone')}>
+            <button type="button" className="inline-flex min-h-8 phone:min-h-touch min-w-0 items-center gap-2 rounded-md px-1.5 text-left hover:bg-hover hover:text-fg" aria-label={view ? t('chat.memory.ariaPercent', { percent: formatPct(view.percent) }) : t('chat.memory.ariaNone')}>
               <span>{t('chat.memory.title')}</span>
               {view && (
                 <>

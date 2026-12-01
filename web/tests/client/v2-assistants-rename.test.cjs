@@ -67,13 +67,13 @@ test('an old hash pasted into an open tab moves to #/assistants/<id> in place, s
     await mountShell(d);
     d.w.location.hash = `#/${OLD}/cw1`;
     const afterPaste = d.w.history.length;
-    await d.settle(300);
+    await d.waitFor(() => d.w.location.hash === '#/assistants/cw1' && /Writer/.test(d.text()), { what: 'the old address to move to #/assistants/cw1 and the screen to show Writer' });
     assert.equal(d.w.location.hash, '#/assistants/cw1');
     assert.equal(d.w.history.length, afterPaste, 'the old address was replaced, not followed by a new entry');
     assert.match(d.text(), /Writer/);
     assert.doesNotMatch(d.text(), /not available on this Noevia/, 'no "not available" notice for a renamed address');
     d.w.history.back();
-    await d.settle(300);
+    await d.waitFor(() => d.w.location.hash === '#/chat', { what: 'Back to return to #/chat' });
     assert.equal(d.w.location.hash, '#/chat', 'Back skips the old address');
   });
 });

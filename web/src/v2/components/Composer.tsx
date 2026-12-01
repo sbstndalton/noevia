@@ -165,7 +165,7 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
               aria-pressed={web}
               aria-label={web ? t('chat.composer.webOn') : t('chat.composer.webOff')}
               onClick={() => setWeb(!web)}
-              className={cn('inline-flex h-8 items-center gap-1 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg', web && 'bg-selected text-fg')}
+              className={cn('inline-flex h-8 phone:min-h-touch phone:min-w-touch items-center justify-center gap-1 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg', web && 'bg-selected text-fg')}
             >
               <Globe className="size-4" strokeWidth={1.75} />
               <span className="hidden sm:inline">{t('chat.composer.web')}</span>

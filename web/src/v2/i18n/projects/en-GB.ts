@@ -415,6 +415,7 @@ export const EN_GB_PROJECTS = {
   "projects.code.sitesHint": "Separate them with commas. Everything else is blocked by the network proxy.",
   "projects.code.startTask": "Start task",
   "projects.code.onePerProject": "One task runs per project at a time.",
+  "projects.code.onlyAdminActs": "Only an administrator can start or answer tasks.",
   "projects.code.tasksAria": "Coding tasks",
   "projects.code.tasks": "Tasks",
   "projects.code.countWaiting.one": "1 waiting for your decision",

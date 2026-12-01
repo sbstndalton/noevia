@@ -1,6 +1,6 @@
 'use strict';
 // D9 / H3: the project's Code tab. Offered only to an administrator while the server's codeHarness switch is on and the server answers this project's
-// code state; everyone else has no tab and sends no code request. Start, follow, answer, stop; every failure is a fixed sentence. jsdom through
+// code state (a member whose own project the server answers also gets it, read-only: tests/client/v2-member-code-view.test.cjs); with the switch off nobody asks. Start, follow, answer, stop; every failure is a fixed sentence. jsdom through
 // Vite SSR against an in-memory harness (not a real browser, and no real task was run).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -17,7 +17,7 @@ const tick = (d, el) => d.act(async () => { el.dispatchEvent(new d.w.MouseEvent(
 const box = (d, label) => d.qa('label').find((l) => l.textContent.trim() === label)?.querySelector('input');
 
 test('gating: a member, the switch off, or a server that refuses shows no Code tab; a member or the off switch sends no code request; the project stays usable', async () => {
-  for (const [label, role, flags, c] of [['member', 'member', FLAGS, codeServer()], ['switch off', 'admin', {}, codeServer()], ['server refuses', 'admin', FLAGS, codeServer({ fail: { read: true } })]]) {
+  for (const [label, role, flags, c] of [['switch off', 'admin', {}, codeServer()], ['member switch off', 'member', {}, codeServer()], ['server refuses', 'admin', FLAGS, codeServer({ fail: { read: true } })]]) {
     await openProject(server, { role, flags, routes: c.routes }, async (d) => {
       assert.deepEqual(d.tabs(), [], label);
       assert.ok(d.q('textarea[aria-label="Project instructions"]'), `${label}: project still usable`);

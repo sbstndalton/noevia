@@ -153,3 +153,33 @@ export function segTones(p: SegPalette): SegTones | null {
   }
   return { model: nm.hex, kv: nk.hex, track: null };
 }
+
+// ---------- Engine Live layer strip: tones for devices 3 to 6 ----------
+//
+// The strip draws one cell per layer, toned by the device that holds it. Devices 1 and 2 use the two tones above (the only pair that can be 3:1 apart
+// whatever the card: two tones fill the room between a dark card and white, or a light card and black). No third tone can be 3:1 from both, so devices 3
+// to 6 are told apart by hue (blue, green, amber, violet) AND by the mark cut into their cells (LayerStrip.tsx), never by colour alone. What is guaranteed
+// here is what WCAG 1.4.11 asks of a graphic: each of these tones is 3:1 from the bar track and from the card, in every palette (a single tone always has
+// room on one side of a surface, unlike a pair). The hues are fixed on purpose: an accent that is itself green or amber must not give two devices the same
+// hue. tokens.css holds the same four tones for the curated presets (checked in tests/client/v2-engine-layer-tones.test.cjs); a Theme Studio palette gets
+// these (theme.ts sets them inline), so the guarantee does not depend on what the person picked.
+
+/** Oklab hue angles of the four device hues: blue, green, amber, violet. */
+const DEVICE_HUES = [250, 145, 85, 320].map((deg) => (deg * Math.PI) / 180);
+/** The chroma asked for (oklab), cut down where the sRGB gamut has less room at that lightness. */
+const DEVICE_CHROMA = 0.12;
+
+/** The tones of the third to sixth device for one applied palette, in order (blue, green, amber, violet). Null for a colour that is not #rrggbb. */
+export function segDeviceTones(p: SegPalette): string[] | null {
+  const [base, cardHex] = [segTones(p), segCard(p)];
+  if (!base || !cardHex) return null;
+  const trackHex = base.track ?? (segTrack(cardHex, p.text, p.dark) as string);
+  const [card, track] = [cand(parse(cardHex) as Rgb), cand(parse(trackHex) as Rgb)];
+  const natural = p.dark ? 0.78 : 0.45;
+  const ok = (c: Cand) => ratio(c.lum, track.lum) >= SEG_MIN_RATIO && ratio(c.lum, card.lum) >= SEG_MIN_RATIO;
+  return DEVICE_HUES.map((hue) => {
+    const lab: Lab = [natural, DEVICE_CHROMA * Math.cos(hue), DEVICE_CHROMA * Math.sin(hue)];
+    const best = ladder(lab).filter(ok).sort((x, y) => Math.abs(x.lab[0] - natural) - Math.abs(y.lab[0] - natural))[0];
+    return best ? best.hex : hexOf(p.dark ? [255, 255, 255] : [0, 0, 0]);
+  });
+}

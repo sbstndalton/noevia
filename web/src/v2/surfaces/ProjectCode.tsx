@@ -30,7 +30,8 @@ const BOX = 'min-h-20 max-h-60 overflow-y-auto rounded-md px-3 py-2 text-sm focu
 const SELECT = 'h-control w-full min-w-0 rounded-md bg-field px-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
 /** One task as a card: what it is doing, who must answer, the pipeline's evidence, and what it did. The same card the chat shows, in full. */
-function CodeTaskCard({ task, busy, onDecide, onStop }: { task: CodeTask | UnreadableTask; busy: string; onDecide: (task: CodeTask, d: 'approve' | 'approve_all' | 'deny', approvalId: string) => void; onStop: (task: CodeTask) => void }) {
+/** `onDecide` and `onStop` are absent for an account that may only read: the answer buttons and Stop are then not rendered at all. */
+function CodeTaskCard({ task, busy, onDecide, onStop }: { task: CodeTask | UnreadableTask; busy: string; onDecide?: (task: CodeTask, d: 'approve' | 'approve_all' | 'deny', approvalId: string) => void; onStop?: (task: CodeTask) => void }) {
   const t = useT();
   if (isUnreadableTask(task)) {
     return <Card data-task-id={task.id}><CardHeader><CardTitle>{t('projects.code.task')}</CardTitle><Badge variant="outline">{t('projects.code.unreadableBadge')}</Badge></CardHeader><p className="text-sm text-fg-muted">{t('projects.code.unreadable')}</p></Card>;
@@ -50,7 +51,7 @@ function CodeTaskCard({ task, busy, onDecide, onStop }: { task: CodeTask | Unrea
       <p className="text-xs text-fg-muted"><span role={task.status === 'waiting_approval' ? 'status' : undefined}>{taskOutcome(task)}</span> · {elapsedText(task)} · {t('projects.code.updated', { when: shortAge(task.updatedAt) })}</p>
       <PipelineStrip task={task} />
       {problem && <p role="alert" className="text-sm text-danger">{problem}</p>}
-      {task.approval && task.status === 'waiting_approval' && <TaskApproval approval={task.approval} busy={busy.startsWith('decide:')} onDecide={(d, id) => onDecide(task, d, id)} />}
+      {task.approval && task.status === 'waiting_approval' && <TaskApproval approval={task.approval} busy={busy.startsWith('decide:')} onDecide={onDecide ? (d, id) => onDecide(task, d, id) : undefined} />}
       <PipelineDetails task={task} />
       {steps.length > 0 && active && <ol aria-label={t('projects.task.latestSteps')} className="flex flex-col gap-0.5 text-xs text-fg-muted">{steps.map((s) => <li key={s.id} data-status={s.status} className="min-w-0 truncate">{s.title}</li>)}</ol>}
       {task.plan && task.plan.status !== 'skipped' && task.plan.subQuestions.length > 0 && (
@@ -75,15 +76,16 @@ function CodeTaskCard({ task, busy, onDecide, onStop }: { task: CodeTask | Unrea
           {task.meta.limitations.length > 0 && <details className="text-xs"><summary className="cursor-pointer text-fg-subtle">{t('projects.code.notReported', { count: task.meta.limitations.length })}</summary><ul className="flex list-disc flex-col gap-0.5 pt-1 pl-4">{task.meta.limitations.map((l) => <li key={l} className="break-words">{l}</li>)}</ul></details>}
         </>
       )}
-      {active && <div className="flex"><Button size="sm" variant="secondary" disabled={!!busy} onClick={() => onStop(task)}><Ban /> {t('projects.code.stopThis')}</Button></div>}
+      {active && onStop && <div className="flex"><Button size="sm" variant="secondary" disabled={!!busy} onClick={() => onStop(task)}><Ban /> {t('projects.code.stopThis')}</Button></div>}
     </Card>
   );
 }
 
 /** D9 / H3: the project's Code tab: start a coding task in a registered repository, follow it, answer its permission questions, read the plan, the audit,
  *  the evidence and the reviewer's findings, and accept or decline the finished change. Shown only to an administrator with the server's codeHarness
- *  switch on (ProjectTabs asks `useProjectGate`). One task runs per project at a time. */
-export function CodeTab({ project, initial }: { project: Project; initial: CodeState }) {
+ *  switch on (ProjectTabs asks `useProjectGate`). A member sees the same tab for their own project read-only: the repository, the tasks, their status, result,
+ *  diff and review verdict, and one line saying who can act. One task runs per project at a time. */
+export function CodeTab({ project, initial, canAct }: { project: Project; initial: CodeState; /** The account is an administrator (from the profile, never from the server answering). Anyone else reads only. */ canAct: boolean }) {
   const t = useT();
   const [state, setState] = useState<CodeState>(initial);
   const [readError, setReadError] = useState('');
@@ -104,14 +106,14 @@ export function CodeTab({ project, initial }: { project: Project; initial: CodeS
 
   const load = useCallback(async () => {
     try { const next = await fetchCode(project.id); if (live.current) { setState(next); setReadError(''); } }
-    catch { if (live.current) setReadError(readFailed()); }
-  }, [project.id]);
+    catch (e) { if (live.current && (canAct || (e as { status?: number }).status !== 404)) setReadError(readFailed()); } // a member's 404 is a project that is not theirs: no banner, as for a missing project
+  }, [project.id, canAct]);
   const running = state.tasks.some(isActiveCode);
   const waiting = state.tasks.some((x) => x.status === 'waiting_approval');
   useActivePoll(running, load, waiting);
 
   const act = async (label: string, work: () => Promise<unknown>, fallback: (e: unknown) => string, after?: () => void) => {
-    if (busy) return;
+    if (busy || !canAct) return;
     setBusy(label); setActionError('');
     try { await work(); if (live.current) { after?.(); await load(); } }
     catch (e) { if (live.current) { if ((e as { status?: number }).status === 409) await load(); setActionError(fallback(e)); } }
@@ -124,11 +126,12 @@ export function CodeTab({ project, initial }: { project: Project; initial: CodeS
   const toggle = (a: CodeAction) => setCapabilities((list) => (list.includes(a) ? list.filter((x) => x !== a) : [...list, a]));
   const decide = (task: CodeTask, decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
     // The click carries the card that was on screen; if the task has moved on to another question, refresh instead of answering the wrong one.
+    if (!canAct) return;
     const current = latest.current.tasks.find((x) => x.id === task.id)?.approval?.id;
     if (isDecisionStale(current, approvalId)) { setActionError(staleDecision()); void load(); return; }
     void act(`decide:${task.id}`, () => decideTask(project.id, task.id, approvalId, decision), () => decisionFailed());
   };
-  const start = () => act('start', () => startTask(project.id, {
+  const start = () => !canAct ? Promise.resolve() : act('start', () => startTask(project.id, {
     repository, prompt, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness, promptPreparation: prep,
     ...(prep === PLANNER_PREPARATION && reviewPlan ? { approvePlan: true } : {}), domains: domainList(domains),
   }), startFailure, () => setPrompt(''));
@@ -141,9 +144,12 @@ export function CodeTab({ project, initial }: { project: Project; initial: CodeS
     <div className="flex min-w-0 flex-col gap-6">
       <Card>
         <CardHeader><CardTitle>{t('projects.code.title')}</CardTitle></CardHeader>
-        <p className="text-sm text-fg-muted">{t('projects.code.intro')}</p>
+        {canAct && <p className="text-sm text-fg-muted">{t('projects.code.intro')}</p>}
         {noRepositories && <p role="status" className="text-sm text-fg-muted">{t('projects.code.noRepos')} <span className="text-xs text-fg-subtle">{t('projects.code.technical')} <code>CODE_REPOS</code></span></p>}
         {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+        {!canAct && !noRepositories && <p className="text-sm"><span className="text-fg-muted">{t('projects.code.repository')}</span> {state.repositories.map((r) => r.id).join(', ')}</p>}
+        {!canAct && <p className="text-sm text-fg-muted">{t('projects.code.onlyAdminActs')}</p>}
+        {canAct && <>
         <label className="flex min-w-0 flex-col gap-1 text-sm">{t('projects.code.repository')}
           <select value={repository} disabled={noRepositories || running || !!busy} onChange={(e) => setRepository(e.target.value)} aria-label={t('projects.code.repository')} className={SELECT}>
             {state.repositories.map((r) => <option key={r.id} value={r.id}>{r.id}</option>)}
@@ -200,6 +206,7 @@ export function CodeTab({ project, initial }: { project: Project; initial: CodeS
           <Button variant="brand" disabled={!prompt.trim() || !repository || running || !!busy} onClick={() => void start()}>{busy === 'start' ? t('projects.code.starting') : t('projects.code.startTask')}</Button>
         </div>
         {running && <p role="status" className="text-xs text-fg-subtle">{t('projects.code.onePerProject')}</p>}
+        </>}
       </Card>
 
       <section aria-label={t('projects.code.tasksAria')} className="flex flex-col gap-3">
@@ -211,10 +218,10 @@ export function CodeTab({ project, initial }: { project: Project; initial: CodeS
           <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void load()}><RefreshCw /> {t('projects.code.refresh')}</Button>
         </div>
         {state.tasks.length === 0 && <p className="py-4 text-center text-sm text-fg-subtle">{t('projects.code.noTasks')}</p>}
-        {state.tasks.map((task) => <CodeTaskCard key={task.id} task={task} busy={busy} onDecide={decide} onStop={setStopping} />)}
+        {state.tasks.map((task) => <CodeTaskCard key={task.id} task={task} busy={busy} onDecide={canAct ? decide : undefined} onStop={canAct ? setStopping : undefined} />)}
       </section>
 
-      <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
+      {canAct && <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('projects.code.stopTitle')}</AlertDialogTitle>
@@ -225,7 +232,7 @@ export function CodeTab({ project, initial }: { project: Project; initial: CodeS
             <AlertDialogAction onClick={() => stopping && stop(stopping)}>{t('projects.code.stopTask')}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
-      </AlertDialog>
+      </AlertDialog>}
     </div>
   );
 }

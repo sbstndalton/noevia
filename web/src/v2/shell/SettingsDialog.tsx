@@ -55,6 +55,8 @@ const COLOR_KEYS = { bg: 'settings.color.bg', surface: 'settings.color.surface',
 /** The contrast checks (theme.ts names them in English) by the key that says them in the interface language. */
 const CONTRAST_KEYS: Record<string, V2Key> = {
   'Text on background': 'settings.contrast.name.textOnBg', 'Text on surface': 'settings.contrast.name.textOnSurface', 'Muted text': 'settings.contrast.name.muted',
+  'Muted text on surface': 'settings.contrast.name.mutedOnSurface', 'Muted text on chip': 'settings.contrast.name.mutedOnChip',
+  'Muted text on raised card': 'settings.contrast.name.mutedOnRaised', 'Role chip text': 'settings.contrast.name.roleChip',
   'Subtle text': 'settings.contrast.name.subtle', 'Accent on background': 'settings.contrast.name.accentOnBg',
 };
 /** Font choices: a brand name (Inter, Fraunces, JetBrains Mono) is shown as it is; the descriptive ones are translated. */

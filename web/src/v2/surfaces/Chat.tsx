@@ -184,7 +184,7 @@ function ThinkingPanel({ m, live }: { m: Message; live: boolean }) {
   useEffect(() => { if (!touched.current) setOpen(noAnswer); }, [noAnswer]);
   return (
     <Collapsible open={open} onOpenChange={(v) => { touched.current = true; setOpen(v); }}>
-      <CollapsibleTrigger className="group/think flex min-h-8 items-center gap-1 text-sm text-fg-subtle hover:text-fg-muted">
+      <CollapsibleTrigger className="group/think flex min-h-8 phone:min-h-touch items-center gap-1 text-sm text-fg-subtle hover:text-fg-muted">
         <ChevronRight className="size-3.5 transition-transform duration-fast group-data-[state=open]/think:rotate-90" />
         {thinking ? t('chat.thinking') : m.reasoningMs ? t.plural('chat.thoughtFor', Math.max(1, Math.round(m.reasoningMs / 1000))) : t('chat.thoughts')}
       </CollapsibleTrigger>
@@ -255,7 +255,7 @@ function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?:
         </div>
       )}
       {!live && !m.error && <RouteFallbackNote reply={m} />}
-      {m.routingDecision && !live && !m.error && <RouteWhy decision={m.routingDecision} />}
+      {m.routingDecision && !live && !m.error && <RouteWhy decision={m.routingDecision} noteShownBelow />}
       {m.routeTarget && !m.error && <RouteBadge target={m.routeTarget} />}
       {(m.toolScope || m.skillScope) && !m.error && (
         <small data-testid="tool-scope" title={t('chat.scope.title')} className="text-xs text-fg-subtle">
@@ -502,7 +502,7 @@ export function ChatSurface() {
                       <button
                         type="button"
                         onClick={() => send(text)}
-                        className="group flex min-h-10 w-full items-center gap-3 rounded-md px-3 py-2 text-left text-base text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg"
+                        className="group flex min-h-10 phone:min-h-touch w-full items-center gap-3 rounded-md px-3 py-2 text-left text-base text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg"
                       >
                         <Icon className="size-4 shrink-0 text-fg-subtle transition-colors duration-instant group-hover:text-fg-muted" strokeWidth={1.75} />
                         <span className="min-w-0 flex-1">{text}</span>

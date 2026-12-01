@@ -169,7 +169,7 @@ export const SV_SE_FIELDS: Partial<Record<keyof typeof EN_GB_FIELDS, string>> = 
   'mm.field.reasoning.label': "Aktivera resonemang / tänkande",
   'mm.field.reasoning.help': "Om modellen använder sitt resonemangsläge (tänkande). \"auto\" = upptäcks från chattmallen (rätt standard för de flesta resonemangsmodeller). Tvinga \"on\" för att alltid tänka, \"off\" för att hoppa över tänkande och få lägre latens.",
   'mm.field.reasoning-format.label': "Utdataformat för resonemang",
-  'mm.field.reasoning-format.help': "Hur tankar visas i svar. \"deepseek\" = tankar i message.reasoning_content (OpenAI-kompatibla klienter som OpenWebUI döljer dem). \"deepseek-legacy\" = behåller även <think>-taggar i innehållet. \"none\" = rå, oparsad. Standard: auto.",
+  'mm.field.reasoning-format.help': "Hur tankar visas i svar. Alternativen med eget fält lägger tankarna i message.reasoning_content (OpenAI-kompatibla klienter som OpenWebUI döljer dem); det äldre behåller även <think>-taggar i innehållet. \"none\" = rå, oparsad. Standard: auto.",
   'mm.field.reasoning-budget.label': "Tokenbudget för resonemang",
   'mm.field.reasoning-budget.help': "Max tokens modellen får lägga på resonemang per svar. -1 = obegränsat (standard), 0 = hoppa över tänkande helt, N>0 = hårt tak. Grov motsvarighet till OpenAI:s \"reasoning_effort\": low ≈ 512, medium ≈ 2048, high ≈ 8192 eller -1.",
   'mm.field.reasoning-budget-message.label': "Avbrottsmeddelande för resonemangsbudget",

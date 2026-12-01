@@ -459,7 +459,9 @@ export function deleteProject(projectId: string): Promise<{ ok: true }> {
 
 export function saveProjectConfig(
   projectId: string,
-  patch: Partial<Pick<Project, 'name' | 'goal' | 'instructions' | 'model' | 'memories' | 'files' | 'icon' | 'color' | 'archived' | 'pinned'>> & {
+  patch: Partial<Pick<Project, 'name' | 'goal' | 'instructions' | 'memories' | 'files' | 'icon' | 'color' | 'archived' | 'pinned'>> & {
+    /** #228: null clears the project's stored model (Auto sends it so a stale model is not left behind). */
+    model?: string | null;
     provider?: string;
     routing?: 'manual' | 'auto';
     reasoningEffort?: 'default' | 'low' | 'high' | null;
@@ -632,7 +634,11 @@ export function fetchInstalledModels(): Promise<InstalledModel[]> {
     if(!Array.isArray(rows) || rows.some(row=>!row || typeof row.name!=='string' || !Array.isArray(row.labels) || row.labels.some(label=>typeof label!=='string')))throw new Error('Model list was invalid. Try loading it again.');
     // #1179: the explicit system kind the server reports on each row, for isSystemModel.
     rememberSystemModels(rows);
-    return rows;
+    // #228: chatCapable / servable are optional booleans; anything else counts as absent (older server or a bad value), so nothing is hidden because of it.
+    return rows.map((row) => {
+      const { chatCapable, servable, ...rest } = row;
+      return { ...rest, ...(typeof chatCapable === 'boolean' ? { chatCapable } : {}), ...(typeof servable === 'boolean' ? { servable } : {}) };
+    });
   }), MODEL_READ_TTL_MS);
 }
 

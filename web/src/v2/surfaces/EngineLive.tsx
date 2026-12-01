@@ -13,8 +13,11 @@ import type { InstalledModel } from '../../shared/types';
 import { fetchBudget } from '../data/engine-admin';
 import { usePolled } from '../data/poll';
 import { fetchDevices } from '../data/engine-devices';
+import { fetchPlacement } from '../data/engine-placement';
+import { placementFor, type PlacementReading } from '../data/engine-placement-parse';
 import { ageUnit, machinesById, readingAge, serverMachine, type DeviceMachine } from '../data/engine-devices-parse';
 import { DeviceSection, ServerCard } from './EngineDevices';
+import { ModelLayers } from './LayerStrip';
 import {
   buildCards, memoryBar, parseStats, pushReading, segmentWidths, sparkReady, summariseReadings,
   type ChipId, type LiveAssigned, type LiveCard, type LiveHealth, type LiveModel, type LiveRoles, type MemoryBar, type SparkPoint, type StatsReading,
@@ -28,8 +31,8 @@ import '../i18n/common';
 const gib = (n: number) => formatBinaryUnit(n, 'GiB', activeLocale(), { max: 1 });
 
 /** How often each reading is asked for while the section is open and the tab is visible (a hidden tab asks nothing). */
-export interface LiveIntervals { stats: number; machines: number; slow: number; /** The device readings (10 s unless a test says otherwise). */ devices?: number; /** How often the "updated n s ago" words move on (5 s unless a test says otherwise). */ age?: number }
-export const LIVE_INTERVALS: LiveIntervals = { stats: 2000, machines: 15_000, slow: 60_000, devices: 10_000, age: 5000 };
+export interface LiveIntervals { stats: number; machines: number; slow: number; /** The device readings (10 s unless a test says otherwise). */ devices?: number; /** The model placement behind the layer strip (10 s unless a test says otherwise). */ placement?: number; /** How often the "updated n s ago" words move on (5 s unless a test says otherwise). */ age?: number }
+export const LIVE_INTERVALS: LiveIntervals = { stats: 2000, machines: 15_000, slow: 60_000, devices: 10_000, placement: 10_000, age: 5000 };
 /** The speed line keeps the last five minutes of readings. */
 const SPARK_MINUTES = 5;
 const SPARK_WINDOW_MS = SPARK_MINUTES * 60_000;
@@ -153,12 +156,14 @@ function MemoryBarView({ bar, machine }: { bar: MemoryBar; machine: string }) {
   );
 }
 
-function MachineCard({ card, bar, statsUp, devices, stale }: { card: LiveCard; /** The device readings are older than the stale limit. */ stale: boolean; bar: MemoryBar | null; /** What the engine's own reading says (null: not read). */ statsUp: boolean | null; /** What the server listed under this machine's id (null: nothing to show). */ devices: DeviceMachine | null }) {
+function MachineCard({ card, bar, statsUp, devices, stale, placement }: { card: LiveCard; /** What the server says about where each resident model's layers run (administrators only; null when it says nothing). */ placement: PlacementReading | null; /** The device readings are older than the stale limit. */ stale: boolean; bar: MemoryBar | null; /** What the engine's own reading says (null: not read). */ statsUp: boolean | null; /** What the server listed under this machine's id (null: nothing to show). */ devices: DeviceMachine | null }) {
   const t = useT();
   const name = card.name ?? t('engine.mach.thisMachine');
   // The machine this server runs on has no health from the machines route when the reader is not an administrator (the server refuses it): its state
   // is the engine's own reading, the same one the Engine tile above shows, so a card never says "Not measured" beside a "Running" tile.
   const own = card.builtIn && card.health === 'unknown' && statsUp != null;
+  // The server's own name for each device of this machine: the layer strip names devices from the data, and shows a device's id when the server named none.
+  const deviceNames = useMemo(() => Object.fromEntries((devices?.devices ?? []).filter((d) => d.name).map((d) => [d.id, d.name as string])), [devices]);
   const dot: DotState = own ? (statsUp ? 'running' : 'disconnected') : HEALTH_DOT[card.health];
   return (
     <Card data-machine={card.id}>
@@ -192,6 +197,11 @@ function MachineCard({ card, bar, statsUp, devices, stale }: { card: LiveCard; /
                     {e.chips.map((c) => <li key={c}><Badge data-chip={c} variant="default">{t(CHIP_KEY[c])}</Badge></li>)}
                   </ul>
                 )}
+                {(() => {
+                  // Only a model the server gave a trustworthy per-layer list for gets a strip: without one nothing is shown (never drawn from a guess).
+                  const p = placementFor(placement, card.id, e.name);
+                  return p?.layers ? <ModelLayers model={e.name} layers={p.layers} names={deviceNames} source={p.source} layersSource={p.layersSource} /> : null;
+                })()}
               </li>
             ))}
           </ul>
@@ -226,6 +236,10 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTER
   const assignments = usePolled(fetchAssignments, intervals.slow, () => true, keepTrying);
   // Device readings: a 404 (the server's switch is off, or the route is not there yet) is "not available": one request, nothing new on screen, no error and no retry.
   const devices = usePolled(fetchDevices, intervals.devices ?? LIVE_INTERVALS.devices ?? 10_000, (a) => a.available, keepTrying);
+  // Model placement (administrators only; the server refuses anyone else, and a refusal stops the poll for good). A 404 is "not available": one request, nothing
+  // on screen, no retry. Only the per-layer list in it is used here (the layer strip), and only when the server sent one.
+  const placement = usePolled(fetchPlacement, intervals.placement ?? LIVE_INTERVALS.placement ?? 10_000, (a) => a.available, isAdmin ? keepTrying : notAsked);
+  const placementReading = isAdmin && placement.data?.available ? placement.data.reading : null;
 
   const reading = useMemo(() => parseStats(stats.data), [stats.data]);
   // Each answer adds a reading with the time it was taken. A failed read or a tick skipped while the tab was hidden adds nothing, so the time between
@@ -290,9 +304,9 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTER
           : (isAdmin && !view) ? <p data-machines-note className="px-1 py-2 text-sm text-fg-muted">{t('engine.mach.reading')}</p>
           : null}
         {(server || machineCards) && (
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {server && <ServerCard machine={server} stale={stale} />}
-            {machineCards && cards.map((c) => <MachineCard key={c.id} card={c} bar={c.builtIn ? bar : null} statsUp={reading ? reading.up : null} devices={deviceFor(byMachine.get(c.id))} stale={stale} />)}
+            {machineCards && cards.map((c) => <MachineCard key={c.id} card={c} bar={c.builtIn ? bar : null} statsUp={reading ? reading.up : null} devices={deviceFor(byMachine.get(c.id))} stale={stale} placement={placementReading} />)}
           </div>
         )}
       </section>

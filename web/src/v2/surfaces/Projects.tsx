@@ -309,7 +309,7 @@ function Editor({ file, onPick }: { file: VaultFile; onPick: (f: VaultFile) => v
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           <span className="flex items-center gap-1 text-xs text-fg-subtle"><Link2 className="size-3.5" /> Links</span>
           {linkedFiles.map((lf) => (
-            <button key={lf.path} type="button" onClick={() => onPick(lf)} className="min-h-8 rounded-full px-2.5 py-0.5 text-xs text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg bg-field">
+            <button key={lf.path} type="button" onClick={() => onPick(lf)} className="min-h-8 phone:min-h-touch rounded-full px-2.5 py-0.5 text-xs text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg bg-field">
               [[{lf.title}]]
             </button>
           ))}

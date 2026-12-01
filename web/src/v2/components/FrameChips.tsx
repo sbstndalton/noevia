@@ -26,27 +26,27 @@ export function FrameChips({ draft, projects, onAction, onAccept }: {
   const openEditor = () => { setTagText(draft.frame.tags.map((tag) => `#${tag}`).join(' ')); setEditing(true); };
   const closeEditor = () => { onAction({ type: 'setTags', text: tagText }); setEditing(false); };
   const chip = 'inline-flex max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs text-fg-muted bg-field';
-  const remove = 'flex size-5 shrink-0 items-center justify-center rounded-full text-fg-subtle hover:bg-hover hover:text-fg disabled:opacity-50';
+  const remove = 'phone:tap flex size-5 shrink-0 items-center justify-center rounded-full text-fg-subtle hover:bg-hover hover:text-fg disabled:opacity-50';
   return (
     <section aria-label={t('chat.frame.aria')} data-status={draft.status} className="flex flex-col gap-2 rounded-lg bg-surface px-3 py-2 text-sm">
       <p className="text-xs text-fg-subtle">{t('chat.frame.intro')}</p>
-      <ul className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <ul className="flex min-w-0 flex-wrap items-center gap-1.5 phone:mb-1 phone:gap-y-5">
         {chips.map((c) => (
           <li key={c.id} className={chip}>
             {c.type === 'project' && <>
               <Folder className="size-3 shrink-0" strokeWidth={1.75} aria-hidden />
               <span className="min-w-0 truncate">{c.label}</span>
-              <button type="button" className={remove} disabled={busy} aria-label={t('chat.frame.removeProject', { name: c.label })} onClick={() => onAction({ type: 'removeProject' })}><X className="size-3" /></button>
+              <button type="button" data-tap="own" className={remove} disabled={busy} aria-label={t('chat.frame.removeProject', { name: c.label })} onClick={() => onAction({ type: 'removeProject' })}><X className="size-3" /></button>
             </>}
             {c.type === 'kind' && <span>{t(`chat.frame.kind.${c.kind}` as V2Key)}</span>}
             {c.type === 'tag' && <>
               <span className="min-w-0 truncate">#{c.tag}</span>
-              <button type="button" className={remove} disabled={busy} aria-label={t('chat.frame.removeTag', { tag: c.tag })} onClick={() => onAction({ type: 'removeTag', tag: c.tag })}><X className="size-3" /></button>
+              <button type="button" data-tap="own" className={remove} disabled={busy} aria-label={t('chat.frame.removeTag', { tag: c.tag })} onClick={() => onAction({ type: 'removeTag', tag: c.tag })}><X className="size-3" /></button>
             </>}
             {c.type === 'links' && <>
               <Link2 className="size-3 shrink-0" strokeWidth={1.75} aria-hidden />
               <span>{t.plural('chat.frame.related', c.count)}</span>
-              <button type="button" className={remove} disabled={busy} aria-label={t('chat.frame.removeLinks')} onClick={() => onAction({ type: 'removeLinks' })}><X className="size-3" /></button>
+              <button type="button" data-tap="own" className={remove} disabled={busy} aria-label={t('chat.frame.removeLinks')} onClick={() => onAction({ type: 'removeLinks' })}><X className="size-3" /></button>
             </>}
           </li>
         ))}

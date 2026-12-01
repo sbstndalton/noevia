@@ -169,7 +169,7 @@ export const NB_NO_FIELDS: Partial<Record<keyof typeof EN_GB_FIELDS, string>> = 
   'mm.field.reasoning.label': "Aktiver resonnering / tenking",
   'mm.field.reasoning.help': "Om modellen bruker resonneringsmodusen sin (tenking). «auto» = oppdaget fra chatmalen (riktig standard for de fleste resonneringsmodeller). Tving «on» for alltid å tenke, «off» for å hoppe over tenking og få lavere ventetid.",
   'mm.field.reasoning-format.label': "Utdataformat for resonnering",
-  'mm.field.reasoning-format.help': "Hvordan tanker vises i svar. «deepseek» = tanker i message.reasoning_content (OpenAI-kompatible klienter som OpenWebUI skjuler dem). «deepseek-legacy» = beholder også <think>-tagger i innholdet. «none» = rå, uparset. Standard: auto.",
+  'mm.field.reasoning-format.help': "Hvordan tanker vises i svar. Valgene med eget felt legger tankene i message.reasoning_content (OpenAI-kompatible klienter som OpenWebUI skjuler dem); det eldre beholder også <think>-tagger i innholdet. «none» = rå, uparset. Standard: auto.",
   'mm.field.reasoning-budget.label': "Tokenbudsjett for resonnering",
   'mm.field.reasoning-budget.help': "Maks tokens modellen kan bruke på resonnering per svar. -1 = ubegrenset (standard), 0 = hopp helt over tenking, N>0 = hard grense. Grov tilordning til OpenAIs «reasoning_effort»: low ≈ 512, medium ≈ 2048, high ≈ 8192 eller -1.",
   'mm.field.reasoning-budget-message.label': "Avbruddsmelding for resonneringsbudsjett",
