@@ -232,6 +232,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
 
 struct TestFront {
     _dir: tempfile::TempDir,
+    user: String,
     user_dir: PathBuf,
     addr: SocketAddr,
     jar: String,
@@ -380,6 +381,7 @@ async fn spawn_front(
     node.hits.lock().unwrap().clear();
     TestFront {
         _dir: dir,
+        user,
         user_dir,
         addr,
         jar,
@@ -822,9 +824,20 @@ async fn the_model_decider_never_puts_a_gone_model_back() {
         f.engine.chat_requests.lock().unwrap().clear();
         let payload = serde_json::json!({"chatId": format!("qa-3505-d{n}"), "message": message, "history": []});
         let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &payload.to_string()).await;
-        assert_eq!(st, 200, "{body}");
-        assert!(body.contains("model_gone"), "{body}");
+        // The status assertion names what the front did, so a failure says why: the chat requests the
+        // engine got (a gone model asked for), any model loads it was asked for, and whether the turn
+        // was handed to Node. The test's Node records every request it gets and answers 503, so a turn
+        // deferred to core shows up in `to_node`. A 502 with none of these is the native executor
+        // failing inside the native path (for example loading a model the engine does not have).
         let reqs = f.engine.chat_requests.lock().unwrap().clone();
+        let asked: Vec<&str> = reqs.iter().filter_map(|r| r["model"].as_str()).collect();
+        let loads = f.engine.load_requests.lock().unwrap().clone();
+        let to_node = f.node.hits.lock().unwrap().clone();
+        assert_eq!(
+            st, 200,
+            "turn {n}: engine chat requests for {asked:?}, engine load requests {loads:?}, handed to Node {to_node:?}, body {body}"
+        );
+        assert!(body.contains("model_gone"), "{body}");
         let streamed = reqs
             .iter()
             .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
@@ -936,6 +949,49 @@ async fn stale_auto_roles_fall_back_to_a_served_model() {
         .unwrap()
         .iter()
         .any(|h| h == "POST /internal/chat/turn"));
+}
+
+/// #3505 follow-up: the Code engine's target model is `code || smart || last loaded` of the roles,
+/// and a gone Code or Smart model no longer reaches the Code pipeline: the served chat model stands
+/// in (the engine facts, like the chat turn), and the roles file is left alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_code_engine_never_gets_a_gone_code_or_smart_model() {
+    let core = || async {
+        Some(js_json::JValue::obj([
+            ("paused", js_json::JValue::Bool(false)),
+            (
+                "engine",
+                js_json::JValue::obj([("model", js_json::JValue::Null)]),
+            ),
+        ]))
+    };
+    let record = js_json::JValue::obj([
+        ("id", js_json::JValue::from("p1")),
+        ("name", js_json::JValue::from("QA")),
+    ]);
+    let f = spawn_front(true, true, false, &[]).await;
+    let file = f.user_dir.join("auto-roles.json");
+    for (roles, want) in [
+        // Both gone: the one served chat model answers for Code.
+        (r#"{"code":"gone-a","smart":"gone-b"}"#, "good"),
+        // Code gone, Smart still served: Code borrows the nearest served role.
+        (r#"{"code":"gone-a","smart":"good"}"#, "good"),
+        // Only Smart set, and gone.
+        (r#"{"smart":"gone-b"}"#, "good"),
+        // Code served: its saved model stands.
+        (r#"{"code":"good","smart":"gone-b"}"#, "good"),
+    ] {
+        std::fs::write(&file, roles).unwrap();
+        let res = noevia_server::code_facts::native(&f.app, &f.user, &record, core)
+            .await
+            .unwrap();
+        assert_eq!(
+            res.get("engine").get("model").as_str(),
+            Some(want),
+            "{roles} -> {res:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), roles);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

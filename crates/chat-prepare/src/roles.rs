@@ -169,7 +169,8 @@ pub fn project_provider(project: &JValue, default: &str) -> JValue {
 }
 
 /// `missingRoles(roles, installed)`: the roles whose model `installed` does not serve (a row with
-/// `missingFile` serves nothing). An unknown catalogue (not a list) reports nothing.
+/// `missingFile` serves nothing, and neither does one whose load `failed`, #3505). An unknown
+/// catalogue (not a list) reports nothing.
 pub fn missing_roles(roles: &JValue, installed: &JValue) -> Result<Vec<(Role, JValue)>, Thrown> {
     let (true, JValue::Arr(rows)) = (roles.truthy(), installed) else {
         return Ok(Vec::new());
@@ -179,7 +180,7 @@ pub fn missing_roles(roles: &JValue, installed: &JValue) -> Result<Vec<(Role, JV
         if m.is_nullish() {
             return Err(Thrown);
         }
-        if !m.get("missingFile").truthy() {
+        if !m.get("missingFile").truthy() && !m.get("failed").truthy() {
             names.push(m.get("name"));
         }
     }
@@ -991,6 +992,36 @@ mod fallback_tests {
             assert_eq!(out.get(role).as_str(), Some("fine"), "{role}");
         }
         assert_eq!(done.len(), 3);
+    }
+
+    /// #3505 follow-up: a model that is listed but whose load failed serves nothing, so a role that
+    /// names it is gone (and falls back); the same listed model, loadable, is still served.
+    #[test]
+    fn a_listed_model_whose_load_failed_counts_as_gone() {
+        let mut broken = row("broken", false, &[]);
+        if let JValue::Obj(b) = &mut broken {
+            b.push(("failed".into(), JValue::Bool(true)));
+        }
+        let cat = JValue::Arr(vec![broken, row("fine", true, &[])]);
+        let r = roles(&[("fast", "broken"), ("smart", "fine")]);
+        let missing = missing_roles(&r, &cat).unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, Role::Fast);
+        assert_eq!(missing[0].1.as_str(), Some("broken"));
+        // It falls back to the served model, never to the failed one.
+        let (out, done) = fall_back_stale_roles(&r, &missing, &cat, &HashMap::new()).unwrap();
+        assert_eq!(out.get("fast").as_str(), Some("fine"));
+        assert_eq!(done[0].was, "broken");
+        // `failed: false` is a served model.
+        let mut ok = row("broken", false, &[]);
+        if let JValue::Obj(b) = &mut ok {
+            b.push(("failed".into(), JValue::Bool(false)));
+        }
+        assert!(
+            missing_roles(&r, &JValue::Arr(vec![ok, row("fine", true, &[])]))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
