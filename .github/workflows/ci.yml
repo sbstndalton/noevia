@@ -572,6 +572,10 @@ jobs:
         if: env.RUN_JOB == 'true'
       - run: node --test core/code-sandbox/native-supervisor-entrypoint.test.cjs
         if: env.RUN_JOB == 'true'
+      # #3486: the native verifier's descendant (#2914) and guard (#2834) tests, source-only like the selector.
+      - run: node --test core/code-sandbox/tests/native-verifier-descendant.test.cjs core/code-sandbox/tests/native-verifier-guard.test.cjs
+        if: env.RUN_JOB == 'true'
+
 
   # #952: tools/repo-split (the Rust extraction tool). It stays for a rollback-and-retry of the
   # cutover (docs/repo-split-cutover.md); its byte-identity check against the pinned repos retired
