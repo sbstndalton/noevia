@@ -1274,7 +1274,35 @@ impl Drive {
             let _ = self.disconnect(slot.clone()).await;
         }
         self.mem().remove(&slot.key());
+        // noevia#2213: the backup slot is this account's too when it is the recorded owner; left
+        // as it was, no other administrator would own it (owns_backup) and none could disconnect it.
+        self.release_backup_owner(user);
         self.publish();
+    }
+
+    /// The deleted account no longer owns the backup connection: the owner is dropped from the
+    /// saved record (the connection and its folder stay, so the off-site backup keeps running) and
+    /// the slot follows the ownerless rule of [`owns_backup`]: nobody's Drive in chat or Connectors,
+    /// claimed by an administrator connecting again from the backup settings. Under the fence, like
+    /// every other rewrite of a slot's file. Returns whether the owner was cleared.
+    fn release_backup_owner(&self, user: &str) -> bool {
+        let _fence = self.fence();
+        let SavedFile {
+            saved: Saved::Record(JValue::Obj(mut pairs)),
+        } = self.read_saved(&Slot::Backup)
+        else {
+            return false;
+        };
+        if pairs
+            .iter()
+            .find(|(k, _)| k == "owner")
+            .and_then(|(_, v)| v.as_str())
+            != Some(user)
+        {
+            return false;
+        }
+        pairs.retain(|(k, _)| k != "owner");
+        self.save(&Slot::Backup, &JValue::Obj(pairs)).is_ok()
     }
 
     // ── secrets.key rotation ──

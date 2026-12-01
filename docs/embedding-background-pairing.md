@@ -22,7 +22,7 @@ this rollback sequence:
 
 A missing proof suspends future native passes; it cannot retract a batch already
 admitted. A lock excludes replacement supervisors only when every start and
-rollback uses this supervisor. The front's TERM wait is bounded at 5 seconds,
+rollback uses this supervisor. The front's TERM wait is bounded at 6 seconds (its own drain is 5),
 reserving Core's 3-second shutdown-hook budget within the default 10-second container stop timeout. Release
 kits must set `stop_grace_period` to at least 10 seconds (15 seconds recommended
 for scheduling/reaping margin) and qualify the stuck-front forced-stop path. A

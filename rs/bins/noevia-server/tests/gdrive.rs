@@ -643,6 +643,53 @@ async fn forgetting_a_deleted_account_revokes_and_removes_only_its_file() {
     drive.forget(C).await;
 }
 
+/// noevia#2213: deleting the administrator who owns the backup connection releases the slot: the
+/// owner is dropped from the saved record, the connection itself stays (the off-site backup keeps
+/// running), and deleting anyone else leaves the owner alone.
+#[tokio::test]
+async fn forgetting_the_backup_owner_releases_the_backup_slot() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let backups = root.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let key = root.path().join("backup.key");
+    std::fs::write(&key, BACKUP_KEY_HEX).unwrap();
+    let up = upstream().await;
+    install_oauth(&up, "x@example.test", Duration::ZERO);
+    let env = [
+        ("OFFSITE_BACKUP_DIR", backups.display().to_string()),
+        ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
+    ];
+    let f = front(d.path(), &up.base(), &env).await;
+    let record = format!(
+        r#"{{"refreshToken":"legacy","connectedAt":5,"folderId":"remembered","owner":"{A}"}}"#
+    );
+    let file = d.path().join("google-drive.sealed");
+    std::fs::write(
+        &file,
+        backup_sealer().seal(record.as_bytes(), &[4; 12]).unwrap(),
+    )
+    .unwrap();
+    let read = || -> serde_json::Value {
+        let sealed = std::fs::read_to_string(&file).unwrap();
+        serde_json::from_slice(&backup_sealer().open(&sealed).unwrap()).unwrap()
+    };
+    let drive = f.app.drive.as_ref().unwrap();
+    // Another account's deletion leaves the owner alone.
+    drive.forget(B).await;
+    assert_eq!(read()["owner"], A);
+    // The owner's own deletion releases the slot, and only the owner field goes.
+    drive.forget(A).await;
+    let after = read();
+    assert!(after.get("owner").is_none(), "{after}");
+    assert_eq!(after["refreshToken"], "legacy");
+    assert_eq!(after["folderId"], "remembered");
+    assert_eq!(after["connectedAt"], 5);
+    // The connection was not revoked: the off-site backup keeps using it.
+    assert!(!up.seen().iter().any(|s| s.path == "/revoke"));
+}
+
 /// Review L5 (#2191 round 9): a personal sign-in that was starting when the front deleted the account
 /// (so the front's forget found nothing to remove) must not save a token file once Google approves.
 async fn sign_in_while(deleting: bool) -> Option<serde_json::Value> {

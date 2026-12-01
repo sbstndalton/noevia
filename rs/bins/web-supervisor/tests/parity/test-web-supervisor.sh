@@ -49,7 +49,7 @@ echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
 echo "\$name START=\${NOEVIA_START_ID-unset}" >> "$work/log"
 echo "\$name KCONF=\${NOEVIA_FRONT_CLIENT_IP:-}" >> "$work/log"
-trap 'echo "\$name TERM" >> "$work/log"; if [ "\$name" = front ] && [ "\${STUB_FRONT_STUCK:-}" = 1 ]; then while :; do sleep 0.05; done; fi; if [ "\$name" = front ] && [ "\${STUB_FRONT_DRAIN:-}" = 1 ]; then sleep 0.15; echo "front JOINED" >> "$work/log"; fi; if [ "\$name" = node ] && [ "\${STUB_NODE_DRAIN:-}" = 1 ]; then sleep 3; echo "node HOOKS-DONE" >> "$work/log"; fi; exit 0' TERM
+trap 'echo "\$name TERM" >> "$work/log"; if [ "\$name" = front ] && [ "\${STUB_FRONT_STUCK:-}" = 1 ]; then while :; do sleep 0.05; done; fi; if [ "\$name" = front ] && [ "\${STUB_FRONT_SLOW:-}" = 1 ]; then sleep 5.5; echo "front JOINED" >> "$work/log"; fi; if [ "\$name" = front ] && [ "\${STUB_FRONT_DRAIN:-}" = 1 ]; then sleep 0.15; echo "front JOINED" >> "$work/log"; fi; if [ "\$name" = node ] && [ "\${STUB_NODE_DRAIN:-}" = 1 ]; then sleep 3; echo "node HOOKS-DONE" >> "$work/log"; fi; exit 0' TERM
 # The supervisor TERMs the survivor as soon as one child exits. A front told to die at once would
 # race Node's startup logging (Node killed mid-write, its later lines lost: #1822), so a dying
 # front waits (bounded) until Node's last startup line is in the log.
@@ -878,11 +878,21 @@ reset
 pid=$!
 wait_log "^front KCONF=" && wait_log "^node KCONF="
 front_child="$(sed -n 's/^front PID=//p' "$work/log")"
-stop_started=$SECONDS
+stop_started=${EPOCHREALTIME/./}
 kill -TERM "$pid"; wait "$pid"; rc=$?
-stop_elapsed=$((SECONDS - stop_started))
+stop_elapsed_us=$((${EPOCHREALTIME/./} - stop_started))
 check "stuck front is killed and joined before Core shutdown" '[ $rc -eq 0 ] && grep -q "front stop deadline reached" "$work/err" && ! kill -0 "$front_child" 2>/dev/null && awk "/^front TERM$/ { front=1 } /^node TERM$/ { if (!front) exit 1; node=1 } END { if (!node) exit 1 }" "$work/log"'
-check "Core shutdown hooks finish inside the default Docker stop budget" '[ "$stop_elapsed" -lt 10 ] && grep -q "^node HOOKS-DONE$" "$work/log"'
+check "Core shutdown hooks finish inside the default Docker stop budget" '[ "$stop_elapsed_us" -lt 10000000 ] && grep -q "^node HOOKS-DONE$" "$work/log"'
+
+# noevia#2362: a front that needs 5.5 s to drain (past its own 5 s drain) is joined, not killed.
+reset
+(cd "$work" && exec env NOEVIA_FRONT=rust NOEVIA_SERVER_BIN="$work/noevia-server" UI_PORT=8021 STUB_FRONT_SLOW=1 STUB_NODE_DRAIN=1 "${sup_cmd[@]}" >/dev/null 2>"$work/err") &
+pid=$!
+wait_log "^front KCONF=" && wait_log "^node KCONF="
+stop_started=${EPOCHREALTIME/./}
+kill -TERM "$pid"; wait "$pid"; rc=$?
+stop_elapsed_us=$((${EPOCHREALTIME/./} - stop_started))
+check "a front still draining after its own 5 s is joined, not killed (#2362)" '[ $rc -eq 0 ] && grep -q "^front JOINED$" "$work/log" && ! grep -q "front stop deadline reached" "$work/err" && [ "$stop_elapsed_us" -lt 10000000 ] && grep -q "^node HOOKS-DONE$" "$work/log"'
 
 # Dedicated sharing moves as an independently paired runtime owner.
 printf '%s\n' "const RUST_DAV_LISTENER_OWNED='rust-dav-listener-v1'; module.exports={RUST_DAV_LISTENER_OWNED};" > "$work/server/rust-dav-listener.cjs"
