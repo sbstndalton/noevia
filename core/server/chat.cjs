@@ -421,6 +421,11 @@ function createChatHandler({
 
     if ((!message && !body.compactOnly) || typeof message !== 'string') return json(res, 400, { error: 'message required' });
     if (body.compactOnly && (spaceId === 'diary' || !body.chatId)) return json(res,400,{error:'Choose an ordinary chat to compact'});
+    // Per-chat model choice (chat-model-choice.cjs): only on a relayed turn whose front asked for it; otherwise the
+    // body's `routing` / `model` are ignored, as before. It outranks the project's routing, model and provider.
+    const modelChoice = require('./chat-model-choice.cjs');
+    let chatChoice = modelChoice.fromTurn(body, require('./rust-chat-turn.cjs').relayedChoice(req));
+    if (chatChoice.kind === 'invalid') return json(res, 400, modelChoice.invalidAnswer());
 
     // Client-disconnect handling: if the browser goes away mid-generation,
     // abort the upstream fetches and stop the tool-round loop instead of
@@ -639,9 +644,11 @@ function createChatHandler({
     }
 
     const sysParts = [];
+    let excerptPart = null; // #3547: the knowledge-file excerpts in sysParts are the user's file text, not app text
     let autoSkillBlock = '';
     const accountSettings = require('./account-instructions.cjs').read(currentWorkspace().dir);
     const accountPart = require('./account-instructions.cjs').systemPart(accountSettings); // style, advanced controls and response language
+    const accountStyleText = require('./account-instructions.cjs').styleLines(accountSettings).join('\n'); // app-written (fixed phrasing, a validated language name)
     if (accountPart) sysParts.push(accountPart);
     // #1573: today's date and the rule for time-sensitive answers, so a "latest" question is answered from the
     // tool results, not from the model's training data. The day, not the time: see current-time-part.cjs.
@@ -663,7 +670,8 @@ function createChatHandler({
         if (codePart) sysParts.push(codePart);
       }
       if (filesBlock && (!chatAttachments || body.compactOnly)) {
-        sysParts.push(`Relevant knowledge-file excerpts for this message:\n${filesBlock}`);
+        excerptPart = `Relevant knowledge-file excerpts for this message:\n${filesBlock}`;
+        sysParts.push(excerptPart);
       }
       if (filesBlock && chatAttachments && !body.compactOnly) {
         // Right before the latest user message (which normalizeReplayHistory placed last).
@@ -945,8 +953,27 @@ function createChatHandler({
         }
       }
     }
+    // A chat's own model this box does not serve any more is no refusal: the turn falls back to Auto and the route says so
+    // (`model_gone`, as the native path does). An unreadable catalogue cannot say it is gone, so the model stays. An
+    // embedding/reranking model is not "gone": it keeps its 409 below.
+    let chatGone = null;
+    if (chatChoice.kind === 'manual') {
+      let cat = null;
+      try { cat = await servedCatalogue(); } catch { cat = null; }
+      if (Array.isArray(cat)) {
+        const entry = cat.find((m) => m && m.name === chatChoice.model);
+        const onMachine = !entry && chatMachines && typeof chatMachines.manualTarget === 'function' ? await chatMachines.manualTarget(chatChoice.model, cat) : null;
+        const unusable = entry && isChatGenerationModel(chatChoice.model, entry.labels) && (entry.missingFile || entry.failed);
+        if ((!entry && !onMachine) || unusable) {
+          // A model that is listed but failed to load (file present) is 'load_failed'; a missing or unlisted one is 'model_gone'.
+          chatGone = { was: chatChoice.model, why: entry && !entry.missingFile ? 'load_failed' : 'model_gone' };
+          chatChoice = { kind: 'auto', model: null };
+        }
+      }
+    }
     // Projects without a provider field use the configured default provider.
-    const projectProvider = project?.provider === 'lemonade' ? DEFAULT_PROVIDER_ID : project?.provider;
+    // A chat's own model or Auto runs on this box's engine, whatever provider its project names.
+    const projectProvider = chatChoice.kind !== 'inherit' ? undefined : project?.provider === 'lemonade' ? DEFAULT_PROVIDER_ID : project?.provider;
     // Auto is the default, so Auto without Fast/Smart roles behaves as Manual rather than refusing.
     //
     // A free chat (no project at all — nobody has opened its per-chat model popup yet, so there
@@ -955,7 +982,11 @@ function createChatHandler({
     // (diaryExtras.chatProjectId), which is exactly the `project` this resolves against above —
     // once it exists with routing 'manual' and/or a model, that explicit choice wins below same
     // as any other project. `project` stays null only while no explicit choice has been made.
-    const wantsAuto = !!((project ? project.routing === 'auto' : true) && (!projectProvider || projectProvider === DEFAULT_PROVIDER_ID) && autoRoles());
+    //
+    // A chat's own choice outranks all of that: its model is Manual, and its Auto is true Auto even in a project that
+    // holds a model of its own (Auto not set up answers as Manual with no model: the loaded one, never the project's).
+    const wantsAuto = chatChoice.kind === 'manual' ? false : chatChoice.kind === 'auto' ? !!autoRoles()
+      : !!((project ? project.routing === 'auto' : true) && (!projectProvider || projectProvider === DEFAULT_PROVIDER_ID) && autoRoles());
     // #778 routing modes: only Auto chats, only with the flag on and a mode chosen. A cloud route
     // marks the provider external, so every existing hard ban (provider-egress.cjs) applies to it.
         let routeTarget = null;
@@ -977,8 +1008,18 @@ function createChatHandler({
         // with the user's turn rather than the system message.
         // #1644: the server's date block (about 700 characters, no user data) is left out of what the router reads; it
         // would use most of the 1,000-character chunk. The rest of the system text is still checked in full.
-        const routerBase = sysParts.filter((part) => part !== brainBlock && part !== timePart).join('\n\n');
-        const routerSystem = chatAttachments && filesBlock && !body.compactOnly ? [routerBase, filesBlock].join('\n\n') : routerBase;
+        // #3547 review: split by AUTHOR. Only app-written text (the time block, the style lines) is exempt
+        // from completeness; the user's custom instructions, memory, project name/goal/instructions, shared Code tasks,
+        // notices that quote file names and skills count as user content, so a cut of them makes the input partial.
+        // G1: the chat-frame block carries the user's own chat tags (chat-frame-steering.cjs), so it is NOT app text:
+        // it stays out of `app` and counts as user content (its few app-written words only make the check stricter).
+        const routerSystem = rm.splitSystemByAuthor(sysParts, {
+          skip: [brainBlock, timePart, excerptPart],
+          app: [],
+          split: accountPart ? new Map([[accountPart, { app: accountStyleText, user: accountSettings.text }]]) : undefined,
+        });
+        // #3547: the file text (a project's excerpts, a free chat's attached files) is the user's own content: the router must see all of it.
+        const routerFiles = filesBlock || '';
         const attachmentNames = [...(project?.assets || []).map((a) => a.name), ...(project?.files || []).map((f) => f.name)].filter((n) => typeof n === 'string');
         const routeUserId = requestScope.getStore()?.workspace?.userId || null;
         const decided = await rm.resolveRoute({
@@ -988,7 +1029,7 @@ function createChatHandler({
           preFlag: settings.mode === 'hybrid' ? (rm.preRule(message) || rm.preRule(attachmentNames.join('\n')) || rm.preRule(sentText)) : null,
           // #779 F1: the router reads bounded chunks sized to the decision service's real budget. #1640
           // review: with whether they hold everything a cloud route sends; if not, the check cannot clear it.
-          check: () => routingModes.sensitivity(rm.routerInput({ message, system: routerSystem, history: mappedHistory, attachments: attachmentNames },
+          check: () => routingModes.sensitivity(rm.routerInput({ message, system: routerSystem.system, appSystem: routerSystem.appSystem, files: routerFiles, history: mappedHistory, attachments: attachmentNames },
             { chunkChars: typeof routingModes.chunkChars === 'function' ? routingModes.chunkChars() : undefined,
               maxChunks: typeof routingModes.maxChunks === 'function' ? routingModes.maxChunks() : undefined })),
           ask: async (flag) => {
@@ -1104,7 +1145,7 @@ function createChatHandler({
       if (!r.ok) console.warn(`[machines] the Creative role's machine is not answering; this turn keeps the ${routed} role`);
       return r.ok;
     };
-    let model = (project && project.model) || null;
+    let model = chatChoice.kind === 'manual' ? chatChoice.model : chatChoice.kind === 'auto' ? null : (project && project.model) || null;
     let routedRole = null;
     let routingDecision = null;
     let classified = null; // the Automatic classification, for the frame's route.source
@@ -1193,7 +1234,14 @@ function createChatHandler({
     // only the manual/explicit path is re-checked here; the local catalogue is the only one this
     // check can see, so a cloud-provider model is never flagged (matches modelChoiceLabel's own
     // caveat in src/model-guidance.ts).
-    if (!wantsAuto && project && project.model === model && provider.id === DEFAULT_PROVIDER_ID) {
+    // A chat's own model that is served here (or by a chat role's machine, #1849) must be a chat model, or the turn is
+    // refused with a fixed code; one that is not served never gets here (it fell back to Auto above).
+    if (chatChoice.kind === 'manual') {
+      let catalogue = null;
+      try { catalogue = await servedCatalogue(); } catch { catalogue = null; }
+      const entry = Array.isArray(catalogue) ? catalogue.find((m) => m && m.name === model) : null;
+      if (entry && !isChatGenerationModel(model, entry.labels)) return json(res, 409, modelChoice.notChatAnswer(model));
+    } else if (!wantsAuto && project && project.model === model && provider.id === DEFAULT_PROVIDER_ID) {
       const catalogue = await servedCatalogue();
       const entry = Array.isArray(catalogue) ? catalogue.find((m) => m.name === model) : null;
       if (!isChatGenerationModel(model, entry?.labels)) {
@@ -1485,7 +1533,12 @@ function createChatHandler({
     if (!earlyStream) {
     eventWire.open();
     }
-    send({ type: 'meta', model, chatId: chatId || undefined, route: routedRole || undefined, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
+    // A chat's gone model: the note names it, and `now` is the model that answers (the same shape on the route and on meta).
+    // Auto may settle on the very model that failed (a role or the loaded model names it): then there is no fallback to
+    // report, the turn answers as Manual and the engine's own load error shows (no 'was X, now X' note).
+    const chatFallbacks = chatGone && model !== chatGone.was ? [modelChoice.goneNote(chatGone.was, model, chatGone.why)] : undefined;
+    if (chatFallbacks && routingDecision) routingDecision = { ...routingDecision, fallbacks: chatFallbacks };
+    send({ type: 'meta', model, chatId: chatId || undefined, route: routedRole || undefined, fallbacks: chatFallbacks, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
       routing: routeTarget ? { route: routeTarget.route, reason: routeTarget.reason, ...(routeTarget.detail ? { detail: routeTarget.detail } : {}) } : undefined,
       routingDecision: routingDecision || undefined, skill: pinnedSkill?.record, contextProfile: contextProfile || undefined,
       sampling: sampling.source === 'none' ? undefined : { preset: sampling.presetId || undefined, source: sampling.source, values: sampling.params } });
