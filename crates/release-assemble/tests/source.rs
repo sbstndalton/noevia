@@ -165,7 +165,7 @@ fn shell(
     path_prefix: Option<&Path>,
 ) -> Result<(), String> {
     let script = format!(
-        "set -euo pipefail\ndie() {{ echo \"assemble-release: $*\" >&2; exit 1; }}\n{}\n{script_tail}\n",
+        "set -euo pipefail\ndie() {{ echo \"assemble-release: $*\" >&2; exit 1; }}\ngh_read_curl() {{ curl \"$@\"; }}\n{}\n{script_tail}\n",
         section("sources")
     );
     let mut cmd = Command::new("bash");
@@ -299,10 +299,13 @@ fn fetch_remote_matches_the_shell() {
     let bin = d.path().join("bin");
     let curl = stub_curl(&bin);
     let reference = "a".repeat(40);
-    for (i, (sum, fail)) in [
-        (good.clone(), "0"),
-        ("0".repeat(64), "0"),
-        (good.clone(), "1"),
+    let tgz_len = fs::metadata(&tgz).map(|m| m.len()).unwrap_or_default();
+    // #3157 case 3: one byte under the archive's size as the compressed ceiling: both refuse, same words.
+    for (i, (sum, fail, cap)) in [
+        (good.clone(), "0", None),
+        ("0".repeat(64), "0", None),
+        (good.clone(), "1", None),
+        (good.clone(), "0", Some(tgz_len - 1)),
     ]
     .iter()
     .enumerate()
@@ -316,16 +319,36 @@ fn fetch_remote_matches_the_shell() {
         }
         std::env::set_var("CURL_FIXTURE", &tgz);
         std::env::set_var("CURL_FAIL", fail);
-        let tail = format!("fetch_remote noevia-web {reference} {sum} \"$dest\"");
+        // The lowering NOEVIA_RELEASE_TGZ_MAX_BYTES gives the real script (release_limit only lowers).
+        let lower = cap
+            .map(|c| format!("release_tgz_max=\"$(release_limit {c} \"$release_tgz_max\")\"\n"))
+            .unwrap_or_default();
+        let tail = format!("{lower}fetch_remote noevia-web {reference} {sum} \"$dest\"");
         let sh = shell(&tail, &[("work", &sh_work), ("dest", &sh_dest)], Some(&bin));
         let mut src = ProcessSource::new(repo.clone(), "qa".into(), full.clone(), rs_work);
         src.curl = curl.clone().into_os_string();
         src.read_token = Some("qa-synthetic-read-token".into());
+        if let Some(c) = cap {
+            src.limits.compressed_bytes = *c;
+        }
         let rs = src
             .fetch("noevia-web", &reference, sum, &rs_dest)
             .map_err(|e| format!("assemble-release: {e}"));
         assert_eq!(rs, sh, "case {i}");
         assert_eq!(walk(&rs_dest), walk(&sh_dest), "case {i}");
+        if cap.is_some() {
+            assert!(
+                matches!(&rs, Err(e) if e.contains("over the release archive limit")),
+                "{rs:?}"
+            );
+            let staged = fs::read_dir(&rs_dest).map(|mut r| r.next().is_some());
+            assert!(matches!(staged, Ok(false)), "nothing is staged: {staged:?}");
+        }
+        // The download never outlives the fetch, whether it was used or refused.
+        assert!(
+            !d.path().join(format!("wrs{i}/noevia-web.tar.gz")).exists(),
+            "case {i}"
+        );
     }
     std::env::remove_var("CURL_FAIL");
     // The repos are private: no read token is a refusal before any download, never an anonymous fetch.
