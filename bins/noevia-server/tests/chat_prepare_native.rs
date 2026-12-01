@@ -132,6 +132,8 @@ struct MockEngine {
     served: Mutex<String>,
     /// More chat models `/models` lists (unloaded until asked to load), for the per-chat model tests.
     extra: Mutex<Vec<String>>,
+    /// Preset-sourced models `/models` lists (unloaded): the model manager's scan decides whether their file exists.
+    presets: Mutex<Vec<String>>,
     chat_requests: Mutex<Vec<serde_json::Value>>,
     load_requests: Mutex<Vec<String>>,
 }
@@ -145,6 +147,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         already_running_on_load: AtomicBool::new(false),
         served: Mutex::new("good".to_owned()),
         extra: Mutex::new(Vec::new()),
+        presets: Mutex::new(Vec::new()),
         chat_requests: Mutex::new(Vec::new()),
         load_requests: Mutex::new(Vec::new()),
     });
@@ -186,6 +189,9 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                                     "unloaded"
                                 };
                                 data.push(serde_json::json!({ "id": name, "status": { "value": value, "args": [] } }));
+                            }
+                            for name in e.presets.lock().unwrap().iter() {
+                                data.push(serde_json::json!({ "id": name, "source": "preset", "status": { "value": "unloaded", "args": [] } }));
                             }
                             data.push(serde_json::json!({ "id": "nomic-embed-text", "status": { "value": "unloaded", "args": ["--embeddings"] } }));
                             let body =
@@ -2991,4 +2997,98 @@ async fn the_project_config_route_clears_a_null_model_and_keeps_a_missing_one() 
         assert_eq!(stored_project(&f, "pa")["routing"], "auto");
         assert_eq!(model(&f), None, "{on}: null clears");
     }
+}
+
+/// A stand-in model manager: `GET /api/v1/models` answers the folder scan with a file for each name given.
+async fn mock_loader(with_files: &[&str]) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = serde_json::json!({
+        "models": with_files.iter().map(|m| serde_json::json!({ "modelId": m, "sections": [m] })).collect::<Vec<_>>()
+    })
+    .to_string();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let body = body.clone();
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |_req: Request<Incoming>| {
+                    let body = body.clone();
+                    async move { Ok::<_, std::io::Error>(json_res(200, body)) }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    addr
+}
+
+/// Gap 1 of the #3553 end-to-end run: a free chat that names a model whose file the scan does not hold
+/// (a preset with no GGUF) is a gone model like an unserved one: Auto answers, with the `model_gone` note,
+/// and the engine is never asked to load it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_chat_model_with_a_missing_file_falls_back_to_auto_with_a_note() {
+    let loader = mock_loader(&["good", "alt", "has-file"]).await;
+    let url = format!("http://{loader}");
+    let on = spawn_front(
+        true,
+        true,
+        true,
+        &[(PER_CHAT_FLAG.0, PER_CHAT_FLAG.1), ("MODEL_LOADER_URL", url.as_str())],
+    )
+    .await;
+    {
+        let mut extra = on.engine.extra.lock().unwrap();
+        extra.push("alt".to_owned());
+        let mut presets = on.engine.presets.lock().unwrap();
+        presets.push("no-file".to_owned());
+        presets.push("has-file".to_owned());
+    }
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"no-file"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert!(is_auto(&m), "{sse}");
+    assert_eq!(m["model"], "good", "{sse}");
+    let note = serde_json::json!({"role":"chat","was":"no-file","now":"good","why":"model_gone"});
+    assert_eq!(m["fallbacks"][0], note, "{sse}");
+    assert_eq!(m["routingDecision"]["fallbacks"][0], note, "{sse}");
+    assert_eq!(streamed_model(&on), "good");
+    let loads = on.engine.load_requests.lock().unwrap().clone();
+    assert!(!loads.iter().any(|m| m == "no-file"), "{loads:?}");
+    // A preset the scan does hold, and a served non-preset model, are no fallback.
+    for ok in ["has-file", "alt"] {
+        let (st, sse) = per_chat_turn(&on, None, &format!(r#"{{"model":"{ok}"}}"#)).await;
+        assert_eq!(st, 200, "{sse}");
+        let m = meta_of(&sse);
+        assert_eq!(m["model"], ok, "{sse}");
+        assert!(m.get("fallbacks").is_none(), "{ok}: {sse}");
+    }
+    assert!(on.node.hits.lock().unwrap().is_empty());
+}
+
+/// Gap 3 of the same run: the 409 for a chat model that cannot chat carries the fixed code, as core's
+/// does, for a chat's own model and a project's manual model alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_not_a_chat_model_409_carries_its_code() {
+    let on = per_chat_front(true).await;
+    let (st, body) = per_chat_turn(&on, None, r#"{"model":"nomic-embed-text"}"#).await;
+    assert_eq!(st, 409, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "chat_model_not_chat", "{body}");
+    assert!(v["error"].as_str().unwrap().starts_with("nomic-embed-text is an embedding"), "{body}");
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"pe","name":"E","routing":"manual","model":"nomic-embed-text","files":[]}]}"#,
+    )
+    .unwrap();
+    let (st, body) = per_chat_turn(&on, Some("pe"), "").await;
+    assert_eq!(st, 409, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "chat_model_not_chat", "{body}");
 }
