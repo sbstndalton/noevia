@@ -501,6 +501,18 @@ fn read_raw_inner<R: Read + Seek>(
     inner: R,
     limits: Option<LimitedControl>,
 ) -> Result<Raw, GgufError> {
+    read_raw_inner_dims(inner, limits, &[]).map(|(raw, _)| raw)
+}
+
+/// One tensor-info entry kept by name: its dimensions as stored (`ne[0]` first).
+pub type TensorDims = (String, Vec<u64>);
+
+fn read_raw_inner_dims<R: Read + Seek>(
+    inner: R,
+    limits: Option<LimitedControl>,
+    wanted: &[&str],
+) -> Result<(Raw, Vec<TensorDims>), GgufError> {
+    let mut found: Vec<TensorDims> = Vec::new();
     let mut src = Source::new(inner, limits).map_err(|e| GgufError(e.to_string()))?;
     let magic = src.read_magic().map_err(|e| GgufError(e.to_string()))?;
     if magic != b"GGUF" {
@@ -529,7 +541,7 @@ fn read_raw_inner<R: Read + Seek>(
                 "stopped at KV read: implausible kv_count {kv_count}"
             )),
         );
-        return Ok(out);
+        return Ok((out, found));
     }
     for _ in 0..kv_count {
         let kv = (|| -> Result<(String, Value), Fault> {
@@ -560,7 +572,7 @@ fn read_raw_inner<R: Read + Seek>(
     }
     if !out.contains_key("_error") && tensor_count > 0 {
         // #1197: read only after the KV pairs were read whole; a block cut short leaves no count.
-        match tensor_params(&mut src, tensor_count) {
+        match tensor_params(&mut src, tensor_count, wanted, &mut found) {
             Ok(total) => {
                 out.insert("_tensor_params".into(), Value::Int(i128::from(total)));
             }
@@ -572,29 +584,78 @@ fn read_raw_inner<R: Read + Seek>(
             }
         }
     }
-    Ok(out)
+    Ok((out, found))
+}
+
+/// The header as [`read_raw_stream_with_limits`] reads it (`limits` of `None` reads as
+/// [`read_raw_stream`] does), plus the dimensions of the tensor-info entries named in `wanted`.
+/// Only the header is read, never tensor data. An entry cut short or past the tensor-info
+/// bounds leaves `_tensor_params_error` in the raw map and its (and later) entries out of the list.
+pub fn read_raw_with_tensor_dims<R: Read + Seek>(
+    inner: R,
+    limits: Option<ReadLimits>,
+    wanted: &[&str],
+) -> Result<(Raw, Vec<TensorDims>), LimitedError> {
+    let Some(limits) = limits else {
+        return read_raw_inner_dims(inner, None, wanted).map_err(LimitedError::Metadata);
+    };
+    if limits.header_bytes > MAX_BYTES_READ
+        || limits.retained_string_bytes > MAX_RETAINED_CHARS
+        || limits.retained_values > MAX_RETAINED_VALUES
+        || limits.kv_count > MAX_KV_COUNT
+        || limits.string_bytes > MAX_STRING_LEN
+        || limits.key_bytes > MAX_KEY_LEN
+    {
+        return Err(LimitedError::Budget);
+    }
+    let hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let result = read_raw_inner_dims(
+        inner,
+        Some(LimitedControl {
+            limits,
+            hit: hit.clone(),
+        }),
+        wanted,
+    );
+    if hit.load(std::sync::atomic::Ordering::Relaxed) {
+        Err(LimitedError::Budget)
+    } else {
+        result.map_err(LimitedError::Metadata)
+    }
 }
 
 /// #1197: the element counts of the tensor-info block, summed. Each entry is a name (string),
 /// n_dimensions (u32), that many dimensions (u64), a ggml type (u32) and a data offset (u64); the
 /// weights are never read. A 0-dimension entry is one element.
-fn tensor_params<R: Read + Seek>(src: &mut Source<R>, count: u64) -> Result<u64, Fault> {
+fn tensor_params<R: Read + Seek>(
+    src: &mut Source<R>,
+    count: u64,
+    wanted: &[&str],
+    found: &mut Vec<TensorDims>,
+) -> Result<u64, Fault> {
     if count > MAX_TENSOR_COUNT {
         return Err(Fault::Meta(format!("implausible tensor_count {count}")));
     }
     let mut total: u64 = 0;
     for _ in 0..count {
-        src.skip_string()?;
+        let name = if wanted.is_empty() {
+            src.skip_string()?;
+            None
+        } else {
+            Some(src.read_string(MAX_KEY_LEN)?)
+        };
         let dims = src.u32()?;
         if dims > MAX_TENSOR_DIMS {
             return Err(Fault::Meta(format!("tensor declares {dims} dimensions")));
         }
         let mut elements: u64 = 1;
+        let mut ne: Vec<u64> = Vec::new();
         for _ in 0..dims {
             let dim = src.u64()?;
             if dim > MAX_TENSOR_DIM {
                 return Err(Fault::Meta("tensor dimension out of range".into()));
             }
+            ne.push(dim);
             elements = elements
                 .checked_mul(dim)
                 .ok_or_else(|| Fault::Meta("tensor element count overflows".into()))?;
@@ -603,6 +664,11 @@ fn tensor_params<R: Read + Seek>(src: &mut Source<R>, count: u64) -> Result<u64,
             .checked_add(elements)
             .ok_or_else(|| Fault::Meta("parameter count overflows".into()))?;
         src.skip(4 + 8)?; // ggml type, data offset
+        if let Some(name) = name {
+            if wanted.contains(&name.as_str()) {
+                found.push((name, ne));
+            }
+        }
     }
     Ok(total)
 }
