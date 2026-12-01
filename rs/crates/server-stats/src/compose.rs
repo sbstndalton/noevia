@@ -73,6 +73,18 @@ pub fn reported_token_rate(rate: Option<&Value>, count: Option<&Value>) -> Optio
     (count / rate >= 1.0).then_some(rate)
 }
 
+/// The llama.cpp kind's `tokensPerSecond` (sbstndalton/noevia#3496): generated tokens over the time
+/// spent generating them (`tokens_predicted_total / tokens_predicted_seconds_total`, both summed over
+/// the loaded processes), rounded to two decimals. The router's own `predicted_tokens_seconds` gauge
+/// is no use here: llama-server resets it on every `/metrics` read, so a poll mostly reads 0. The
+/// same floor as [`reported_token_rate`] applies: at least 2 tokens over at least one second.
+pub fn lifetime_token_rate(tokens: Option<f64>, seconds: Option<f64>) -> Option<f64> {
+    let tokens = tokens.filter(|t| t.is_finite() && *t >= 2.0)?;
+    let seconds = seconds.filter(|s| s.is_finite() && *s >= 1.0)?;
+    let rate = tokens / seconds;
+    rate.is_finite().then(|| (rate * 100.0).round() / 100.0)
+}
+
 fn key(out: &mut Vec<u8>, name: &str) {
     out.push(b',');
     out.push(b'"');
@@ -197,8 +209,12 @@ fn llamacpp_body(g: Option<&Summary>, host: Host) -> Result<Vec<u8>, Fault> {
     finish(
         &mut out,
         &Fields {
-            // summarize() has no output_tokens, so reportedTokenRate is always null here.
-            tokens_per_second: None,
+            // summarize() has no per-request output_tokens, so core's reportedTokenRate was always
+            // null here; this is the loaded processes' lifetime generation rate instead
+            // (sbstndalton/noevia#3496), see [`lifetime_token_rate`].
+            tokens_per_second: g.and_then(|g| {
+                lifetime_token_rate(g.output_tokens_total, g.generation_seconds_total)
+            }),
             time_to_first_token: None,
             input_tokens: None,
             output_tokens: None,
@@ -378,6 +394,33 @@ mod tests {
         assert_eq!(
             body,
             r#"{"up":false,"telemetryScope":null,"mtp":[],"tokensPerSecond":null,"timeToFirstToken":null,"inputTokens":null,"outputTokens":null,"inputTokensTotal":null,"outputTokensTotal":null,"requestCount":null,"cpuPercent":12.5,"gpuPercent":null,"vramGb":9.25,"memoryGb":null}"#
+        );
+    }
+
+    /// sbstndalton/noevia#3496: the lifetime rate needs both counters, at least 2 tokens and at least
+    /// one second of generation; it is rounded to two decimals.
+    #[test]
+    fn the_llamacpp_rate_is_tokens_over_generation_seconds() {
+        assert_eq!(
+            lifetime_token_rate(Some(25816.0), Some(518.105)),
+            Some(49.83)
+        );
+        assert_eq!(lifetime_token_rate(Some(80.0), None), None);
+        assert_eq!(lifetime_token_rate(None, Some(10.0)), None);
+        assert_eq!(lifetime_token_rate(Some(1.0), Some(1.0)), None);
+        assert_eq!(lifetime_token_rate(Some(500.0), Some(0.5)), None);
+        assert_eq!(lifetime_token_rate(Some(f64::INFINITY), Some(10.0)), None);
+        assert_eq!(lifetime_token_rate(Some(10.0), Some(f64::NAN)), None);
+        let summary = Summary {
+            tokens_per_second: Some(0.0),
+            input_tokens_total: Some(7.0),
+            output_tokens_total: Some(300.0),
+            generation_seconds_total: Some(12.0),
+            mtp: Vec::new(),
+        };
+        assert_eq!(
+            llamacpp(Ok(Some(summary))).body,
+            r#"{"up":true,"telemetryScope":"loaded model processes; counters reset on unload","mtp":[],"tokensPerSecond":25,"timeToFirstToken":null,"inputTokens":null,"outputTokens":null,"inputTokensTotal":7,"outputTokensTotal":300,"requestCount":null,"cpuPercent":null,"gpuPercent":null,"vramGb":null,"memoryGb":null}"#
         );
     }
 }

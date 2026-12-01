@@ -186,3 +186,36 @@ async fn a_dead_engine_is_down_not_an_error() {
     assert!(reply.body.starts_with(r#"{"up":false,"#));
     drop(dead);
 }
+
+/// sbstndalton/noevia#3496: with models loaded and answering, `tokensPerSecond` is the loaded
+/// processes' lifetime generation rate (generated tokens over generation seconds, summed over the
+/// models), not the router's per-read gauge, which reads 0 between requests (the live router's
+/// figures for the first model, a second synthetic model added).
+#[tokio::test]
+async fn a_loaded_engine_reports_its_generation_rate() {
+    const LOADED: &str = r#"{"data":[{"id":"syn-a","status":{"value":"loaded"}},{"id":"syn-b","status":{"value":"loaded"}},{"id":"syn-c","status":{"value":"unloaded"}}]}"#;
+    let (port, _) = serve(
+        |target| match target {
+            "/models" => ok(LOADED),
+            "/metrics?model=syn-a&autoload=false" => ok("llamacpp:prompt_tokens_total 55832\nllamacpp:tokens_predicted_total 25816\nllamacpp:tokens_predicted_seconds_total 518.105\nllamacpp:predicted_tokens_seconds 0\n"),
+            "/metrics?model=syn-b&autoload=false" => ok("llamacpp:prompt_tokens_total 168\nllamacpp:tokens_predicted_total 184\nllamacpp:tokens_predicted_seconds_total 3.895\nllamacpp:predicted_tokens_seconds 0\n"),
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        },
+        |_| Duration::ZERO,
+    )
+    .await;
+    let e = Engine::new(
+        Kind::LlamaCpp,
+        &format!("http://127.0.0.1:{port}/v1"),
+        None,
+        Timeouts::default(),
+    )
+    .unwrap();
+    let reply = e.read().await;
+    assert_eq!(reply.status, 200);
+    // 26000 tokens over 522 s.
+    assert_eq!(
+        reply.body,
+        r#"{"up":true,"telemetryScope":"loaded model processes; counters reset on unload","mtp":[],"tokensPerSecond":49.81,"timeToFirstToken":null,"inputTokens":null,"outputTokens":null,"inputTokensTotal":56000,"outputTokensTotal":26000,"requestCount":null,"cpuPercent":null,"gpuPercent":null,"vramGb":null,"memoryGb":null}"#
+    );
+}
