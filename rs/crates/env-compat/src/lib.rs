@@ -17,15 +17,27 @@ pub const RENAMED: &[(&str, &str)] = &[
     ("COWORK_DAV_SCOPE", "NOEVIA_DAV_SCOPE"),
     ("COWORK_DECISION_API_KEY", "NOEVIA_DECISION_API_KEY"),
     ("COWORK_DECISION_MODEL", "NOEVIA_DECISION_MODEL"),
-    ("COWORK_DECISION_SERVED_MODEL", "NOEVIA_DECISION_SERVED_MODEL"),
+    (
+        "COWORK_DECISION_SERVED_MODEL",
+        "NOEVIA_DECISION_SERVED_MODEL",
+    ),
     ("COWORK_DECISION_URL", "NOEVIA_DECISION_URL"),
     ("COWORK_DIARY_STORAGE", "NOEVIA_DIARY_STORAGE"),
     ("COWORK_LAYA_MODEL_DIR", "NOEVIA_SYSTEM_ONE_MODEL_DIR"),
     ("COWORK_PORT", "NOEVIA_PORT"),
     ("COWORK_PROJECT_DIR", "NOEVIA_PROJECT_DIR"),
-    ("COWORK_SENSITIVITY_DECISION_API_KEY", "NOEVIA_SENSITIVITY_DECISION_API_KEY"),
-    ("COWORK_SENSITIVITY_DECISION_MODEL", "NOEVIA_SENSITIVITY_DECISION_MODEL"),
-    ("COWORK_SENSITIVITY_DECISION_URL", "NOEVIA_SENSITIVITY_DECISION_URL"),
+    (
+        "COWORK_SENSITIVITY_DECISION_API_KEY",
+        "NOEVIA_SENSITIVITY_DECISION_API_KEY",
+    ),
+    (
+        "COWORK_SENSITIVITY_DECISION_MODEL",
+        "NOEVIA_SENSITIVITY_DECISION_MODEL",
+    ),
+    (
+        "COWORK_SENSITIVITY_DECISION_URL",
+        "NOEVIA_SENSITIVITY_DECISION_URL",
+    ),
     ("COWORK_SOURCE_DIR", "NOEVIA_SOURCE_DIR"),
     ("COWORK_STATE_DIR", "NOEVIA_STATE_DIR"),
     ("COWORK_SYSTEM_ONE_URL", "NOEVIA_SYSTEM_ONE_URL"),
@@ -33,10 +45,16 @@ pub const RENAMED: &[(&str, &str)] = &[
     ("COWORK_WEB_STORAGE", "NOEVIA_WEB_STORAGE"),
     ("LAYA_ALLOWED_HOSTS", "NOEVIA_SYSTEM_ONE_ALLOWED_HOSTS"),
     ("LAYA_API_KEY", "NOEVIA_SYSTEM_ONE_API_KEY"),
-    ("LAYA_DECISION_TIMEOUT_S", "NOEVIA_SYSTEM_ONE_DECISION_TIMEOUT_S"),
+    (
+        "LAYA_DECISION_TIMEOUT_S",
+        "NOEVIA_SYSTEM_ONE_DECISION_TIMEOUT_S",
+    ),
     ("LAYA_KEEP_WARM_S", "NOEVIA_SYSTEM_ONE_KEEP_WARM_S"),
     ("LAYA_MAX_CONCURRENCY", "NOEVIA_SYSTEM_ONE_MAX_CONCURRENCY"),
-    ("LAYA_QUEUE_TIMEOUT_MS", "NOEVIA_SYSTEM_ONE_QUEUE_TIMEOUT_MS"),
+    (
+        "LAYA_QUEUE_TIMEOUT_MS",
+        "NOEVIA_SYSTEM_ONE_QUEUE_TIMEOUT_MS",
+    ),
     ("NOEVIA_LAYA_IMPL", "NOEVIA_SYSTEM_ONE_IMPL"),
 ];
 
@@ -128,15 +146,24 @@ mod tests {
         let old = env(&[("COWORK_DAV_PORT", "8040")]);
         let new = env(&[("NOEVIA_DAV_PORT", "8041")]);
         let both = env(&[("COWORK_DAV_PORT", "8040"), ("NOEVIA_DAV_PORT", "8041")]);
-        let empty_new = env(&[("LAYA_API_KEY", "syn-old"), ("NOEVIA_SYSTEM_ONE_API_KEY", "")]);
+        let empty_new = env(&[
+            ("LAYA_API_KEY", "syn-old"),
+            ("NOEVIA_SYSTEM_ONE_API_KEY", ""),
+        ]);
         let get = |e: &HashMap<String, String>, k: &str| lookup(k, |n| e.get(n).cloned());
         assert_eq!(get(&old, "COWORK_DAV_PORT").as_deref(), Some("8040"));
         assert_eq!(get(&new, "COWORK_DAV_PORT").as_deref(), Some("8041"));
         assert_eq!(get(&both, "COWORK_DAV_PORT").as_deref(), Some("8041"));
-        assert_eq!(get(&empty_new, "LAYA_API_KEY").as_deref(), Some("syn-old"), "a blank new name is unset");
+        assert_eq!(
+            get(&empty_new, "LAYA_API_KEY").as_deref(),
+            Some("syn-old"),
+            "a blank new name is unset"
+        );
         let blank_new = env(&[("COWORK_DAV_PORT", "8040"), ("NOEVIA_DAV_PORT", "  ")]);
         assert_eq!(get(&blank_new, "COWORK_DAV_PORT").as_deref(), Some("8040"));
-        assert!(!has_value(None) && !has_value(Some("".as_ref())) && !has_value(Some(" \t".as_ref())));
+        assert!(
+            !has_value(None) && !has_value(Some("".as_ref())) && !has_value(Some(" \t".as_ref()))
+        );
         assert!(has_value(Some("0".as_ref())));
         assert_eq!(get(&old, "UNRELATED").as_deref(), None);
     }

@@ -103,7 +103,8 @@ impl Env {
     /// every process started from here still reads (the new name wins). Returns the one line naming
     /// the settings still set only under their old name (names only), if any.
     pub fn apply_renames(&mut self) -> Option<String> {
-        let has = |k: &str| env_compat::has_value(self.vars.get(OsStr::new(k)).map(|v| v.as_os_str()));
+        let has =
+            |k: &str| env_compat::has_value(self.vars.get(OsStr::new(k)).map(|v| v.as_os_str()));
         let still_old = env_compat::still_old(has);
         for (old, new) in env_compat::RENAMED {
             // A blank new name counts as unset: it never hides a real old value.
@@ -159,15 +160,26 @@ mod tests {
         ]);
         let line = env.apply_renames().unwrap();
         assert_eq!(env.get("COWORK_DAV_PORT"), "8041", "the new name wins");
-        assert_eq!(env.get("COWORK_DECISION_URL"), "http://10.0.0.5:8040", "new only");
+        assert_eq!(
+            env.get("COWORK_DECISION_URL"),
+            "http://10.0.0.5:8040",
+            "new only"
+        );
         assert_eq!(env.get("LAYA_API_KEY"), "syn-old-key", "old only");
         assert!(!env.is_set("NOEVIA_SYSTEM_ONE_API_KEY"));
         assert!(line.contains("LAYA_API_KEY (new name NOEVIA_SYSTEM_ONE_API_KEY)"));
         assert!(!line.contains("COWORK_DAV_PORT") && !line.contains("syn-old-key"));
         assert_eq!(Env::from_pairs([("KEEP", "1")]).apply_renames(), None);
-        let mut blank = Env::from_pairs([("LAYA_API_KEY", "syn-old-key"), ("NOEVIA_SYSTEM_ONE_API_KEY", " ")]);
+        let mut blank = Env::from_pairs([
+            ("LAYA_API_KEY", "syn-old-key"),
+            ("NOEVIA_SYSTEM_ONE_API_KEY", " "),
+        ]);
         let line = blank.apply_renames().unwrap();
-        assert_eq!(blank.get("LAYA_API_KEY"), "syn-old-key", "a blank new name never hides the old value");
+        assert_eq!(
+            blank.get("LAYA_API_KEY"),
+            "syn-old-key",
+            "a blank new name never hides the old value"
+        );
         assert!(line.contains("LAYA_API_KEY (new name NOEVIA_SYSTEM_ONE_API_KEY)"));
     }
 
