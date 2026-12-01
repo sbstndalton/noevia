@@ -582,3 +582,122 @@ async fn a_dead_port_refuses_connections_and_cannot_be_taken_by_another_listener
         taken.push(l);
     }
 }
+
+/// A synthetic model manager answering `GET /api/v1/backends` (sbstndalton/noevia#3417): it counts
+/// the reads and records whether the token header came with them.
+async fn model_manager(
+    body: &'static str,
+) -> (u16, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (count, seen) = (Arc::clone(&reads), Arc::clone(&heads));
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let (count, seen) = (Arc::clone(&count), Arc::clone(&seen));
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 2048];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&head).to_string();
+                let target = text.split(' ').nth(1).unwrap_or("").to_string();
+                let (status, body) = if target == "/api/v1/backends" {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    seen.lock().unwrap().push(text.to_ascii_lowercase());
+                    ("200 OK", body)
+                } else {
+                    ("404 Not Found", "")
+                };
+                let _ = s
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            });
+        }
+    });
+    (port, reads, heads)
+}
+
+const BACKENDS: &str = r#"{"backends":[
+ {"name":"syn-llama-1","status":"running","stats":{"ok":true,"gpu":{"measured":true,"util_pct":41,"vram_used_gb":0.5,"shared_used_gb":10.75},"container":{"cpu_pct":180.25,"mem_used_gb":2.5}}},
+ {"name":"syn-embed-1","status":"running","stats":{"ok":true,"gpu":{"measured":true,"util_pct":99,"vram_used_gb":30},"container":{"cpu_pct":300,"mem_used_gb":20}}}
+]}"#;
+
+/// sbstndalton/noevia#3417: with a model manager configured, the llama.cpp answer carries the main
+/// engine container's CPU, memory and GPU figures (the embedding container's are not counted); the
+/// token goes with the read, and the figures are read once for many polls.
+#[tokio::test]
+async fn the_llamacpp_answer_carries_the_model_managers_engine_figures() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (engine, _) = router(Duration::ZERO).await;
+    let (mm, reads, heads) = model_manager(BACKENDS).await;
+    let mut env = switched_on(engine);
+    env.push(("MODEL_LOADER_URL", format!("http://127.0.0.1:{mm}")));
+    env.push(("MODEL_LOADER_TOKEN", "synthetic-loader-token".into()));
+    let (addr, stop) = start(d.path(), &env).await;
+    let (status, _, body) = call(addr, "GET", "/api/stats", MEMBER, None).await;
+    assert_eq!(status, 200);
+    let want = BODY.replace(
+        r#""cpuPercent":null,"gpuPercent":null,"vramGb":null,"memoryGb":null}"#,
+        r#""cpuPercent":180.25,"gpuPercent":41,"vramGb":11.25,"memoryGb":2.5}"#,
+    );
+    assert_eq!(body, want);
+    // The shared answer expires after 2 s; the host figures are kept for longer.
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    let (status, _, again) = call(addr, "GET", "/api/stats", ADMIN, None).await;
+    assert_eq!((status, again.as_str()), (200, want.as_str()));
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "one model manager read");
+    assert!(heads.lock().unwrap()[0].contains("x-model-loader-token: synthetic-loader-token"));
+    let _ = stop.send(());
+
+    // INFERENCE_ENGINE_CONTAINER names the engine containers: a name the list does not have gives
+    // no figures (null), never another container's.
+    let mut named = env.clone();
+    named.push(("INFERENCE_ENGINE_CONTAINER", "syn-other".into()));
+    let (addr, stop) = start(d.path(), &named).await;
+    let (status, _, body) = call(addr, "GET", "/api/stats", MEMBER, None).await;
+    assert_eq!((status, body.as_str()), (200, BODY));
+    let _ = stop.send(());
+}
+
+/// A model manager that does not answer in time leaves the host fields null and the rest of the
+/// answer unchanged, without holding the answer past the host read's bound.
+#[tokio::test]
+async fn a_silent_model_manager_leaves_the_host_fields_null() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (engine, _) = router(Duration::ZERO).await;
+    // Accepts and never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((s, _)) = silent.accept().await {
+            held.push(s);
+        }
+    });
+    let mut env = switched_on(engine);
+    env.push(("MODEL_LOADER_URL", format!("http://127.0.0.1:{port}")));
+    let (addr, stop) = start(d.path(), &env).await;
+    let started = std::time::Instant::now();
+    let (status, _, body) = call(addr, "GET", "/api/stats", MEMBER, None).await;
+    assert_eq!((status, body.as_str()), (200, BODY));
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    let _ = stop.send(());
+}

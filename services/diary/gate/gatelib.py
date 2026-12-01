@@ -875,23 +875,45 @@ def restore(client: Client, user: str, baseline: dict, env: dict | None = None, 
 
     With env set, each write takes its own inference_slot. The lock is not re-entrant: calling this with
     env from INSIDE another inference_slot would wait on itself (until the lock timeout). Inside a slot,
-    call it without env, as harness.restore_baseline does."""
+    call it without env, as harness.restore_baseline does.
+
+    With env set, the wait for the inference lock is NOT counted against the deadline: the deadline clocks
+    the HTTP calls only, so a direct env caller can run longer than `deadline_s` by its lock waits. The gate
+    path (restore_baseline) calls without env, inside one slot, so it is not affected. The deadline bounds
+    each call's socket timeout, not a slow trickle of bytes inside one call (the stop grace ends the area then).
+
+    The report also carries "elapsed_s" (wall time of this call) and "calls" (HTTP calls started), which the
+    harness writes to restore.jsonl, so the restore headroom is read there and not estimated."""
     budget = RESTORE_WRITE_DEADLINE_S if deadline_s is None else deadline_s
-    deadline = time.monotonic() + budget
+    started = time.monotonic()
+    deadline = started + budget
     report = {"rewritten": [], "deleted": [], "emptied": [], "failures": [], "deadline_s": budget,
-              "deadline_hit": False, "incomplete": False, "remaining": 0}
+              "deadline_hit": False, "incomplete": False, "remaining": 0, "elapsed_s": 0.0, "calls": 0}
+
+    class Counted:
+        """The client, counting every HTTP call the restore starts (listing included)."""
+        def __getattr__(self, name):
+            return getattr(client, name)
+
+        @staticmethod
+        def request(*args, **kwargs):
+            report["calls"] += 1
+            return client.request(*args, **kwargs)
+
+    counted = Counted()
 
     def call(method, path, body, cap=None):
-        return client.request(method, path, user=user, json_body=body, timeout=_call_timeout(client, deadline, cap))
+        return counted.request(method, path, user=user, json_body=body, timeout=_call_timeout(client, deadline, cap))
 
     def finish(unhandled: int) -> dict:
+        report["elapsed_s"] = round(time.monotonic() - started, 3)
         report["remaining"] = unhandled + len(report["failures"])
         report["incomplete"] = report["remaining"] > 0
         report["ok"] = not report["incomplete"]
         return report
 
     try:
-        current = list_tree(client, user, deadline=deadline)
+        current = list_tree(counted, user, deadline=deadline)
     except DeadlineHit:
         report["deadline_hit"] = True
         return finish(len(baseline))

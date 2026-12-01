@@ -537,6 +537,32 @@ printf 'GO from the root, 2026-11-20T04:50Z\n' >"$S/y.GO"; touch -d 2026-11-20T0
 check "stamp.sh --check names a hand-written time 12 minutes off its write time" '[ $rc = 3 ] && grep -q "04:50Z is 715 s" <<<"$out"'
 touch -d 2026-11-20T04:50:30Z "$S/y.GO"; run bash "$K/stamp.sh" --check "$S/y.GO"
 check "stamp.sh --check passes a time within two minutes" '[ $rc = 0 ]'
+# #2903 item 1: an hour 24-29 is named as a time the clock never wrote (exit 3), and the times after it are still checked.
+printf 'GO 25:10Z, then 04:50Z\n' >"$S/z.GO"; touch -d 2026-11-20T04:38:05Z "$S/z.GO"; run bash "$K/stamp.sh" --check "$S/z.GO"
+check "#2903: stamp.sh --check names 25:10Z as no time of day and still checks 04:50Z" '[ $rc = 3 ] && grep -q "25:10Z is not a time of day" <<<"$out" && grep -q "04:50Z is 715 s" <<<"$out" && ! grep -qi "invalid date" <<<"$out"'
+# #2903 item 2: a NUL byte anywhere in a switch table is refused (a final NUL hid the last row from the newline check).
+tree n1; printf 'NOEVIA_QA_FRON ^1$ front\000' >>"$S/ws.txt"; rows
+check "#2903: a table whose last byte is a NUL is refused" '[ $rc = 64 ] && grep -q "rows_error=table_has_nul_byte:ws.txt" <<<"$out"'
+tree n2; printf 'NOEVIA_QA_\000FRONT ^1$ front\n' >>"$S/ws.txt"; rows
+check "#2903: a NUL inside a row is refused, not read as another key" '[ $rc = 64 ] && grep -q "rows_error=table_has_nul_byte:ws.txt" <<<"$out"'
+tree n3; printf '\000\n' >>"$S/sc.txt"; rows
+check "#2903: a NUL in switch-code.txt is refused too" '[ $rc = 64 ] && grep -q "rows_error=table_has_nul_byte:sc.txt" <<<"$out"'
+# #2903 item 3: the anchor key is a plain key name (a '.' would anchor on NOEVIA_RUST_STATS through the regex).
+setup n4; before=$(h "$A/config/.env" "$C/docker-compose.override.yml"); echo 'WEB_ANCHOR_KEY=NOEVIA_RUST.STATS' >>"$K/kit.conf"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#2903: CONF_WEB_ANCHOR_KEY with a regex character is refused before anything" '[ $rc = 64 ] && grep -q "switch_error=conf_web_anchor_key" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+# #2903 item 4: a key that is not a plain key name is refused (it is used in grep and awk; web-switches.txt is checked only in CI).
+setup n5; before=$(h "$A/config/.env" "$C/docker-compose.override.yml"); echo 'NOEVIA_QA.X ^1$ front' >>"$K/web-switches.txt"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_QA.X 1 -
+check "#2903: a key with a regex character is refused even when a row names it" '[ $rc = 64 ] && grep -q "switch_error=key_refused" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+check "#2903: the base-compose key check reads the key as text (grep -F)" 'grep -qF "grep -cF -- \"\$k\" \"\$BASE\"" "$K/switch.sh"'
+# #2903 item 5: a hand-edited DRY record whose time is not a number is refused, never used in arithmetic.
+for bad in x '12:00' '1+1' ''; do
+  setup n6; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+  rec=$F/dry/switch-NOEVIA_RUST_RETRIEVAL; printf '%s %s\n' "$bad" "$(cut -d' ' -f2 "$rec")" >"$rec"; tick 61
+  run env CONFIRM_DRY=$dg bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+  check "#2903: a DRY record with time '$bad' is refused as unreadable, nothing changed" '[ $rc != 0 ] && grep -q "switch_error=dry_record_unreadable" <<<"$out" && ! grep -q NOEVIA_RUST_RETRIEVAL "$A/config/.env"'
+done
 
 # ---------------- PB23: rows, holds, dependency check ----------------
 check "PB23 rows: 10 ^1$ front switches, CHAT_FENCE ^1$ both, and TOOL_EXEC family regex once each" 'for r in "CHAT_BRIDGES ^1\$ front" "CHAT_FENCE ^1\$ both" "APPROVAL_REVOKE ^1\$ front" "EMBEDDING_OWNER ^1\$ front" "MODEL_ASSIGNMENTS_FACTS ^1\$ front" "MACHINE_PROBES ^1\$ front" "MAINT_AUTHORITY ^1\$ front" "TOOL_EXEC ^(drive|page-save|mcp|drive,(page-save|mcp)|page-save,(drive|mcp)|mcp,(drive|page-save)|drive,(page-save,mcp|mcp,page-save)|page-save,(drive,mcp|mcp,drive)|mcp,(drive,page-save|page-save,drive))\$ front" "CHAT_GRANTS ^1\$ front" "ADMISSION_AUTHORITY ^1\$ front" "DOWNLOAD_TRACKER ^1\$ front" "MODEL_STATE_FORGET ^1\$ front"; do [ "$(grep -cxF "NOEVIA_RUST_$r" "$kit/web-switches.txt")" = 1 ] || exit 1; done'

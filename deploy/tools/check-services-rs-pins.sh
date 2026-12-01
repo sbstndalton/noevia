@@ -15,6 +15,13 @@ set -euo pipefail
 tree="${1:?assembled tree}"; lock="${2:?lock file}"; base="${3:-}"
 val() { sed -n "s/^$1=//p" "$2" | tail -1; }
 fail() { echo "::error::$*"; exit 1; }
+# arg KEY DOCKERFILE: sets ARGV to the value of the one `ARG KEY=` line. A second `ARG KEY=` line (even an empty one,
+# which resets the default the image build uses) is refused: a command substitution of every match would drop the
+# empty value and pass (#2894). Not itself run in $(...), so its fail line is printed.
+arg() {
+  [ "$(grep -c "^ARG $1=" "$2")" = 1 ] || fail "${2#"$tree"/} must have exactly one ARG $1= line"
+  ARGV="$(sed -n "s/^ARG $1=//p" "$2")"
+}
 
 # Monorepo layout (NOEVIA_LAYOUT=monorepo): the lock pins no Rust ref. The five sidecar Dockerfiles must still
 # agree on ONE noevia-rs ref and checksum, and with GIT_DIR or a checkout at hand (NOEVIA_REPO, default the
@@ -27,7 +34,7 @@ if [ "$(val NOEVIA_LAYOUT "$lock")" = monorepo ]; then
   for svc in model-manager ocr diary docling laya; do
     df="$tree/services/$svc/Dockerfile"
     [ -f "$df" ] || fail "services/$svc/Dockerfile missing from the assembled tree"
-    r="$(sed -n 's/^ARG NOEVIA_RS_REF=//p' "$df")"; s="$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' "$df")"
+    arg NOEVIA_RS_REF "$df"; r="$ARGV"; arg NOEVIA_RS_SHA256 "$df"; s="$ARGV"
     [[ "$r" =~ ^[0-9a-f]{40}$ && "$s" =~ ^[0-9a-f]{64}$ ]] || fail "services/$svc/Dockerfile has no 40-hex NOEVIA_RS_REF and 64-hex NOEVIA_RS_SHA256"
     [ -n "$want_ref" ] || { want_ref="$r"; want_sum="$s"; }
     [ "$r" = "$want_ref" ] && [ "$s" = "$want_sum" ] || fail "services/$svc/Dockerfile noevia-rs pin differs from the other sidecars ($want_ref)"
@@ -63,9 +70,10 @@ fi
 for svc in model-manager ocr diary docling laya; do
   df="$tree/services/$svc/Dockerfile"
   [ -f "$df" ] || fail "services/$svc/Dockerfile missing from the assembled tree"
-  [ "$(sed -n 's/^ARG NOEVIA_RS_REF=//p' "$df")" = "$want_ref" ] \
+  arg NOEVIA_RS_REF "$df"; r="$ARGV"; arg NOEVIA_RS_SHA256 "$df"; s="$ARGV"
+  [ "$r" = "$want_ref" ] \
     || fail "noevia-services $svc/Dockerfile NOEVIA_RS_REF != release/versions.lock ${src}_REF ($want_ref)"
-  [ "$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' "$df")" = "$want_sum" ] \
+  [ "$s" = "$want_sum" ] \
     || fail "noevia-services $svc/Dockerfile NOEVIA_RS_SHA256 != release/versions.lock ${src}_SHA256"
 done
 echo "services Dockerfile rs pins match $src keys ($want_ref)"

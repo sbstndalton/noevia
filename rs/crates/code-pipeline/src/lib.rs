@@ -76,7 +76,7 @@ pub use pipeline::{
 };
 pub use planner::validate_plan_artifact;
 pub use review::{read_verdict, REVIEW_ACTION};
-pub use review_verdict::{Finding, Invalid, Verdict};
+pub use review_verdict::{Finding, Invalid, Verdict, MAX_FINDINGS};
 pub use sessions::{generate_in_session, review_in_session, RoleFail};
 
 /// sha256 of the `server/code-pipeline.cjs` this port follows.

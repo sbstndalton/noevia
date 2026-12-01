@@ -366,7 +366,7 @@ def run_turns(client, user, q, turns, env, gate_log, index, baseline, on_row, re
     if restore_log:
         restore_log({"query": q["id"], **{k: report[k] for k in ("deleted", "emptied", "rewritten", "failures", "settled", "matches", "ok",
                                                                   "idle_wait_s")},
-                     **{k: report[k] for k in ("incomplete", "remaining", "deadline_hit") if k in report}})
+                     **{k: report[k] for k in ("incomplete", "remaining", "deadline_hit", "elapsed_s", "calls") if k in report}})
     if not report["ok"]:
         detail = {k: report[k] for k in ("failures", "settled", "matches", "incomplete", "remaining", "deadline_hit") if k in report}
         return f"restore after {q['id']} failed: {json.dumps(detail)}"

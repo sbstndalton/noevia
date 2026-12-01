@@ -35,6 +35,13 @@ const DEFAULT_ASK_TIMEOUT_MS = 300000;
 // with the session: killing its process group, not just the one pid, is what reaches those.
 const KILL_GRACE_MS = 5000;
 const RUST_FAILED = 'the sandbox bridge (rust) failed; closing the session';
+// pi 0.87's bash tool (core/tools/bash.js) resolves only on exit 0 and otherwise throws its output
+// with this status line appended last, so nothing the command printed can follow it.
+const BASH_EXIT_LINE = /(?:^|\n)Command exited with code (\d{1,3})$/;
+// What of a command's output goes back to noevia: its tail (the web side clips it again).
+const MAX_COMMAND_OUTPUT = 8000;
+// Calls noevia allowed that pi has not finished yet; bounded like `refusals`.
+const MAX_ALLOWED_CALLS = 200;
 
 /**
  * Pin pi's noninteractive surface as tightly as its v0.87 CLI permits. Discovered extensions can
@@ -86,6 +93,29 @@ function refusalReason(outcome, error) {
   return text ? text.slice(0, 4000) : '';
 }
 
+/**
+ * A finished pi tool call as ACP `tool_call_update` (#3489). A bash call that noevia allowed ran,
+ * so it also reports what noevia counts as a command run: its exit code (`rawOutput.exitCode`: 0
+ * when pi returned normally, N from pi's own "Command exited with code N" line) and the tail of
+ * its output. A call noevia did not allow never ran: no exit code and no output, whatever its
+ * text says. Other tools report their status only, as before.
+ */
+function toolResultFor(event, ran) {
+  const update = { sessionUpdate: 'tool_call_update', toolCallId: String(event?.toolCallId || ''), status: event?.isError ? 'failed' : 'completed' };
+  if (event?.toolName !== 'bash' || !ran) return update;
+  const blocks = Array.isArray(event.result?.content) ? event.result.content : [];
+  let text = blocks.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
+  const matched = event.isError ? BASH_EXIT_LINE.exec(text.trimEnd()) : null;
+  const exitCode = !event.isError ? 0 : matched ? Number(matched[1]) : null;
+  if (exitCode !== null) update.rawOutput = { exitCode };
+  if (text.length > MAX_COMMAND_OUTPUT) {
+    text = text.slice(-MAX_COMMAND_OUTPUT);
+    if (/^[\uDC00-\uDFFF]/.test(text)) text = text.slice(1); // never half a surrogate pair
+  }
+  if (text) update.content = [{ type: 'text', text }];
+  return update;
+}
+
 function toolCallFor(payload) {
   const name = String(payload.toolName || '');
   const input = payload.input && typeof payload.input === 'object' ? payload.input : {};
@@ -130,6 +160,8 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
   const notify = (update) => send({ method: 'session/update', params: { sessionId, update } });
   // Why noevia refused a call, kept for the gate to fetch (see onUiRequest). Bounded; read once.
   const refusals = new Map(); // toolCallId -> reason text
+  // The calls noevia allowed (the only ones that can have run), until pi reports their end.
+  const allowed = new Set();
   const ask = (method, params, timeoutMs = askTimeoutMs, detailed = false) => new Promise((resolve) => {
     const id = `b${nextId++}`;
     let settled = false;
@@ -229,7 +261,10 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
     ] }, askTimeoutMs, true).catch(() => ({ result: null, error: null }));
     const outcome = answer?.outcome;
     const confirmed = outcome?.outcome === 'selected' && outcome.optionId === 'allow_once';
-    if (!confirmed) {
+    if (confirmed) {
+      if (allowed.size >= MAX_ALLOWED_CALLS) allowed.delete(allowed.values().next().value);
+      allowed.add(toolCall.toolCallId);
+    } else {
       // noevia's own words for the refusal (#704: a malformed call's correction), so pi's model
       // can fix the call instead of reading a bare "declined".
       const reason = refusalReason(outcome, error);
@@ -251,7 +286,8 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
     } else if (event.type === 'tool_execution_start') {
       notify({ sessionUpdate: 'tool_call', ...toolCallOf({ toolCallId: event.toolCallId, toolName: event.toolName, input: event.args }), status: 'in_progress' });
     } else if (event.type === 'tool_execution_end') {
-      notify({ sessionUpdate: 'tool_call_update', toolCallId: String(event.toolCallId || ''), status: event.isError ? 'failed' : 'completed' });
+      const ran = allowed.delete(toolCallOf({ toolCallId: event.toolCallId, toolName: event.toolName }).toolCallId);
+      notify(toolResultFor(event, ran));
     } else if (event.type === 'agent_settled' && turn) {
       // `agent_end` finishes only one low-level run; retry, compaction or continuation may
       // follow. `agent_settled` is pi 0.87's promise that the whole user turn is actually done.
@@ -330,7 +366,7 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
   return { get pi() { return pi; } };
 }
 
-module.exports = { createBridge, toolCallFor, lines, piArgsFor, refusalReason };
+module.exports = { createBridge, toolCallFor, toolResultFor, lines, piArgsFor, refusalReason };
 
 if (require.main === module) {
   // stderr is what the supervisor logs ("agent: …"): why a session ended is worth a line there.

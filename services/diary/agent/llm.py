@@ -674,7 +674,8 @@ class LLMClient:
                             if emit is None and limit is None:
                                 continue
                             # One visible-text computation per delta, shared by the cap and the deltas sent.
-                            shown = strip_reasoning(content, final=False)
+                            # services#166: lstrip, as the saved answer is stripped: joined deltas must be a prefix of it.
+                            shown = strip_reasoning(content, final=False).lstrip()
                             if limit is not None and len(shown.strip()) > limit + MARKER_SLACK_CHARS:
                                 completed, capped = True, True
                                 break  # leaving the block closes the stream; the cut is made below

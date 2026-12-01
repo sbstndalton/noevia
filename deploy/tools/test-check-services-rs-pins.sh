@@ -74,4 +74,16 @@ tree "$A" "$SA"
 check "monorepo: a pin outside the history fails" 1 "not in this repo's history" "$work/tree" "$work/m"
 unset NOEVIA_REPO
 
+# #2894: a later empty ARG line resets the pin the image builds with; the check must not read past it.
+NOEVIA_REPO="$work/nogit"; export NOEVIA_REPO
+for k in NOEVIA_RS_REF NOEVIA_RS_SHA256; do
+  tree "$A" "$SA"; printf 'ARG %s=\n' "$k" >> "$work/tree/services/ocr/Dockerfile"
+  check "monorepo: a second, empty ARG $k= line fails" 1 "exactly one ARG $k= line" "$work/tree" "$work/m"
+  tree "$B" "$SB"; printf 'ARG %s=\n' "$k" >> "$work/tree/services/diary/Dockerfile"; lock "$work/l" "$S2"
+  check "lock pins: a second, empty ARG $k= line fails" 1 "exactly one ARG $k= line" "$work/tree" "$work/l"
+done
+tree "$A" "$SA"; sed -i.bak '/^ARG NOEVIA_RS_SHA256=/d' "$work/tree/services/ocr/Dockerfile"
+check "monorepo: a missing ARG NOEVIA_RS_SHA256 line fails with its name" 1 "exactly one ARG NOEVIA_RS_SHA256= line" "$work/tree" "$work/m"
+unset NOEVIA_REPO
+
 echo "$passes passed, $fails failed"; [ "$fails" = 0 ]

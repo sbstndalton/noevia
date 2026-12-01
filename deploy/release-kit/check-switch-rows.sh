@@ -12,6 +12,9 @@ HERE=$(cd -- "$(dirname -- "$0")" && pwd); . "$HERE/lib.sh"
 T=${1:?release tree}; WS=${KIT_WEB_SWITCHES:-$HERE/web-switches.txt}; SC=${KIT_SWITCH_CODE:-$HERE/switch-code.txt}
 [ -d "$T/rs/bins/noevia-server/src" ] && [ -d "$T/core/server" ] || { echo "rows_error=tree_unreadable:$T"; exit 64; }
 [ -f "$WS" ] && [ -f "$SC" ] || { echo rows_error=tables_missing; exit 64; }
+# #2903: no NUL byte anywhere: `$(tail -c1)` drops a final NUL (so the newline check passes and `read` skips that row),
+# and `read` drops one inside a line (NOEVIA_\0X would be read as NOEVIA_X).
+for tbl in "$WS" "$SC"; do LC_ALL=C tr -d '\000' <"$tbl" | cmp -s - "$tbl" || { echo "rows_error=table_has_nul_byte:${tbl##*/}"; exit 64; }; done
 # a last line without its newline would be skipped by `read` (and still read by switch.sh's awk)
 [ -z "$(tail -c1 "$WS")" ] && [ -z "$(tail -c1 "$SC")" ] || { echo rows_error=table_without_final_newline; exit 64; }
 bad=0; n=0; seen=" "

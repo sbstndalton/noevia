@@ -97,6 +97,15 @@ test('Docker source pins the native archive and leaves verifier on explicit Node
   assert.match(dockerfile, /^EXPOSE 8030$/m);
 });
 
+test('runtime stage installs Debian python3 without pip, venv or dev headers (#3498)', () => {
+  const runtime = dockerfile.slice(dockerfile.search(/^FROM node:22-bookworm-slim\s*$/m));
+  const install = runtime.match(/apt-get install -y --no-install-recommends ([^\\\n]+)/);
+  assert.ok(install, 'runtime stage apt-get install line');
+  const packages = install[1].trim().split(/\s+/);
+  assert.deepEqual(packages, ['git', 'ca-certificates', 'python3']);
+  assert.doesNotMatch(runtime, /python3-(pip|venv|dev)|python3\.\d+-dev|\bpip3? install\b/);
+});
+
 test('default and explicit Node rollback exec the existing supervisor, even without native binaries', (t) => {
   const f = fixture(t);
   f.remove('nativeSupervisor');

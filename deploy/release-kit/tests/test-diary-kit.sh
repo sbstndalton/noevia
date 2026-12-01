@@ -14,7 +14,7 @@ SECRET=qa-secret-value-never-printed; U1=0f0f0f0f-0000-4000-8000-000000000a01
 T0=$(/usr/bin/date -u -d 2026-11-20T12:00:00Z +%s)
 setup() {
   S=$work/$1; A=$S/appdata; C=$S/compose; F=$A/release-prep/flips; K=$S/kit; BR=$S/backups; export FAKE=$S/fake
-  mkdir -p "$A/config" "$A/tools/preflight" "$A/state/diary/users/$U1" "$C" "$F" "$K" "$BR" "$FAKE/c" "$FAKE/img"
+  mkdir -p "$A/config" "$A/tools/preflight" "$A/state/diary/users/$U1" "$A/state/web/users/$U1" "$C" "$F" "$K" "$BR" "$FAKE/c" "$FAKE/img"
   cp "$kit"/*.sh "$kit"/*.txt "$K/"; cp "$here/fake/up.sh" "$A/tools/preflight/up.sh"; echo "$T0" >"$FAKE/now"
   printf 'qa index\n' >"$A/state/diary/users/$U1/managed-index.db"; qadb "$A/state/diary/users/$U1/managed-diary.db"
   printf '# QA synthetic entry\n' >"$A/state/diary/users/$U1/2026-11-20.md"
@@ -313,6 +313,27 @@ setup s3c; flip DIARY_MAIN rust -; flip DIARY_RUST_INDEX_SUPPORT 1 -; flip DIARY
 mkdir -p "$S/b"; (cd "$A/state/diary" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum) >"$S/b/manifest-stop.sha"; cp -a "$A/state/diary" "$S/b/state-diary"
 run bash "$K/rollback-diary.sh" "$S/b"
 check "S3-S6: a Diary image rollback removes the S3-S6 switch lines with DIARY_VERSION (#2636)" '[ $rc = 0 ] && ! grep -qE "DIARY_RUST_(INDEX_SUPPORT|STANDALONE)|DIARY_MAIN" "$A/config/.env" "$C/docker-compose.override.yml"'
+
+# ---- #3483: no standalone Diary while a legacy (WebDAV) Diary owner exists ----
+U2=0f0f0f0f-0000-4000-8000-000000000a02
+setup s6legacy; flip DIARY_MAIN rust -; flip DIARY_RUST_INDEX_SUPPORT 1 -
+mkdir -p "$A/state/web/users/$U2" "$A/state/diary/users/$U2"; printf '{"qa":"synthetic"}\n' >"$A/state/web/users/$U2/migration.json"
+before=$(envh)
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_STANDALONE 1 -
+check "#3483: DIARY_RUST_STANDALONE is refused while a legacy owner (migration.json, no managed-diary.active) exists" \
+  '[ $rc != 0 ] && grep -q "switch_error=standalone_legacy_owner_present:1" <<<"$out" && ! grep -q CONFIRM_DRY <<<"$out" && [ "$(envh)" = "$before" ] && ! grep -q "$U2" <<<"$out" && [ "$(cval DIARY_RUST_STANDALONE)" = - ]'
+printf '%s' "$U2" >"$A/state/diary/users/$U2/managed-diary.active"
+printf 'DIARY_LEGACY_USER_ID=%s\n' "$(tr a-f A-F <<<"$U1")" >>"$A/config/.env"
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_STANDALONE 1 -
+check "#3483: DIARY_LEGACY_USER_ID naming a tenant not on app-managed storage is a legacy owner (any case)" \
+  '[ $rc != 0 ] && grep -q "switch_error=standalone_legacy_owner_present:1" <<<"$out"'
+sed -i '/^DIARY_LEGACY_USER_ID=/d' "$A/config/.env"; mv "$A/state/web/users" "$A/state/web/users.qa-moved"
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_STANDALONE 1 -
+check "#3483: a web users directory the kit cannot read refuses the switch (fail closed)" \
+  '[ $rc != 0 ] && grep -q "switch_error=standalone_legacy_owner_unknown" <<<"$out" && [ "$(envh)" = "$before" ]'
+mv "$A/state/web/users.qa-moved" "$A/state/web/users"
+flip DIARY_RUST_STANDALONE 1 -
+check "#3483: once every legacy owner is app-managed the switch goes through" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_STANDALONE)" = 1 ]'
 
 # ---- PB25 SIGPIPE regression: rollback-diary.sh:47 with production-size (>128 KB) override ----
 setup rbd_sigpipe

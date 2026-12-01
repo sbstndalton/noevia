@@ -78,8 +78,12 @@ FROM node:22-bookworm-slim
 
 ARG HARNESS_PACKAGE=opencode-ai
 ARG HARNESS_VERSION=1.18.31
+# python3 (#3498): Debian's interpreter and standard library only. No pip, no ensurepip, no dev headers:
+# with no network a task cannot install packages anyway, and node and bash already run arbitrary
+# code as the agent user, so this adds no new kind of capability. Without it every approved
+# `python3 ...` command a task asks for exits 127.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
+ && apt-get install -y --no-install-recommends git ca-certificates python3 \
  && rm -rf /var/lib/apt/lists/* \
  && if [ "$HARNESS_PACKAGE" = "@earendil-works/pi-coding-agent" ]; then \
       npm install -g --ignore-scripts --no-fund --no-audit "${HARNESS_PACKAGE}@${HARNESS_VERSION}"; \

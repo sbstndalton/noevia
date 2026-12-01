@@ -134,6 +134,10 @@ pub struct Config {
     /// preset file, the model mounts, the sizing budget keys and the same engine /api/stats reads.
     pub sizing: std::sync::Arc<crate::model_sizing::Sizing>,
     pub model_manager_scan: crate::model_manager_scan::Loader,
+    /// INFERENCE_ENGINE_CONTAINER (comma-separated): the model manager backends that are the main
+    /// engine, for the budget watch and the host figures of GET /api/stats (sbstndalton/noevia#3417).
+    /// Empty: the `llama` container naming rule decides (budget_watch `is_engine_container`).
+    pub engine_containers: Vec<String>,
     /// The model maintenance routes (sbstndalton/noevia#2210, model_maint): the gate client, the
     /// router, the models.ini store and the state files, as Core's index.cjs reads them.
     pub maint: std::sync::Arc<crate::model_maint::Maint>,
@@ -808,6 +812,13 @@ impl Config {
                 .and_then(|p| std::fs::read(p).ok()),
             sizing,
             model_manager_scan: crate::model_manager_scan::Loader::from_lookup(&get)?,
+            engine_containers: get("INFERENCE_ENGINE_CONTAINER")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
             maint,
             calibration,
             autotune,

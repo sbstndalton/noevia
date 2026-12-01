@@ -11,6 +11,11 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const owned = require('./rust-storage-connection.cjs');
+// #3497: like rust-chatgpt-oauth.test.cjs (#3439), the tests that seal or open a secret envelope (or load index.cjs,
+// which checks auth tokens through the port) need dav-parse.wasm (gitignored, built from server/dav-parse.lock). They are
+// skipped when it is not built, unless DAV_PARSE_WASM_REQUIRED=1 (the image build sets it: there they run).
+const skipWasm = !fs.existsSync(process.env.DAV_PARSE_WASM || require('./dav-parse-wasm.cjs').DEFAULT_WASM)
+  && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built (set DAV_PARSE_WASM_REQUIRED=1 to require it)';
 
 const parseRequestUrl = (req, base = 'http://localhost') => { try { return new URL(req.url, base); } catch { return null; } };
 const json = (res, status, body) => Object.assign(res, { status, body });
@@ -47,7 +52,7 @@ test('index.cjs refuses the PUT before authentication and holds no save of its o
   for (const gone of ['checkLogin', 'saveStorage', 'loginProven', 'S3_REGION_RE', 'readJson']) assert.equal(routes.includes(gone), false, gone);
 });
 
-test('the legacy WebDAV setup goes to the store and saves only an unconfigured account', async (t) => {
+test('the legacy WebDAV setup goes to the store and saves only an unconfigured account', { skip: skipWasm }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-storage-connection-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const { createSecretStore } = require('./secrets.cjs');
@@ -74,7 +79,7 @@ test('the legacy WebDAV setup goes to the store and saves only an unconfigured a
   await assert.rejects(() => bad.storageLegacyWebdav(A, legacy), (e) => e.status === 500 && e.code === 'PROJECT_STORE_FAILED');
 });
 
-test('a row the front sealed with the golden vector reads on Node\'s next use', (t) => {
+test('a row the front sealed with the golden vector reads on Node\'s next use', { skip: skipWasm }, (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-storage-connection-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'secrets.key'), Buffer.alloc(32, 7), { mode: 0o600 });

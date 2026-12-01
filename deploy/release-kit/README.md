@@ -129,7 +129,10 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   (S5) are read by the Rust Diary process (`^1$`, `- -> 1`, rollback `1 -> -`); a forward flip needs that process already running
   (`DIARY_MAIN=rust`, or the hybrid process of `DIARY_RUST_ANSWER`/`INDEX`/`ROUTES`/`WRITES`: `native_switch_needs_rust_process`).
   `DIARY_RUST_STANDALONE` (S6) is read by `entrypoint.sh` (no Python child) and needs `DIARY_MAIN=rust` (`standalone_needs_main_rust`), so
-  its rollback lands on the Rust main mode. A Diary log line `invalid DIARY_RUST_<KEY> value` after the recreate fails the flip.
+  its rollback lands on the Rust main mode. It is also refused while a legacy Diary owner exists (#3483): an account whose web workspace
+  (`$WEB_STATE/users/<id>/migration.json`) or `DIARY_LEGACY_USER_ID` marks it as the legacy owner and whose Diary tenant
+  (`$DIARY_STATE/users/<id>/`) has no `managed-diary.active` marker; the standalone Diary answers that owner's every request with 503
+  (`standalone_legacy_owner_present:<count>`). A web users directory the kit cannot read refuses too (`standalone_legacy_owner_unknown`). A Diary log line `invalid DIARY_RUST_<KEY> value` after the recreate fails the flip.
 - **Diary switch values and dependencies (#3251, #3252, #3254).** A forward `diary-switch.sh` refuses a `.env` whose Diary switch
   values are not the ones their `diary-switches.txt` rows allow (`env_diary_switch_value_not_strict:<keys>`); `check-env-values.sh`
   checks the Diary rows too. `DIARY_RUST_RECOVERY=on` also needs a `DIARY_RUST_WRITES` tenant (`recovery_needs_writes`). The
@@ -201,7 +204,8 @@ outside `[A-Za-z0-9_./:@+,-]`, is refused. See `kit.conf.example`.
 | `DIARY_VERSION`, `DIARY_IMAGE` | diary-switch, rollback-diary | the live Diary release: its tag (`DIARY_VERSION` in `.env`) and image id |
 | `DIARY_OLD_TAG`, `DIARY_OLD_IMAGE` | rollback-diary | the Diary rollback target: tag and image id |
 | `DIARY_FLIPS_DIR` | Diary scripts | Diary switch backups, logs, DRY records, leaf states (`$FLIPS_DIR/diary`) |
-| `DIARY_STATE` | backup, manifest, rollback-diary | the Diary data (`$APPDATA/state/diary`) |
+| `DIARY_STATE` | backup, manifest, rollback-diary, diary-switch | the Diary data (`$APPDATA/state/diary`) |
+| `WEB_STATE` | diary-switch | the web data, whose `users/<id>/migration.json` marks a legacy Diary owner (`$APPDATA/state/web`) |
 | `BACKUP_ROOT`, `DIARY_BACKUP_PREFIX` | backup-diary | where stop-backups go (`/mnt/disk3/noevia-backups`, `diary-backup`) |
 | `DIARY_HEALTH_URL` | Diary scripts | the Diary health URL as the web reaches it (`http://diary:8010/api/health`) |
 
