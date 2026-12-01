@@ -48,7 +48,7 @@ const unknown = (text) => `ERROR: ${text}, so it is not known whether the page w
  */
 function createPageSave({ store }) {
   async function execute(project, args, { user, chatKey } = {}) {
-    if (!appliesTo(project)) return `ERROR: ${NAME} is only available in a coworker's conversation.`;
+    if (!appliesTo(project)) return `ERROR: ${NAME} is only available in an assistant's conversation.`;
     const userId = user && typeof user.id === 'string' ? user.id : (typeof user === 'string' ? user : '');
     if (!userId || typeof chatKey !== 'string' || !chatKey) return refusal('This conversation could not be identified');
     if (typeof args.title !== 'string' || typeof args.content !== 'string') return refusal('title and content are required');
@@ -70,7 +70,7 @@ function createPageSave({ store }) {
     if (res && res.status === 200 && body && typeof body.pageId === 'string' && typeof body.link === 'string') {
       return JSON.stringify({ pageId: body.pageId, spaceId: body.spaceId, title: body.title, link: body.link });
     }
-    if (res && res.status === 404) return refusal('This conversation is not a coworker\'s');
+    if (res && res.status === 404) return refusal('This conversation is not an assistant\'s');
     if (res && res.status >= 400 && res.status < 500 && body && typeof body.error === 'string') return refusal(body.error);
     return unknown('The page store answered something unexpected');
   }

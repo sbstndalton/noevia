@@ -124,8 +124,8 @@ test('any other project is not offered the tool: a call for it is refused before
 
 test('the front refusing a Space reaches the model as an ERROR result', async (t) => {
   const h = harness(t);
-  const r = await h.turn({ projectId: COWORKER, chatId: CONVERSATION, answer: { status: 400, body: { error: 'That Space is not one this coworker may save to; nothing was saved.', code: 'invalid_request' } } });
-  assert.ok(JSON.stringify(r.events).includes('ERROR: That Space is not one this coworker may save to; nothing was saved.'));
+  const r = await h.turn({ projectId: COWORKER, chatId: CONVERSATION, answer: { status: 400, body: { error: 'That Space is not one this assistant may save to; nothing was saved.', code: 'invalid_request' } } });
+  assert.ok(JSON.stringify(r.events).includes('ERROR: That Space is not one this assistant may save to; nothing was saved.'));
 });
 
 test('an account policy of allow still shows the card, once, and nothing is saved before approval', async (t) => {

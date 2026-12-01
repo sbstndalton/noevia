@@ -61,8 +61,8 @@ test('the call carries the conversation\'s ids and the account, and returns the 
 test('every refusal is an ERROR result and nothing partial is reported', async () => {
   const ctx = { user: { id: 'u-1' }, chatKey: 'specialist-chat-x' };
   for (const [answer, want] of [
-    [{ status: 404, body: { error: 'Not found' } }, /^ERROR: This conversation is not a coworker's\. Nothing was saved\.$/],
-    [{ status: 400, body: { error: 'That Space is not one this coworker may save to; nothing was saved.' } }, /^ERROR: That Space is not one this coworker may save to; nothing was saved\.$/],
+    [{ status: 404, body: { error: 'Not found' } }, /^ERROR: This conversation is not an assistant's\. Nothing was saved\.$/],
+    [{ status: 400, body: { error: 'That Space is not one this assistant may save to; nothing was saved.' } }, /^ERROR: That Space is not one this assistant may save to; nothing was saved\.$/],
     [{ status: 413, body: { error: 'Page is larger than 512 KiB' } }, /^ERROR: Page is larger than 512 KiB\. Nothing was saved\.$/],
     // An answer that cannot be read, a server fault and a timeout may all follow a write that landed: never "nothing was saved".
     [{ status: 500, body: { error: 'Internal error' } }, /^ERROR: The page store answered something unexpected, so it is not known whether the page was saved\./],
@@ -74,7 +74,7 @@ test('every refusal is an ERROR result and nothing partial is reported', async (
   }
   const s = store();
   const page = createPageSave({ store: s });
-  assert.match(await page.execute({ id: 'proj-1' }, { title: 'T', content: 'C' }, ctx), /^ERROR: .*only available in a coworker's conversation/);
+  assert.match(await page.execute({ id: 'proj-1' }, { title: 'T', content: 'C' }, ctx), /^ERROR: .*only available in an assistant's conversation/);
   assert.match(await page.execute(COWORKER, { title: 'T', content: 'C' }, { user: null, chatKey: 'c' }), /^ERROR: /);
   assert.match(await page.execute(COWORKER, { title: 'T', content: 'C' }, { user: { id: 'u' }, chatKey: null }), /^ERROR: /);
   assert.match(await page.execute(COWORKER, { title: 1, content: 'C' }, ctx), /^ERROR: /);
