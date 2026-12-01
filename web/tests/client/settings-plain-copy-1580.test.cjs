@@ -72,26 +72,3 @@ test('#1580 every interface locale has its own wording for each changed row, not
     }
   }
 });
-
-test('#1580 the unconfigured MCP note keeps its sentence, and names no id format or variable outside the administrator line', () => {
-  const src = read('src/components/McpStatus.tsx');
-  assert.doesNotMatch(src, /id\|url\|auth/, 'the entry format is no longer listed');
-  assert.match(src, /\{t\('serviceStatus\.mcp\.unconfigured1'\)\}<code>core<\/code>\{t\('serviceStatus\.mcp\.unconfigured2'\)\}/);
-  assert.equal(src.replace(/name="MCP_SERVERS"/g, '').indexOf('MCP_SERVERS'), -1, 'the variable appears only as the administrator detail');
-  for (const locale of LOCALES) {
-    const cat = catalogue(locale);
-    assert.equal(cat['serviceStatus.mcp.unconfigured3'], undefined, `${locale} has no unconfigured3 left`);
-    assert.equal(cat['serviceStatus.mcp.unconfigured4'], undefined, `${locale} has no unconfigured4 left`);
-  }
-});
-
-test('#1580 the decision-service field shows a private example address, not an internal host name', () => {
-  const src = read('src/components/features/DecisionServiceSettings.tsx');
-  assert.doesNotMatch(src, /placeholder="http:\/\/laya/, 'the empty field no longer shows the internal host');
-  assert.match(src, /placeholder="http:\/\/192\.168\.1\.20:8040"/);
-});
-
-test('#1580 the Features rows print the variable only as the administrator detail, never in the main text', () => {
-  const src = read('src/components/features/FeatureSettings.tsx');
-  assert.equal(src.replace(/name=\{f\.env\}/g, '').indexOf('f.env'), -1, 'f.env is read only by the administrator line');
-});

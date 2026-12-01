@@ -5,7 +5,7 @@
 // Synthetic XHR and job poll only; no network.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const ts = require('typescript');
-const source = fs.readFileSync(path.join(__dirname, '../../src/api.ts'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../src/shared/api.ts'), 'utf8');
 const block = source.slice(source.indexOf('function failureWithCode'), source.indexOf('/** Delete one source'));
 const js = ts.transpileModule(block.replace(/export /g, ''), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 

@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // #2245 (noevia-web#105 review): (1) diaryRequest called without a body is a GET whatever its default `method` says,
 // so its failure is not "a write whose outcome is unknown"; (2) "Using previous text" is worded in the interface
 // language like the rest of the queued line. Synthetic responses only; no network.
@@ -8,7 +9,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const SRC = path.join(__dirname, '../../src');
 function load(file, stubs = {}) {
   const exports_ = {};
-  const code = ts.transpileModule(fs.readFileSync(path.join(SRC, file + '.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(fs.readFileSync(srcPath(file + '.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(code, { exports: exports_, Intl, Number, Object, Error, String, Set, Array, Promise, JSON, require: (m) => stubs[m] || load(path.posix.join(path.posix.dirname(file), m).replace(/^\.\//, '')) });
   return exports_;
 }
@@ -41,7 +42,7 @@ test('#2245: "Using previous text" follows the interface language, with the Engl
   assert.equal(sourceStatus(stale, t), '<projects.view.usingPreviousText> · <projects.view.reason.extractionWaiting>');
   assert.match(sourceStatus(stale), /^Using previous text · Waiting for document reading/);
   for (const loc of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
-    const m = fs.readFileSync(path.join(SRC, 'i18n', `${loc}.ts`), 'utf8').match(/'projects\.view\.usingPreviousText': "([^"]+)"/);
+    const m = fs.readFileSync(srcPath(`i18n/${loc}.ts`), 'utf8').match(/'projects\.view\.usingPreviousText': "([^"]+)"/);
     assert.ok(m && m[1].trim(), `${loc} words it`);
     if (loc !== 'en-GB') assert.notEqual(m[1], 'Using previous text', `${loc} is not the English text`);
   }

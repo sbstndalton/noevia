@@ -1,3 +1,4 @@
+const srcPath = require('./src-path.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,7 +10,7 @@ const ts = require('typescript');
 // stub here stays a plain pass-through (no memoization) so every existing test below keeps
 // exercising exactly one network call per call site, unaffected by caching.
 function load(name, apiFetch = () => {throw Error('unexpected request');}) {
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname,'../../src',name),'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  const code = ts.transpileModule(fs.readFileSync(srcPath(name),'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   const exports = {};
   const fakeRequestCache = { cached: (_key, run) => run(), invalidateCachedPrefix: () => {} };
   vm.runInNewContext(code,{exports,require:name=>name==='./diary-markdown'?load('diary-markdown.ts'):name==='./request-cache'?fakeRequestCache:({apiFetch}),DOMException,File,TextEncoder,window:{},Date,console});

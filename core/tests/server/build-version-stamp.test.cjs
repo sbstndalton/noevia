@@ -38,7 +38,7 @@ test('a release SHA passed as STAMP_VERSION reaches dist/version.json, the stamp
     assert.deepEqual(ready, { status: 200, body: { ready: true, version: sha } });
 
     const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
-    assert.match(html, new RegExp(`href="/icon\\.svg\\?v=${sha}"`));
+    assert.match(html, new RegExp(`href="/apple-touch-icon\\.png\\?v=${sha}"`)); // v2 page: the apple-touch icon carries the stamp (the favicon is a hashed bundle asset)
 
     const manifest = fs.readFileSync(path.join(outDir, 'manifest.webmanifest'), 'utf8');
     assert.match(manifest, new RegExp(`\\?v=${sha}"`));
@@ -46,8 +46,8 @@ test('a release SHA passed as STAMP_VERSION reaches dist/version.json, the stamp
     // __NOEVIA_BUILD__ is inlined by esbuild/rollup as a bare string literal
     // wherever it's referenced (src/stale-shell-guard.ts), so it shows up
     // verbatim in whichever chunk that module landed in.
-    const chunkFiles = fs.readdirSync(path.join(outDir, 'assets')).filter((f) => f.endsWith('.js'));
-    const hasSha = chunkFiles.some((f) => fs.readFileSync(path.join(outDir, 'assets', f), 'utf8').includes(`"${sha}"`));
+    const chunkFiles = fs.readdirSync(path.join(outDir, 'v2-assets')).filter((f) => f.endsWith('.js'));
+    const hasSha = chunkFiles.some((f) => fs.readFileSync(path.join(outDir, 'v2-assets', f), 'utf8').includes(`"${sha}"`));
     assert.ok(hasSha, `expected "${sha}" baked into one of: ${chunkFiles.join(', ')}`);
   } finally {
     fs.rmSync(runtimeDir, { recursive: true, force: true });

@@ -17,7 +17,7 @@ function load(replies) {
     return { ok: status >= 200 && status < 300, status, json: async () => json };
   };
   const exports = {};
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/components/models/assignments.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/models/assignments.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(code, { exports, require: () => ({ apiFetch }), Error, JSON });
   return { m: exports, sent };
 }
@@ -45,7 +45,7 @@ test('both halves fine, or no Diary configured: done', async () => {
 });
 
 test('every locale has the Diary pending and failed messages', () => {
-  const dir = path.join(__dirname, '../../src/i18n/models');
+  const dir = path.join(__dirname, '../../src/shared/i18n/models');
   const locales = ['de-DE', 'en-GB', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'].map((l) => `${l}.ts`);
   assert.equal(locales.length, 9);
   for (const f of locales) {

@@ -1,0 +1,439 @@
+'use strict';
+const srcPath = require('./src-path.cjs');
+// Parity group "Diary" (docs/qa/v2-parity-matrix-2026-11-29.md E2, E8): write today's entry and save it, edit a past day,
+// conflict and storage-down handling, unsaved text coming back after a reload, and the day heading shown once. Pure rules
+// live in src/v2/lib/diary-model.ts; the screen is rendered in jsdom through Vite's SSR pipeline against a small in-memory
+// Diary (fetch stub). Synthetic text only: no real entry text is used anywhere here.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..', '..');
+
+let server;
+test.before(async () => {
+  const { createServer } = require('./vite-ssr-server.cjs');
+  server = await createServer({ configFile: false, root: ROOT, server: { middlewareMode: true }, appType: 'custom', plugins: [(await import('@vitejs/plugin-react')).default()] });
+});
+test.after(async () => { await server.close(); });
+const loaded = new Map();
+const ssr = (p) => { if (!loaded.has(p)) loaded.set(p, server.ssrLoadModule(p)); return loaded.get(p); };
+const model = () => ssr('/src/v2/lib/diary-model.ts');
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const TODAY = localDay();
+const MONTH = TODAY.slice(0, 7);
+
+// ── 1. Pure rules ──────────────────────────────────────────────────────────────────────────
+
+test('an entry file splits into its date heading and the text, and goes back together unchanged', async () => {
+  const { splitEntry, composeEntry } = await model();
+  assert.deepEqual(splitEntry('# 2026-11-20\n\nA synthetic walk.\n', '2026-11-20'), { heading: '# 2026-11-20', body: 'A synthetic walk.\n' });
+  assert.deepEqual(splitEntry('# November 20, 2026\n\nText\n', '2026-11-20'), { heading: '# November 20, 2026', body: 'Text\n' });
+  assert.deepEqual(splitEntry('# 2026-11-20\r\n\r\nText\r\n', '2026-11-20'), { heading: '# 2026-11-20', body: 'Text\n' }, 'line endings are normalised');
+  // A new day gets its heading; a file with no date heading (or another day's) is never given one.
+  assert.deepEqual(splitEntry(null, '2026-11-21'), { heading: '# 2026-11-21', body: '' });
+  assert.deepEqual(splitEntry('Just notes.\n', '2026-11-20'), { heading: null, body: 'Just notes.\n' });
+  assert.deepEqual(splitEntry('# 2026-11-19\n\nOther day\n', '2026-11-20'), { heading: null, body: '# 2026-11-19\n\nOther day\n' });
+  for (const content of ['# 2026-11-20\n\nA synthetic walk.\n', 'Just notes.\n', '# 2026-11-20\n']) {
+    assert.equal(composeEntry(splitEntry(content, '2026-11-20')), content, 'round trip');
+  }
+  assert.equal(composeEntry({ heading: '# 2026-11-21', body: 'Hi  \n\n' }), '# 2026-11-21\n\nHi\n');
+  assert.equal(composeEntry({ heading: null, body: '  ' }), '');
+});
+
+test('the reader shows a day heading once: the text under it drops its own heading line', async () => {
+  const { dayBody } = await model();
+  assert.equal(dayBody('# 2026-11-20\nA synthetic walk.\n', '2026-11-20'), 'A synthetic walk.');
+  assert.equal(dayBody('## 2026-11-20\n\nA\n\nB\n', '2026-11-20'), 'A\n\nB');
+  assert.equal(dayBody('No heading here\n', '2026-11-20'), 'No heading here');
+});
+
+test('dirty check ignores trailing space and line endings; day ids are real days', async () => {
+  const { isEntryDirty, isDayId, entryPath, dayTitle } = await model();
+  assert.equal(isEntryDirty('Hi\n', 'Hi'), false);
+  assert.equal(isEntryDirty('a\nb', 'a\r\nb'), false);
+  assert.equal(isEntryDirty('Hi', 'Hi there'), true);
+  assert.equal(isDayId('2026-11-29'), true);
+  assert.equal(isDayId('2026-02-30'), false);
+  assert.equal(isDayId('29/11/2026'), false);
+  assert.equal(entryPath('2026-11-29'), 'Entries/2026-11-29.md');
+  assert.match(dayTitle('2026-11-29', '2026-11-29', 'en-GB'), /^Today, Sunday 29 November$/);
+  assert.match(dayTitle('2026-11-28', '2026-11-29', 'en-GB'), /^Saturday,? 28 November 2026$/);
+});
+
+test('failed saves are worded in plain language and tell a conflict, an unsure save and a plain failure apart', async () => {
+  const { saveFailure } = await model();
+  const conflict = saveFailure(Object.assign(new Error('Entries/x.md changed. Compare the stored version before saving.'), { status: 409 }));
+  assert.equal(conflict.kind, 'conflict');
+  assert.match(conflict.message, /changed somewhere else/);
+  const unsure = saveFailure(Object.assign(new Error('x'), { status: 503, code: 'diaryUnavailable', write: true }));
+  assert.equal(unsure.kind, 'unsure', 'a write that timed out may have landed');
+  assert.match(unsure.message, /may not have been saved/);
+  assert.equal(saveFailure(Object.assign(new Error('x'), { status: 503, code: 'diaryUnavailable', write: false })).kind, 'failed');
+  assert.equal(saveFailure(Object.assign(new Error('x'), { code: 'diaryUnavailable', saved: false })).kind, 'failed');
+  assert.match(saveFailure(Object.assign(new Error('x'), { status: 424, code: 'storageLoginRejected' })).message, /did not accept its saved sign-in, so nothing was saved/);
+  assert.match(saveFailure(Object.assign(new Error('x'), { code: 'storageThrottled', retryAfter: 90 })).message, /about 90 seconds/);
+  assert.match(saveFailure(Object.assign(new Error('x'), { code: 'storageThrottled', retryAfter: 300 })).message, /about 5 minutes/);
+  assert.match(saveFailure(new TypeError('Failed to fetch')).message, /^Could not save this entry\. Your text is still here/);
+  assert.doesNotMatch(saveFailure(Object.assign(new Error('GET /api/diary/file failed'), { status: 500 })).message, /\/api\//, 'a route name never reaches the person');
+  assert.match(saveFailure(Object.assign(new Error('The Diary folder is full'), { status: 507 })).message, /^The Diary folder is full\. Your text is still here/);
+});
+
+test('an unsaved draft is kept per account and day, listed, and removed when empty or cleared', async () => {
+  const { readDraft, writeDraft, listDraftDays, draftKey } = await model();
+  const data = new Map();
+  const store = { get length() { return data.size; }, key: (i) => [...data.keys()][i] ?? null, getItem: (k) => data.get(k) ?? null, setItem: (k, v) => { data.set(k, String(v)); }, removeItem: (k) => { data.delete(k); } };
+  writeDraft(store, 'u1', '2026-11-20', { text: 'synthetic words', version: 'v1' });
+  writeDraft(store, 'u1', '2026-11-25', { text: 'more synthetic words', version: null });
+  writeDraft(store, 'u2', '2026-11-26', { text: 'someone else', version: null });
+  assert.deepEqual(readDraft(store, 'u1', '2026-11-20'), { text: 'synthetic words', version: 'v1' });
+  assert.deepEqual(readDraft(store, 'u1', '2026-11-25'), { text: 'more synthetic words', version: null });
+  assert.deepEqual(listDraftDays(store, 'u1'), ['2026-11-25', '2026-11-20'], 'only this account, newest first');
+  writeDraft(store, 'u1', '2026-11-25', { text: '   ', version: null });
+  assert.equal(data.has(draftKey('u1', '2026-11-25')), false, 'blank text keeps no draft');
+  writeDraft(store, 'u1', '2026-11-20', null);
+  assert.deepEqual(listDraftDays(store, 'u1'), []);
+  data.set(draftKey('u1', '2026-11-27'), '{not json');
+  assert.equal(readDraft(store, 'u1', '2026-11-27'), null, 'a damaged draft is ignored');
+  assert.doesNotThrow(() => writeDraft({ setItem() { throw new Error('full'); }, removeItem() { throw new Error('off'); } }, 'u1', '2026-11-20', { text: 'x', version: null }), 'storage that is off never throws');
+});
+
+// ── DOM harness: jsdom globals, a fetch stub backed by one in-memory Diary ─────────────────────
+
+async function withDom(fn, { files = {}, elsewhere = {} } = {}) {
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/ui-v2.html', pretendToBeVisual: true });
+  const w = dom.window;
+  w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  const saved = {};
+  const domNames = Object.getOwnPropertyNames(w).filter((k) => /^(HTML|SVG)\w*Element$|^(Element|Node|Event|MouseEvent|KeyboardEvent|MutationObserver|DocumentFragment|CustomEvent|FocusEvent|BeforeUnloadEvent)$/.test(k));
+  const names = ['window', 'document', 'localStorage', 'sessionStorage', 'fetch', 'Headers', 'ResizeObserver', 'IS_REACT_ACT_ENVIRONMENT', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', ...domNames];
+  for (const k of names) saved[k] = Object.getOwnPropertyDescriptor(global, k);
+  Object.assign(global, { window: w, document: w.document, localStorage: w.localStorage, sessionStorage: w.sessionStorage, Headers: w.Headers, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: w.getComputedStyle.bind(w), requestAnimationFrame: (f) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout });
+  for (const k of domNames) Object.defineProperty(global, k, { value: w[k], configurable: true, writable: true });
+  let counter = 1;
+  const world = { files: {}, elsewhere: { ...elsewhere }, requests: [], failNext: null, edits: [] };
+  for (const [p, content] of Object.entries(files)) world.files[p] = { content, version: 'v1' };
+  const monthLog = (month) => [
+    ...Object.keys(world.files).filter((f) => f.startsWith(`Entries/${month}-`)).map((f) => world.files[f].content),
+    ...Object.entries(world.elsewhere).filter(([d]) => d.startsWith(month)).map(([, c]) => c),
+  ].join('\n');
+  global.fetch = async (input, init = {}) => {
+    const u = String(input).replace(/^https?:\/\/[^/]+/, '');
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    world.requests.push({ url: u, method, body });
+    // The storage health read (E5): a healthy, backed-up Diary, so no warning banner shares the screen with the save messages tested here.
+    if (u === '/api/diary/storage-status') return json({ mode: 'managed', backup: 'complete', lastBackedUp: 1700000000 });
+    if (u === '/api/integrations/storage') return json({ kind: 'nextcloud', baseUrl: '', username: '', corpusRoot: '' });
+    if (u === '/api/diary/source') {
+      const ids = new Set([...Object.keys(world.files).map((f) => /^Entries\/(\d{4}-\d{2})-/.exec(f)?.[1]), ...Object.keys(world.elsewhere).map((d) => d.slice(0, 7))].filter(Boolean));
+      return json({ source: 'synthetic', months: [...ids].sort().reverse().map((id) => ({ id, label: id })) });
+    }
+    let m;
+    if ((m = /^\/api\/diary\/today\?month=(.+)$/.exec(u))) return json({ todayLog: monthLog(decodeURIComponent(m[1])), standing: '' });
+    if (u === '/api/diary/file' && method === 'POST') { const f = world.files[body.path]; return json({ path: body.path, content: f ? f.content : null, version: f ? f.version : null }); }
+    if (u === '/api/diary/file' && method === 'PUT') {
+      const fail = world.failNext; world.failNext = null;
+      if (fail === 'unsure') return json({ error: 'The Diary is down.', code: 'diaryUnavailable' }, 503);
+      if (fail === 'storage-login') return json({ error: 'rejected', code: 'storageLoginRejected' }, 424);
+      const cur = world.files[body.path];
+      if ((cur ? cur.version : null) !== (body.version ?? null)) return json({ error: 'changed' }, 409);
+      counter += 1;
+      world.files[body.path] = { content: body.content, version: `v${counter}` };
+      world.edits.push(body.path);
+      return json({ path: body.path, content: body.content, version: `v${counter}` });
+    }
+    return json({ error: 'not found' }, 404);
+  };
+  // Another browser changes a day behind the editor's back.
+  world.externalEdit = (p, content) => { counter += 1; world.files[p] = { content, version: `v${counter}` }; };
+  const logged = [];
+  const realConsole = {};
+  for (const k of ['log', 'info', 'warn', 'error', 'debug']) { realConsole[k] = console[k]; console[k] = (...a) => { logged.push(a.map(String).join(' ')); }; }
+  const React = require('react');
+  const { createRoot } = require('react-dom/client');
+  const { act } = React;
+  let root = createRoot(w.document.getElementById('root'));
+  const mount = async (el) => { await act(async () => { root.render(el); }); };
+  const unmount = async () => { await act(async () => { root.unmount(); }); root = createRoot(w.document.getElementById('root')); };
+  const settle = (ms = 40) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+  const setValue = async (el, value) => {
+    await act(async () => {
+      const proto = el instanceof w.HTMLTextAreaElement ? w.HTMLTextAreaElement.prototype : w.HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+      el.dispatchEvent(new w.Event('input', { bubbles: true }));
+    });
+  };
+  const click = (el) => act(async () => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true })); });
+  const q = (sel) => w.document.querySelector(sel);
+  const qa = (sel) => [...w.document.querySelectorAll(sel)];
+  const byText = (tag, text) => qa(tag).find((n) => n.textContent.includes(text));
+  const { ShellContext } = await ssr('/src/v2/shell/shell-context.tsx');
+  const { SessionContext } = await ssr('/src/v2/data/session.tsx');
+  const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: {}, setLayout() {} };
+  const user = { id: 'u-test', username: 'tester', displayName: 'Tester', role: 'member', disabled: false, diaryEnabled: true };
+  const screen = async () => {
+    const { DiarySurface } = await ssr('/src/v2/surfaces/Diary.tsx');
+    return React.createElement(SessionContext.Provider, { value: { user, signOut: async () => {} } }, React.createElement(ShellContext.Provider, { value: shell }, React.createElement(DiarySurface)));
+  };
+  try {
+    return await fn({ React, mount, unmount, screen, settle, setValue, click, q, qa, byText, w, world, logged, act });
+  } finally {
+    await act(async () => { root.unmount(); });
+    for (const k of Object.keys(realConsole)) console[k] = realConsole[k];
+    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(global, k, d); else delete global[k]; }
+    dom.window.close();
+  }
+}
+
+const puts = (world) => world.requests.filter((r) => r.method === 'PUT');
+const PAST = '2026-11-20';
+const PAST_FILE = { [`Entries/${PAST}.md`]: `# ${PAST}\n\nA synthetic walk by the river.\n` };
+
+// ── 2. Write today's entry ─────────────────────────────────────────────────────────────────
+
+test('today: an empty Diary opens a real writing box, Save is off until there is text, and the entry is saved to its day file and read back', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    const box = q('textarea[aria-label="Diary entry"]');
+    assert.ok(box, 'a writing box');
+    assert.equal(box.readOnly, false);
+    const text = document.body.textContent;
+    assert.doesNotMatch(text, /classic/i, 'no link back to the classic Diary');
+    assert.doesNotMatch(text, /does not write|Not saved: this preview|Sample/, 'no fake preview text');
+    assert.match(text, /Today, /);
+    assert.equal(byText('button', 'Save entry').disabled, true, 'nothing to save yet');
+    await setValue(box, 'A synthetic quiet day.');
+    assert.match(q('[role=status]').textContent, /Not saved yet/);
+    assert.equal(byText('button', 'Save entry').disabled, false);
+    await click(byText('button', 'Save entry'));
+    await settle();
+    assert.equal(puts(world).length, 1);
+    assert.deepEqual(puts(world)[0].body, { path: `Entries/${TODAY}.md`, content: `# ${TODAY}\n\nA synthetic quiet day.\n`, version: null });
+    assert.equal(world.files[`Entries/${TODAY}.md`].content, `# ${TODAY}\n\nA synthetic quiet day.\n`);
+    assert.equal(q('textarea[aria-label="Diary entry"]').value, 'A synthetic quiet day.');
+    assert.equal(byText('span', 'Saved.') != null, true);
+    assert.equal(byText('button', 'Save entry').disabled, true, 'saved: nothing left to save');
+    // The month list was read again, so the new month is offered and chosen.
+    assert.ok(world.requests.some((r) => r.url === `/api/diary/today?month=${MONTH}`));
+    assert.equal(window.sessionStorage.length, 0, 'a saved entry leaves no draft behind');
+  });
+});
+
+test('past day: Edit opens that day with the heading kept out of the box, and saving sends the version it read', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, qa, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    const article = qa('article').find((a) => a.textContent.includes('synthetic walk'));
+    assert.ok(article, 'the saved day is listed');
+    assert.doesNotMatch(article.textContent, new RegExp(PAST), 'the day heading is shown once, not repeated from the text');
+    assert.equal(qa('article').filter((a) => a.textContent.includes('synthetic walk')).length, 1);
+    await click(q('button[aria-label^="Edit Friday 20 November 2026"], button[aria-label^="Edit "]'));
+    await settle();
+    const box = q('textarea[aria-label="Diary entry"]');
+    assert.equal(box.value, 'A synthetic walk by the river.', 'the date heading is not in the box');
+    assert.equal(qa('article').some((a) => a.textContent.includes('synthetic walk')), false, 'the open day is not also listed below');
+    assert.ok(byText('button', 'Back to today'));
+    await setValue(box, 'A synthetic walk by the river, then rain.');
+    await click(byText('button', 'Save entry'));
+    await settle();
+    assert.deepEqual(puts(world)[0].body, { path: `Entries/${PAST}.md`, content: `# ${PAST}\n\nA synthetic walk by the river, then rain.\n`, version: 'v1' });
+    await click(byText('button', 'Back to today'));
+    await settle();
+    assert.ok(qa('article').some((a) => a.textContent.includes('then rain')), 'the reader shows the saved change');
+  }, { files: PAST_FILE });
+});
+
+test('a failed save keeps the text, says so in plain words, and can be tried again', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, byText, world, logged }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('textarea'), 'Synthetic words that must survive.');
+    world.failNext = 'unsure';
+    await click(byText('button', 'Save entry'));
+    await settle();
+    const alert = q('[role=alert]').textContent;
+    assert.match(alert, /may not have been saved/);
+    assert.doesNotMatch(alert, /diaryUnavailable|\/api\//);
+    assert.equal(q('textarea').value, 'Synthetic words that must survive.');
+    assert.equal(byText('button', 'Save entry').disabled, false, 'still unsaved, so Save is on');
+    assert.ok(byText('button', 'Reload this day to check'));
+    await click(byText('button', 'Save entry'));
+    await settle();
+    assert.equal(q('[role=alert]'), null);
+    assert.equal(world.files[`Entries/${TODAY}.md`].content, `# ${TODAY}\n\nSynthetic words that must survive.\n`);
+    world.failNext = 'storage-login';
+    await setValue(q('textarea'), 'Synthetic words that must survive, again.');
+    await click(byText('button', 'Save entry'));
+    await settle();
+    assert.match(q('[role=alert]').textContent, /did not accept its saved sign-in, so nothing was saved/);
+    assert.equal(q('textarea').value, 'Synthetic words that must survive, again.');
+    // Entry text is never written to the console.
+    assert.equal(logged.some((l) => /synthetic words/i.test(l)), false, 'entry text is not logged');
+  });
+});
+
+// ── 3. Conflict: the day changed somewhere else ────────────────────────────────────────────
+
+test('conflict: a day changed elsewhere is not overwritten; the person chooses the saved version or keeps theirs (both ask first)', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, qa, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    await click(q('button[aria-label^="Edit "]'));
+    await settle();
+    await setValue(q('textarea'), 'My synthetic rewrite.');
+    world.externalEdit(`Entries/${PAST}.md`, `# ${PAST}\n\nSynthetic text from another device.\n`);
+    await click(byText('button', 'Save entry'));
+    await settle();
+    assert.equal(world.edits.length, 0, 'nothing was written over the other change');
+    assert.match(q('[role=alert]').textContent, /changed somewhere else/);
+    assert.equal(q('textarea').value, 'My synthetic rewrite.', 'my text is still there');
+    assert.match(document.body.textContent, /What is saved now/);
+    assert.match(document.body.textContent, /Synthetic text from another device\./);
+    assert.equal(byText('button', 'Save entry').disabled, true, 'plain Save is off until a choice is made');
+    // Keep mine: a confirm first; cancelling changes nothing.
+    await click(byText('button', 'Keep mine and replace it'));
+    assert.ok(q('[role=alertdialog]'));
+    await click(byText('[role=alertdialog] button', 'Keep editing'));
+    assert.equal(world.edits.length, 0);
+    await click(byText('button', 'Keep mine and replace it'));
+    await click(byText('[role=alertdialog] button', 'Replace it'));
+    await settle();
+    assert.equal(world.files[`Entries/${PAST}.md`].content, `# ${PAST}\n\nMy synthetic rewrite.\n`);
+    assert.equal(q('[role=alert]'), null);
+    assert.equal(qa('[role=alertdialog]').length, 0);
+  }, { files: PAST_FILE });
+});
+
+test('conflict: "Use the saved version" replaces the box with what is saved, after a confirm', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    await click(q('button[aria-label^="Edit "]'));
+    await settle();
+    await setValue(q('textarea'), 'My synthetic rewrite.');
+    world.externalEdit(`Entries/${PAST}.md`, `# ${PAST}\n\nSynthetic text from another device.\n`);
+    await click(byText('button', 'Save entry'));
+    await settle();
+    await click(byText('button', 'Use the saved version'));
+    await click(byText('[role=alertdialog] button', 'Use saved version'));
+    await settle();
+    assert.equal(q('textarea').value, 'Synthetic text from another device.');
+    assert.equal(q('[role=alert]'), null);
+    assert.equal(world.edits.length, 0, 'no write happened');
+    assert.equal(window.sessionStorage.length, 0);
+  }, { files: PAST_FILE });
+});
+
+// ── 4. Unsaved text comes back ─────────────────────────────────────────────────────────────
+
+test('recovery: unsaved text survives a reload, a draft for another day is offered, and discard asks first', async () => {
+  await withDom(async ({ mount, unmount, screen, settle, setValue, click, q, qa, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('textarea'), 'Unsaved synthetic thoughts for today.');
+    // Open another day, type there too: the first one is kept, not lost.
+    await click(q('button[aria-label^="Edit "]'));
+    await settle();
+    await setValue(q('textarea'), 'Unsaved synthetic thoughts for the past day.');
+    assert.match(document.body.textContent, /You have unsaved writing for Today/);
+    // Reload: a fresh screen reads the same tab storage.
+    await unmount();
+    await mount(await screen());
+    await settle();
+    assert.equal(q('textarea').value, 'Unsaved synthetic thoughts for today.');
+    assert.match(document.body.textContent, /Your unsaved writing from earlier is back/);
+    assert.match(document.body.textContent, /You have unsaved writing for .*2026/, 'the past day is offered');
+    assert.equal(byText('button', 'Save entry').disabled, false);
+    // Continue the past day's draft.
+    await click(byText('button', 'Continue it'));
+    await settle();
+    assert.equal(q('textarea').value, 'Unsaved synthetic thoughts for the past day.');
+    // Discard today's draft (now listed as the other one): a confirm first.
+    await click(byText('button', 'Discard'));
+    assert.match(q('[role=alertdialog]').textContent, /Discard this unsaved writing/);
+    await click(byText('[role=alertdialog] button', 'Keep it'));
+    assert.equal(window.sessionStorage.length, 2, 'cancelling keeps both drafts');
+    await click(byText('button', 'Discard'));
+    await click(byText('[role=alertdialog] button', 'Discard'));
+    await settle();
+    assert.equal(window.sessionStorage.length, 1, 'only the open day keeps a draft');
+    assert.equal(qa('[role=note]').some((n) => /You have unsaved writing/.test(n.textContent)), false);
+    assert.equal(world.edits.length, 0, 'recovery never writes to the Diary by itself');
+  }, { files: PAST_FILE });
+});
+
+test('recovery: a draft that was started against an older saved day is not saved over the newer one', async () => {
+  await withDom(async ({ mount, unmount, screen, settle, setValue, q, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('textarea'), 'Draft written against the first version.');
+    await unmount();
+    world.externalEdit(`Entries/${TODAY}.md`, `# ${TODAY}\n\nSynthetic text saved in between.\n`);
+    await mount(await screen());
+    await settle();
+    assert.equal(q('textarea').value, 'Draft written against the first version.');
+    assert.match(q('[role=alert]').textContent, /changed somewhere else since you started this text/);
+    assert.equal(byText('button', 'Save entry').disabled, true);
+    assert.equal(world.edits.length, 0);
+  });
+});
+
+// ── 5. Guards ──────────────────────────────────────────────────────────────────────────────
+
+test('saving an empty box over a day with text asks before it clears the day', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    await click(q('button[aria-label^="Edit "]'));
+    await settle();
+    await setValue(q('textarea'), '');
+    await click(byText('button', 'Save entry'));
+    assert.match(q('[role=alertdialog]').textContent, /Clear this day\?/);
+    assert.equal(puts(world).length, 0, 'nothing is sent before the confirm');
+    await click(byText('[role=alertdialog] button', 'Clear the day'));
+    await settle();
+    assert.equal(world.files[`Entries/${PAST}.md`].content, `# ${PAST}\n`, 'the heading stays, the writing is gone');
+  }, { files: PAST_FILE });
+});
+
+test('a day kept somewhere other than its day file is shown but not copied: no writing box for it', async () => {
+  await withDom(async ({ mount, screen, settle, click, q, qa, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    await click(q('button[aria-label^="Edit "]'));
+    await settle();
+    assert.equal(q('textarea'), null);
+    assert.match(document.body.textContent, /kept in a different place/);
+    assert.ok(qa('article').some((a) => a.textContent.includes('Synthetic note kept elsewhere')), 'the day is still readable');
+    assert.equal(world.edits.length, 0);
+  }, { elsewhere: { '2026-10-05': '## 2026-10-05\nSynthetic note kept elsewhere.\n' } });
+});
+
+test('another day can be opened by date, and the date box stops at today', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, byText }) => {
+    await mount(await screen());
+    await settle();
+    const date = q('#diary-other-day');
+    assert.equal(date.max, TODAY);
+    assert.equal(byText('button', 'Open day').disabled, true);
+    await setValue(date, '2026-09-14');
+    assert.equal(byText('button', 'Open day').disabled, false);
+    await click(byText('button', 'Open day'));
+    await settle();
+    assert.match(q('h2').textContent, /14 September 2026|September 14, 2026/);
+    assert.equal(q('textarea').value, '');
+  });
+});
+
+test('the screen source holds no preview leftovers or logging, and reads errors through plainError', async () => {
+  const src = fs.readFileSync(srcPath('v2', 'surfaces', 'Diary.tsx'), 'utf8') + fs.readFileSync(srcPath('v2', 'surfaces', 'DiaryEditor.tsx'), 'utf8');
+  assert.doesNotMatch(src, /DiaryPreview|MiniCalendar|ENTRY_DAYS|Writing a new entry is in the classic/);
+  assert.doesNotMatch(src, /console\./, 'no logging anywhere near entry text');
+  assert.match(src, /plainError\(/);
+});

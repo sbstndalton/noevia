@@ -998,7 +998,8 @@ impl App {
             )),
             mtp_artifact: Arc::new(model_pull_routes::State::new(config.model_pull_hub.clone())),
             proxy: legacy_proxy::LegacyProxy::new(config.upstream.clone(), config.trust_proxy),
-            statics: static_files::StaticFiles::new(config.dist.clone()),
+            statics: static_files::StaticFiles::new(config.dist.clone())
+                .with_v2_default(config.ui_v2_default),
             version,
             code_net,
             config,

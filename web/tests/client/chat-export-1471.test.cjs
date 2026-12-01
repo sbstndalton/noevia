@@ -7,24 +7,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const sidebar = fs.readFileSync(path.join(__dirname, '../../src/components/Sidebar.tsx'), 'utf8');
-
-test('the chat options menu has an export item that downloads this chat, next to Rename', () => {
-  const from = sidebar.indexOf('const chatMenu = (c: ChatMeta)');
-  const menu = sidebar.slice(from, sidebar.indexOf("label: t('sidebar.archive')", from));
-  assert.match(menu, /label: t\('sidebar\.exportChat'\)/);
-  assert.match(menu, /onSelect: \(\) => void downloadChatExport\(c\.id\)\.catch\(/);
-  assert.match(menu, /setConfirm\(\{[\s\S]*title: t\('sidebar\.exportChatFailedTitle'\)/, 'a failed export is reported, not swallowed');
-  assert.ok(menu.indexOf("sidebar.exportChat'") > menu.indexOf("sidebar.rename'"), 'the export item follows Rename');
-});
-
-test('every locale catalogue has the export menu strings', () => {
-  for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
-    const text = fs.readFileSync(path.join(__dirname, `../../src/i18n/${locale}.ts`), 'utf8');
-    for (const key of ['sidebar.exportChat', 'sidebar.exportChatFailedTitle', 'sidebar.exportChatFailedOk']) assert.match(text, new RegExp(`'${key.replace(/\./g, '\\.')}':`), `${locale} is missing ${key}`);
-  }
-});
-
 async function withExport(fn) {
   const { createServer } = require('./vite-ssr-server.cjs');
   const server = await createServer({ configFile: false, root: path.resolve(__dirname, '../..'), server: { middlewareMode: true }, appType: 'custom' });
@@ -36,7 +18,7 @@ async function withExport(fn) {
   globalThis.window = { setTimeout: () => 0 };
   globalThis.URL = Object.assign(function URLShim(...args) { return new saved.URL(...args); }, saved.URL, { createObjectURL: () => 'blob:synthetic', revokeObjectURL: () => {} });
   try {
-    const mod = await server.ssrLoadModule('/src/chat-export.ts');
+    const mod = await server.ssrLoadModule('/src/shared/chat-export.ts');
     return await fn({ mod, clicks, setResponder: (r) => { responder = r; } });
   } finally {
     Object.assign(globalThis, { fetch: saved.fetch, document: saved.document, URL: saved.URL, window: saved.window });

@@ -901,6 +901,67 @@ async fn the_backup_slot_doubles_as_one_administrators_drive() {
     assert_eq!(state_file(d.path())["backup"]["state"], "disconnected");
 }
 
+/// #3420: while a second administrator's backup sign-in is pending, the pending state gives them the
+/// backup slot (`owns_backup`), but the slot still holds the saved connection of the first one. Neither
+/// the internal session operation nor the chat tool layer may hand that saved token to the pending
+/// administrator: only a connected slot gives a token on an account's behalf.
+#[tokio::test]
+async fn a_pending_backup_sign_in_is_not_given_the_saved_connections_token() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let backups = root.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let key = root.path().join("backup.key");
+    std::fs::write(&key, format!("{BACKUP_KEY_HEX}\n")).unwrap();
+    let up = upstream().await;
+    let g = install_oauth(&up, "admin@example.test", Duration::ZERO);
+    let env = [
+        ("OFFSITE_BACKUP_DIR", backups.display().to_string()),
+        ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
+        ("NOEVIA_FEATURE_OFFSITE_BACKUP", "1".to_string()),
+    ];
+    let f = front(d.path(), &up.base(), &env).await;
+    // Administrator A connects the backup slot.
+    let v = send(f.addr, "POST", CONNECT, ADMIN, "").await.json();
+    assert_eq!(v["state"], "pending", "{v}");
+    g.granted.store(1, Ordering::SeqCst);
+    let started = Instant::now();
+    while read_backup_file(d.path()).is_none() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no backup slot file"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (s, tok) = session(&f, A, true, None).await;
+    assert_eq!((s, tok["accessToken"].as_str()), (200, Some("access-0")));
+    // Administrator C starts a backup sign-in from the off-site settings while A's is saved.
+    g.granted.store(0, Ordering::SeqCst);
+    let r = send(
+        f.addr,
+        "POST",
+        "/api/admin/offsite-backup/google/connect",
+        ADMIN2,
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.json()["state"], "pending", "{}", r.text);
+    // C's pending sign-in must not reach A's saved connection through the session operation.
+    let (s, t) = session(&f, C, true, None).await;
+    assert_eq!(
+        (s, t["code"].as_str(), t["accessToken"].is_null()),
+        (409, Some("disconnected"), true),
+        "{t}"
+    );
+    assert_eq!(
+        read_backup_file(d.path()).unwrap()["owner"],
+        A,
+        "the saved connection is still A's"
+    );
+}
+
 #[tokio::test]
 async fn a_connection_saved_before_owners_were_recorded_is_no_administrators_drive() {
     let d = tempfile::tempdir().unwrap();

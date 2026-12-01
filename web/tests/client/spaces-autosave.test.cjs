@@ -1,5 +1,5 @@
 'use strict';
-// sbstndalton/noevia#2446: the Space page autosave state machine (src/page-autosave.ts), with a fake server.
+// sbstndalton/noevia#2446: the Space page autosave state machine (src/shared/page-autosave.ts), with a fake server.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { load } = require('./spaces-load.cjs');

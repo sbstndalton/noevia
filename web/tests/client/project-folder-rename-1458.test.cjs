@@ -5,7 +5,7 @@
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 const read = (file) => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
 const load = (file) => { const exports = {}; vm.runInNewContext(ts.transpileModule(read(file), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports, require }); return exports; };
-const { storageFolderName, storageFolderKeepsOldName } = load('src/project-files.ts');
+const { storageFolderName, storageFolderKeepsOldName } = load('src/shared/project-files.ts');
 
 test('the folder name mirrors the server: control and path characters become dashes, edges are trimmed', () => {
   assert.equal(storageFolderName('QA Haiku 20261012-0610'), 'QA Haiku 20261012-0610');
@@ -31,11 +31,4 @@ test('after a rename the old folder is reported as keeping its old name', () => 
   assert.equal(storageFolderKeepsOldName('noevia projects/QA Haiku 20261012-0610', 'QA Haiku 20261012-0610 renamed', 'p1'), true);
   assert.equal(storageFolderKeepsOldName('noevia projects/Alpha--p1', 'Beta', 'p1'), true);
   assert.equal(storageFolderKeepsOldName('noevia projects/Alpha', 'Alphabet', 'p1'), true, 'a longer name is not the same folder');
-});
-
-test('the Sources tab states the folder keeps its name, and the copy is in the base catalogue', () => {
-  const view = read('src/components/ProjectView.tsx');
-  assert.match(view, /import \{[^}]*storageFolderKeepsOldName[^}]*\} from '\.\.\/project-files';/);
-  assert.match(view, /storageFolderKeepsOldName\(project\.projectFolder, project\.name, project\.id\) && <p className="rail-empty">\{t\('projects\.view\.folderKeepsOldName'\)\}<\/p>/);
-  assert.match(read('src/i18n/en-GB.ts'), /'projects\.view\.folderKeepsOldName':/);
 });

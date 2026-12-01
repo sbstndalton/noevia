@@ -6,7 +6,7 @@
 // The password lives only in this process: it is never printed, logged or written to disk, so a browser
 // can drive the live site as the QA account without the password ever being typed or sent through a tool.
 // LIVE_QA_ROLE=admin uses qa-admin instead (default: member). LIVE_ORIGIN overrides the site.
-// LOCAL_V2=1 serves /ui-v2.html and /v2-assets/* from this checkout's dist-v2 (npm run build:v2) while every /api call goes to
+// LOCAL_V2=1 serves /ui-v2.html and /v2-assets/* from this checkout's dist (npm run build) while every /api call goes to
 // the live site: it tests an unreleased v2 build against the real backend as the QA account, deploying nothing.
 'use strict';
 const http = require('node:http');
@@ -20,7 +20,7 @@ const ENV_FILE = '~/noevia-work/handoff/security/qa-live-accounts.env';
 
 const fs = require('node:fs');
 const path = require('node:path');
-const DIST = path.join(__dirname, '..', 'dist-v2');
+const DIST = path.join(__dirname, '..', 'dist');
 const LOCAL_V2 = process.env.LOCAL_V2 === '1';
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png' };
 

@@ -63,29 +63,6 @@ test('corrupt, wrong-shaped and unavailable storage read as no draft and never t
   assert.equal(drafts.writePageDraft('s', 'p', { title: 'a', content: 'b', baseVersion: null, savedAt: 1 }, null), false);
 });
 
-const routes = load('routes.ts');
-test('the Spaces paths parse and round-trip', () => {
-  const id = '3f2b8c1e-0d4a-4c5e-9a77-1b2c3d4e5f60', pid = '9a8b7c6d-1111-4222-8333-444455556666';
-  assert.deepEqual(plain(routes.matchPath('/spaces')), { kind: 'spaces' });
-  assert.deepEqual(plain(routes.matchPath(`/spaces/${id}`)), { kind: 'spaces', spaceId: id });
-  assert.deepEqual(plain(routes.matchPath(`/spaces/${id}/${pid}`)), { kind: 'spaces', spaceId: id, pageId: pid });
-  for (const r of ['/spaces', `/spaces/${id}`, `/spaces/${id}/${pid}`]) assert.equal(routes.toPath(routes.matchPath(r)), r);
-  assert.equal(routes.matchPath(`/spaces/${id}/${pid}/x`), null);
-  assert.equal(routes.matchPath('/spaces/bad id'), null);
-  assert.equal(routes.matchPath('/spaces/..%2Fx'), null);
-});
-test('the Spaces view is the address; a page needs its Space', () => {
-  const nav = (view) => ({ view, settingsOpen: false, settingsSection: 'appearance', codeMode: false });
-  assert.deepEqual(plain(routes.routeForState(nav({ kind: 'spaces' }))), { kind: 'spaces' });
-  assert.deepEqual(plain(routes.routeForState(nav({ kind: 'spaces', spaceId: 's-1' }))), { kind: 'spaces', spaceId: 's-1' });
-  assert.deepEqual(plain(routes.routeForState(nav({ kind: 'spaces', spaceId: 's-1', pageId: 'p-1' }))), { kind: 'spaces', spaceId: 's-1', pageId: 'p-1' });
-  assert.deepEqual(plain(routes.routeForState(nav({ kind: 'spaces', pageId: 'p-1' }))), { kind: 'spaces' });
-});
-test('a signed-in return path to a Space survives, junk does not', () => {
-  assert.equal(routes.safeReturnPath('/spaces/abc-1'), '/spaces/abc-1');
-  assert.equal(routes.safeReturnPath('/spaces/a/b/c'), '/');
-});
-
 const fmt = load('spaces-format.ts');
 test('relative times follow the locale and accept seconds or milliseconds', () => {
   const now = Date.UTC(2026, 10, 12, 12, 0, 0);
@@ -93,19 +70,6 @@ test('relative times follow the locale and accept seconds or milliseconds', () =
   assert.equal(fmt.relativeTime((now - 3 * 3600 * 1000) / 1000, 'en-GB', now), '3 hours ago');
   assert.match(fmt.relativeTime(now - 2 * 86400 * 1000, 'de-DE', now), /vorgestern/);
   assert.equal(fmt.pageName('  ', 'Untitled'), 'Untitled');
-});
-
-test('the Coworkers paths parse, round-trip, and a coworker conversation keeps its own address', () => {
-  const id = '3f2b8c1e-0d4a-4c5e-9a77-1b2c3d4e5f60';
-  assert.deepEqual(plain(routes.matchPath('/coworkers')), { kind: 'coworkers' });
-  assert.deepEqual(plain(routes.matchPath(`/coworkers/${id}`)), { kind: 'coworkers', id });
-  for (const r of ['/coworkers', `/coworkers/${id}`]) assert.equal(routes.toPath(routes.matchPath(r)), r);
-  assert.equal(routes.matchPath(`/coworkers/${id}/x`), null);
-  assert.equal(routes.matchPath('/coworkers/a b'), null);
-  const nav = (view) => ({ view, settingsOpen: false, settingsSection: 'appearance', codeMode: false });
-  assert.deepEqual(plain(routes.routeForState(nav({ kind: 'chat', chatId: 'chat-1', projectId: 'specialist-1', coworkerId: id }))), { kind: 'coworkers', id });
-  assert.deepEqual(plain(routes.routeForState(nav({ kind: 'chat', chatId: 'chat-1', projectId: null }))), { kind: 'chat', chatId: 'chat-1' });
-  assert.deepEqual(plain(routes.routeForState(nav({ kind: 'coworkers', id }))), { kind: 'coworkers', id });
 });
 
 test('a title is counted as typed: 200 characters and a trailing space is too long', () => {

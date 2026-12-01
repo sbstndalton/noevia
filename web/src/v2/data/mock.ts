@@ -23,8 +23,6 @@ export const EFFORTS: { id: Effort; hint: string }[] = [
   { id: 'Max', hint: 'Slowest; holds a GPU the longest' },
 ];
 
-export const ENGINE_DEFAULT_MODEL = 'flash-next';
-
 /** `active` marks a chat with something new or still running (Gemini-style dot in All). */
 export interface ChatSummary { id: string; title: string; when: string; project?: string; active?: boolean }
 
@@ -101,11 +99,6 @@ export const HARNESSES = [
   { id: 'claude-code', name: 'Claude Code', group: 'subscription' as const, hint: 'Your Claude plan' },
 ];
 
-export const NEEDS_YOU = [
-  { id: 'n1', agent: 'Researcher', what: 'Proposes 3 changes to HomeLab/pages/kv-offload.md' },
-  { id: 'n2', agent: 'Overseer', what: 'Wants to run `cargo test` in noevia-rs' },
-];
-
 export const PROJECTS = [
   { id: 'homelab', name: 'HomeLab', description: 'Unraid, MS02 and the network', last: 'Edited 12 min ago' },
   { id: 'noevia', name: 'Noevia', description: 'The app itself: plans, notes, research', last: 'Edited yesterday' },
@@ -144,7 +137,6 @@ export const VAULT_DIFF = {
   ],
 };
 
-export const DIARY_MONTHS = ['November 2026', 'October 2026', 'September 2026'];
 
 export const ENGINE_MODELS = [
   { id: 'qwen3.8-27b', name: 'Qwen3.8 27B', quant: 'Q8_0', size: '28.7 GB', ctx: '262K', roles: ['chat'], status: 'loaded' as const },
@@ -320,6 +312,8 @@ export const WORKSPACE: WorkspaceFile[] = [
 export interface AgentTask {
   id: string; title: string; channel: string; state: TaskState; elapsed: string;
   bucket: 'today' | 'earlier' | 'needs-you' | 'active' | 'finished'; archived?: boolean;
+  /** Why a queued run waits (live runs only). */
+  reason?: 'busy' | 'no-model';
 }
 
 export const TASKS: AgentTask[] = [

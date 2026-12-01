@@ -7,13 +7,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { catalogue, LOCALES } = require('./i18n-catalogue.cjs');
 
-test('#1490 the switch group is labelled through the catalogue, not a literal English string', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/components/ModeSwitch.tsx'), 'utf8');
-  assert.doesNotMatch(src, /aria-label="Workspace mode"/);
-  assert.match(src, /aria-label=\{t\('sidebar\.workspaceMode'\)\}/);
-  assert.match(src, /import \{ useT \} from '\.\.\/i18n';/);
-});
-
 test('#1490 every locale words the switch name, differently from English outside en-GB', () => {
   const english = catalogue('en-GB')['sidebar.workspaceMode'];
   assert.equal(english, 'Workspace mode');

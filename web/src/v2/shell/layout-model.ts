@@ -3,7 +3,7 @@
 
 export const RAIL_SECTIONS = [
   { id: 'quick', label: 'Quick actions', hint: 'New chat, Scheduled, Daily brief' },
-  { id: 'surfaces', label: 'Surfaces', hint: 'Chat, Agents, Projects, Diary, Engine' },
+  { id: 'surfaces', label: 'Surfaces', hint: 'The pages you can open' },
   { id: 'projects', label: 'Projects', hint: 'New project and pinned projects' },
   { id: 'recents', label: 'Recents', hint: 'All chats and the active filter' },
 ] as const;

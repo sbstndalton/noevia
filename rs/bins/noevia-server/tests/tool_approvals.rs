@@ -976,3 +976,76 @@ async fn the_open_question_read_is_the_owners_and_refuses_before_reading() {
         (200, json!({"cancelled":true}))
     );
 }
+
+/// #2958: a Node turn sends what its card shows with the question it opens; the front keeps it for the
+/// owner's other tab (answering `card: true`), only for a matching, small enough card of a write question.
+#[tokio::test]
+async fn a_card_sent_with_the_open_is_kept_and_listed_for_its_owner() {
+    let f = front().await;
+    let card = |id: &str| json!({"id":id,"index":0,"name":"project_write_file","args":"{\"path\":\"qa.md\"}","target":"qa.md","binding":{"secret":1}});
+    assert_eq!(
+        f.open(
+            "ap-card",
+            "write",
+            json!({"chat":"qa-chat","card":card("ap-card")})
+        )
+        .await,
+        (200, json!({"opened":true,"card":true}))
+    );
+    // A mismatched id, an oversized text field, a route question and no card: opened, not kept.
+    assert_eq!(
+        f.open(
+            "ap-wrong",
+            "write",
+            json!({"chat":"qa-chat","card":card("something-else")})
+        )
+        .await,
+        (200, json!({"opened":true}))
+    );
+    let big = json!({"id":"ap-big","args":"x".repeat(256 * 1024 + 1)});
+    assert_eq!(
+        f.open("ap-big", "write", json!({"chat":"qa-chat","card":big}))
+            .await,
+        (200, json!({"opened":true}))
+    );
+    assert_eq!(
+        f.open(
+            "route-card",
+            "route",
+            json!({"chat":"qa-chat","card":card("route-card")})
+        )
+        .await,
+        (200, json!({"opened":true}))
+    );
+    assert_eq!(
+        f.open("ap-plain", "write", json!({"chat":"qa-chat"})).await,
+        (200, json!({"opened":true}))
+    );
+    // Another account's question of the same chat never shows it.
+    let theirs = json!({"user":STRANGER,"id":"ap-theirs","kind":"write","chat":"qa-chat","card":card("ap-theirs")});
+    assert_eq!(
+        f.op("approvals/open", theirs).await,
+        (200, json!({"opened":true,"card":true}))
+    );
+    let (status, body) = list(&f, "?chat=qa-chat", true).await;
+    assert_eq!(status, 200, "{body}");
+    let pending = body["pending"].as_array().unwrap();
+    let find = |id: &str| pending.iter().find(|q| q["id"] == id);
+    assert_eq!(
+        find("ap-card").map(|q| q["card"].clone()),
+        Some(
+            json!({"id":"ap-card","index":0,"name":"project_write_file","args":"{\"path\":\"qa.md\"}","target":"qa.md"})
+        ),
+        "the card's own fields, never the binding"
+    );
+    for id in ["ap-wrong", "ap-big", "route-card", "ap-plain"] {
+        assert!(
+            find(id).is_some_and(|q| q.get("card").is_none_or(Value::is_null)),
+            "{id}"
+        );
+    }
+    assert!(
+        find("ap-theirs").is_none(),
+        "another account's question is not listed"
+    );
+}

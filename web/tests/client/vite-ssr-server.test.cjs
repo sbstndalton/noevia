@@ -35,7 +35,7 @@ test('#1033 a test server has no WebSocket, no watcher and no dependency scan, a
       assert.equal(server.config.server.hmr, false);
       assert.equal(server.config.server.watch, null);
       assert.equal(server.environments.client.depsOptimizer, undefined, 'the client dependency scan must be off');
-      const mod = await server.ssrLoadModule('/src/request-cache.ts');
+      const mod = await server.ssrLoadModule('/src/shared/request-cache.ts');
       assert.equal(typeof mod.cached, 'function');
     } finally {
       let timer;

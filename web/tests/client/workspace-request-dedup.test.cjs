@@ -5,8 +5,7 @@
 //
 // The Playwright job (qa/dup-fetches-456-457-459.cjs) drives a real page load against a synthetic
 // fixture and counts requests, the way the issue describes. This test exercises the same shared
-// cache (`src/request-cache.ts`) that fix depends on, loading the real `src/api.ts` and
-// `src/components/data/workspace-changed.ts` modules through Vite's SSR pipeline (same technique
+// cache (`src/shared/request-cache.ts`) that fix depends on, loading the real `src/shared/api.ts` module through Vite's SSR pipeline (same technique
 // tests/client/profile-features-request-dedup.test.cjs uses) with a synthetic `fetch`, so the
 // dedup/invalidation logic itself is covered by a fast Node test.
 'use strict';
@@ -44,9 +43,8 @@ async function withWorkspaceModules(fn) {
     throw new Error(`unexpected synthetic fetch: ${method} ${url}`);
   };
   try {
-    const api = await server.ssrLoadModule('/src/api.ts');
-    const workspaceChanged = await server.ssrLoadModule('/src/components/data/workspace-changed.ts');
-    return await fn({ api, workspaceChanged, calls, state });
+    const api = await server.ssrLoadModule('/src/shared/api.ts');
+    return await fn({ api, calls, state });
   } finally {
     delete global.window; delete global.document; delete global.localStorage; delete global.fetch;
     await server.close();
@@ -67,26 +65,6 @@ test('#459 a later fetchWorkspace() within the TTL window is served from cache, 
   await api.fetchWorkspace();
   await api.fetchWorkspace();
   assert.equal(count(calls, 'GET /api/workspace'), 1);
-}));
-
-test('#459 notifyWorkspaceChanged() invalidates the cache so a mutation is never served the stale list (archive/restore)', () => withWorkspaceModules(async ({ api, workspaceChanged, calls, state }) => {
-  const before = await api.fetchWorkspace();
-  assert.equal(before.freeChats[0].archived, true);
-  // Simulate ArchivedChatsView restoring a chat: the server-side workspace changes, then the
-  // mutating code calls notifyWorkspaceChanged() the same way ArchivedChats.tsx's restore()/
-  // remove() and Sidebar.tsx's archiveChat() do.
-  state.workspace = makeWorkspace({ freeChats: [{ id: 'f1', title: 'Free chat one', updatedAt: 3, archived: false }] });
-  workspaceChanged.notifyWorkspaceChanged();
-  const after = await api.fetchWorkspace();
-  assert.equal(after.freeChats[0].archived, false, 'fetchWorkspace() after a restore must not replay the pre-restore cached value');
-  assert.equal(count(calls, 'GET /api/workspace'), 2, 'the workspace-changed event must force a fresh read');
-}));
-
-test('#459 useWorkspaceChanged listeners still fire on notifyWorkspaceChanged() (unrelated to the cache)', () => withWorkspaceModules(async ({ workspaceChanged }) => {
-  let seen = 0;
-  global.window.addEventListener(workspaceChanged.WORKSPACE_CHANGED, () => { seen += 1; });
-  workspaceChanged.notifyWorkspaceChanged();
-  assert.equal(seen, 1);
 }));
 
 for (const [name, mutate] of [

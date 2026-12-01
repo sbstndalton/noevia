@@ -149,7 +149,10 @@ async fn redirect_is_refused_and_the_second_origin_sees_nothing() {
         }
     });
 
+    // No proxy discovery (#3066): a runner with HTTP_PROXY set and no loopback exclusion would send the
+    // synthetic request through the proxy and fail before it exercises the fixture.
     let client = reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();

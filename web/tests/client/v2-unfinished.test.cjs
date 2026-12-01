@@ -1,0 +1,438 @@
+'use strict';
+const srcPath = require('./src-path.cjs');
+// "Show unfinished features" (docs/qa/v2-placeholder-audit-2026-11-29.md, v2-ia-proposal-2026-11-29.md):
+// with the switch OFF (the default) nothing that looks real but does nothing is shown; with it ON the
+// labelled previews return. The rules live in src/v2/lib/unfinished-model.ts (plain TypeScript, loaded
+// directly); components are rendered through Vite's SSR pipeline where they can stand alone.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..', '..');
+const V2 = srcPath('v2');
+const read = (...p) => fs.readFileSync(path.join(V2, ...p), 'utf8');
+const model = () => require(path.join(V2, 'lib', 'unfinished-model.ts'));
+
+// ── 1. The switch ────────────────────────────────────────────────────────────────────────────
+
+test('the switch defaults to OFF and only the stored text "true" turns it on', () => {
+  const { parseShowUnfinished, SHOW_UNFINISHED_KEY } = model();
+  assert.equal(SHOW_UNFINISHED_KEY, 'noevia.v2.showUnfinished');
+  for (const raw of [null, undefined, '', 'false', '0', 'null', 'yes', '"true"']) assert.equal(parseShowUnfinished(raw), false, String(raw));
+  assert.equal(parseShowUnfinished('true'), true);
+});
+
+test('the stored switch counts only for an administrator', () => {
+  const { effectiveShowUnfinished } = model();
+  assert.equal(effectiveShowUnfinished(true, true), true);
+  assert.equal(effectiveShowUnfinished(true, false), false);
+  assert.equal(effectiveShowUnfinished(false, true), false);
+});
+
+test('the hook is one small context hook that defaults to OFF, fed by one provider above the shell', () => {
+  const hook = read('lib', 'unfinished.tsx');
+  assert.match(hook, /createContext\(false\)/, 'a screen outside the provider sees OFF');
+  assert.match(hook, /readPref<boolean>\(SHOW_UNFINISHED_PREF, false\)/, 'stored value defaults to false');
+  assert.match(hook, /effectiveShowUnfinished\(stored, isAdmin\)/);
+  assert.match(read('shell', 'SignedIn.tsx'), /<UnfinishedProvider>[\s\S]*<AppShell \/>/);
+});
+
+test('Settings has an Advanced group with the toggle, for administrators only', () => {
+  const dialog = read('shell', 'SettingsDialog.tsx');
+  const pages = read('lib', 'settings-search.ts');
+  assert.match(pages, /'Engine', 'Members', 'Features', 'Backups', 'Web address', 'Advanced'\] as const/);
+  assert.match(pages, /export const SETTINGS_ADMIN_ONLY = \['Members', 'Features', 'Backups', 'Web address', 'Advanced'\] as const/);
+  assert.match(dialog, /const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;/);
+  assert.match(dialog, /isAdmin \|\| !\(ADMIN_ONLY as readonly string\[\]\)\.includes\(c\)/);
+  assert.match(dialog, /cat === 'Advanced' \? <AdvancedPane \/>/);
+  const panes = read('shell', 'SettingsPanes.tsx');
+  assert.match(panes, /export function AdvancedPane[\s\S]*Show unfinished features[\s\S]*<Switch aria-label="Show unfinished features in this browser" checked=\{on\} onCheckedChange=\{setOn\}/);
+});
+
+// ── SSR helper: real v2 components, rendered with the providers a screen needs ──────────────
+
+async function withV2(fn) {
+  const { createServer } = require('./vite-ssr-server.cjs');
+  const server = await createServer({ configFile: false, root: ROOT, server: { middlewareMode: true }, appType: 'custom', plugins: [(await import('@vitejs/plugin-react')).default()] });
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/ui-v2.html' });
+  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  global.window = dom.window;
+  global.document = dom.window.document;
+  global.localStorage = dom.window.localStorage;
+  Object.defineProperty(global, 'navigator', { value: dom.window.navigator, configurable: true, writable: true });
+  try {
+    const React = require('react');
+    const { renderToStaticMarkup } = require('react-dom/server');
+    const load = (p) => server.ssrLoadModule(p);
+    const { UnfinishedOverride } = await load('/src/v2/lib/unfinished.tsx');
+    const { ShellContext } = await load('/src/v2/shell/shell-context.tsx');
+    const { TooltipProvider } = await load('/src/v2/components/ui/tooltip.tsx');
+    const { SessionContext } = await load('/src/v2/data/session.tsx');
+    const { ActiveTasksProvider } = await load('/src/v2/data/active-tasks.tsx');
+    const { AgentsAvailabilityOverride } = await load('/src/v2/data/agents-availability.tsx');
+    const user = { id: 'u1', username: 'tester', displayName: 'Tester', role: 'member', disabled: false, diaryEnabled: true };
+    const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: { agentMode: 'briefing', modeSwitch: 'composer', suggestions: 'show', quickPills: 'show', inspector: 'auto', density: 'comfortable', rail: [] }, setLayout() {} };
+    /** Renders `element` with the switch pinned ON or OFF. */
+    const render = (element, unfinished, opts = {}) => renderToStaticMarkup(
+      React.createElement(SessionContext.Provider, { value: { user: { ...user, ...opts.user }, signOut: async () => {} } },
+        React.createElement(UnfinishedOverride, { value: unfinished },
+          React.createElement(AgentsAvailabilityOverride, { value: { available: !!opts.agentsAvailable, settled: true } },
+            React.createElement(ActiveTasksProvider, null,
+              React.createElement(ShellContext.Provider, { value: { ...shell, ...opts.shell } },
+                React.createElement(TooltipProvider, null, element)))))));
+    return await fn({ React, load, render });
+  } finally {
+    delete global.window; delete global.document; delete global.localStorage; delete global.navigator;
+    dom.window.close();
+    await server.close();
+  }
+}
+module.exports.withV2 = withV2;
+
+// ── 2. Shell: nav, pills, Chat home, composer menu, reduce motion ─────────────────────────────
+
+test('surfaces and quick actions with nothing real behind them are hidden, and a hidden surface falls back to Chat', () => {
+  const { surfaceVisible, resolveSurface, quickActionVisible } = model();
+  const off = { unfinished: false, agentsAvailable: false, isAdmin: false, diaryEnabled: true };
+  assert.equal(surfaceVisible('agents', off), false, 'a member with no Agents backend does not see Agents');
+  assert.equal(resolveSurface('agents', off), 'chat');
+  assert.equal(surfaceVisible('agents', { ...off, agentsAvailable: true }), true, 'the backend answers');
+  assert.equal(surfaceVisible('agents', { ...off, isAdmin: true }), true, 'an administrator keeps the live code tasks');
+  assert.equal(surfaceVisible('agents', { ...off, unfinished: true }), true);
+  assert.equal(surfaceVisible('diary', { ...off, diaryEnabled: false }), false, 'Diary switched off for the account');
+  assert.equal(resolveSurface('diary', { ...off, diaryEnabled: false }), 'chat');
+  assert.equal(surfaceVisible('diary', { ...off, diaryEnabled: false, unfinished: true }), true);
+  for (const s of ['chat', 'projects', 'engine']) assert.equal(surfaceVisible(s, off), true, s);
+  assert.equal(resolveSurface('engine', off), 'engine');
+  assert.equal(quickActionVisible('new', off), true);
+  assert.equal(quickActionVisible('scheduled', off), false, 'nothing can be scheduled yet');
+  assert.equal(quickActionVisible('brief', off), false);
+  assert.equal(quickActionVisible('brief', { ...off, agentsAvailable: true }), true);
+  assert.equal(quickActionVisible('scheduled', { ...off, unfinished: true }), true);
+});
+
+test('rail, mobile tabs and route use the same visibility rules, and a hidden deep link is rewritten to Chat', () => {
+  const rail = read('shell', 'Rail.tsx');
+  assert.match(rail, /surfaceVisible\(s, facts\)/);
+  assert.match(rail, /TOP_ACTIONS\.filter\(\(a\) => quickActionVisible\(a\.id, facts\)\)/);
+  assert.match(rail, /onClick=\{\(\) => nav\('projects', p\.id\)\}/, 'a project row opens that project');
+  const shell = read('shell', 'AppShell.tsx');
+  assert.match(shell, /resolveSurface\(urlSurface, facts\)/);
+  assert.match(shell, /TABS\.filter\(\(s\) => surfaceVisible\(s, facts\)\)/);
+  assert.match(shell, /window\.location\.replace\('#\/chat'\)/);
+});
+
+test('top-bar pills: no Remote Browser pill anywhere; OFF shows no Engine pill while the model is up; ON keeps the Engine pill', async () => {
+  await withV2(async ({ React, load, render }) => {
+    const { QuickToggles } = await load('/src/v2/components/QuickToggles.tsx');
+    const off = render(React.createElement(QuickToggles), false);
+    assert.doesNotMatch(off, /Remote Browser/);
+    assert.doesNotMatch(off, /Engine/);
+    assert.equal(off, '', 'engine state is not known yet, so nothing is drawn');
+    const on = render(React.createElement(QuickToggles), true);
+    assert.doesNotMatch(on, /Remote Browser/, 'the pill was a fake switch and a duplicate door');
+    assert.match(on, /Engine/);
+  });
+});
+
+test('Chat home: OFF has generic starters and no Chat | Agent segment or owner-life rows; ON keeps the samples', () => {
+  const chat = read('surfaces', 'Chat.tsx');
+  assert.match(chat, /\(unfinished \? SUGGESTIONS : STARTERS\)\.map/);
+  assert.match(chat, /unfinished && layout\.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment \/>/);
+  assert.match(chat, /const segmentInTopbar = unfinished && layout\.modeSwitch === 'topbar'/);
+  const starters = chat.slice(chat.indexOf('export const STARTERS'), chat.indexOf('];', chat.indexOf('export const STARTERS')));
+  assert.doesNotMatch(starters, /HomeLab|meals|Wi-Fi/);
+});
+
+test('composer + menu: OFF has only "Tools and connections"; ON keeps the disabled placeholders', async () => {
+  const composer = read('components', 'Composer.tsx');
+  assert.match(composer, /unfinished \? \(/);
+  assert.match(composer, /openSettings\('Integrations'\)[\s\S]*chat\.composer\.toolsConnections/);
+  const dialog = read('shell', 'SettingsDialog.tsx');
+  assert.match(dialog, /includes\(category\)\) setCat\(category as/);
+});
+
+test('Settings: Reduce motion is a working switch (stored with the appearance, applied as data-motion), and Layout hides the agent pieces when OFF', () => {
+  const dialog = read('shell', 'SettingsDialog.tsx');
+  assert.match(dialog, /<Switch aria-label=\{t\('settings\.motion\.title'\)\} checked=\{appearance\.reduceMotion\} onCheckedChange=\{\(v\) => set\('reduceMotion', v\)\}/);
+  assert.match(read('shell', 'theme.ts'), /if \(appearance\.reduceMotion\) ds\.motion = 'reduce'; else delete ds\.motion;/);
+  assert.match(fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8'), /:root\[data-motion="reduce"\][\s\S]*--dur-fast: 0ms/);
+  assert.match(dialog, /\{unfinished && \(\s*<Section title="Agent workspace mode"/);
+  assert.match(dialog, /\{unfinished && <Segmented label="Chat \| Agent switcher"/);
+  assert.match(read('shell', 'theme.ts'), /radius: 'default', reduceMotion: false,/, 'the default is off');
+});
+
+// ── 3. Agents ────────────────────────────────────────────────────────────────────────────────
+
+const AGENTS_PLACEHOLDERS = [
+  /Ask the always-on agent/, /Run this with/, /Sample access rules/, /Never in model context/, /Suggested connectors/, /Add an MCP server by URL/,
+  /Scheduled routines/, /Subscriptions &amp; harnesses/, /Open in Remote Browser/, /Remote browser/, /Approve for me|Ask first/, /Outputs/, /Sample tasks/, /Add a task/,
+  /Invoice #1042/, /server-management/, /While you were away/, /Agent workspace mode/,
+];
+
+test('Agents, backend OFF: the normal view is Tasks and Access with the real parts only; ON brings every sample back', async () => {
+  await withV2(async ({ React, load, render }) => {
+    const { AgentsSurface } = await load('/src/v2/surfaces/Agents.tsx');
+    const off = render(React.createElement(AgentsSurface), false, { user: { role: 'admin' } });
+    for (const re of AGENTS_PLACEHOLDERS) assert.doesNotMatch(off, re, `OFF must not show ${re}`);
+    assert.match(off, /Tasks/);
+    assert.match(off, /Access/);
+    assert.match(off, /Code tasks/);
+    const on = render(React.createElement(AgentsSurface), true, { user: { role: 'admin' } });
+    assert.match(on, /Sample tasks|Sample/, 'ON keeps the Sample label');
+    for (const re of [/Outputs/, /Agent workspace mode/]) assert.match(on, re, `ON shows ${re}`);
+  });
+});
+
+test('Agents Access tab: OFF lists only the real tools; ON adds the sample rules, subscriptions, connectors and MCP box', async () => {
+  await withV2(async ({ React, load, render }) => {
+    const { AccessTab } = await load('/src/v2/surfaces/Agents.tsx');
+    const off = render(React.createElement(AccessTab, { lean: true }), false);
+    assert.match(off, /Tools this account can use/);
+    for (const re of [/Sample access rules/, /Never in model context/, /Subscriptions/, /Suggested connectors/, /MCP server URL/, /Chromium|Remote browser container/]) assert.doesNotMatch(off, re, String(re));
+    const on = render(React.createElement(AccessTab, {}), true);
+    for (const re of [/Sample access rules/, /Never in model context/, /Subscriptions/, /Suggested connectors/, /MCP server URL/]) assert.match(on, re, String(re));
+  });
+});
+
+test('Agents Tasks tab: OFF without the backend shows only the live code tasks; the sample list, quick add and routines need ON', async () => {
+  await withV2(async ({ React, load, render }) => {
+    const { TasksTab } = await load('/src/v2/surfaces/Agents.tsx');
+    const props = { channels: ['general'], focus: null, live: false };
+    const off = render(React.createElement(TasksTab, { ...props, lean: true }), false);
+    assert.match(off, /Code tasks/);
+    for (const re of [/Sample tasks/, /Add a task/, /Scheduled routines/, /Overseer/]) assert.doesNotMatch(off, re, String(re));
+    const on = render(React.createElement(TasksTab, { ...props, onOpenRun() {} }), true);
+    for (const re of [/Sample tasks/, /Add a task/, /Scheduled routines/]) assert.match(on, re, String(re));
+  });
+});
+
+test('Agents source: one Briefing layout, no inspector, no composer or run in the normal view; the Feed tab needs the backend', () => {
+  const agents = read('surfaces', 'Agents.tsx');
+  assert.match(agents, /const mode = unfinished \? layout\.agentMode : 'briefing'/);
+  assert.match(agents, /const tabs: readonly AgentTab\[\] = unfinished \? AGENT_TABS : live \? \['feed', 'tasks', 'access'\] : \['tasks', 'access'\]/);
+  assert.match(agents, /const inspector = unfinished \? <Inspector/);
+  assert.match(agents, /\{!lean && <Composer/);
+  assert.match(agents, /onBrowser=\{unfinished \? \(\) => openInspector\('desktop'\) : undefined\}/);
+  assert.match(agents, /onAddChannel=\{unfinished \?/);
+  assert.match(agents, /\{item\.browser && onBrowser && <Button/);
+});
+
+test('Chat cards from the model stay out of the normal view (a click is not sent anywhere yet)', () => {
+  const chat = read('surfaces', 'Chat.tsx');
+  assert.match(chat, /m\.ui && !m\.error && unfinished && <GenUi/);
+  assert.match(chat, /chat\.ui\.unavailable/);
+});
+
+// ── 4. Diary, Projects, Engine ───────────────────────────────────────────────────────────────
+
+test('Diary: the real screen with the switch OFF or ON (no fake dots, months, privacy claims or unsaveable box); it reads the real months and writes through the Diary files', async () => {
+  await withV2(async ({ React, load, render }) => {
+    const { DiarySurface } = await load('/src/v2/surfaces/Diary.tsx');
+    const opts = { shell: { inspectorOpen: true } };
+    for (const unfinished of [false, true]) {
+      const html = render(React.createElement(DiarySurface), unfinished, opts);
+      for (const re of [/Not saved: this preview/, /Agent read permission/, /Stored as/, /November 2026/, /entries<\/span>/, /has an entry/, /Reflect on this/, /Preview\./, /classic/i]) assert.doesNotMatch(html, re, `must not show ${re} (switch ${unfinished})`);
+      assert.match(html, /Reading your Diary/);
+      assert.match(html, /Write for another day/);
+    }
+  });
+  const diary = read('surfaces', 'Diary.tsx');
+  assert.match(diary, /fetchDiarySource\(\)/);
+  assert.match(diary, /fetchDiaryMonth\(open\)/);
+  assert.match(read('surfaces', 'DiaryEditor.tsx'), /writeFile\(/);
+});
+
+test('Projects: the Vault tab, its sample notes and the made-up proposed change need the switch', () => {
+  const projects = read('surfaces', 'Projects.tsx');
+  assert.match(projects, /const view = unfinished \? pickedView : 'home'/);
+  assert.match(projects, /const switcher = !unfinished \? null : \(/);
+  assert.match(projects, /actions=\{isMobile \|\| !switcher \? undefined : switcher\}/);
+});
+
+test('Engine, normal view: usage, downloads, auto-tune and machines read the server (no sample numbers); ON keeps the sample tabs', async () => {
+  await withV2(async ({ React, load, render }) => {
+    const { Downloads, AutoTune, Machines, Usage } = await load('/src/v2/surfaces/Engine.tsx');
+    const sample = [/unsloth\/Flash-Next-GGUF/, /Cand 2/, /Start auto-tune/, /MS02/, /4,812/, /88%/, /93/];
+    const tabs = [[Downloads, {}, /Reading downloads/, /Search Hugging Face/], [AutoTune, { model: 'm' }, /Reading auto-tune status/, /Start auto-tune/], [Machines, {}, /Reading machines/, /MS02/], [Usage, {}, /Reading your usage/, /4,812|6\.1 M/]];
+    for (const [Tab, props, real, fake] of tabs) {
+      const off = render(React.createElement(Tab, props), false);
+      assert.match(off, real, `OFF reads the server: ${real}`);
+      assert.doesNotMatch(off, fake, `OFF hides ${fake}`);
+      for (const re of sample) assert.doesNotMatch(off, re, `OFF has no sample ${re}`);
+      const on = render(React.createElement(Tab, props), true);
+      assert.match(on, fake, `ON keeps ${fake}`);
+    }
+  });
+});
+
+test('Engine wiring: the routes the classic Models page already uses', () => {
+  const api = read('data', 'engine-api.ts');
+  assert.match(api, /\/api\/model-manager\/downloads/);
+  assert.match(api, /downloads\/\$\{encodeURIComponent\(id\)\}\/cancel/);
+  assert.match(api, /\/api\/models\/autotune\?model=/);
+  const engine = read('surfaces', 'Engine.tsx');
+  assert.match(engine, /fetchUsage\(\)/);
+  assert.match(engine, /fetchMachines\(\)/);
+  assert.match(engine, /engine\.dl\.none/);
+  assert.match(engine, /preview=\{unfinished && tab !== 'models'/);
+});
+
+test('usage heat map: real days in, calendar-aligned levels out, no invented activity', () => {
+  const { usageGrid, compactCount } = require(path.join(V2, 'data', 'usage-grid.ts'));
+  assert.deepEqual(usageGrid([]).map((r) => r.length), [0, 0, 0, 0, 0, 0, 0], 'no days, no cells');
+  // 2026-11-29 is a Sunday; the grid ends on it and later cells in that week stay empty (-1).
+  const days = [{ day: '2026-11-24', replies: 0 }, { day: '2026-11-25', replies: 2 }, { day: '2026-11-26', replies: 8 }, { day: '2026-11-29', replies: 4 }];
+  const grid = usageGrid(days, 2);
+  assert.equal(grid.length, 7);
+  assert.ok(grid.every((r) => r.length === 2));
+  assert.equal(grid[0][1], 2, 'Sunday 29th: 4 of max 8 is level 2');
+  assert.equal(grid[1][1], -1, 'Monday after the last day has no cell');
+  assert.equal(grid[3][0], 1, 'Wednesday 25th: 2 of 8 is level 1');
+  assert.equal(grid[4][0], 4, 'Thursday 26th is the busiest day');
+  assert.equal(grid[2][0], 0, 'Tuesday 24th had no replies');
+  assert.equal(compactCount(6_123_456), '6.1 M');
+  assert.equal(compactCount(123), '123');
+});
+
+// ── 5. Connectors in Settings, and the pure-removal dedupes ───────────────────────────────────
+
+test('Settings > Integrations lists Google Drive and Nextcloud from GET /api/connectors', async () => {
+  assert.match(read('data', 'connections-api.ts'), /call<\{ connectors\?: unknown \}>\('\/api\/connectors'\)/);
+  assert.match(read('shell', 'SettingsPanes.tsx'), /<ConnectorsSection \/>\s*<ChatGptSection \/>/);
+  await withV2(async ({ React, load, render }) => {
+    const { ConnectorsSection } = await load('/src/v2/shell/SettingsPanes.tsx');
+    const html = render(React.createElement(ConnectorsSection), false);
+    assert.match(html, /Google Drive and Nextcloud/);
+    assert.match(html, /Loading…/, 'nothing is shown as connected before the server answers');
+    assert.doesNotMatch(html, /Connected/);
+  });
+});
+
+test('dedupe: the Chat row goes while New chat is in the rail, the Feed tab carries no second needs-you counter, and the Remote Browser pill is gone', () => {
+  const rail = read('shell', 'Rail.tsx');
+  assert.match(rail, /!\(hideChat && s === 'chat'\)/);
+  assert.match(rail, /const newChatShown = ids\.includes\('quick'\)/);
+  assert.match(rail, /hideChat=\{newChatShown\}/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<TabsTrigger value="feed">\{t\('agents\.tab\.feed'\)\}<\/TabsTrigger>/);
+  assert.doesNotMatch(read('components', 'QuickToggles.tsx'), /Remote Browser|Globe|quickRemoteBrowser/);
+});
+
+test('whole shell, rendered: the rail offers only what is real, and the switch brings the rest back', async () => {
+  await withV2(async ({ React, load, render }) => {
+    const { AppShell } = await load('/src/v2/shell/AppShell.tsx');
+    const { WorkspaceProvider } = await load('/src/v2/data/workspace.tsx');
+    const shell = () => React.createElement(WorkspaceProvider, null, React.createElement(AppShell));
+    const rail = (html) => html.slice(html.indexOf('aria-label="Quick actions"'), html.indexOf('aria-label="Projects"'));
+    // A member, no Agents backend, Diary off: only Chat, Projects and Engine.
+    const member = rail(render(shell(), false, { user: { role: 'member', diaryEnabled: false } }));
+    assert.match(member, /New chat/);
+    for (const re of [/Scheduled/, /Daily brief/, /Agents/, /Diary/]) assert.doesNotMatch(member, re, `a member sees no ${re}`);
+    assert.match(member, /Engine/);
+    assert.doesNotMatch(member, />Chat</, 'New chat is the one chat door in the rail');
+    // The same member once the Agents backend answers: Agents and the daily brief appear, Scheduled still has no backend.
+    const withBackend = rail(render(shell(), false, { user: { role: 'member', diaryEnabled: true }, agentsAvailable: true }));
+    assert.match(withBackend, /Agents/);
+    assert.match(withBackend, /Daily brief/);
+    assert.match(withBackend, /Diary/);
+    assert.doesNotMatch(withBackend, /Scheduled/);
+    // An administrator keeps Agents (live code tasks) without the backend.
+    assert.match(rail(render(shell(), false, { user: { role: 'admin' } })), /Agents/);
+    // Switch ON: everything from today is back.
+    const on = rail(render(shell(), true, { user: { role: 'admin' } }));
+    for (const re of [/Scheduled/, /Daily brief/, /Agents/, /Diary/]) assert.match(on, re, `ON shows ${re}`);
+  });
+});
+
+// ── Retest 4 fixes: plain error text, unknown deep links ─────────────────────────────────────
+
+test('plainError keeps a sentence for a person and hides route names and status text', () => {
+  const { plainError } = require(path.join(V2, 'lib', 'errors.ts'));
+  assert.equal(plainError(new Error('stub: /api/usage'), 'Fallback.'), 'Fallback.');
+  assert.equal(plainError(new Error('HTTP 404'), 'Fallback.'), 'Fallback.');
+  assert.equal(plainError(new Error('TypeError: x is undefined'), 'Fallback.'), 'Fallback.');
+  assert.equal(plainError(new Error('x'.repeat(200)), 'Fallback.'), 'Fallback.');
+  assert.equal(plainError('not an error', 'Fallback.'), 'Fallback.');
+  assert.equal(plainError(new Error('Only an administrator can do this.'), 'Fallback.'), 'Only an administrator can do this.');
+});
+
+test('Engine, Diary and Projects read errors go through plainError, never the raw message', () => {
+  for (const f of ['Engine.tsx', 'Diary.tsx', 'Projects.tsx']) {
+    const src = read('surfaces', f);
+    assert.match(src, /plainError\(/, f);
+    assert.doesNotMatch(src, /e instanceof Error \? e\.message/, `${f} still shows a raw message`);
+  }
+});
+
+test('an address that names no surface (#/vault) is rewritten to #/chat', () => {
+  assert.match(read('shell', 'routes.ts'), /export function hashIsUnknownSurface/);
+  assert.match(read('shell', 'AppShell.tsx'), /hashIsUnknownSurface\(\)\) window\.location\.replace\('#\/chat'\)/);
+});
+
+// ── Review fixes: auto-tune contract, polling recovery, cancel guard ─────────────────────────
+
+test('parseAutotune reads the classic job shape: models, steps under phases, other-model job', () => {
+  const { parseAutotune } = require(path.join(V2, 'data', 'autotune-parse.ts'));
+  const v = parseAutotune({
+    job: { model: 'A', status: 'passed', phase: 'done', models: [
+      { model: 'A', status: 'passed', phases: [{ id: 'p1', label: 'Probe', status: 'done', steps: [{ id: 's1', label: 'Load', status: 'done' }, { id: 's2', label: 'Speed', status: 'done' }] }] },
+      { model: 'A-long', base: 'A', status: 'passed', phases: [{ id: 'p2', label: 'Long', status: 'done', steps: [{ id: 's3', label: 'Context', status: 'done' }] }] },
+    ] },
+    history: [{ at: 5, specLabel: 'Draft', generation: 31.5 }],
+  });
+  assert.equal(v.job.status, 'passed');
+  assert.deepEqual(v.job.models, [{ model: 'A', base: '' }, { model: 'A-long', base: 'A' }]);
+  assert.deepEqual(v.job.steps.map((s) => s.label), ['Load', 'Speed', 'Context']);
+  assert.equal(v.history[0].generation, 31.5);
+  // old shape: top-level steps, no models
+  const old = parseAutotune({ job: { model: 'B', status: 'running', steps: [{ label: 'One', status: 'running' }] } });
+  assert.equal(old.job.models.length, 0);
+  assert.equal(old.job.steps[0].label, 'One');
+  assert.equal(parseAutotune({}).job, null);
+  assert.equal(parseAutotune({ job: 'nope', history: 3 }).job, null);
+});
+
+test('Auto-tune status words: passed = Finished, interrupted = Interrupted; another model\'s job is not shown as this one', () => {
+  const src = read('surfaces', 'Engine.tsx');
+  assert.match(src, /job\.status === 'passed'[^?]*\? t\('engine\.tune\.finished'\)/);
+  assert.match(src, /'interrupted' \? t\('engine\.tune\.interrupted'\)/);
+  assert.match(src, /m\.model === model \|\| m\.base === model/);
+  assert.match(src, /engine\.tune\.otherModel/);
+  assert.match(src, /<RealAutoTune key=\{model\}/, 'a late model change re-reads');
+});
+
+test('a failed poll keeps the last good data and retries; an access error does not retry', () => {
+  const src = read('surfaces', 'Engine.tsx');
+  assert.match(src, /if \(error && !jobs\) return/);
+  assert.match(src, /if \(error && !data\) return/);
+  assert.match(src, /failures <= 5\) later\(Math\.min\(30_000, 4000 \* failures\)\)/);
+  assert.match(src, /e instanceof EngineAccessError && \(e\.status === 401 \|\| e\.status === 403\)\) return/);
+});
+
+test('Cancel download is disabled while a cancel is in flight; job errors go through plainError; Diary clears its error per month', () => {
+  const src = read('surfaces', 'Engine.tsx');
+  assert.match(src, /disabled=\{cancelling !== null\}/);
+  assert.match(src, /plainError\(new Error\(j\.error\)/);
+  assert.match(src, /plainError\(new Error\(job\.error\)/);
+  assert.match(read('surfaces', 'Diary.tsx'), /setDays\(null\);\s*setMonthError\(''\);/, 'a month change clears only the month error, not the month-list error');
+});
+
+test('compactCount never prints 1000.0 K and the shell fixes an unknown hash typed into an open tab', () => {
+  const { compactCount } = require(path.join(V2, 'data', 'usage-grid.ts'));
+  assert.equal(compactCount(999_999), '1.0 M');
+  assert.equal(compactCount(12_345), '12.3 K');
+  assert.equal(compactCount(9_999), '9999');
+  assert.match(read('shell', 'AppShell.tsx'), /addEventListener\('hashchange', fix\)/);
+});
+
+test('members get a read-only Models page: only Models and Usage tabs, no change links; administrators keep all five', () => {
+  const src = read('surfaces', 'Engine.tsx');
+  assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'usage'\]/);
+  assert.match(src, /allowedTabs\.includes\(sub\)/, 'a member deep link to #/engine/machines falls back to Models');
+  for (const t of ['downloads', 'autotune', 'machines']) assert.match(src, new RegExp(`\\{isAdmin && <TabsTrigger value="${t}">`), t);
+  assert.match(src, /engine\.memberNote/);
+  assert.doesNotMatch(src, /ClassicModelsLink|href="\/models"/, 'no link to the classic Models page');
+  assert.match(src, /session \? session\.user\.role === 'admin' : false/, 'no session = member, the safe side');
+});

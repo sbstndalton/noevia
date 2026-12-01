@@ -10,7 +10,7 @@ async function loadVariants() {
   const { createServer } = require('./vite-ssr-server.cjs');
   const server = await createServer({ configFile: false, root: path.resolve(__dirname, '../..'), server: { middlewareMode: true }, appType: 'custom' });
   try {
-    return await server.ssrLoadModule('/src/transcript-variants.ts');
+    return await server.ssrLoadModule('/src/shared/transcript-variants.ts');
   } finally {
     await server.close();
   }

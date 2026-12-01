@@ -55,10 +55,12 @@ export type Appearance = {
   fontMono: (typeof MONO_FONTS)[number]['id'];
   ambient: (typeof AMBIENTS)[number]['id'];
   radius: (typeof RADII)[number]['id'];
+  /** Forces the reduced-motion look; off follows the system setting (tokens.css `[data-motion="reduce"]`). */
+  reduceMotion: boolean;
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default',
+  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false,
 };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
@@ -165,11 +167,15 @@ export function useTheme(): {
       ds.fontMono = appearance.fontMono;
       ds.ambient = appearance.ambient;
       ds.radius = appearance.radius;
+      if (appearance.reduceMotion) ds.motion = 'reduce'; else delete ds.motion;
+      // The browser's own chrome (address bar, an installed app's title bar) follows the page background, not only the device setting.
+      const chrome = normalizeColor(getComputedStyle(root).getPropertyValue('--bg'));
+      if (chrome) document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', chrome));
     };
     apply();
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius]);
+  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion]);
 
   return { theme, setTheme, appearance, setAppearance, mode };
 }

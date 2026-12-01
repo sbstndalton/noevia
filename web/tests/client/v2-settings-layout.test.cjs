@@ -1,0 +1,106 @@
+'use strict';
+// Settings layout on phones and long names, and the contrast of the status colours. jsdom through Vite SSR checks the
+// structure (every page reachable, the name row truncates with a title); the visual result was checked in real Chrome
+// at 1280 and 390 px, dark and light. jsdom has no layout, so it cannot prove overlap by itself.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+// WCAG contrast of the amber "Switched off" label (and the other status words) on every surface it can sit on.
+const css = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'tokens.css'), 'utf8');
+const lum = (hex) => {
+  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+};
+const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+function blocks() {
+  const out = [];
+  const re = /(\[data-theme="(light|dark)"\][^{]*|:root[^{]*)\{([^}]*)\}/g;
+  let m;
+  while ((m = re.exec(css))) out.push({ sel: m[1].trim(), vars: Object.fromEntries([...m[3].matchAll(/--([\w-]+):\s*(#[0-9a-fA-F]{6})\b/g)].map((x) => [x[1], x[2]])) });
+  return out;
+}
+
+test('the warning, danger and muted text colours keep 4.5:1 on every surface, in every theme', () => {
+  const themes = blocks().filter((b) => b.vars.surface && b.vars.bg);
+  assert.ok(themes.length >= 20, `found ${themes.length} theme blocks`);
+  const base = { dark: themes.find((b) => b.sel.includes('"dark"') && b.vars.warning), light: themes.find((b) => b.sel.includes('"light"') && b.vars.warning) };
+  for (const t of themes) {
+    const mode = t.sel.includes('"light"') ? 'light' : 'dark';
+    const vars = { ...base[mode].vars, ...t.vars };
+    for (const name of ['warning', 'danger', 'text-muted', 'text-subtle']) {
+      for (const on of ['bg', 'surface', 'elevated']) {
+        if (!vars[name] || !vars[on]) continue;
+        assert.ok(ratio(vars[name], vars[on]) >= 4.5, `${t.sel}: ${name} on ${on} is ${ratio(vars[name], vars[on]).toFixed(2)}`);
+      }
+    }
+  }
+});
+
+test('the Settings dialog offers every page in a labelled list for phones, matching the wide list', async () => {
+  await withDom(server, { role: 'admin', handler: () => json({}, 404) }, async (d) => {
+    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
+    const Host = () => d.React.createElement(SettingsDialog, { open: true, category: 'Appearance', onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    await d.mount(d.React.createElement(Host));
+    await d.settle();
+    const select = d.q('select[aria-label="Settings page"]');
+    assert.ok(select, 'a labelled page list exists');
+    const pages = [...select.options].map((o) => o.value);
+    const wide = d.qa('nav[aria-label="Settings pages"] button').map((b) => b.textContent.trim());
+    assert.deepEqual(pages, wide, 'phone list and wide list offer the same pages');
+    assert.ok(pages.includes('Members') && pages.includes('Your data') && pages.includes('Advanced'));
+    // The phone list is hidden from wide screens, the wide list from phones; neither is an overflowing scroll strip.
+    assert.match(select.closest('div').className, /md:hidden/);
+    assert.match(d.q('nav[aria-label="Settings pages"]').className, /hidden/);
+    assert.doesNotMatch(d.q('nav[aria-label="Settings pages"]').className, /overflow-x/);
+    // Choosing a page from the list opens it.
+    await d.act(async () => {
+      Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(select, 'Features');
+      select.dispatchEvent(new d.w.Event('change', { bubbles: true }));
+    });
+    await d.settle();
+    assert.equal(d.q('[role="dialog"] h2').textContent, 'Features');
+    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim(), 'Features');
+  });
+});
+
+test('a member is offered no administrator page in the phone list either', async () => {
+  await withDom(server, { role: 'member', handler: () => json({}, 404) }, async (d) => {
+    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
+    const Host = () => d.React.createElement(SettingsDialog, { open: true, onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    await d.mount(d.React.createElement(Host));
+    await d.settle();
+    const pages = [...d.q('select[aria-label="Settings page"]').options].map((o) => o.value);
+    for (const p of ['Members', 'Features', 'Advanced']) assert.ok(!pages.includes(p), p);
+    assert.ok(pages.includes('Assistant') && pages.includes('Memory') && pages.includes('Your data'));
+  });
+});
+
+test('a long name stays on one line with the full name in a tooltip, and the badges are not inside the name', async () => {
+  const LONG = { id: 'u9', username: 'long-name-person', displayName: 'Maximilian Alexander Featherstonehaugh-Cholmondeley the Third', role: 'member', disabled: true };
+  const handler = (rel) => (rel === '/api/admin/users' ? { users: [{ id: 'u1', username: 'someone', displayName: 'Someone', role: 'admin', disabled: false }, LONG] } : undefined);
+  await withDom(server, { role: 'admin', handler }, async (d) => {
+    const { MembersPane } = await d.ssr('/src/v2/shell/AdminPanes.tsx');
+    await d.mount(d.React.createElement(MembersPane));
+    await d.settle();
+    const row = d.qa('ul[aria-label="People"] > li').find((li) => li.textContent.includes('Featherstonehaugh'));
+    const name = row.children[0].children[0];
+    assert.equal(name.getAttribute('title'), LONG.displayName);
+    assert.match(name.className, /truncate/);
+    assert.match(row.children[0].className, /min-w-0/);
+    assert.ok(!name.querySelector('[data-slot="badge"]'), 'no badge inside the name');
+    assert.match(row.className, /flex-wrap/, 'the actions can drop to their own line');
+    assert.match(row.children[1].className, /flex-wrap/);
+    assert.ok(row.children[1].textContent.includes('Switched off'));
+  });
+});

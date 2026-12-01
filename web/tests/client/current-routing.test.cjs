@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const exports_ = {};
-vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/current-routing.ts'), 'utf8'), {
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/current-routing.ts'), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports: exports_ });
 const { currentRoutingDecision, isDisplayableRoutingDecision } = exports_;

@@ -1,3 +1,4 @@
+const srcPath = require('./src-path.cjs');
 // #2601: the sidebar search said it finds pages but asked only /api/chats/search. The server searches a Space's pages one Space at a
 // time, so the client asks each of the first Spaces and merges the answers. Pure: space-page-search.ts is transpiled and run with
 // stub calls, the same technique sidebar-search.test.cjs uses.
@@ -6,7 +7,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), ts = require('typescript');
 
 const load = (file, requires = {}) => {
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src', file), 'utf8'),
+  const code = ts.transpileModule(fs.readFileSync(srcPath(file), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports_ = {};
   new Function('exports', 'require', code)(exports_, (m) => { if (m in requires) return requires[m]; throw new Error('unexpected import ' + m); });

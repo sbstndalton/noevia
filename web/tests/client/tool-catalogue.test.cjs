@@ -2,7 +2,7 @@
 // #237: the composer catalogue's search filter and what a turn adds. Synthetic boxes only.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 const load = (file) => { const exports = {}; vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../..', file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, { exports, require }); return exports; };
-const { filterCatalogue, mentionedTools, turnBoxesFor, insertMention, placeCatalogue } = load('src/tool-catalogue.ts');
+const { filterCatalogue, mentionedTools, turnBoxesFor, insertMention, placeCatalogue } = load('src/shared/tool-catalogue.ts');
 const tool = (name, permission = 'allowed', description = '') => ({ name, description, write: permission === 'needs-approval', permission, reason: permission === 'unavailable' ? 'nope' : null });
 const BOXES = [
   { id: 'core', label: 'Core', description: 'Clock and project files', source: 'builtin', state: 'available', reason: null, active: true, tools: [tool('get_current_time', 'allowed', 'The server clock')] },

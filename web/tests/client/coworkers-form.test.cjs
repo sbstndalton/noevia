@@ -1,5 +1,5 @@
 'use strict';
-// sbstndalton/noevia#2446: the coworker settings form (src/coworker-form.ts): limits, what changed, grants, tints, and
+// sbstndalton/noevia#2446: the coworker settings form (src/shared/coworker-form.ts): limits, what changed, grants, tints, and
 // what a 409 `stale_revision` does to the person's edits.
 const test = require('node:test');
 const assert = require('node:assert/strict');

@@ -1,6 +1,7 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
-const load=(file,req)=>{const mod={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../../src',file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:mod.exports,module:mod,require:req});return mod.exports;};
+const load=(file,req)=>{const mod={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(srcPath(file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:mod.exports,module:mod,require:req});return mod.exports;};
 const markdown=load('diary-markdown.ts',()=>{throw Error('no deps')});
 const {localGraph,GRAPH_LIMIT}=load('diary-local-graph.ts',(id)=>{if(id==='./diary-markdown')return markdown;throw Error(id);});
 

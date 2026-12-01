@@ -31,7 +31,7 @@ async function withSsr(run) {
 async function renderChat(server, text) {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
-  const { MarkdownPreview } = await server.ssrLoadModule('/src/components/DiaryModal.tsx');
+  const { MarkdownPreview } = await server.ssrLoadModule('/src/shared/markdown-preview.tsx');
   return renderToStaticMarkup(React.createElement(MarkdownPreview, { autolink: true, text }));
 }
 

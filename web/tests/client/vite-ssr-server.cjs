@@ -5,7 +5,7 @@
 //   - the HMR WebSocket on fixed port 24678, which every test file running in parallel fights over
 //     ("WebSocket server error: Port 24678 is already in use" in every image build log);
 //   - a chokidar watcher over the whole checkout;
-//   - the client dependency scan: an esbuild context crawling index.html and the qa fixtures and
+//   - the client dependency scan: an esbuild context crawling the page and the qa fixtures and
 //     writing the shared node_modules/.vite cache. A test finishes in milliseconds, so close()
 //     tears that scan down mid-flight ("The server is being restarted or closed. Request is
 //     outdated" from vite:dep-scan, dozens of times per build). Twice the image build then sat at

@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // sbstndalton/noevia#2936, #2490: the card a waiting turn's question keeps (GET /api/tool-approvals?chat= `card`) is read as the
 // pending call the chat shows again. Browser proof: qa/approval-restore-2936.cjs. Synthetic data only.
 const test = require('node:test'), assert = require('node:assert/strict');
@@ -6,7 +7,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 
 function load(file, requireMap = {}) {
   const exports_ = {};
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src', file), 'utf8'), {
+  const code = ts.transpileModule(fs.readFileSync(srcPath(file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   vm.runInNewContext(code, { exports: exports_, require: (id) => { if (!(id in requireMap)) throw Error(`unexpected require ${id}`); return requireMap[id]; }, JSON, Object, Array, Error, Promise, encodeURIComponent });
