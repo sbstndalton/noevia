@@ -373,6 +373,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.route.fallback.choose": "Modelle wählen",
   "chat.route.fallback.chatModelGone": "Dieser Chat hat {now} verwendet, weil {was} nicht mehr installiert ist.",
   "chat.route.fallback.chatGeneral": "Dieser Chat hat {now} statt {was} verwendet.",
+  "chat.route.fallback.chatLoadFailed": "{was} konnte nicht geladen werden, deshalb hat {now} geantwortet.",
   "chat.failure.useAuto": "Auto verwenden",
   "chat.failure.useProjectDefault": "Projekt-Standard verwenden",
   "chat.failure.rolesStale": "Auto kann nicht antworten: {roles} verwenden Modelle, die nicht mehr installiert sind.",

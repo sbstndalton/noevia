@@ -14,7 +14,7 @@ const roleName = (role: RouteFallback['role']): string => (role === 'chat' ? t('
 /** One replaced role as a sentence: "The Smart role used B because A is no longer installed." */
 export function fallbackSentence(f: RouteFallback): string {
   // #223: the chat's own model is gone: it is not one of Settings' roles, so it has its own words.
-  if (f.role === 'chat') { const p = { now: modelDisplayName(f.now), was: modelDisplayName(f.was) }; return f.why === 'model_gone' ? t('chat.route.fallback.chatModelGone', p) : t('chat.route.fallback.chatGeneral', p); }
+  if (f.role === 'chat') { const p = { now: modelDisplayName(f.now), was: modelDisplayName(f.was) }; if (f.why === 'model_gone') return t('chat.route.fallback.chatModelGone', p); if (f.why === 'load_failed') return t('chat.route.fallback.chatLoadFailed', p); return t('chat.route.fallback.chatGeneral', p); }
   const params = { role: roleName(f.role), now: modelDisplayName(f.now), was: modelDisplayName(f.was) };
   return f.why === 'model_gone' ? t('chat.route.fallback.modelGone', params) : t('chat.route.fallback.general', params);
 }

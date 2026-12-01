@@ -373,6 +373,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.route.fallback.choose": "Velg modeller",
   "chat.route.fallback.chatModelGone": "Denne samtalen brukte {now} fordi {was} ikke lenger er installert.",
   "chat.route.fallback.chatGeneral": "Denne samtalen brukte {now} i stedet for {was}.",
+  "chat.route.fallback.chatLoadFailed": "{was} kunne ikke lastes, så {now} svarte.",
   "chat.failure.useAuto": "Bruk Auto",
   "chat.failure.useProjectDefault": "Bruk prosjektstandarden",
   "chat.failure.rolesStale": "Auto kan ikke svare: {roles} bruker modeller som ikke lenger er installert.",

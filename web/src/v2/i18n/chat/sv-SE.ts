@@ -373,6 +373,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.route.fallback.choose": "Välj modeller",
   "chat.route.fallback.chatModelGone": "Den här chatten använde {now} eftersom {was} inte längre är installerad.",
   "chat.route.fallback.chatGeneral": "Den här chatten använde {now} i stället för {was}.",
+  "chat.route.fallback.chatLoadFailed": "{was} gick inte att läsa in, så {now} svarade.",
   "chat.failure.useAuto": "Använd Auto",
   "chat.failure.useProjectDefault": "Använd projektets standard",
   "chat.failure.rolesStale": "Auto kan inte svara: {roles} använder modeller som inte längre är installerade.",

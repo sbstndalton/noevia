@@ -110,6 +110,18 @@ test('R2: the server\'s `chat` fallback gives a note in words, and an unknown ro
   assert.doesNotMatch(n.fallbackSentence(got[0]), /settings\.engine|role/i, 'no raw key, not called a "role"');
 });
 
+test('R2: a chat model that is installed but failed to load says so (why load_failed), not the generic sentence', async () => {
+  const f = await server.ssrLoadModule('/src/shared/route-fallbacks.ts');
+  const n = await server.ssrLoadModule('/src/v2/lib/route-fallback-note.ts');
+  const got = f.parseFallbacks([{ role: 'chat', was: 'Synthetic-Heavy-Z', now: 'Synthetic-Chat-A', why: 'load_failed' }]);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].why, 'load_failed');
+  const s = n.fallbackSentence(got[0]);
+  assert.match(s, /^.+ couldn't load, so .+ answered\.$/);
+  assert.doesNotMatch(s, /no longer installed|instead of/, 'not the model_gone or the generic words');
+  assert.match(n.fallbackSentence({ ...got[0], why: 'model_gone' }), /no longer installed/, 'model_gone is unchanged');
+});
+
 test('R2: a project chat whose held model is gone reads Auto on the chip, still marked as this chat', async () => {
   const w = world({ chat: { routing: 'manual', model: 'Synthetic-Gone-Z' } });
   await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {

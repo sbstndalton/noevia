@@ -373,6 +373,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.route.fallback.choose": "Kies modellen",
   "chat.route.fallback.chatModelGone": "Deze chat gebruikte {now} omdat {was} niet meer is geïnstalleerd.",
   "chat.route.fallback.chatGeneral": "Deze chat gebruikte {now} in plaats van {was}.",
+  "chat.route.fallback.chatLoadFailed": "{was} kon niet laden, dus {now} antwoordde.",
   "chat.failure.useAuto": "Auto gebruiken",
   "chat.failure.useProjectDefault": "Projectstandaard gebruiken",
   "chat.failure.rolesStale": "Auto kan niet antwoorden: {roles} gebruiken modellen die niet meer zijn geïnstalleerd.",
