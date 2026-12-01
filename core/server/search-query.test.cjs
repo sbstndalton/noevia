@@ -43,3 +43,11 @@ test('#2545: arguments nested past the stack go on unchanged instead of throwing
   assert.notEqual(cleaned(shallow, 'Search the web: QA nested'), shallow);
   assert.equal(cleanSearchArgs('qa_web_search', shallow), cleaned(shallow, 'Search the web: QA nested'), 'a nesting that fits is still cleaned');
 });
+
+test("#3494: the tool gate prefetch cleans the query of a tool whose name does not say it searches", () => {
+  const asked = JSON.stringify({ query: "What is the latest Rust? Cite your sources." });
+  const clean = JSON.stringify({ query: "What is the latest Rust" });
+  assert.equal(cleanSearchArgs("drive_find_by_name", asked), asked, "a model-made call to such a tool is left as it came");
+  assert.equal(cleanSearchArgs("drive_find_by_name", asked, { anyTool: true }), clean);
+  assert.equal(cleanSearchArgs("drive_read_file", JSON.stringify({ fileId: "qa-file" }), { anyTool: true }), JSON.stringify({ fileId: "qa-file" }));
+});
