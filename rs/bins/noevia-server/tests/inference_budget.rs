@@ -370,7 +370,8 @@ async fn switch_off_reproduces_node_off_503_and_switch_on_bypasses_node_off_with
                 .iter()
                 .filter(|l| l.starts_with("POST /internal/auto-roles/invalidate "))
                 .count(),
-            3,
+            // Core drops its model reads before AND after each write (its prelude and its `finally`, #2795).
+            6,
             "off={off:?}: {seen_list:?}"
         );
         assert!(hits.load(Ordering::SeqCst) >= 4);
@@ -689,6 +690,45 @@ async fn switch_off_reproduces_node_off_503_and_switch_on_bypasses_node_off_with
     let _ = stop_node.send(());
     let _ = stop_engine.send(());
     let _ = stop_loader.send(());
+}
+
+/// noevia#2795: a member's `PUT` of the budget or the idle unload time is answered 403 without the front reading
+/// its body first (core answers in its prelude, before `readJson`). The body here never arrives: a front that
+/// buffers it first would wait for it and answer nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_members_model_write_is_refused_before_its_body_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    lay_models(dir.path());
+    let _db = seed(dir.path());
+    let (node_port, _hits, _seen, stop_node) = spawn_node_off().await;
+    let (addr, stop_front, task) = spawn_front(dir.path(), node_port, &[]).await;
+    for path in ["/api/models/inference-budget", "/api/models/idle-unload"] {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "PUT {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{MEMBER}Origin: http://{addr}\r\nX-CSRF-Token: csrf\r\nContent-Type: application/json\r\nContent-Length: 600000\r\n\r\n{{\"seconds\":"
+        );
+        s.write_all(head.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4096];
+        let read = tokio::time::timeout(Duration::from_secs(5), async {
+            while !String::from_utf8_lossy(&got).contains("\r\n\r\n") {
+                let n = s.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+            }
+        })
+        .await;
+        let text = String::from_utf8_lossy(&got).to_string();
+        assert!(
+            read.is_ok() && text.starts_with("HTTP/1.1 403"),
+            "{path}: the 403 waited for the body: {text:?}"
+        );
+    }
+    let _ = stop_front.send(());
+    let _ = task.await;
+    let _ = stop_node.send(());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
