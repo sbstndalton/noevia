@@ -52,15 +52,27 @@ function knownModel(id) {
   return !key || !!normalizeProfileId(key);
 }
 
-/** The model a TypeSafe server is asked to run: NOEVIA_DECISION_SERVED_MODEL, else COWORK_DECISION_SERVED_MODEL, else (only
- *  while the deployment still names the old TypeSafe id) what that old setting sent; null when none applies. */
+const isLegacyTypesafe = (id) => LEGACY_PROFILE_IDS[typeof id === 'string' ? id.trim().toLowerCase() : ''] === 'typesafe';
+
+/** The model a TypeSafe server is asked to run: NOEVIA_DECISION_SERVED_MODEL, else COWORK_DECISION_SERVED_MODEL, else what
+ *  the old TypeSafe setting sent, while the deployment (COWORK_DECISION_MODEL) or the chosen id still names the old
+ *  TypeSafe id. A Settings save writes `typesafe` for an old id, so the deployment's old id alone keeps the served model
+ *  (review of #3525, B1). null when none applies. */
 function servedModelFor(env = process.env, chosenId = env.COWORK_DECISION_MODEL) {
   for (const k of ['NOEVIA_DECISION_SERVED_MODEL', 'COWORK_DECISION_SERVED_MODEL']) {
     const v = typeof env[k] === 'string' ? env[k].trim() : '';
     if (v && v.length <= 200) return v;
   }
-  const raw = typeof chosenId === 'string' ? chosenId.trim().toLowerCase() : '';
-  return LEGACY_PROFILE_IDS[raw] === 'typesafe' ? LEGACY_TYPESAFE_SERVED_MODEL : null;
+  return isLegacyTypesafe(chosenId) || isLegacyTypesafe(env.COWORK_DECISION_MODEL) ? LEGACY_TYPESAFE_SERVED_MODEL : null;
+}
+
+/** The /v1/decisions service's own key (#3096): NOEVIA_SYSTEM_ONE_API_KEY, else the old LAYA_API_KEY. A blank new key
+ *  counts as unset, so it never hides a real old one. */
+function systemOneKeyFrom(env = process.env) {
+  for (const k of ['NOEVIA_SYSTEM_ONE_API_KEY', 'LAYA_API_KEY']) {
+    if (typeof env[k] === 'string' && env[k].trim()) return env[k];
+  }
+  return undefined;
 }
 
 /** The profile ids a reply may be reported as (#221: only a known id ever reaches a client). */
@@ -77,4 +89,4 @@ function tempered(scores, temperature) {
   return Object.fromEntries(ids.map((id, i) => [id, w[i] / z]));
 }
 
-module.exports = { PROFILES, PROFILE_IDS, LEGACY_PROFILE_IDS, legacyIdOf, normalizeProfileId, profileFor, knownModel, servedModelFor, tempered };
+module.exports = { PROFILES, PROFILE_IDS, LEGACY_PROFILE_IDS, legacyIdOf, normalizeProfileId, profileFor, knownModel, servedModelFor, systemOneKeyFrom, tempered };

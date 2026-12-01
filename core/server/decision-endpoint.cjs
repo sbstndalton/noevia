@@ -1,7 +1,7 @@
 'use strict';
 // Operator-configured private decision service; independent of answering-provider credentials.
 const { identityOf } = require('./decision-qualification.cjs');
-const { profileFor, tempered, servedModelFor } = require('./decision-models.cjs');
+const { profileFor, tempered, servedModelFor, systemOneKeyFrom } = require('./decision-models.cjs');
 const { STANDARD, COMPACT, normalizeWording } = require('./decision-wording.cjs');
 const { toTypeSafe, fromTypeSafe } = require('./decision-typesafe.cjs');
 const { parseServiceUrl, serviceFetch, decisionServiceFetch } = require('./service-endpoint.cjs');
@@ -138,13 +138,13 @@ function createDecisionEndpoint({ env=process.env, linkLocal=true, fetchImpl=lin
   const words=SUPERVISION_WORDING[chosen];
   const typesafe=profile.protocol==='typesafe';
   // #3096: TypeSafe services use COWORK_DECISION_API_KEY; the /v1/decisions service uses its own key (never sharing keys
-  // across protocols): NOEVIA_SYSTEM_ONE_API_KEY, else the old LAYA_API_KEY.
-  const rawKey=typesafe ? env.COWORK_DECISION_API_KEY : (env.NOEVIA_SYSTEM_ONE_API_KEY ?? env.LAYA_API_KEY);
+  // across protocols): NOEVIA_SYSTEM_ONE_API_KEY, else the old LAYA_API_KEY (a blank new key counts as unset).
+  const rawKey=typesafe ? env.COWORK_DECISION_API_KEY : systemOneKeyFrom(env);
   const servedModel=typesafe ? servedModelFor(env) : null;
   const key=typeof rawKey==='string' && KEY_RE.test(rawKey.trim()) ? rawKey.trim() : null;
   const headers=key ? {'Content-Type':'application/json',Authorization:`Bearer ${key}`} : {'Content-Type':'application/json'};
   return {
-    model:profile.id, wording:chosen,
+    model:profile.id, wording:chosen, servedModel,
     /** #1856: what a health probe sends to this endpoint's own host: the same bearer key the client sends, or nothing. */
     healthHeaders:key?{Authorization:`Bearer ${key}`}:{}, baseUrl:config.baseUrl,
     async decide(input,{signal}={}) {

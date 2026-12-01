@@ -117,17 +117,27 @@ pub fn served_model_for(
             }
         }
     }
-    let raw = js_trim(chosen_id.unwrap_or("")).to_lowercase();
-    LEGACY_PROFILE_IDS
-        .iter()
-        .any(|(old, new)| *old == raw && *new == "typesafe")
+    // A Settings save writes `typesafe` for the old id, so the deployment's own old id
+    // (COWORK_DECISION_MODEL) keeps the old served model too (review of #3525, B1).
+    let deployment = get("COWORK_DECISION_MODEL");
+    (is_legacy_typesafe(chosen_id) || is_legacy_typesafe(deployment.as_deref()))
         .then(|| LEGACY_TYPESAFE_SERVED_MODEL.to_owned())
 }
 
+fn is_legacy_typesafe(id: Option<&str>) -> bool {
+    let raw = js_trim(id.unwrap_or("")).to_lowercase();
+    LEGACY_PROFILE_IDS
+        .iter()
+        .any(|(old, new)| *old == raw && *new == "typesafe")
+}
+
 /// The `/v1/decisions` service's own key (#3096): `NOEVIA_SYSTEM_ONE_API_KEY`, else the old
-/// `LAYA_API_KEY` (Node `??`: a set but empty new key still wins).
+/// `LAYA_API_KEY`. A blank new key counts as unset, so it never hides a real old one (core
+/// `systemOneKeyFrom`).
 pub fn system_one_api_key(get: &impl Fn(&str) -> Option<String>) -> Option<String> {
-    get("NOEVIA_SYSTEM_ONE_API_KEY").or_else(|| get("LAYA_API_KEY"))
+    ["NOEVIA_SYSTEM_ONE_API_KEY", "LAYA_API_KEY"]
+        .into_iter()
+        .find_map(|k| get(k).filter(|v| !js_trim(v).is_empty()))
 }
 
 /// Hosts that may get the system-one key besides the decision URL's own: the compose service name,
@@ -626,6 +636,16 @@ mod tests {
             served_model_for(&none, Some(" KEV-0.8b ")).as_deref(),
             Some(LEGACY_TYPESAFE_SERVED_MODEL)
         );
+        // Review of #3525 (B1): after a save to `typesafe` the deployment's old id keeps it.
+        let deployed_old = env(&[("COWORK_DECISION_MODEL", "kev-0.8b")]);
+        assert_eq!(
+            served_model_for(&deployed_old, Some("typesafe")).as_deref(),
+            Some(LEGACY_TYPESAFE_SERVED_MODEL)
+        );
+        // R5: a blank new key counts as unset.
+        let blank = env(&[("NOEVIA_SYSTEM_ONE_API_KEY", "  "), ("LAYA_API_KEY", "syn-old-key")]);
+        assert_eq!(system_one_api_key(&blank).as_deref(), Some("syn-old-key"));
+        assert_eq!(system_one_api_key(&env(&[("NOEVIA_SYSTEM_ONE_API_KEY", "")])), None);
     }
 
     #[test]

@@ -84,9 +84,11 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
   const envUrl=()=>{ const c=configuration({COWORK_DECISION_URL:env.COWORK_DECISION_URL}); return c.reason?null:c.baseUrl; };
   const modelFor=(url)=>url && url===envUrl() ? env.COWORK_DECISION_MODEL : undefined;
   // The /v1/decisions service's own key (#3096): NOEVIA_SYSTEM_ONE_API_KEY, else the old LAYA_API_KEY.
-  const systemOneKey=()=>env.NOEVIA_SYSTEM_ONE_API_KEY ?? env.LAYA_API_KEY;
-  // The model a TypeSafe server runs is deployment configuration: passed through to every endpoint made here.
-  const servedEnv=()=>Object.fromEntries(['NOEVIA_DECISION_SERVED_MODEL','COWORK_DECISION_SERVED_MODEL'].filter((k)=>typeof env[k]==='string').map((k)=>[k,env[k]]));
+  const systemOneKey=()=>require('./decision-models.cjs').systemOneKeyFrom(env);
+  // The model a TypeSafe server runs is deployment configuration, resolved once from the deployment's own environment
+  // (its served-model setting, else the old TypeSafe id it still names) and handed to every endpoint made here, so a
+  // profile saved in Settings as `typesafe` keeps it (review of #3525, B1).
+  const servedEnv=()=>{ const s=require('./decision-models.cjs').servedModelFor(env); return s?{NOEVIA_DECISION_SERVED_MODEL:s}:{}; };
   // A service's own host may get the system-one key: the decision URL's host, or the compose service name (new or old).
   const SYSTEM_ONE_HOSTS=['system-one','laya'];
   const cache=new Map();
@@ -103,7 +105,7 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
       ...(apiKey?{COWORK_DECISION_API_KEY:apiKey}:{}),
       ...(systemOneKeyValue?{NOEVIA_SYSTEM_ONE_API_KEY:systemOneKeyValue}:{}),...servedEnv()},linkLocal,fetchImpl:linkLocal?fetchImpl:sensitivityFetchImpl});
     const made={id:'decision-service',healthHeaders:endpoint.healthHeaders,baseUrl:endpoint.baseUrl,supports:kind=>kinds.includes(kind),locality:'local',limits:SERVICE_LIMITS,
-      model:endpoint.model,wording:endpoint.wording,
+      model:endpoint.model,wording:endpoint.wording,servedModel:endpoint.servedModel??null,
       async decide(request,opts) {
         const options=request.options||[];
         if(options.length<2 || options.length>SERVICE_LIMITS.maxOptions) throw Object.assign(Error('Option count outside the service limit'),{reason:'too-many-options'});

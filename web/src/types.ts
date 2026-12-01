@@ -6,7 +6,8 @@ export interface RoutingDecision {
   selectedRole: string | null;
   effectiveRole: string;
   backend: 'decision-service' | 'llama-logit' | 'legacy';
-  model: 'convaiinnovations/laya' | null;
+  /** The system-one profile id since the 2026-12-01 rename; records saved before it carry the old service model name. */
+  model: 'system-one' | 'convaiinnovations/laya' | null;
   calibrated: false;
   latencyMs: number | null;
   status: 'accepted' | 'fallback';

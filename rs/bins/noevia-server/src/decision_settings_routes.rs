@@ -70,6 +70,9 @@ pub struct Deployment {
     /// `NOEVIA_SYSTEM_ONE_API_KEY`, else `LAYA_API_KEY` (the `/v1/decisions` service), redacted in
     /// `Debug` (#3096).
     pub system_one_api_key: Option<String>,
+    /// The model a TypeSafe server is asked to run (`served_model_for`, from the deployment's own
+    /// environment): kept across a Settings save that rewrites an old id (review of #3525, B1).
+    pub served_model: Option<String>,
 }
 
 impl std::fmt::Debug for Deployment {
@@ -83,6 +86,7 @@ impl std::fmt::Debug for Deployment {
                 "system_one_api_key",
                 &self.system_one_api_key.as_ref().map(|_| "<redacted>"),
             )
+            .field("served_model", &self.served_model)
             .finish()
     }
 }
@@ -95,7 +99,24 @@ impl Deployment {
             model: get("COWORK_DECISION_MODEL").unwrap_or_default(),
             api_key: get("COWORK_DECISION_API_KEY"),
             system_one_api_key: crate::decision_state::system_one_api_key(get),
+            served_model: crate::decision_state::served_model_for(get, None),
         }
+    }
+
+    /// A warning when `chosen` (a saved model, else the deployment's) selects the TypeSafe profile
+    /// but no served model resolves: every TypeSafe decision would then be refused (core
+    /// `startupWarnings`). `None` when the configuration can work. Never prints a value.
+    pub fn served_model_warning(&self, chosen: &str) -> Option<&'static str> {
+        let chosen = if chosen.trim().is_empty() {
+            self.model.as_str()
+        } else {
+            chosen
+        };
+        let typesafe = crate::decision_state::profile_for(chosen).protocol
+            == crate::decision_state::Protocol::TypeSafe;
+        (!self.url.trim().is_empty() && typesafe && self.served_model.is_none()).then_some(
+            "[system-one] the typesafe decision profile is chosen, but NOEVIA_DECISION_SERVED_MODEL is not set; every decision will fail. Set it to the model the TypeSafe server runs.",
+        )
     }
 
     /// Authorization header for `url` when it targets the deployment's own decision host (#3096).
@@ -727,6 +748,9 @@ pub async fn serve(
                             ("model", JValue::Str(model)),
                         ]);
                         audit(tx, &actor, "decision.configure", &detail, now)?;
+                        if let Some(w) = deployment.served_model_warning(&next.model) {
+                            eprintln!("{w}");
+                        }
                         let machine = machine_url(&r)?;
                         let snap = crate::feature_context_native::snapshot_with_system_one(
                             &r,

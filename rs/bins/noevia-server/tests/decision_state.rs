@@ -62,7 +62,7 @@ fn backend_json(b: Option<noevia_server::decision_state::Backend>) -> Value {
             .iter()
             .map(|(k, v)| (k.clone(), json!(v)))
             .collect();
-        json!({"baseUrl": b.base_url, "model": b.model, "wording": b.wording, "healthHeaders": headers})
+        json!({"baseUrl": b.base_url, "model": b.model, "wording": b.wording, "servedModel": b.served_model, "healthHeaders": headers})
     })
 }
 

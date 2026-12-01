@@ -60,10 +60,15 @@ const cases = [
   { name: 'rename old key still read', env: { COWORK_DECISION_URL: L, LAYA_API_KEY: K3 } },
   { name: 'rename system-one host gets key', env: { COWORK_DECISION_URL: L, COWORK_SENSITIVITY_DECISION_URL: 'http://system-one:8040', NOEVIA_SYSTEM_ONE_API_KEY: K2 } },
   { name: 'rename old host still gets key', env: { COWORK_DECISION_URL: L, COWORK_SENSITIVITY_DECISION_URL: 'http://laya:8040', LAYA_API_KEY: K3 } },
+  // Review of #3525 (B1): a Settings save rewrites the old id to `typesafe`; the deployment's old id keeps the served model.
+  { name: 'rename re-save typesafe keeps old served model', env: { COWORK_DECISION_URL: L, COWORK_DECISION_MODEL: kev, COWORK_DECISION_API_KEY: K1 }, saved: row({ url: L, timeoutMs: 1200, model: 'typesafe' }) },
+  { name: 'rename re-save typesafe explicit served model', env: { COWORK_DECISION_URL: L, COWORK_DECISION_MODEL: kev, COWORK_DECISION_API_KEY: K1, NOEVIA_DECISION_SERVED_MODEL: 'syn/served' }, saved: row({ url: L, timeoutMs: 1200, model: 'typesafe' }) },
+  { name: 'rename re-save typesafe no served model', env: { COWORK_DECISION_URL: L, COWORK_DECISION_MODEL: 'typesafe', COWORK_DECISION_API_KEY: K1 }, saved: row({ url: L, timeoutMs: 1200, model: 'typesafe' }) },
+  { name: 'rename blank new key does not hide old', env: { COWORK_DECISION_URL: L, NOEVIA_SYSTEM_ONE_API_KEY: '  ', LAYA_API_KEY: K3 } },
   { name: 'rename sensitivity typesafe id', env: { COWORK_DECISION_URL: L, COWORK_SENSITIVITY_DECISION_URL: 'http://10.1.0.20:8041', COWORK_SENSITIVITY_DECISION_MODEL: 'typesafe' } },
 ];
 const machineUrl = (m) => () => (m ? `${m.address}:${m.port}` : null);
-const brief = (b) => (b ? { baseUrl: b.baseUrl, model: b.model, wording: b.wording, healthHeaders: b.healthHeaders } : null);
+const brief = (b) => (b ? { baseUrl: b.baseUrl, model: b.model, wording: b.wording, servedModel: b.servedModel ?? null, healthHeaders: b.healthHeaders } : null);
 const out = cases.map((c) => {
   const s = createDecisionSettings({ store: { get: () => (c.saved === undefined ? null : c.saved) }, env: c.env, machineUrl: machineUrl(c.decisionMachine), sensitivityMachineUrl: machineUrl(c.sensitivityMachine) });
   return { ...c, expect: { describe: s.describe(), backend: brief(s.backend()), sensitivityBackend: brief(s.sensitivityBackend()) } };
