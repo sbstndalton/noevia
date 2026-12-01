@@ -3,8 +3,8 @@ const {configuration,createDecisionEndpoint}=require('./decision-endpoint.cjs');
 const {serviceFetch,decisionServiceFetch}=require('./service-endpoint.cjs');
 const {createReread}=require('./shared-reread.cjs');
 const KEY='decision:configuration';
-const {PROFILES,profileFor}=require('./decision-models.cjs');
-/** #1666: the decision model ids an administrator can choose. */
+const {PROFILES,profileFor,normalizeProfileId,legacyIdOf}=require('./decision-models.cjs');
+/** #1666: the decision profile ids an administrator can choose (old model ids are still accepted, decision-models.cjs). */
 const DECISION_MODELS=Object.freeze(Object.keys(PROFILES));
 // What the private decision service (services/laya/server.py validate + worker budget) accepts, so
 // callers can shape a request it will not refuse with a 422 (#682). maxChoiceChars approximates the
@@ -31,15 +31,14 @@ function serviceOptions(options) {
 function hostOf(url) {
   try { return new URL(String(url||'').trim()).hostname.toLowerCase(); } catch { return ''; }
 }
-/** Startup warnings for a decision configuration that fails silently (#1745): a COWORK_DECISION_URL whose host
- *  is `kev` with a COWORK_DECISION_MODEL that is not a Kev id sends Laya-format requests to Ollaya, which
- *  answers every one of them with an invalid result. */
+/** Startup warnings for a decision configuration that fails silently (#1745, by profile since the 2026-12-01 rename):
+ *  the TypeSafe profile with no model for the server to run (NOEVIA_DECISION_SERVED_MODEL) sends requests every
+ *  TypeSafe server refuses. No host or model name decides anything here. */
 function startupWarnings(env=process.env) {
   const out=[];
-  const {profileFor}=require('./decision-models.cjs');
-  const {COMPACT}=require('./decision-wording.cjs');
-  if(hostOf(env.COWORK_DECISION_URL)==='kev' && profileFor(env.COWORK_DECISION_MODEL).wording!==COMPACT)
-    out.push(`[system-one] COWORK_DECISION_URL points at the host "kev", but COWORK_DECISION_MODEL (${env.COWORK_DECISION_MODEL ? JSON.stringify(String(env.COWORK_DECISION_MODEL).slice(0,64)) : 'unset'}) is not a Kev model; Laya-format requests will be sent and every decision will fail. Set COWORK_DECISION_MODEL=kev-0.8b.`);
+  const {profileFor,servedModelFor}=require('./decision-models.cjs');
+  if(String(env.COWORK_DECISION_URL||'').trim() && profileFor(env.COWORK_DECISION_MODEL).protocol==='typesafe' && !servedModelFor(env))
+    out.push('[system-one] COWORK_DECISION_MODEL selects the typesafe decision profile, but NOEVIA_DECISION_SERVED_MODEL is not set; every decision will fail. Set it to the model the TypeSafe server runs.');
   return out;
 }
 // #1755: fetchImpl defaults to the on-this-network fetch (service-endpoint.cjs), which resolves a name
@@ -84,19 +83,25 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
   // Laya profile there (unknown model), exactly as before #1639.
   const envUrl=()=>{ const c=configuration({COWORK_DECISION_URL:env.COWORK_DECISION_URL}); return c.reason?null:c.baseUrl; };
   const modelFor=(url)=>url && url===envUrl() ? env.COWORK_DECISION_MODEL : undefined;
+  // The /v1/decisions service's own key (#3096): NOEVIA_SYSTEM_ONE_API_KEY, else the old LAYA_API_KEY.
+  const systemOneKey=()=>env.NOEVIA_SYSTEM_ONE_API_KEY ?? env.LAYA_API_KEY;
+  // The model a TypeSafe server runs is deployment configuration: passed through to every endpoint made here.
+  const servedEnv=()=>Object.fromEntries(['NOEVIA_DECISION_SERVED_MODEL','COWORK_DECISION_SERVED_MODEL'].filter((k)=>typeof env[k]==='string').map((k)=>[k,env[k]]));
+  // A service's own host may get the system-one key: the decision URL's host, or the compose service name (new or old).
+  const SYSTEM_ONE_HOSTS=['system-one','laya'];
   const cache=new Map();
   /** One backend per (url, model, key source), so its lane and the callers' decision layers survive between chats.
    *  `apiKey` is the bearer key for this URL only (#1745); none: no key is sent. */
-  function backendFor(url,model,apiKey=env.COWORK_DECISION_API_KEY,keySource='shared',linkLocal=true,layaKey=null) {
+  function backendFor(url,model,apiKey=env.COWORK_DECISION_API_KEY,keySource='shared',linkLocal=true,systemOneKeyValue=null) {
     const config=configuration({COWORK_DECISION_URL:url},{linkLocal});
     if(config.reason) return null;
-    const key=JSON.stringify([config.baseUrl,model||'',apiKey?keySource:'',linkLocal,Boolean(layaKey)]);
+    const key=JSON.stringify([config.baseUrl,model||'',apiKey?keySource:'',linkLocal,Boolean(systemOneKeyValue)]);
     if(cache.has(key)) return cache.get(key);
     if(cache.size>=8) cache.clear(); // an administrator trying URLs in Settings does not grow this without bound
     const endpoint=createDecisionEndpoint({env:{COWORK_DECISION_URL:config.baseUrl,
       ...(model?{COWORK_DECISION_MODEL:model}:{}),
       ...(apiKey?{COWORK_DECISION_API_KEY:apiKey}:{}),
-      ...(layaKey?{LAYA_API_KEY:layaKey}:{})},linkLocal,fetchImpl:linkLocal?fetchImpl:sensitivityFetchImpl});
+      ...(systemOneKeyValue?{NOEVIA_SYSTEM_ONE_API_KEY:systemOneKeyValue}:{}),...servedEnv()},linkLocal,fetchImpl:linkLocal?fetchImpl:sensitivityFetchImpl});
     const made={id:'decision-service',healthHeaders:endpoint.healthHeaders,baseUrl:endpoint.baseUrl,supports:kind=>kinds.includes(kind),locality:'local',limits:SERVICE_LIMITS,
       model:endpoint.model,wording:endpoint.wording,
       async decide(request,opts) {
@@ -123,7 +128,7 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
     if(config.reason) return null;
     const sameHost=!!hostOf(config.baseUrl) && hostOf(config.baseUrl)===hostOf(env.COWORK_DECISION_URL);
     // #1666: a model chosen in Settings wins; automatic keeps the #1639 rule (modelFor).
-    return backendFor(config.baseUrl,current.model||modelFor(config.baseUrl),sameHost?env.COWORK_DECISION_API_KEY:null,'shared',current.source!=='machine',sameHost?env.LAYA_API_KEY:null);
+    return backendFor(config.baseUrl,current.model||modelFor(config.baseUrl),sameHost?env.COWORK_DECISION_API_KEY:null,'shared',current.source!=='machine',sameHost?systemOneKey():null);
   }
   // #1639: the sensitivity check's backend. COWORK_SENSITIVITY_DECISION_URL unset or empty: backend(),
   // as before. Set: that service only (its model COWORK_SENSITIVITY_DECISION_MODEL, unset: Laya), so it
@@ -145,8 +150,8 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
       const own=typeof env.COWORK_SENSITIVITY_DECISION_API_KEY==='string' ? env.COWORK_SENSITIVITY_DECISION_API_KEY.trim() : '';
       if(own && ownUrl && host===hostOf(ownUrl)) return backendFor(config.baseUrl,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,own,'sensitivity',false,own);
       const sameHost=!!host && host===hostOf(env.COWORK_DECISION_URL);
-      const layaAllowed=!!host && (host==='laya' || sameHost);
-      return backendFor(config.baseUrl,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false,layaAllowed?env.LAYA_API_KEY:null);
+      const systemOneKeyAllowed=!!host && (SYSTEM_ONE_HOSTS.includes(host) || sameHost);
+      return backendFor(config.baseUrl,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false,systemOneKeyAllowed?systemOneKey():null);
     }
     const url=typeof env.COWORK_SENSITIVITY_DECISION_URL==='string' ? env.COWORK_SENSITIVITY_DECISION_URL.trim() : '';
     if(!url) return backend();
@@ -154,8 +159,8 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
     if(own) return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,own,'sensitivity',false,own);
     const host=hostOf(url);
     const sameHost=!!host && host===hostOf(env.COWORK_DECISION_URL);
-    const layaAllowed=!!host && (host==='laya' || sameHost);
-    return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false,layaAllowed?env.LAYA_API_KEY:null);
+    const systemOneKeyAllowed=!!host && (SYSTEM_ONE_HOSTS.includes(host) || sameHost);
+    return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false,systemOneKeyAllowed?systemOneKey():null);
   }
   return {
     get, backend, sensitivityBackend,
@@ -182,7 +187,10 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
  *  check is `shared` unless COWORK_SENSITIVITY_DECISION_URL names its own service. */
 function describeDecision(env=process.env,current=null,sensitivityMachine=null) {
   const cur=current || {url:env.COWORK_DECISION_URL||'',source:'deployment'};
-  const modelName=(id)=>{ const raw=typeof id==='string'?id.trim():''; return raw && raw.length<=64 ? raw : profileFor(raw).id; };
+  // A known id (profile id or old model id) is named by its profile id; an unknown one as the operator wrote it (<= 64).
+  const modelName=(id)=>{ const raw=typeof id==='string'?id.trim():''; return normalizeProfileId(raw) || (raw && raw.length<=64 ? raw : profileFor(raw).id); };
+  // Phase 1 of the rename: the old id beside the profile id, for one release (null when the profile had none).
+  const withLegacy=(row)=>row.model && legacyIdOf(row.model) ? {...row,legacyModel:legacyIdOf(row.model)} : row;
   const shared=configuration({COWORK_DECISION_URL:cur.url});
   const envConfig=configuration({COWORK_DECISION_URL:env.COWORK_DECISION_URL});
   const sameAsEnv=!shared.reason && !envConfig.reason && shared.baseUrl===envConfig.baseUrl;
@@ -200,6 +208,6 @@ function describeDecision(env=process.env,current=null,sensitivityMachine=null) 
     const own=configuration({COWORK_DECISION_URL:ownUrl},{linkLocal:false});
     sensitivity=own.reason ? {model:null,state:'off',shared:false} : {model:modelName(env.COWORK_SENSITIVITY_DECISION_MODEL),state:'active',shared:false};
   }
-  return {decision,sensitivity};
+  return {decision:withLegacy(decision),sensitivity:withLegacy(sensitivity)};
 }
 module.exports={createDecisionSettings,describeDecision,serviceOptions,startupWarnings,hostOf,SERVICE_LIMITS,DECISION_MODELS};

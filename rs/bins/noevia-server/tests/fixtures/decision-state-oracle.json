@@ -27,25 +27,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -61,19 +63,21 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "kev-0.8b"
     },
     "sensitivity": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -81,7 +85,7 @@
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -98,25 +102,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -132,25 +138,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "kev-0.8b"
     },
     "sensitivity": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {}
    }
@@ -166,19 +174,21 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "Kev-0.8B",
+     "model": "typesafe",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "kev-0.8b"
     },
     "sensitivity": {
-     "model": "Kev-0.8B",
+     "model": "typesafe",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -186,7 +196,7 @@
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -215,13 +225,13 @@
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -236,25 +246,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -314,19 +326,21 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "kev-0.8b"
     },
     "sensitivity": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://169.254.1.2:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -334,7 +348,7 @@
    },
    "sensitivityBackend": {
     "baseUrl": "http://169.254.1.2:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -353,25 +367,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "admin"
+     "source": "admin",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.7:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.7:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -388,25 +404,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "admin"
+     "source": "admin",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:9000",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:9000",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -422,20 +440,22 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
      "source": "admin",
-     "modelSource": "admin"
+     "modelSource": "admin",
+     "legacyModel": "kev-0.8b"
     },
     "sensitivity": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -443,7 +463,7 @@
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -462,26 +482,28 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
      "source": "admin",
-     "modelSource": "admin"
+     "modelSource": "admin",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -496,26 +518,28 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
      "source": "admin",
-     "modelSource": "admin"
+     "modelSource": "admin",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -599,25 +623,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -684,25 +710,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "machine"
+     "source": "machine",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.9:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.9:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -722,25 +750,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "machine"
+     "source": "machine",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:9100",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:9100",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -758,14 +788,16 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "machine"
+     "source": "machine",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": null,
@@ -785,26 +817,28 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
      "source": "machine",
-     "modelSource": "admin"
+     "modelSource": "admin",
+     "legacyModel": "kev-0.8b"
     },
     "sensitivity": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.9:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.9:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {}
    }
@@ -822,25 +856,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "machine"
+     "source": "machine",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.9:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.9:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -857,19 +893,21 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "kev-0.8b"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": false
+     "shared": false,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -877,7 +915,7 @@
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.20:8041",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -893,25 +931,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "shared": false
+     "shared": false,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.20:8041",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {}
    }
@@ -929,25 +969,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "shared": false
+     "shared": false,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.20:8041",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-BBBB"
@@ -967,19 +1009,21 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "kev-0.8b"
     },
     "sensitivity": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "shared": false
+     "shared": false,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -987,7 +1031,7 @@
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8041",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -1004,9 +1048,10 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
      "model": null,
@@ -1016,7 +1061,7 @@
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
@@ -1032,9 +1077,10 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
      "model": null,
@@ -1044,7 +1090,7 @@
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
@@ -1060,25 +1106,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": true
+     "shared": true,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -1098,19 +1146,21 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "kev-0.8b"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": false
+     "shared": false,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -1118,7 +1168,7 @@
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.9:8041",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -1138,19 +1188,21 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "kev-0.8b"
     },
     "sensitivity": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "shared": false
+     "shared": false,
+     "legacyModel": "laya"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
@@ -1158,7 +1210,7 @@
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8041",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    }
@@ -1180,25 +1232,27 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "shared": false
+     "shared": false,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.9:8041",
-    "model": "kev-0.8b",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-CCCC"
@@ -1218,9 +1272,10 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "deployment"
+     "source": "deployment",
+     "legacyModel": "laya"
     },
     "sensitivity": {
      "model": null,
@@ -1230,7 +1285,7 @@
    },
    "backend": {
     "baseUrl": "http://10.1.0.5:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
@@ -1254,25 +1309,415 @@
   "expect": {
    "describe": {
     "decision": {
-     "model": "laya",
+     "model": "system-one",
      "state": "active",
-     "source": "machine"
+     "source": "machine",
+     "legacyModel": "laya"
     },
     "sensitivity": {
-     "model": "kev-0.8b",
+     "model": "typesafe",
      "state": "active",
-     "shared": false
+     "shared": false,
+     "legacyModel": "kev-0.8b"
     }
    },
    "backend": {
     "baseUrl": "http://10.1.0.9:8040",
-    "model": "laya",
+    "model": "system-one",
     "wording": "standard",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.10:8041",
-    "model": "kev-0.8b",
+    "model": "typesafe",
+    "wording": "compact",
+    "healthHeaders": {}
+   }
+  }
+ },
+ {
+  "name": "rename deployment typesafe id",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "COWORK_DECISION_MODEL": " TypeSafe ",
+   "COWORK_DECISION_API_KEY": "synthetic-key-AAAA"
+  },
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "typesafe",
+     "state": "active",
+     "source": "deployment",
+     "legacyModel": "kev-0.8b"
+    },
+    "sensitivity": {
+     "model": "typesafe",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "kev-0.8b"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "typesafe",
+    "wording": "compact",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-AAAA"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "typesafe",
+    "wording": "compact",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-AAAA"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename deployment system-one id",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "COWORK_DECISION_MODEL": "system-one"
+  },
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "system-one",
+     "state": "active",
+     "source": "deployment",
+     "legacyModel": "laya"
+    },
+    "sensitivity": {
+     "model": "system-one",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "laya"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {}
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {}
+   }
+  }
+ },
+ {
+  "name": "rename admin row new id over old env",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "COWORK_DECISION_MODEL": "kev-0.8b",
+   "COWORK_DECISION_API_KEY": "synthetic-key-AAAA"
+  },
+  "saved": "{\"url\":\"http://10.1.0.5:8040\",\"timeoutMs\":900,\"model\":\"system-one\"}",
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "system-one",
+     "state": "active",
+     "source": "admin",
+     "modelSource": "admin",
+     "legacyModel": "laya"
+    },
+    "sensitivity": {
+     "model": "system-one",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "laya"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {}
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {}
+   }
+  }
+ },
+ {
+  "name": "rename admin row old typesafe id",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "COWORK_DECISION_API_KEY": "synthetic-key-AAAA"
+  },
+  "saved": "{\"url\":\"http://10.1.0.5:8040\",\"timeoutMs\":900,\"model\":\"Kev-0.8B\"}",
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "typesafe",
+     "state": "active",
+     "source": "admin",
+     "modelSource": "admin",
+     "legacyModel": "kev-0.8b"
+    },
+    "sensitivity": {
+     "model": "typesafe",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "kev-0.8b"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "typesafe",
+    "wording": "compact",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-AAAA"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "typesafe",
+    "wording": "compact",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-AAAA"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename new system-one key",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "NOEVIA_SYSTEM_ONE_API_KEY": "synthetic-key-BBBB"
+  },
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "system-one",
+     "state": "active",
+     "source": "deployment",
+     "legacyModel": "laya"
+    },
+    "sensitivity": {
+     "model": "system-one",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "laya"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-BBBB"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-BBBB"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename new key wins over old",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "NOEVIA_SYSTEM_ONE_API_KEY": "synthetic-key-BBBB",
+   "LAYA_API_KEY": "synthetic-key-CCCC"
+  },
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "system-one",
+     "state": "active",
+     "source": "deployment",
+     "legacyModel": "laya"
+    },
+    "sensitivity": {
+     "model": "system-one",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "laya"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-BBBB"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-BBBB"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename old key still read",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "LAYA_API_KEY": "synthetic-key-CCCC"
+  },
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "system-one",
+     "state": "active",
+     "source": "deployment",
+     "legacyModel": "laya"
+    },
+    "sensitivity": {
+     "model": "system-one",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "laya"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-CCCC"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-CCCC"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename system-one host gets key",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "COWORK_SENSITIVITY_DECISION_URL": "http://system-one:8040",
+   "NOEVIA_SYSTEM_ONE_API_KEY": "synthetic-key-BBBB"
+  },
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "system-one",
+     "state": "active",
+     "source": "deployment",
+     "legacyModel": "laya"
+    },
+    "sensitivity": {
+     "model": "system-one",
+     "state": "active",
+     "shared": false,
+     "legacyModel": "laya"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-BBBB"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://system-one:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-BBBB"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename old host still gets key",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "COWORK_SENSITIVITY_DECISION_URL": "http://laya:8040",
+   "LAYA_API_KEY": "synthetic-key-CCCC"
+  },
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "system-one",
+     "state": "active",
+     "source": "deployment",
+     "legacyModel": "laya"
+    },
+    "sensitivity": {
+     "model": "system-one",
+     "state": "active",
+     "shared": false,
+     "legacyModel": "laya"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-CCCC"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://laya:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-CCCC"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename sensitivity typesafe id",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "COWORK_SENSITIVITY_DECISION_URL": "http://10.1.0.20:8041",
+   "COWORK_SENSITIVITY_DECISION_MODEL": "typesafe"
+  },
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "system-one",
+     "state": "active",
+     "source": "deployment",
+     "legacyModel": "laya"
+    },
+    "sensitivity": {
+     "model": "typesafe",
+     "state": "active",
+     "shared": false,
+     "legacyModel": "kev-0.8b"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "healthHeaders": {}
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.20:8041",
+    "model": "typesafe",
     "wording": "compact",
     "healthHeaders": {}
    }

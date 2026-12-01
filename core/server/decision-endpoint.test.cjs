@@ -68,7 +68,7 @@ test('#1639: Kev-0.8B gets the compact supervision wording as a TypeSafe questio
   let url,init;
   const provider=createDecisionEndpoint({env:{COWORK_DECISION_URL:'http://10.0.0.5:11435',COWORK_DECISION_MODEL:'kev-0.8b',COWORK_DECISION_API_KEY:'synthetic-key'},
     fetchImpl:async(u,i)=>{url=u;init=i;return Response.json({model:'ollaya.dev/library/kev:0.8b',answers:{d:{type:'choice',probabilities:{continue:0.2,verify:0.7,escalate:0.1}}}});}});
-  assert.equal(provider.model,'kev-0.8b');assert.equal(provider.wording,'compact');
+  assert.equal(provider.model,'typesafe');assert.equal(provider.wording,'compact');
   const out=await provider.decide(longInput);
   assert.equal(url,'http://10.0.0.5:11435/v1/decisions');
   assert.equal(init.redirect,'error');
@@ -84,14 +84,14 @@ test('#1639: Kev-0.8B gets the compact supervision wording as a TypeSafe questio
 test('#1639: per-model temperature: Kev 0.45 on choice(); Laya scores pass through untouched',async()=>{
   const laya=createDecisionEndpoint({env,fetchImpl:async()=>Response.json({selected:'b',scores:{a:0.4,b:0.6},model:'convaiinnovations/laya'})});
   const l=await laya.choice({state:'s',question:'q',options:[{id:'a',label:'A'},{id:'b',label:'B'}]});
-  assert.deepEqual(l.scores,{a:0.4,b:0.6});assert.equal(l.confidence,0.6);assert.equal(l.metadata.model,'convaiinnovations/laya');
+  assert.deepEqual(l.scores,{a:0.4,b:0.6});assert.equal(l.confidence,0.6);assert.equal(l.metadata.model,'system-one');
   const kev=createDecisionEndpoint({env:{...env,COWORK_DECISION_MODEL:'kev-0.8b'},fetchImpl:async()=>Response.json({answers:{d:{probabilities:{a:0.4001,b:0.6001}}}})});
   const k=await kev.choice({state:'s',question:'q',options:[{id:'a',label:'A'},{id:'b',label:'B'}]});
   const a=0.4001**(1/0.45),b=0.6001**(1/0.45);
   assert.ok(Math.abs(k.scores.b-b/(a+b))<1e-12);assert.equal(k.selected,'b');assert.equal(k.confidence,k.scores.b);
-  assert.equal(k.metadata.model,'kev-0.8b');assert.equal(k.metadata.identity,undefined,'no identity: Kev never qualifies for sensitivity (#1647)');
+  assert.equal(k.metadata.model,'typesafe');assert.equal(k.metadata.identity,undefined,'no identity: Kev never qualifies for sensitivity (#1647)');
   const {tempered,PROFILES}=require('./decision-models.cjs');
-  assert.equal(PROFILES.laya.temperature,1);assert.equal(PROFILES['kev-0.8b'].temperature,0.45);
+  assert.equal(PROFILES['system-one'].temperature,1);assert.equal(PROFILES.typesafe.temperature,0.45);
   const s={a:0.3,b:0.7};assert.equal(tempered(s,1),s);assert.equal(tempered(s,NaN),s);
 });
 test('#1639: a Kev answer that is tied, partial or not TypeSafe is refused; a malformed key is never sent',async()=>{
@@ -111,8 +111,8 @@ test('#1639: the private-address rule applies to a Kev endpoint as to Laya',()=>
   assert.equal(configuration({COWORK_DECISION_URL:'https://kev:11435'}).baseUrl,'https://kev:11435','#1755: https is allowed');
   for(const url of ['https://1.1.1.1','http://203.0.113.9:11435','http://kev:11435/v1','http://kev:11435/#x','ftp://kev:11435']) assert.equal(createDecisionEndpoint({env:{COWORK_DECISION_URL:url,COWORK_DECISION_MODEL:'kev-0.8b'}}),null,url);
 });
-test('only a validated known model identity crosses the decision transport', async () => {
-  for (const [model, expected] of [['convaiinnovations/laya', 'convaiinnovations/laya'], ['https://private.example/key', null]]) {
+test('only the profile id crosses the decision transport, never the service text', async () => {
+  for (const [model, expected] of [['synthetic/decider', 'system-one'], ['https://private.example/key', 'system-one'], ['', null], [7, null]]) {
     const endpoint = createDecisionEndpoint({ env, fetchImpl: async () => Response.json({ ...valid, model }) });
     const result = await endpoint.choice({ state: 'synthetic', question: 'Pick', options: [
       { id: 'continue', label: 'Continue' }, { id: 'verify', label: 'Verify' }, { id: 'escalate', label: 'Escalate' }] });

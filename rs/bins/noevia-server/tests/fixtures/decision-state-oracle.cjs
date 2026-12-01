@@ -50,6 +50,17 @@ const cases = [
   { name: 'sensitivity machine own key', env: { COWORK_DECISION_URL: L, COWORK_DECISION_API_KEY: K1, COWORK_SENSITIVITY_DECISION_URL: 'http://10.1.0.9:8041', COWORK_SENSITIVITY_DECISION_MODEL: kev, COWORK_SENSITIVITY_DECISION_API_KEY: K3 }, sensitivityMachine: { address: M, port: 8041 } },
   { name: 'sensitivity machine link-local', env: { COWORK_DECISION_URL: L }, sensitivityMachine: { address: 'http://169.254.7.7', port: 8041 } },
   { name: 'both machines', env: { COWORK_DECISION_URL: L, COWORK_SENSITIVITY_DECISION_MODEL: kev }, decisionMachine: { address: M, port: 8040 }, sensitivityMachine: { address: 'http://10.1.0.10', port: 8041 } },
+  // 2026-12-01 rename (phase 1): new profile ids and key names, old ones still read.
+  { name: 'rename deployment typesafe id', env: { COWORK_DECISION_URL: L, COWORK_DECISION_MODEL: ' TypeSafe ', COWORK_DECISION_API_KEY: K1 } },
+  { name: 'rename deployment system-one id', env: { COWORK_DECISION_URL: L, COWORK_DECISION_MODEL: 'system-one' } },
+  { name: 'rename admin row new id over old env', env: { COWORK_DECISION_URL: L, COWORK_DECISION_MODEL: kev, COWORK_DECISION_API_KEY: K1 }, saved: row({ url: L, timeoutMs: 900, model: 'system-one' }) },
+  { name: 'rename admin row old typesafe id', env: { COWORK_DECISION_URL: L, COWORK_DECISION_API_KEY: K1 }, saved: row({ url: L, timeoutMs: 900, model: 'Kev-0.8B' }) },
+  { name: 'rename new system-one key', env: { COWORK_DECISION_URL: L, NOEVIA_SYSTEM_ONE_API_KEY: K2 } },
+  { name: 'rename new key wins over old', env: { COWORK_DECISION_URL: L, NOEVIA_SYSTEM_ONE_API_KEY: K2, LAYA_API_KEY: K3 } },
+  { name: 'rename old key still read', env: { COWORK_DECISION_URL: L, LAYA_API_KEY: K3 } },
+  { name: 'rename system-one host gets key', env: { COWORK_DECISION_URL: L, COWORK_SENSITIVITY_DECISION_URL: 'http://system-one:8040', NOEVIA_SYSTEM_ONE_API_KEY: K2 } },
+  { name: 'rename old host still gets key', env: { COWORK_DECISION_URL: L, COWORK_SENSITIVITY_DECISION_URL: 'http://laya:8040', LAYA_API_KEY: K3 } },
+  { name: 'rename sensitivity typesafe id', env: { COWORK_DECISION_URL: L, COWORK_SENSITIVITY_DECISION_URL: 'http://10.1.0.20:8041', COWORK_SENSITIVITY_DECISION_MODEL: 'typesafe' } },
 ];
 const machineUrl = (m) => () => (m ? `${m.address}:${m.port}` : null);
 const brief = (b) => (b ? { baseUrl: b.baseUrl, model: b.model, wording: b.wording, healthHeaders: b.healthHeaders } : null);

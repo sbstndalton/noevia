@@ -29,10 +29,10 @@ test('#1765 a reset by the Rust front: the deployment URL, its model and source 
   const f = decisionFixture();
   rustSavesDecision(f.store, { url: 'http://192.168.1.20:8040', timeoutMs: 900 });
   assert.equal(f.settings.get().source, 'admin');
-  assert.equal(f.settings.backend().model, 'laya', 'a URL saved in Settings gets the Laya profile');
+  assert.equal(f.settings.backend().model, 'system-one', 'a URL saved in Settings gets the default profile');
   rustResetsDecision(f.store);
   assert.deepEqual(f.settings.get(), { url: 'http://kev:11435', timeoutMs: 1500, source: 'deployment' });
-  assert.equal(f.settings.backend().model, 'kev-0.8b', 'decisions go to the deployment model again');
+  assert.equal(f.settings.backend().model, 'typesafe', 'decisions go to the deployment model again');
   // A restart reads no saved value either.
   assert.equal(createDecisionSettings({ store: f.store, env: KEV_ENV }).get().source, 'deployment');
 });
@@ -50,9 +50,9 @@ test('#1765 the settings store deletes the row', () => {
 
 test('#1796 describeDecision: shared sensitivity, a URL saved in Settings, nothing set up, an unusable sensitivity URL', () => {
   const shared = describeDecision({ COWORK_DECISION_URL: 'http://kev:11435', COWORK_DECISION_MODEL: 'kev-0.8b' });
-  assert.deepEqual(shared.sensitivity, { model: 'kev-0.8b', state: 'active', shared: true });
+  assert.deepEqual(shared.sensitivity, { model: 'typesafe', legacyModel: 'kev-0.8b', state: 'active', shared: true });
   const saved = describeDecision(KEV_ENV, { url: 'http://192.168.1.20:8040', source: 'admin' });
-  assert.deepEqual(saved.decision, { model: 'laya', state: 'active', source: 'admin' }, 'another URL is sent the Laya profile, as backend() does');
+  assert.deepEqual(saved.decision, { model: 'system-one', legacyModel: 'laya', state: 'active', source: 'admin' }, 'another URL is sent the default profile, as backend() does');
   assert.deepEqual(describeDecision({}).decision, { model: null, state: 'off', source: 'deployment' });
   assert.equal(describeDecision({}).sensitivity.state, 'off');
   const badSens = describeDecision({ ...KEV_ENV, COWORK_SENSITIVITY_DECISION_URL: 'http://93.184.216.34' });

@@ -2,7 +2,7 @@
 //! `sensitivity_backend` against what Node's decision-settings.cjs answered over the same
 //! synthetic settings rows, deployment environments and machine assignments
 //! (fixtures/decision-state-oracle.json, written by fixtures/decision-state-oracle.cjs against
-//! noevia-core df93c62). Every key in the fixture is synthetic.
+//! noevia-core df93c62, re-recorded against the 2026-12-01 rename branch with its rename cases). Every key in the fixture is synthetic.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -70,7 +70,7 @@ fn backend_json(b: Option<noevia_server::decision_state::Backend>) -> Value {
 fn matches_the_recorded_node_oracle() {
     let cases: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/decision-state-oracle.json")).unwrap();
-    assert!(cases.len() >= 39);
+    assert!(cases.len() >= 49);
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         let (_dir, store) = store(case);
@@ -117,15 +117,15 @@ fn a_saved_row_is_read_again_on_every_use() {
 }
 
 #[test]
-fn the_switch_is_one_and_the_choosable_models_are_laya_and_kev() {
+fn the_switch_is_one_and_the_choosable_models_are_the_two_profiles() {
     assert_eq!(ENV, "NOEVIA_RUST_DECISION_STATE");
     assert!(enabled(Some("1")));
     assert!(!enabled(None) && !enabled(Some("true")) && !enabled(Some("")));
-    assert_eq!(DECISION_MODELS, ["laya", "kev-0.8b"]);
+    assert_eq!(DECISION_MODELS, ["system-one", "typesafe"]);
 }
 
 #[test]
-fn laya_api_key_is_host_gated_and_preserves_explicit_sensitivity_key() {
+fn system_one_api_key_is_host_gated_and_preserves_explicit_sensitivity_key() {
     let dir = tempfile::tempdir().unwrap();
     let db = Connection::open(dir.path().join("cowork.db")).unwrap();
     db.execute_batch(include_str!(
@@ -146,50 +146,62 @@ fn laya_api_key_is_host_gated_and_preserves_explicit_sensitivity_key() {
             .map(|(_, v)| v.clone())
     };
 
-    // Foreign sensitivity host does not receive LAYA_API_KEY.
+    // Foreign sensitivity host does not receive the system-one key.
     assert_eq!(
         auth_header(DecisionEnv {
             url: Some("http://kev:11435".into()),
             model: Some("kev-0.8b".into()),
             sensitivity_url: Some("http://192.168.1.30:8040".into()),
-            laya_api_key: Some("synthetic-local-laya-key".into()),
+            system_one_api_key: Some("synthetic-local-laya-key".into()),
             ..Default::default()
         }),
         None
     );
 
-    // Explicit COWORK_SENSITIVITY_DECISION_API_KEY is preserved and not overridden by LAYA_API_KEY.
+    // Explicit COWORK_SENSITIVITY_DECISION_API_KEY is preserved and not overridden by the system-one key.
     assert_eq!(
         auth_header(DecisionEnv {
             url: Some("http://kev:11435".into()),
             model: Some("kev-0.8b".into()),
             sensitivity_url: Some("http://192.168.1.30:8040".into()),
             sensitivity_api_key: Some("synthetic-remote-sens-key".into()),
-            laya_api_key: Some("synthetic-local-laya-key".into()),
+            system_one_api_key: Some("synthetic-local-laya-key".into()),
             ..Default::default()
         }),
         Some("Bearer synthetic-remote-sens-key".into())
     );
 
-    // Own laya host receives LAYA_API_KEY when no explicit sensitivity key is set.
+    // The system-one service's own host (new compose name) receives its key.
+    assert_eq!(
+        auth_header(DecisionEnv {
+            url: Some("http://kev:11435".into()),
+            model: Some("typesafe".into()),
+            sensitivity_url: Some("http://system-one:8040".into()),
+            system_one_api_key: Some("synthetic-local-system-one-key".into()),
+            ..Default::default()
+        }),
+        Some("Bearer synthetic-local-system-one-key".into())
+    );
+
+    // The old compose name still receives it when no explicit sensitivity key is set.
     assert_eq!(
         auth_header(DecisionEnv {
             url: Some("http://kev:11435".into()),
             model: Some("kev-0.8b".into()),
             sensitivity_url: Some("http://laya:8040".into()),
-            laya_api_key: Some("synthetic-local-laya-key".into()),
+            system_one_api_key: Some("synthetic-local-laya-key".into()),
             ..Default::default()
         }),
         Some("Bearer synthetic-local-laya-key".into())
     );
 
-    // Same host as COWORK_DECISION_URL receives LAYA_API_KEY.
+    // Same host as COWORK_DECISION_URL receives the system-one key.
     assert_eq!(
         auth_header(DecisionEnv {
             url: Some("http://10.69.0.133:11435".into()),
             model: Some("kev-0.8b".into()),
             sensitivity_url: Some("http://10.69.0.133:18040".into()),
-            laya_api_key: Some("synthetic-local-laya-key".into()),
+            system_one_api_key: Some("synthetic-local-laya-key".into()),
             ..Default::default()
         }),
         Some("Bearer synthetic-local-laya-key".into())

@@ -200,26 +200,26 @@ function decisionFixture(env = KEV_ENV) {
 test('#1666 nothing chosen: the deployment model applies, the view keeps its recorded shape', async () => {
   const f = decisionFixture();
   assert.deepEqual(f.settings.get(), { url: 'http://kev:11435', timeoutMs: 1500, source: 'deployment' }, 'unchanged (the HTTP contract corpus)');
-  assert.deepEqual([f.settings.backend().model, f.settings.backend().wording], ['kev-0.8b', 'compact']);
+  assert.deepEqual([f.settings.backend().model, f.settings.backend().wording], ['typesafe', 'compact']);
 });
 
 test('#1666 a model saved next to the URL: requests and wording follow it on the next decision', async () => {
   const f = decisionFixture();
   // Laya on the deployment's own Kev URL: Laya format and wording, even though COWORK_DECISION_MODEL says Kev.
   f.save({ url: 'http://kev:11435', timeoutMs: 1500, model: 'laya' });
-  assert.deepEqual([f.settings.get().model, f.settings.get().source], ['laya', 'admin']);
-  assert.deepEqual([f.settings.backend().model, f.settings.backend().wording], ['laya', 'standard']);
-  assert.deepEqual(describeDecision(KEV_ENV, f.settings.get()).decision, { model: 'laya', state: 'active', source: 'admin', modelSource: 'admin' });
+  assert.deepEqual([f.settings.get().model, f.settings.get().source], ['laya', 'admin'], 'the saved row is read as written (an old id)');
+  assert.deepEqual([f.settings.backend().model, f.settings.backend().wording], ['system-one', 'standard']);
+  assert.deepEqual(describeDecision(KEV_ENV, f.settings.get()).decision, { model: 'system-one', legacyModel: 'laya', state: 'active', source: 'admin', modelSource: 'admin' });
   // Kev on another URL (before #1666 that URL always got Laya).
   f.save({ url: 'http://192.168.1.20:11435', timeoutMs: 900, model: 'kev-0.8b' });
-  assert.deepEqual([f.settings.backend().model, f.settings.backend().wording], ['kev-0.8b', 'compact']);
-  assert.equal(f.settings.describe().decision.model, 'kev-0.8b');
-  assert.equal(f.settings.describe().sensitivity.model, 'kev-0.8b', 'a shared sensitivity check follows the chosen model');
+  assert.deepEqual([f.settings.backend().model, f.settings.backend().wording], ['typesafe', 'compact']);
+  assert.equal(f.settings.describe().decision.model, 'typesafe');
+  assert.equal(f.settings.describe().sensitivity.model, 'typesafe', 'a shared sensitivity check follows the chosen model');
   // Automatic (no model stored) goes back to the #1639 rule: another URL gets Laya, the deployment URL its model.
   f.save({ url: 'http://192.168.1.20:11435', timeoutMs: 900 });
-  assert.equal(f.settings.backend().model, 'laya');
+  assert.equal(f.settings.backend().model, 'system-one');
   f.save({ url: 'http://kev:11435', timeoutMs: 900 });
-  assert.equal(f.settings.backend().model, 'kev-0.8b');
+  assert.equal(f.settings.backend().model, 'typesafe');
   // An unknown COWORK_DECISION_MODEL still falls back to Laya wording, as before.
   const typo = decisionFixture({ COWORK_DECISION_URL: 'http://laya:8040', COWORK_DECISION_MODEL: 'kev-typo' });
   assert.equal(typo.settings.backend().wording, 'standard');
@@ -230,11 +230,11 @@ test('#1666 reset forgets the chosen model with the URL; a saved record from bef
   f.save({ url: 'http://kev:11435', timeoutMs: 1500, model: 'laya' });
   f.reset();
   assert.deepEqual([f.settings.get().model, f.settings.get().source], [undefined, 'deployment']);
-  assert.equal(f.settings.backend().model, 'kev-0.8b');
+  assert.equal(f.settings.backend().model, 'typesafe');
   const store = memStore();
   store.set('decision:configuration', JSON.stringify({ url: 'http://kev:11435', timeoutMs: 1200 }));
   const old = createDecisionSettings({ store, env: KEV_ENV });
-  assert.deepEqual([old.get().model, old.backend().model], [undefined, 'kev-0.8b']);
+  assert.deepEqual([old.get().model, old.backend().model], [undefined, 'typesafe']);
 });
 
 // ── #1667 ───────────────────────────────────────────────────────────────────────────────────────

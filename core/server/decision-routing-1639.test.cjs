@@ -40,7 +40,7 @@ test('override set: sensitivity requests go only to that URL, on Laya wording an
     COWORK_DECISION_API_KEY: 'synthetic-key', COWORK_SENSITIVITY_DECISION_URL: LAYA } });
   const shared = settings.backend(), sensitivity = settings.sensitivityBackend();
   assert.notEqual(shared, sensitivity);
-  assert.deepEqual([shared.model, shared.wording, sensitivity.model, sensitivity.wording], ['kev-0.8b', 'compact', 'laya', 'standard']);
+  assert.deepEqual([shared.model, shared.wording, sensitivity.model, sensitivity.wording], ['typesafe', 'compact', 'system-one', 'standard']);
   await sensitivity.decide(request('routing.sensitivity'));
   await shared.decide(request('tool.gate'));
   await shared.supervise({ goal: 'synthetic', outputs: [{ role: 'tool', content: 'r' }] }).catch(() => {}); // options differ from the stub: refused, still sent
@@ -61,7 +61,7 @@ test('per-model T: Kev scores are tempered at 0.45, Laya scores are not', async 
   const a = 0.3 ** (1 / 0.45), b = 0.7 ** (1 / 0.45);
   assert.ok(Math.abs(kev.scores.not_sensitive - b / (a + b)) < 1e-12);
   assert.deepEqual(laya.scores, { sensitive: 0.3, not_sensitive: 0.7 });
-  assert.equal(laya.metadata.model, 'convaiinnovations/laya');
+  assert.equal(laya.metadata.model, 'system-one');
 });
 
 test('a set override that is not a private decision-service URL disables sensitivity; it never falls back to the shared service', () => {
@@ -76,7 +76,7 @@ test('a set override that is not a private decision-service URL disables sensiti
 test('the sensitivity model defaults to Laya even when the shared one is Kev; it can be named explicitly', () => {
   const env = { COWORK_DECISION_URL: KEV, COWORK_DECISION_MODEL: 'kev-0.8b', COWORK_SENSITIVITY_DECISION_URL: LAYA };
   assert.equal(createDecisionSettings({ store: memory(), env }).sensitivityBackend().wording, 'standard');
-  assert.equal(createDecisionSettings({ store: memory(), env: { ...env, COWORK_SENSITIVITY_DECISION_MODEL: 'laya' } }).sensitivityBackend().model, 'laya');
+  assert.equal(createDecisionSettings({ store: memory(), env: { ...env, COWORK_SENSITIVITY_DECISION_MODEL: 'system-one' } }).sensitivityBackend().model, 'system-one');
 });
 
 test('the model belongs to COWORK_DECISION_URL: an admin-saved other URL gets the Laya profile', () => {
@@ -120,11 +120,12 @@ test('a sensitivity service on another host never receives the shared decision k
   assert.notEqual(shared.backend(), shared.sensitivityBackend());
 });
 
-test('startup warns when COWORK_DECISION_URL is the kev host but the model is not Kev (#1745)', () => {
+test('startup warns when the typesafe profile has no served model; no host or model name decides (#1745, 2026-12-01 rename)', () => {
   const { startupWarnings } = require('./decision-settings.cjs');
-  assert.equal(startupWarnings({ COWORK_DECISION_URL: KEV }).length, 1, 'model unset');
-  assert.match(startupWarnings({ COWORK_DECISION_URL: KEV, COWORK_DECISION_MODEL: 'laya' })[0], /not a Kev model/);
-  assert.deepEqual(startupWarnings({ COWORK_DECISION_URL: KEV, COWORK_DECISION_MODEL: 'kev-0.8b' }), []);
+  assert.match(startupWarnings({ COWORK_DECISION_URL: KEV, COWORK_DECISION_MODEL: 'typesafe' })[0], /NOEVIA_DECISION_SERVED_MODEL/);
+  assert.deepEqual(startupWarnings({ COWORK_DECISION_URL: KEV, COWORK_DECISION_MODEL: 'typesafe', NOEVIA_DECISION_SERVED_MODEL: 'syn/served:1' }), []);
+  assert.deepEqual(startupWarnings({ COWORK_DECISION_URL: KEV, COWORK_DECISION_MODEL: 'kev-0.8b' }), [], 'the old id keeps its old served model');
+  assert.deepEqual(startupWarnings({ COWORK_DECISION_URL: KEV }), [], 'a host name alone decides nothing');
   assert.deepEqual(startupWarnings({ COWORK_DECISION_URL: LAYA }), []);
   assert.deepEqual(startupWarnings({}), []);
   assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.cjs'), 'utf8'), /startupWarnings\(process\.env\)/, 'index.cjs logs them at startup');
@@ -137,7 +138,7 @@ test('a Settings-saved URL other than the deployment URL gets Laya wording while
     const settings = createDecisionSettings({ store: memory({ url: savedUrl, timeoutMs: 1500 }), env, fetchImpl });
     assert.equal(settings.get().source, 'admin');
     assert.equal(settings.backend().wording, 'standard', savedUrl);
-    assert.equal(settings.backend().model, 'laya', savedUrl);
+    assert.equal(settings.backend().model, 'system-one', savedUrl);
     await settings.backend().decide(request('routing.route'));
     assert.deepEqual(Object.keys(calls[0].body), ['state', 'question', 'options'], 'the Laya contract');
   }

@@ -1,7 +1,7 @@
 'use strict';
 // Operator-configured private decision service; independent of answering-provider credentials.
 const { identityOf } = require('./decision-qualification.cjs');
-const { profileFor, tempered, DECISION_SERVICE_REPORTED_MODEL } = require('./decision-models.cjs');
+const { profileFor, tempered, servedModelFor } = require('./decision-models.cjs');
 const { STANDARD, COMPACT, normalizeWording } = require('./decision-wording.cjs');
 const { toTypeSafe, fromTypeSafe } = require('./decision-typesafe.cjs');
 const { parseServiceUrl, serviceFetch, decisionServiceFetch } = require('./service-endpoint.cjs');
@@ -125,8 +125,8 @@ const SUPERVISION_WORDING=Object.freeze({
 });
 // A bearer key for a TypeSafe server: printable ASCII without spaces, so it cannot break the header.
 const KEY_RE=/^[\x21-\x7e]{1,256}$/;
-/** `env.COWORK_DECISION_MODEL` names the model behind the URL (decision-models.cjs; unset or unknown:
- *  Laya, exactly as before #1639). `wording` overrides only the wording, for the eval harness, which
+/** `env.COWORK_DECISION_MODEL` names the decision profile behind the URL (decision-models.cjs; unset or unknown:
+ *  the default profile, exactly as before #1639). `wording` overrides only the wording, for the eval harness, which
  *  captures our contract's bodies for either wording. */
 function createDecisionEndpoint({ env=process.env, linkLocal=true, fetchImpl=linkLocal?decisionServiceFetch:serviceFetch, holdMaxMs=SLOT_HOLD_MAX_MS, wording=null }={}) {
   const config=configuration(env,{linkLocal});
@@ -137,8 +137,10 @@ function createDecisionEndpoint({ env=process.env, linkLocal=true, fetchImpl=lin
   const chosen=normalizeWording(wording||profile.wording)||STANDARD;
   const words=SUPERVISION_WORDING[chosen];
   const typesafe=profile.protocol==='typesafe';
-  // #3096: TypeSafe services use COWORK_DECISION_API_KEY; Laya uses LAYA_API_KEY (never sharing keys across protocols).
-  const rawKey=typesafe ? env.COWORK_DECISION_API_KEY : env.LAYA_API_KEY;
+  // #3096: TypeSafe services use COWORK_DECISION_API_KEY; the /v1/decisions service uses its own key (never sharing keys
+  // across protocols): NOEVIA_SYSTEM_ONE_API_KEY, else the old LAYA_API_KEY.
+  const rawKey=typesafe ? env.COWORK_DECISION_API_KEY : (env.NOEVIA_SYSTEM_ONE_API_KEY ?? env.LAYA_API_KEY);
+  const servedModel=typesafe ? servedModelFor(env) : null;
   const key=typeof rawKey==='string' && KEY_RE.test(rawKey.trim()) ? rawKey.trim() : null;
   const headers=key ? {'Content-Type':'application/json',Authorization:`Bearer ${key}`} : {'Content-Type':'application/json'};
   return {
@@ -153,7 +155,7 @@ function createDecisionEndpoint({ env=process.env, linkLocal=true, fetchImpl=lin
     },
     /** `urgent` (#1437): served before queued calls, for the sensitivity check. */
     async choice({state,question,options},{signal,urgent=false}={}) {
-      const body=JSON.stringify(typesafe ? toTypeSafe({state,question,options},profile.servedModel) : {state,question,options});
+      const body=JSON.stringify(typesafe ? toTypeSafe({state,question,options},servedModel) : {state,question,options});
       const text=await inTurn(lane,{signal,urgent},(holdSignal)=>sendOnce(fetchImpl,config.baseUrl+'/v1/decisions',body,holdSignal,headers,signal),holdMaxMs);
       if(!text.trim()) throw failure('empty-response','Decision endpoint returned no decision');
       let result; try { result=JSON.parse(text); } catch { throw failure('parse','Decision response is not JSON'); }
@@ -165,8 +167,9 @@ function createDecisionEndpoint({ env=process.env, linkLocal=true, fetchImpl=lin
         !ids.every(id=>Number.isFinite(result.scores[id])&&result.scores[id]>=0&&result.scores[id]<=1) ||
         Math.abs(Object.values(result.scores).reduce((a,b)=>a+b,0)-1)>0.002 ||
         ids.some(id=>id!==result.selected && result.scores[id]>=result.scores[result.selected])) throw failure('invalid-result','Invalid decision result');
-      // Only expose a known model identifier, never arbitrary service-provided text or URLs.
-      const model = typesafe ? profile.id : result.model === DECISION_SERVICE_REPORTED_MODEL ? result.model : null;
+      // Only expose a known identifier, never arbitrary service-provided text or URLs (#221): the profile id, when the
+      // service named the model that answered.
+      const model = typesafe || (typeof result.model === 'string' && result.model.trim()) ? profile.id : null;
       // #1640: `confidence` is the winning option's share of the service's probability map (Laya's
       // `probabilities`, checked above: one per option, each in [0,1], summing to 1, the selected one
       // the strict maximum). It was null, so decide()'s minConfidence bound (the sensitivity check's

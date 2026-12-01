@@ -67,8 +67,9 @@ pub struct Deployment {
     pub model: String,
     /// `COWORK_DECISION_API_KEY` (TypeSafe), redacted in `Debug`.
     pub api_key: Option<String>,
-    /// `LAYA_API_KEY` (Laya), redacted in `Debug` (#3096).
-    pub laya_api_key: Option<String>,
+    /// `NOEVIA_SYSTEM_ONE_API_KEY`, else `LAYA_API_KEY` (the `/v1/decisions` service), redacted in
+    /// `Debug` (#3096).
+    pub system_one_api_key: Option<String>,
 }
 
 impl std::fmt::Debug for Deployment {
@@ -79,8 +80,8 @@ impl std::fmt::Debug for Deployment {
             .field("model", &self.model)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field(
-                "laya_api_key",
-                &self.laya_api_key.as_ref().map(|_| "<redacted>"),
+                "system_one_api_key",
+                &self.system_one_api_key.as_ref().map(|_| "<redacted>"),
             )
             .finish()
     }
@@ -93,7 +94,7 @@ impl Deployment {
             system_one_url: get("COWORK_SYSTEM_ONE_URL").unwrap_or_default(),
             model: get("COWORK_DECISION_MODEL").unwrap_or_default(),
             api_key: get("COWORK_DECISION_API_KEY"),
-            laya_api_key: get("LAYA_API_KEY"),
+            system_one_api_key: crate::decision_state::system_one_api_key(get),
         }
     }
 
@@ -112,7 +113,7 @@ impl Deployment {
         let profile = crate::decision_state::profile_for(effective_model);
         let raw = match profile.protocol {
             crate::decision_state::Protocol::TypeSafe => self.api_key.as_deref(),
-            crate::decision_state::Protocol::Laya => self.laya_api_key.as_deref(),
+            crate::decision_state::Protocol::Decisions => self.system_one_api_key.as_deref(),
         }?;
         let trimmed = js_trim(raw);
         let valid = (1..=256).contains(&trimmed.len())
@@ -497,8 +498,10 @@ impl Next {
     }
 }
 
-fn known(model: &str) -> bool {
-    PROFILES.contains(&model)
+/// A known profile id, by its id or an id saved before the 2026-12-01 rename; saves write the
+/// profile id (phase 1: read old, write new).
+fn known(model: &str) -> Option<&'static str> {
+    crate::decision_state::normalize_profile_id(model).filter(|p| PROFILES.contains(p))
 }
 
 fn validate(value: &JValue, saved: &JValue) -> Result<(Next, Option<String>), Refusal> {
@@ -516,20 +519,18 @@ fn validate(value: &JValue, saved: &JValue) -> Result<(Next, Option<String>), Re
         .as_str()
         .map(|m| js_trim(m).to_lowercase())
         .unwrap_or_default();
-    let kept = if known(&kept_raw) {
-        kept_raw
-    } else {
-        String::new()
-    };
+    let kept = known(&kept_raw).map(str::to_owned).unwrap_or_default();
     let model = match value.get("model") {
         JValue::Undefined => kept,
         JValue::Null => String::new(),
         JValue::Str(s) => js_trim(s).to_lowercase(),
         _ => return Err(Refusal::Model),
     };
-    if !model.is_empty() && !known(&model) {
-        return Err(Refusal::Model);
-    }
+    let model = if model.is_empty() {
+        model
+    } else {
+        known(&model).ok_or(Refusal::Model)?.to_owned()
+    };
     Ok((
         Next {
             url: parsed.base_url,
@@ -939,7 +940,7 @@ mod tests {
         let (n, _) = validate(&p(r#"{"url":"http://kev:1","timeoutMs":100.0}"#), &kev).unwrap();
         assert_eq!(
             js_json::stringify(&n.stored()).unwrap(),
-            r#"{"url":"http://kev:1","timeoutMs":100,"model":"kev-0.8b"}"#
+            r#"{"url":"http://kev:1","timeoutMs":100,"model":"typesafe"}"#
         );
         let (n, _) = validate(
             &p(r#"{"url":"http://kev:1","timeoutMs":2000,"model":null}"#),
@@ -952,7 +953,13 @@ mod tests {
             &none,
         )
         .unwrap();
-        assert_eq!(n.model, "laya");
+        assert_eq!(n.model, "system-one");
+        let (n, _) = validate(
+            &p(r#"{"url":"http://kev:1","timeoutMs":2000,"model":" TypeSafe "}"#),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(n.model, "typesafe");
         let stale = p(r#"{"model":"retired"}"#);
         let (n, _) = validate(&p(r#"{"url":"http://kev:1","timeoutMs":2000}"#), &stale).unwrap();
         assert_eq!(n.model, "");

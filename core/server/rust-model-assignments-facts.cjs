@@ -62,10 +62,13 @@ function createModelAssignmentsFacts({
         },
         decision: {
           model: decision.decision.model, state: decision.decision.state,
+          // Phase 1 of the 2026-12-01 rename: the old id beside the profile id, for one release.
+          ...(decision.decision.legacyModel ? { legacyModel: decision.decision.legacyModel } : {}),
           ...(admin ? { source: decision.decision.source, modelSource: decision.decision.modelSource,
             models: [...DECISION_MODELS], deploymentModel: profileFor(env.COWORK_DECISION_MODEL).id } : {}),
         },
-        sensitivity: { model: decision.sensitivity.model, state: decision.sensitivity.state, shared: decision.sensitivity.shared === true },
+        sensitivity: { model: decision.sensitivity.model, state: decision.sensitivity.state, shared: decision.sensitivity.shared === true,
+          ...(decision.sensitivity.legacyModel ? { legacyModel: decision.sensitivity.legacyModel } : {}) },
         ocr: !!String(env.OCR_BASE_URL || '').trim() || !!workerAssigned('ocr'),
         documents: !!String(env.DOCLING_BASE_URL || '').trim() || !!workerAssigned('documents'),
       };

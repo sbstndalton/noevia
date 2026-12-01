@@ -1,41 +1,70 @@
 'use strict';
 const { STANDARD, COMPACT } = require('./decision-wording.cjs');
-// #1639: which decision model serves a decision endpoint, and what follows from it: the wire protocol,
+// #1639: which decision profile serves a decision endpoint, and what follows from it: the wire protocol,
 // the wording the callers use, and the calibration temperature applied to its scores.
 //
-// The model is an explicit id the operator sets next to the endpoint's URL (COWORK_DECISION_MODEL, and
+// The profile is an explicit id the operator sets next to the endpoint's URL (COWORK_DECISION_MODEL, and
 // COWORK_SENSITIVITY_DECISION_MODEL for the sensitivity override), never a file name or a name the
-// service reports: wording must be chosen before the first request is sent, and a name says nothing
-// about the weights behind it. Unset or unknown ids get the Laya profile, which is exactly what every
-// release before #1639 sent: the Laya contract, the standard wording and no temperature.
+// service reports: wording must be chosen before the first request is sent. Unset or unknown ids get the
+// default profile, which is exactly what every release before #1639 sent: the /v1/decisions contract, the
+// standard wording and no temperature.
 //
-// Adding or changing a profile changes what production sends; the compact wording (behind 'kev-0.8b') was
+// Adding or changing a profile changes what production sends; the compact wording (behind 'typesafe') was
 // tuned and measured on the #1639 split (tools/decision-eval), the temperature fitted there (T 0.45).
 
-// The id the decision service reports for itself in a reply. The one place this literal lives in
-// non-test code (#221): decision-endpoint.cjs and system-one-router.cjs expose a reported model only when it
-// equals this, and null for anything else. It is the identity the service answers with, not a setting: changing
-// it changes what the callers accept, so it is a code change like the profile table below.
-const DECISION_SERVICE_REPORTED_MODEL = "convaiinnovations/laya";
-
+// Owner order 2026-12-01: the profiles are keyed by the decision PROTOCOL a service speaks, never by a model name:
+// any system-one model behind the endpoint fills it.
+//   'system-one'  POST /v1/decisions { state, question, options } -> { selected, scores, model, ... } (services/laya's
+//                 contract), the standard wording, no temperature. The default.
+//   'typesafe'    the TypeSafe /v1/decisions protocol (a bearer key), the compact wording and the calibration temperature
+//                 fitted on the #1639 split (T 0.45). The model the TypeSafe server should run is configuration:
+//                 NOEVIA_DECISION_SERVED_MODEL (or COWORK_DECISION_SERVED_MODEL).
 const PROFILES = Object.freeze({
-  // services/laya: POST /v1/decisions { state, question, options } -> { selected, scores, model, ... }.
-  laya: Object.freeze({ id: 'laya', protocol: 'laya', wording: STANDARD, temperature: 1 }),
-  // Kev-0.8B served by Ollaya 0.13.0 (TypeSafe /v1/decisions, a bearer key), as in the #1639 evaluation.
-  'kev-0.8b': Object.freeze({ id: 'kev-0.8b', protocol: 'typesafe', servedModel: 'ollaya.dev/library/kev:0.8b', wording: COMPACT, temperature: 0.45 }),
+  'system-one': Object.freeze({ id: 'system-one', protocol: 'decisions', wording: STANDARD, temperature: 1 }),
+  typesafe: Object.freeze({ id: 'typesafe', protocol: 'typesafe', wording: COMPACT, temperature: 0.45 }),
 });
-
-/** The profile for an operator-set model id; unset or unknown: Laya's. */
-function profileFor(id) {
-  const key = typeof id === 'string' ? id.trim().toLowerCase() : '';
-  return Object.prototype.hasOwnProperty.call(PROFILES, key) ? PROFILES[key] : PROFILES.laya;
+// Persisted values (the `decision:configuration` row's `model`, COWORK_DECISION_MODEL) from before the rename name the
+// profile by a model id. They are read here and nowhere else; new saves write the profile id (phase 1 of the rename:
+// read old, write new). LEGACY_TYPESAFE_SERVED_MODEL is what the old TypeSafe setting sent, used only while a
+// deployment still names that old id and sets no served model.
+const LEGACY_PROFILE_IDS = Object.freeze({ laya: 'system-one', 'kev-0.8b': 'typesafe' });
+const LEGACY_TYPESAFE_SERVED_MODEL = 'ollaya.dev/library/kev:0.8b';
+/** The old id that names `profileId` (for the one-release `legacyModel` field), or null. */
+function legacyIdOf(profileId) {
+  return Object.keys(LEGACY_PROFILE_IDS).find((k) => LEGACY_PROFILE_IDS[k] === profileId) || null;
 }
 
-/** True when `id` names a known profile (for a startup warning on a typo). Unset counts as known. */
+/** A profile id from an operator value: a profile id, an old model id mapped to its profile, or '' (unknown/unset). */
+function normalizeProfileId(id) {
+  const key = typeof id === 'string' ? id.trim().toLowerCase() : '';
+  if (Object.prototype.hasOwnProperty.call(PROFILES, key)) return key;
+  return Object.prototype.hasOwnProperty.call(LEGACY_PROFILE_IDS, key) ? LEGACY_PROFILE_IDS[key] : '';
+}
+
+/** The profile for an operator-set id (profile id or old model id); unset or unknown: the default, 'system-one'. */
+function profileFor(id) {
+  return PROFILES[normalizeProfileId(id) || 'system-one'];
+}
+
+/** True when `id` names a known profile, by its id or an old id (for a startup warning on a typo). Unset counts as known. */
 function knownModel(id) {
   const key = typeof id === 'string' ? id.trim().toLowerCase() : '';
-  return !key || Object.prototype.hasOwnProperty.call(PROFILES, key);
+  return !key || !!normalizeProfileId(key);
 }
+
+/** The model a TypeSafe server is asked to run: NOEVIA_DECISION_SERVED_MODEL, else COWORK_DECISION_SERVED_MODEL, else (only
+ *  while the deployment still names the old TypeSafe id) what that old setting sent; null when none applies. */
+function servedModelFor(env = process.env, chosenId = env.COWORK_DECISION_MODEL) {
+  for (const k of ['NOEVIA_DECISION_SERVED_MODEL', 'COWORK_DECISION_SERVED_MODEL']) {
+    const v = typeof env[k] === 'string' ? env[k].trim() : '';
+    if (v && v.length <= 200) return v;
+  }
+  const raw = typeof chosenId === 'string' ? chosenId.trim().toLowerCase() : '';
+  return LEGACY_PROFILE_IDS[raw] === 'typesafe' ? LEGACY_TYPESAFE_SERVED_MODEL : null;
+}
+
+/** The profile ids a reply may be reported as (#221: only a known id ever reaches a client). */
+const PROFILE_IDS = Object.freeze(Object.keys(PROFILES));
 
 /** Scores sharpened (T < 1) or flattened (T > 1) by a calibration temperature: s^(1/T), renormalised.
  *  T 1 (or anything not a positive finite number) returns the scores object itself, untouched. The
@@ -48,4 +77,4 @@ function tempered(scores, temperature) {
   return Object.fromEntries(ids.map((id, i) => [id, w[i] / z]));
 }
 
-module.exports = { DECISION_SERVICE_REPORTED_MODEL, PROFILES, profileFor, knownModel, tempered };
+module.exports = { PROFILES, PROFILE_IDS, LEGACY_PROFILE_IDS, legacyIdOf, normalizeProfileId, profileFor, knownModel, servedModelFor, tempered };

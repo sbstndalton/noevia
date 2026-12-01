@@ -82,7 +82,7 @@ test('#1640: the endpoint answers with the winning option share as confidence, u
   const two = [{ id: 'sensitive', label: 'a' }, { id: 'not_sensitive', label: 'b' }];
   const result = await endpoint.choice({ state: 'synthetic', question: 'q', options: two });
   assert.equal(result.confidence, 0.97);
-  assert.deepEqual(result.metadata, { calibrated: false, model: 'convaiinnovations/laya' });
+  assert.deepEqual(result.metadata, { calibrated: false, model: 'system-one' });
   // A confidence the service claims for itself is ignored: only the validated probability map counts.
   const claims = await fakeService(t, laya('not_sensitive', { sensitive: 0.45, not_sensitive: 0.55 }, { confidence: 0.99 }));
   const other = createDecisionEndpoint({ env: { COWORK_DECISION_URL: claims.url } });

@@ -972,9 +972,9 @@ const chatNativeTools = require('./rust-chat-native.cjs').createToolBridge({ sec
 // #682: a decision experiment switched on that cannot run (no service, or one without `choice`)
 // says so once at startup; Settings shows the same reason, and the chat path skips it silently.
 for (const [key, id] of [['COWORK_DECISION_MODEL', process.env.COWORK_DECISION_MODEL], ['COWORK_SENSITIVITY_DECISION_MODEL', process.env.COWORK_SENSITIVITY_DECISION_MODEL]]) {
-  if (!require('./decision-models.cjs').knownModel(id)) console.warn(`[system-one] ${key} names no known decision model; the Laya contract and wording are used.`);
+  if (!require('./decision-models.cjs').knownModel(id)) console.warn(`[system-one] ${key} names no known decision profile; the default (system-one) contract and wording are used.`);
 }
-// #1745: a Kev host behind COWORK_DECISION_URL with a non-Kev model fails every decision; say so once.
+// #1745: a decision configuration that would fail every decision says so once.
 for (const line of require('./decision-settings.cjs').startupWarnings(process.env)) console.warn(line);
 afterNativeReady(() => { for (const f of features.describe()) {
   if (['toolGate', 'stepSupervision', 'systemOneRouting', 'chatFraming'].includes(f.id) && f.enabled && f.unavailable) console.warn(`[system-one] ${f.id} is on but cannot run: ${f.unavailable}`);
