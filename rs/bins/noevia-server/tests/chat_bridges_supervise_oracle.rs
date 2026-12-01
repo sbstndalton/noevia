@@ -15,7 +15,6 @@
 
 use js_json::JValue;
 use noevia_server::chat_bridges::{self, Verdict};
-use noevia_server::chat_decision_native as native;
 use noevia_server::decision_state::{DecisionEnv, DecisionState};
 use server_store::{rusqlite::Connection, Store};
 use std::path::PathBuf;
