@@ -193,7 +193,8 @@ pub async fn serve(
             .as_ref()
             .map(|(_, reader)| Arc::clone(reader))
             .filter(|reader| reader.auto_switch() != model_writes::budget_auto::Switch::Off);
-        if let Some(reader) = &auto_reader {
+        // Only an administrator's request may cost a read of the machine (a member's gets its 403).
+        if let (true, Some(reader)) = (admin, &auto_reader) {
             reader.refresh_auto().await;
         }
         let auto_figure = auto_reader.as_ref().and_then(|reader| reader.auto_figure());

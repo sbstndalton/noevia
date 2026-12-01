@@ -6,11 +6,16 @@
 //!   engine's own device list says, set once by whoever deploys), then the card's PCI BAR2 size
 //!   (`/sys/class/drm/card*/device/resource`, line 3, readable without privileges). A card whose
 //!   BAR2 is under 1 GiB (an integrated GPU or a doorbell-only BAR) is not counted.
+//! - `docker_read`: true once the Docker facts below were read in full (at some refresh). Absent
+//!   means UNKNOWN: the Docker reads failed and there is no earlier good reading. A consumer must
+//!   not read an absent limit or other-services figure as "no limit" or "0" then.
 //! - `engine_mem_limit_gb`: the engine container's memory limit (`HostConfig.Memory`), the smallest
-//!   one among the configured engine containers; absent when none has a limit.
+//!   one among the configured engine containers; absent (with `docker_read` true) when none has a
+//!   limit.
 //! - `other_services_gb`: what the other running containers use (anonymous memory), refreshed once
 //!   a minute by one sampler task. Never an exec, never a write: the Docker reads are the allowlisted
-//!   container list, inspect and one-shot stats.
+//!   container list, inspect and one-shot stats. A running container whose stats cannot be read
+//!   (anything but "gone") makes the whole reading unknown rather than a smaller sum.
 //!
 //! Everything that parses is a pure function over text, so it is tested over fixture trees.
 use serde::Serialize;
@@ -37,6 +42,9 @@ pub struct EngineFacts {
     /// `None`: not readable (omitted). `Some([])`: read, and there is no model GPU.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpus: Option<Vec<GpuFact>>,
+    /// The Docker facts were read in full (see the module's note); omitted when unknown.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub docker_read: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine_mem_limit_gb: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,17 +108,20 @@ fn cards(drm: &Path) -> Option<Vec<Card>> {
     Some(found)
 }
 
-/// The model GPUs: the environment's list, else the cards' BAR2 sizes. `None` when neither can be
-/// read (no DRM tree and no list): the GPU list is then unknown, not empty.
+/// The model GPUs: the environment's list (each figure held to its card's BAR2 size when that is
+/// known), else the cards' BAR2 sizes. `None` (unknown, never "no GPU") when the environment's list
+/// is malformed, when there is no DRM tree and no list, or when cards exist but none is a model GPU.
+/// `Some([])` only when the machine has no card at all.
 pub fn gpus(drm: &Path, env: Option<&str>) -> Option<Vec<GpuFact>> {
     let list = cards(drm);
-    let big: Vec<_> = list
+    let big: Vec<Card> = list
         .iter()
         .flatten()
         .filter(|c| c.3.is_some())
         .cloned()
         .collect();
-    if let Some(mibs) = env.and_then(parse_env_mib) {
+    if let Some(raw) = env.filter(|e| !e.trim().is_empty()) {
+        let mibs = parse_env_mib(raw)?;
         return Some(
             mibs.into_iter()
                 .enumerate()
@@ -119,13 +130,18 @@ pub fn gpus(drm: &Path, env: Option<&str>) -> Option<Vec<GpuFact>> {
                         .get(i)
                         .map_or_else(|| format!("gpu{i}"), |c| c.1.clone()),
                     pci: big.get(i).and_then(|c| c.2.clone()),
-                    vram_total_mib: mib,
+                    // A mistyped figure cannot exceed the card it names.
+                    vram_total_mib: big.get(i).and_then(|c| c.3).map_or(mib, |bar| mib.min(bar)),
                     source: "env",
                 })
                 .collect(),
         );
     }
-    list.map(|_| {
+    let list = list?;
+    if big.is_empty() && !list.is_empty() {
+        return None;
+    }
+    Some(
         big.into_iter()
             .map(|(_, name, pci, bar)| GpuFact {
                 id: name,
@@ -133,8 +149,37 @@ pub fn gpus(drm: &Path, env: Option<&str>) -> Option<Vec<GpuFact>> {
                 vram_total_mib: bar.unwrap_or(0),
                 source: "bar",
             })
-            .collect()
-    })
+            .collect(),
+    )
+}
+
+/// Why the GPU list is unknown or doubtful, for one log line (`None`: nothing to say).
+pub fn gpu_warning(drm: &Path, env: Option<&str>) -> Option<String> {
+    let found = cards(drm)
+        .iter()
+        .flatten()
+        .filter(|c| c.3.is_some())
+        .count();
+    if let Some(raw) = env.filter(|e| !e.trim().is_empty()) {
+        return match parse_env_mib(raw) {
+            None => Some(
+                "INFERENCE_GPU_VRAM_MIB is not a comma list of positive MiB figures; the GPU list is unknown"
+                    .to_owned(),
+            ),
+            Some(list) if found > 0 && list.len() != found => Some(format!(
+                "INFERENCE_GPU_VRAM_MIB lists {} cards but {found} model GPUs were found",
+                list.len()
+            )),
+            Some(_) => None,
+        };
+    }
+    match gpus(drm, None) {
+        None => Some(
+            "no card has a PCI BAR2 of at least 1 GiB; set INFERENCE_GPU_VRAM_MIB (the GPU list is unknown)"
+                .to_owned(),
+        ),
+        Some(_) => None,
+    }
 }
 
 /// `HostConfig.Memory` of a container inspect (bytes) in GiB; 0 or absent is no limit.
@@ -173,7 +218,7 @@ pub fn sum_gb(bytes: &[f64]) -> f64 {
 }
 
 #[cfg(feature = "native-backends")]
-pub use sampler::{docker_facts, spawn};
+pub use sampler::{docker_facts, spawn, DockerFacts};
 
 #[cfg(feature = "native-backends")]
 mod sampler {
@@ -191,31 +236,51 @@ mod sampler {
     /// At most this many containers are read per refresh.
     const MAX_CONTAINERS: usize = 256;
 
-    async fn read_json(docker: &dyn DockerApi, path: &str) -> Option<serde_json::Value> {
+    /// Why a Docker read gave nothing: the thing is gone (404), or the read failed.
+    enum Miss {
+        Gone,
+        Failed,
+    }
+
+    async fn read_json(docker: &dyn DockerApi, path: &str) -> Result<serde_json::Value, Miss> {
         let raw = tokio::time::timeout(READ_DEADLINE, docker.get(path))
             .await
-            .ok()?
-            .ok()?;
-        if !(200..300).contains(&raw.status) {
-            return None;
+            .map_err(|_| Miss::Failed)?
+            .map_err(|_| Miss::Failed)?;
+        if raw.status == 404 {
+            return Err(Miss::Gone);
         }
-        serde_json::from_slice(&raw.body).ok()
+        if !(200..300).contains(&raw.status) {
+            return Err(Miss::Failed);
+        }
+        serde_json::from_slice(&raw.body).map_err(|_| Miss::Failed)
     }
 
     fn id_ok(id: &str) -> bool {
         !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
     }
 
-    /// The engine containers' limit (the smallest) and the other running containers' memory, both
-    /// in GiB. `None` when the container list cannot be read.
-    pub async fn docker_facts(
-        docker: &dyn DockerApi,
-        engines: &[String],
-    ) -> Option<(Option<f64>, Option<f64>)> {
-        let list = read_json(docker, "/containers/json?all=true&limit=1025&size=false").await?;
+    /// The Docker facts, read in full.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct DockerFacts {
+        /// The smallest limit among the engine containers (`None`: none has one).
+        pub engine_limit_gb: Option<f64>,
+        /// What the other running containers use.
+        pub other_services_gb: f64,
+    }
+
+    /// The engine containers' limit (the smallest) and the other running containers' memory, in
+    /// GiB. `None` (unknown, never "no limit" or 0) when the container list, an engine's inspect or
+    /// any running container's stats cannot be read, or an engine container named in `engines` is
+    /// not running here. A container that vanished between the list and its stats (404) is skipped.
+    pub async fn docker_facts(docker: &dyn DockerApi, engines: &[String]) -> Option<DockerFacts> {
+        let list = read_json(docker, "/containers/json?all=true&limit=1025&size=false")
+            .await
+            .ok()?;
         let list = list.as_array()?;
         let mut limit: Option<f64> = None;
         let mut others: Vec<f64> = Vec::new();
+        let mut engines_seen = 0usize;
         for container in list.iter().take(MAX_CONTAINERS) {
             let Some(id) = container.get("Id").and_then(serde_json::Value::as_str) else {
                 continue;
@@ -231,10 +296,12 @@ mod sampler {
                 .map(|n| n.trim_start_matches('/'))
                 .unwrap_or_default();
             if engines.iter().any(|e| e == name) {
-                if let Some(inspect) = read_json(docker, &format!("/containers/{id}/json")).await {
-                    if let Some(gb) = limit_gb(&inspect) {
-                        limit = Some(limit.map_or(gb, |l| l.min(gb)));
-                    }
+                let inspect = read_json(docker, &format!("/containers/{id}/json"))
+                    .await
+                    .ok()?;
+                engines_seen += 1;
+                if let Some(gb) = limit_gb(&inspect) {
+                    limit = Some(limit.map_or(gb, |l| l.min(gb)));
                 }
                 continue;
             }
@@ -243,20 +310,25 @@ mod sampler {
             if !running {
                 continue;
             }
-            if let Some(stats) =
-                read_json(docker, &format!("/containers/{id}/stats?stream=false")).await
-            {
-                if let Some(bytes) = anon_bytes(&stats) {
-                    others.push(bytes);
-                }
+            match read_json(docker, &format!("/containers/{id}/stats?stream=false")).await {
+                Ok(stats) => others.push(anon_bytes(&stats)?),
+                Err(Miss::Gone) => {}
+                Err(Miss::Failed) => return None,
             }
         }
-        Some((limit.map(round2), Some(sum_gb(&others))))
+        if engines_seen < engines.len() {
+            return None;
+        }
+        Some(DockerFacts {
+            engine_limit_gb: limit.map(round2),
+            other_services_gb: sum_gb(&others),
+        })
     }
 
     /// The sampler: the facts are refreshed at once and then every minute, and published on the
-    /// host answer. A failed Docker read keeps the last good Docker figures; the GPU list is
-    /// re-read each time (a card change shows up).
+    /// host answer. A failed Docker read keeps the last good Docker figures (and publishes none
+    /// when there never was one: unknown); the GPU list is re-read each time (a card change shows
+    /// up), and what makes it unknown is logged once per change.
     pub fn spawn(
         history: Arc<tokio::sync::Mutex<HostHistory>>,
         docker: Arc<dyn DockerApi>,
@@ -265,24 +337,35 @@ mod sampler {
         env: Option<String>,
     ) -> tokio::task::JoinHandle<()> {
         crate::work::spawn(async move {
-            let mut last: Option<(Option<f64>, Option<f64>)> = None;
+            let mut last: Option<DockerFacts> = None;
+            let mut warned: Option<String> = None;
             let mut interval = tokio::time::interval(INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
                 let (root, list) = (drm.clone(), env.clone());
-                let gpus = crate::work::spawn_blocking(move || super::gpus(&root, list.as_deref()))
-                    .await
-                    .ok()
-                    .flatten();
+                let (gpus, warning) = crate::work::spawn_blocking(move || {
+                    (
+                        super::gpus(&root, list.as_deref()),
+                        super::gpu_warning(&root, list.as_deref()),
+                    )
+                })
+                .await
+                .unwrap_or((None, None));
+                if warning != warned {
+                    if let Some(line) = &warning {
+                        eprintln!("noevia-model-manager: engine facts: {line}");
+                    }
+                    warned = warning;
+                }
                 if let Some(facts) = docker_facts(docker.as_ref(), &engines).await {
                     last = Some(facts);
                 }
-                let (engine_mem_limit_gb, other_services_gb) = last.unwrap_or((None, None));
                 history.lock().await.set_engine(EngineFacts {
                     gpus,
-                    engine_mem_limit_gb,
-                    other_services_gb,
+                    docker_read: last.is_some(),
+                    engine_mem_limit_gb: last.and_then(|f| f.engine_limit_gb),
+                    other_services_gb: last.map(|f| f.other_services_gb),
                 });
             }
         })
@@ -355,8 +438,47 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("card0", 16303, "env"), ("card1", 16303, "env")]
         );
-        // An unusable list is no reading: the cards answer.
-        assert_eq!(gpus(dir.path(), Some("x")).unwrap().len(), 2);
+        // A malformed list is unknown, never read as "no GPU" and never the cards' answer.
+        assert_eq!(gpus(dir.path(), Some("x")), None);
+        assert_eq!(gpus(dir.path(), Some("16303;16303")), None);
+        // An empty value is unset.
+        assert_eq!(gpus(dir.path(), Some(" ")).unwrap().len(), 2);
+        // A typo cannot exceed the card it names (163030 -> the card's 16384), and a count that
+        // differs from the cards found is worth a log line.
+        let typo = gpus(dir.path(), Some("163030,16303")).unwrap();
+        assert_eq!(
+            typo.iter().map(|g| g.vram_total_mib).collect::<Vec<_>>(),
+            [16384, 16303]
+        );
+        assert!(gpu_warning(dir.path(), Some("16303"))
+            .unwrap()
+            .contains("lists 1 cards but 2"));
+        assert!(gpu_warning(dir.path(), Some("16303;16303"))
+            .unwrap()
+            .contains("unknown"));
+        assert_eq!(gpu_warning(dir.path(), Some("16303,16303")), None);
+        assert_eq!(gpu_warning(dir.path(), None), None);
+    }
+
+    #[test]
+    fn cards_that_are_not_model_gpus_are_unknown_not_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        // An AMD or NVIDIA card, or an Intel one without resizable BAR: its VRAM is not BAR2.
+        card(
+            dir.path(),
+            "card0",
+            "0x0 0x0fffffff 0x0\n0x0 0x0 0x0\n0x0 0x1fffff 0x0\n",
+        );
+        assert_eq!(gpus(dir.path(), None), None);
+        assert!(gpu_warning(dir.path(), None)
+            .unwrap()
+            .contains("INFERENCE_GPU_VRAM_MIB"));
+        // The environment's list names the VRAM; it is not clamped by a BAR2 that is not VRAM.
+        let g = gpus(dir.path(), Some("8192")).unwrap();
+        assert_eq!(
+            (g[0].id.as_str(), g[0].vram_total_mib, g[0].source),
+            ("gpu0", 8192, "env")
+        );
     }
 
     #[test]
@@ -403,6 +525,7 @@ mod tests {
         let none = serde_json::to_value(EngineFacts::default()).unwrap();
         assert_eq!(none, json!({}));
         let facts = EngineFacts {
+            docker_read: true,
             gpus: Some(vec![GpuFact {
                 id: "card0".into(),
                 pci: Some("0000:04:00.0".into()),
@@ -416,6 +539,7 @@ mod tests {
             serde_json::to_value(&facts).unwrap(),
             json!({
                 "gpus": [{"id": "card0", "pci": "0000:04:00.0", "vram_total_mib": 16303, "source": "env"}],
+                "docker_read": true,
                 "engine_mem_limit_gb": 40.0,
                 "other_services_gb": 10.5
             })

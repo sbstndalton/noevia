@@ -158,17 +158,32 @@ pub struct Reader {
     /// The engine machine's facts (the model manager); `None`: Auto cannot be computed.
     host: Option<Box<dyn HostFacts>>,
     auto: Mutex<AutoState>,
+    /// One read of the machine at a time: callers that arrive during it wait for it and share its
+    /// result instead of each sending their own (no fan-out of 2 s stalls when the loader hangs).
+    auto_flight: tokio::sync::Mutex<()>,
     /// `INFERENCE_RAM_FLOOR_GIB`: what a load must leave free on the engine machine.
     ram_floor_gib: f64,
     /// The last read of the machine for the load check, and when.
-    machine: Mutex<Option<(Instant, Option<EngineHost>)>>,
+    machine: Mutex<MachineRead>,
+    /// The same single flight for the load check's reads.
+    machine_flight: tokio::sync::Mutex<()>,
+    /// Writes the Automatic row's number (set once the store's writer exists).
+    row_sink: OnceLock<RowSink>,
+    /// When the sink was last tried (a failing write is retried at most every 30 s).
+    row_tried: Mutex<Option<Instant>>,
 }
+
+/// Rewrites the Automatic row `{"mode":"auto","budgetGib":n}` (no audit record); `false`: it failed.
+pub type RowSink = Arc<dyn Fn(f64) -> bool + Send + Sync>;
 
 /// The engine machine's facts: the model manager's `GET /api/v1/host`.
 pub trait HostFacts: Send + Sync {
     /// `None`: not reachable, refused or not understood.
     fn read(&self) -> Pin<Box<dyn Future<Output = Option<EngineHost>> + Send + '_>>;
 }
+
+/// The last read of the machine for the load check: when, and what it said (`None`: unreadable).
+type MachineRead = Option<(Instant, Option<EngineHost>)>;
 
 /// The Auto figure's memory between reads.
 #[derive(Default)]
@@ -181,10 +196,16 @@ struct AutoState {
     logged: Option<String>,
 }
 
+/// A re-measured Auto figure replaces the published one only when it moved by at least this much
+/// (GiB): the figure is a budget change that clears the memory watchdog's fences, so jitter of a
+/// tenth of a GiB must not count as one (the plan's 0.5 GiB hysteresis).
+const AUTO_STEP_GIB: f64 = 0.5;
 /// A good Auto reading is kept this long before the host is asked again.
 const AUTO_FRESH: Duration = Duration::from_secs(60);
 /// After a failed reading, the next attempt waits this long.
 const AUTO_RETRY: Duration = Duration::from_secs(10);
+/// A write of the Automatic row is tried at most this often.
+const ROW_RETRY: Duration = Duration::from_secs(30);
 /// A reading of the machine's free memory for a load is used for this long.
 const MACHINE_FRESH: Duration = Duration::from_secs(5);
 /// One ask of the model manager.
@@ -213,8 +234,42 @@ impl Reader {
             reserve_gib: budget_auto::DEFAULT_RESERVE_GIB,
             host: None,
             auto: Mutex::new(AutoState::default()),
+            auto_flight: tokio::sync::Mutex::new(()),
             ram_floor_gib: budget_auto::DEFAULT_RAM_FLOOR_GIB,
             machine: Mutex::new(None),
+            machine_flight: tokio::sync::Mutex::new(()),
+            row_sink: OnceLock::new(),
+            row_tried: Mutex::new(None),
+        }
+    }
+
+    /// Hands the reader the writer of the Automatic row (once). With Auto on, an Automatic row's
+    /// number then follows Auto when it moves by 0.5 GiB or more, so a reader that does not know
+    /// Auto (core's load guard and calibration) sees a current figure and not the one saved by the
+    /// administrator's click.
+    pub fn set_row_sink(&self, sink: RowSink) {
+        let _ = self.row_sink.set(sink);
+    }
+
+    /// The row follows Auto: only an Automatic row (an admin number is the admin's), only when
+    /// enforcing, only on a move of a full step, and a failed write waits 30 s.
+    fn sync_row(&self, row_gib: Option<f64>, row_auto: bool, auto: Option<&AutoFigure>) {
+        let (Some(sink), true, Some(auto), Some(row_gib)) =
+            (self.row_sink.get(), row_auto, auto, row_gib)
+        else {
+            return;
+        };
+        if self.auto_switch != Switch::On || (auto.gib - row_gib).abs() < AUTO_STEP_GIB {
+            return;
+        }
+        if let Ok(mut tried) = self.row_tried.lock() {
+            if tried.is_some_and(|at| at.elapsed() < ROW_RETRY) {
+                return;
+            }
+            *tried = Some(Instant::now());
+        }
+        if !sink(auto.gib) {
+            (self.log)("[inference-budget] could not refresh the Automatic row");
         }
     }
 
@@ -230,23 +285,24 @@ impl Reader {
     /// free memory or its GPUs (then the check does not apply).
     pub async fn machine_ram(&self) -> Option<crate::model_maint::load_refusal::MachineRam> {
         let host = self.host.as_ref()?;
-        let cached = self
-            .machine
-            .lock()
-            .ok()?
-            .clone()
-            .filter(|(at, _)| at.elapsed() < MACHINE_FRESH);
-        let facts = match cached {
-            Some((_, facts)) => facts,
+        let facts = match self.machine_cached() {
+            Some(facts) => facts,
             None => {
-                let facts = tokio::time::timeout(AUTO_DEADLINE, host.read())
-                    .await
-                    .ok()
-                    .flatten();
-                if let Ok(mut slot) = self.machine.lock() {
-                    *slot = Some((Instant::now(), facts.clone()));
+                // Single flight: callers that arrive during the read share its result.
+                let _flight = self.machine_flight.lock().await;
+                match self.machine_cached() {
+                    Some(facts) => facts,
+                    None => {
+                        let facts = tokio::time::timeout(AUTO_DEADLINE, host.read())
+                            .await
+                            .ok()
+                            .flatten();
+                        if let Ok(mut slot) = self.machine.lock() {
+                            *slot = Some((Instant::now(), facts.clone()));
+                        }
+                        facts
+                    }
                 }
-                facts
             }
         }?;
         let vram_gib = facts.gpus.as_ref()?.iter().map(|g| g.vram_gib).sum();
@@ -255,6 +311,17 @@ impl Reader {
             floor_gib: self.ram_floor_gib,
             vram_gib,
         })
+    }
+
+    /// The last read of the machine when it is at most [`MACHINE_FRESH`] old (`Some(None)`: it
+    /// could not be read then).
+    fn machine_cached(&self) -> Option<Option<EngineHost>> {
+        self.machine
+            .lock()
+            .ok()?
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < MACHINE_FRESH)
+            .map(|(_, facts)| facts.clone())
     }
 
     /// Turns on Auto (`shadow` or on) with its reserve and the engine machine's facts.
@@ -293,15 +360,12 @@ impl Reader {
         else {
             return;
         };
-        let due = match self.auto.lock() {
-            Ok(state) => match state.asked {
-                None => true,
-                Some((at, true)) => at.elapsed() >= AUTO_FRESH,
-                Some((at, false)) => at.elapsed() >= AUTO_RETRY,
-            },
-            Err(_) => false,
-        };
-        if !due {
+        if !self.auto_due() {
+            return;
+        }
+        // Single flight: whoever gets here second waits for the first read, then finds it fresh.
+        let _flight = self.auto_flight.lock().await;
+        if !self.auto_due() {
             return;
         }
         let facts = tokio::time::timeout(AUTO_DEADLINE, host.read())
@@ -315,8 +379,26 @@ impl Reader {
         if let Ok(mut state) = self.auto.lock() {
             state.asked = Some((Instant::now(), figure.is_some()));
             if let Some(f) = figure {
-                state.last = Some(f);
+                match state.last.as_mut() {
+                    // Jitter: the published figure stands (only its measuring time moves).
+                    Some(old) if (f.gib - old.gib).abs() < AUTO_STEP_GIB => {
+                        old.measured_at_ms = f.measured_at_ms;
+                    }
+                    _ => state.last = Some(f),
+                }
             }
+        }
+    }
+
+    /// The last answer is missing or old (60 s, 10 s after a failure).
+    fn auto_due(&self) -> bool {
+        match self.auto.lock() {
+            Ok(state) => match state.asked {
+                None => true,
+                Some((at, true)) => at.elapsed() >= AUTO_FRESH,
+                Some((at, false)) => at.elapsed() >= AUTO_RETRY,
+            },
+            Err(_) => false,
         }
     }
 
@@ -391,6 +473,7 @@ impl Reader {
             self.default_gib,
         );
         self.log_auto(&choice, auto.as_ref());
+        self.sync_row(saved, row_auto, auto.as_ref());
         // The figure is held to the range as ever; `source` is `admin` only for a saved number.
         let mut figure = budget::figure(Some(choice.gib), self.default_gib, r);
         figure.admin = choice.mode == budget_auto::MODE_ADMIN;
@@ -522,6 +605,8 @@ pub fn host_from_json(v: &serde_json::Value) -> Option<EngineHost> {
         gpus,
         ram_total_gib: num(current.and_then(|c| c.get("mem_total_gb"))).filter(|n| *n > 0.0),
         ram_available_gib: num(current.and_then(|c| c.get("mem_available_gb"))),
+        // Absent or false: the manager could not read Docker, so an absent limit is unknown, not "no limit".
+        docker_read: obj.get("docker_read").and_then(serde_json::Value::as_bool) == Some(true),
         engine_limit_gib: num(obj.get("engine_mem_limit_gb")).filter(|n| *n > 0.0),
         other_services_gib: num(obj.get("other_services_gb")),
     })
@@ -834,6 +919,7 @@ mod tests {
                 {"id": "card0", "pci": "0000:04:00.0", "vram_total_mib": 16303, "source": "env"},
                 {"id": "card1", "pci": "0000:08:00.0", "vram_total_mib": 16303, "source": "env"}
             ],
+            "docker_read": true,
             "engine_mem_limit_gb": 40.0,
             "other_services_gb": 10.5
         })
@@ -901,6 +987,7 @@ mod tests {
         assert_eq!(host.ram_available_gib, Some(44.0));
         assert_eq!(host.engine_limit_gib, Some(40.0));
         assert_eq!(host.other_services_gib, Some(10.5));
+        assert!(host.docker_read);
         let gpus = host.gpus.as_ref().unwrap();
         assert_eq!(gpus.len(), 2);
         assert_eq!(
@@ -912,8 +999,13 @@ mod tests {
         let old = host_from_json(&serde_json::json!({"current": {"mem_total_gb": 29.7, "mem_available_gb": 20.0}, "history": []}))
             .unwrap();
         assert_eq!(
-            (old.gpus, old.engine_limit_gib, old.other_services_gib),
-            (None, None, None)
+            (
+                old.gpus,
+                old.engine_limit_gib,
+                old.other_services_gib,
+                old.docker_read
+            ),
+            (None, None, None, false)
         );
         // An unlimited engine container (null) and a card without a size.
         let host = host_from_json(&serde_json::json!({
@@ -1049,6 +1141,111 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
+    /// MS02 with no engine limit: the other services' memory moves the figure (74.8 at 10.5 GiB).
+    fn drifting(others_gib: f64) -> EngineHost {
+        let mut host = ms02();
+        host.engine_limit_gib = None;
+        host.other_services_gib = Some(others_gib);
+        host
+    }
+
+    fn expire(r: &Reader) {
+        r.auto.lock().unwrap().asked = None;
+    }
+
+    #[test]
+    fn a_small_drift_is_not_a_budget_change_and_a_real_one_is() {
+        let answers = vec![
+            Some(drifting(10.5)),
+            Some(drifting(10.6)),
+            Some(drifting(10.9)),
+            Some(drifting(11.5)),
+        ];
+        let (r, _a, logs, _d) = auto_reader(Switch::On, Stored::Missing, answers);
+        assert_eq!(futures_block(r.budget_gib()), Some(74.8));
+        // 74.7 and 74.4 are inside the 0.5 GiB step: the same figure, so no fence is cleared.
+        for _ in 0..2 {
+            expire(&r);
+            assert_eq!(futures_block(r.budget_gib()), Some(74.8));
+        }
+        assert_eq!(logs.lock().unwrap().len(), 1, "{:?}", logs.lock().unwrap());
+        // A move of a full step is a change (and compares against the published figure, not the
+        // last measured one, so slow drift cannot creep past the step unseen).
+        expire(&r);
+        assert_eq!(futures_block(r.budget_gib()), Some(73.8));
+        assert_eq!(logs.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unreadable_docker_facts_give_no_auto_not_the_raw_sum() {
+        // GPUs and RAM are known, Docker was not read: 85.3 would be 13.5 GiB past the engine's limit.
+        let mut host = ms02();
+        host.docker_read = false;
+        host.engine_limit_gib = None;
+        host.other_services_gib = None;
+        let (r, _a, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(host.clone())]);
+        let json = futures_block(r.get_json_async()).unwrap();
+        assert_eq!(num(&json, "budgetGib"), Some(16.0));
+        assert!(matches!(json.get("mode"), JValue::Str(s) if s == "deployment"));
+        assert!(json.get("auto").as_num().is_none() && matches!(json.get("auto"), JValue::Null));
+        // The last good Automatic row's number is what a read that fails keeps.
+        let (r, _a, _l, _d) = auto_reader(
+            Switch::On,
+            text(r#"{"mode":"auto","budgetGib":71.8}"#),
+            vec![Some(host)],
+        );
+        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+    }
+
+    #[test]
+    fn switching_from_on_to_off_with_an_automatic_row_reads_its_number_as_today_would() {
+        // The row an administrator's "Automatic" saved: `{"mode":"auto","budgetGib":71.8}`.
+        let row = r#"{"mode":"auto","budgetGib":71.8}"#;
+        let (r, asked, _l, _d) = auto_reader(Switch::Off, text(row), vec![Some(ms02())]);
+        let json = futures_block(r.get_json_async()).unwrap();
+        // Off is today's bytes: the row's number is a saved number (the APPLY rollback restores
+        // the row that was there before Automatic was chosen).
+        assert_eq!(num(&json, "budgetGib"), Some(71.8));
+        assert!(matches!(json.get("source"), JValue::Str(s) if s == "admin"));
+        assert!(matches!(json.get("mode"), JValue::Undefined));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        // Shadow reads it the same way and shows Auto beside it.
+        let (r, _a, _l, _d) = auto_reader(Switch::Shadow, text(row), vec![Some(ms02())]);
+        let json = futures_block(r.get_json_async()).unwrap();
+        assert_eq!(num(&json, "budgetGib"), Some(71.8));
+        assert!(matches!(json.get("mode"), JValue::Str(s) if s == "admin"));
+    }
+
+    /// A host whose read takes a while, counting its reads.
+    struct Slow(Arc<AtomicUsize>);
+    impl HostFacts for Slow {
+        fn read(&self) -> Pin<Box<dyn Future<Output = Option<EngineHost>> + Send + '_>> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                Some(ms02())
+            })
+        }
+    }
+
+    #[test]
+    fn concurrent_callers_share_one_read_of_the_machine() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (r, _l, _d) = reader(vec![Stored::Missing], None, HOST_64);
+        let r = Arc::new(r.with_auto(Switch::On, 8.0, Some(Box::new(Slow(Arc::clone(&reads))))));
+        futures_block(async {
+            let mut all = Vec::new();
+            for _ in 0..8 {
+                let r = Arc::clone(&r);
+                all.push(tokio::spawn(async move { r.budget_gib().await }));
+            }
+            for one in all {
+                assert_eq!(one.await.unwrap(), Some(71.8));
+            }
+        });
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn the_auto_switch_is_strict_at_startup_and_needs_the_native_budget() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
@@ -1156,6 +1353,93 @@ mod tests {
         };
         let (_, reader) = build_source(&env).unwrap().unwrap();
         assert_eq!(reader.ram_floor_gib, 6.5);
+    }
+
+    // ── The Automatic row follows Auto (core freshness) ──────────────────────────────────────
+
+    /// A sink that records the figures it was asked to write.
+    fn recording_sink(ok: bool) -> (RowSink, Arc<Mutex<Vec<f64>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        (
+            Arc::new(move |gib| {
+                log.lock().unwrap().push(gib);
+                ok
+            }),
+            seen,
+        )
+    }
+
+    fn rows_written(switch: Switch, row: Stored) -> Vec<f64> {
+        let (r, _a, _l, _d) = auto_reader(switch, row, vec![Some(ms02())]);
+        let (sink, seen) = recording_sink(true);
+        r.set_row_sink(sink);
+        futures_block(r.budget_gib());
+        let guard = seen.lock().unwrap();
+        guard.clone()
+    }
+
+    #[test]
+    fn an_automatic_row_follows_auto_by_a_step_when_enforcing() {
+        // The row says 60 (an old Auto figure); Auto is 71.8: the row is rewritten with 71.8.
+        let auto_row = r#"{"mode":"auto","budgetGib":60}"#;
+        assert_eq!(rows_written(Switch::On, text(auto_row)), [71.8]);
+        // Within a step (0.5 GiB) of Auto: no write, so no churn.
+        assert!(rows_written(Switch::On, text(r#"{"mode":"auto","budgetGib":71.5}"#)).is_empty());
+        assert_eq!(
+            rows_written(Switch::On, text(r#"{"mode":"auto","budgetGib":71.2}"#)),
+            [71.8]
+        );
+        // An admin number is the admin's: never rewritten.
+        assert!(rows_written(Switch::On, text(r#"{"budgetGib":60}"#)).is_empty());
+        // No row at all: nothing to refresh.
+        assert!(rows_written(Switch::On, Stored::Missing).is_empty());
+        // Shadow and off never enforce Auto, so they never touch the row.
+        assert!(rows_written(Switch::Shadow, text(auto_row)).is_empty());
+        assert!(rows_written(Switch::Off, text(auto_row)).is_empty());
+    }
+
+    #[test]
+    fn a_failing_row_write_is_logged_and_retried_after_thirty_seconds() {
+        let auto_row = r#"{"mode":"auto","budgetGib":60}"#;
+        let (r, _a, logs, _d) = auto_reader(Switch::On, text(auto_row), vec![Some(ms02())]);
+        let (sink, seen) = recording_sink(false);
+        r.set_row_sink(sink);
+        for _ in 0..3 {
+            futures_block(r.budget_gib());
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "not retried at once");
+        assert!(logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l == "[inference-budget] could not refresh the Automatic row"));
+        *r.row_tried.lock().unwrap() =
+            Some(Instant::now() - ROW_RETRY - Duration::from_secs(1));
+        futures_block(r.budget_gib());
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn concurrent_loads_share_one_read_of_the_machines_free_memory() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (r, _l, _d) = reader(vec![Stored::Missing], None, HOST_64);
+        let r = Arc::new(r.with_auto(
+            Switch::Off,
+            8.0,
+            Some(Box::new(Slow(Arc::clone(&reads)))),
+        ));
+        futures_block(async {
+            let mut all = Vec::new();
+            for _ in 0..8 {
+                let r = Arc::clone(&r);
+                all.push(tokio::spawn(async move { r.machine_ram().await }));
+            }
+            for one in all {
+                assert!(one.await.unwrap().is_some());
+            }
+        });
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
 
     /// Runs one future to its end on a throwaway runtime.

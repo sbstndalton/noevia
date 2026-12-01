@@ -847,6 +847,24 @@ impl App {
         let version = health::local_version(&config.dist, config.stamp_version.as_deref());
         let identity = Arc::new(identity::IdentityLayer::new(&config));
         let writes = Arc::new(upkeep::WriterLayer::new(&config));
+        // The Automatic budget row follows Auto (core's own readers see a current figure).
+        if let Some((_, reader)) = config.inference_budget.as_ref() {
+            let writes = Arc::clone(&writes);
+            reader.set_row_sink(Arc::new(move |gib| {
+                writes
+                    .writer()
+                    .and_then(|w| {
+                        w.write(|tx| {
+                            tx.set_inference_budget(
+                                server_store::RustInferenceBudget::owned(),
+                                &model_writes::budget_auto::row_auto(gib),
+                            )
+                            .map(|_| ())
+                        })
+                    })
+                    .is_ok()
+            }));
+        }
         let accounts = Arc::new(account_routes::AccountLayer::new(&config));
         let feature_context = feature_context::Layer::new(&config, Arc::clone(&writes));
         let routing_files = config.rust_routing_mode.map(|_| {

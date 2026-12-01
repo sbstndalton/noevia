@@ -90,7 +90,10 @@ pub struct EngineHost {
     pub ram_total_gib: Option<f64>,
     /// What is free right now (`MemAvailable`; the admission check reads it, Auto does not).
     pub ram_available_gib: Option<f64>,
-    /// The engine container's memory limit (`None`: unlimited or unknown).
+    /// The Docker facts below were read in full. False means UNKNOWN: an absent limit is then not
+    /// "no limit" and an absent figure is not 0, so Auto is not computed.
+    pub docker_read: bool,
+    /// The engine container's memory limit (`None`: no limit, when `docker_read`).
     pub engine_limit_gib: Option<f64>,
     /// What the machine's other services use (`None`: unknown).
     pub other_services_gib: Option<f64>,
@@ -115,9 +118,11 @@ fn known(n: Option<f64>) -> Option<f64> {
     n.filter(|n| n.is_finite() && *n >= 0.0)
 }
 
-/// `VRAM + min(RAM - reserve - other services, engine limit)`, one decimal. `None` when the RAM
-/// total or the GPU list is not known, or the figure is not above zero. An unknown figure of other
-/// services counts as none (the always-on free-RAM check is the net for that).
+/// `VRAM + min(RAM - reserve - other services, engine limit)`, one decimal. `None` (unknown, so
+/// the caller keeps its last good figure, then the saved or deployment budget) when the RAM total,
+/// the GPU list or the Docker facts (the engine limit and the other services' memory) are not
+/// known, or the figure is not above zero. Fail closed: a limit that could not be read is never
+/// "no limit" and an unread sum of other services is never 0.
 pub fn auto(
     host: &EngineHost,
     reserve_gib: f64,
@@ -128,9 +133,12 @@ pub fn auto(
     let ram_total = known(host.ram_total_gib).filter(|n| *n > 0.0)?;
     let reserve = known(Some(reserve_gib))?;
     let vram: f64 = gpus.iter().filter_map(|g| known(Some(g.vram_gib))).sum();
-    let others = known(host.other_services_gib);
+    if !host.docker_read {
+        return None;
+    }
+    let others = known(host.other_services_gib)?;
     let limit = known(host.engine_limit_gib).filter(|n| *n > 0.0);
-    let mut ram_for_models = (ram_total - reserve - others.unwrap_or(0.0)).max(0.0);
+    let mut ram_for_models = (ram_total - reserve - others).max(0.0);
     if let Some(limit) = limit {
         ram_for_models = ram_for_models.min(limit);
     }
@@ -140,7 +148,7 @@ pub fn auto(
         vram_gib: round1(vram),
         ram_total_gib: round1(ram_total),
         reserve_gib: round1(reserve),
-        other_services_gib: others.map(round1),
+        other_services_gib: Some(round1(others)),
         engine_limit_gib: limit.map(round1),
         gpus: gpus
             .iter()
