@@ -556,6 +556,12 @@ function createChatHandler({
       if (!(chatUser && authService && typeof authService.diaryEnabled === 'function' && authService.diaryEnabled(chatUser.id))) { for (let k = selectedBoxes.length - 1; k >= 0; k--) if (selectedBoxes[k] === 'diary') selectedBoxes.splice(k, 1); }
       // A sign-in server's tools reach only the accounts that signed in to it themselves.
       { const oauthIds = oauthServerIds(); for (let k = selectedBoxes.length - 1; k >= 0; k--) if (oauthIds.has(selectedBoxes[k]) && !accountReady(chatUser?.id, selectedBoxes[k])) selectedBoxes.splice(k, 1); }
+      // #3492: a box on the Nextcloud MCP server reaches only an account whose own Nextcloud connection is usable
+      // (tools-mode.cjs createAutomaticToolsReady, the check its tool call makes before forwarding the credential),
+      // however it was chosen. Before, only Automatic checked; a hand-picked box was offered while disconnected and
+      // every call failed.
+      { const ready = automaticToolsReady(chatUser); const byId = new Map(allToolboxes().map((b) => [b.id, b]));
+        for (let k = selectedBoxes.length - 1; k >= 0; k--) { const box = byId.get(selectedBoxes[k]); if (box && !ready(box)) selectedBoxes.splice(k, 1); } }
       return selectedBoxes;
     };
     // Skills whose instructions this exchange put in front of the model: file -> the SHA-256 loaded.

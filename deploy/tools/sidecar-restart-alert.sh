@@ -9,6 +9,8 @@
 # container and image, exit code 0 and at most N (default 10) restarts since the last run is expected
 # and silent; a non-zero exit, a replaced container/image or a burst above N still alerts (crash loop).
 # --ack rewrites state without alerting (run right after an intentional deploy).
+# --prefix P: only containers named P*; state lines of another prefix (after a change of P) are dropped,
+# never reported as gone (#2915). Counters and N are decimal: a leading zero is not octal (#2915).
 # Remote services (#1843): with NOEVIA_REMOTE_SERVICES set (decision, sensitivity, embedding, reranker on
 # another Inference machine) each is health-probed through remote-services.sh (see that file for the
 # NOEVIA_REMOTE_<ROLE>_HEALTH_URL and optional _AUTH_FILE variables; LAN/Tailscale only, bounded). A service
@@ -27,7 +29,18 @@ oneshot_max=10
 oneshot_names=()
 IFS=',' read -r -a oneshot_names <<< "${NOEVIA_ONESHOT_SERVICES-code-verify}"
 
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+
+# dec N: N as a decimal number (a leading zero is not octal), or empty when N is not 1 to 18 digits (#2915).
+dec() { [[ "$1" =~ ^[0-9]{1,18}$ ]] && printf '%s' "$((10#$1))"; }
+# tsv_split LINE: its tab-separated fields into the array F. Not `IFS=$'\t' read`: a tab is IFS whitespace, so an
+# empty field there would merge with the next separator and move every later field one place left (#2915).
+tsv_split() {
+  local rest="$1" sep=$'\t'
+  F=()
+  while [[ "$rest" == *"$sep"* ]]; do F+=("${rest%%"$sep"*}"); rest="${rest#*"$sep"}"; done
+  F+=("$rest")
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,7 +49,7 @@ while [[ $# -gt 0 ]]; do
     --strict) strict=true ;;
     --prefix) [[ $# -ge 2 ]] || { usage >&2; exit 64; }; prefix="$2"; shift ;;
     --oneshot) [[ $# -ge 2 ]] || { usage >&2; exit 64; }; oneshot_names+=("$2"); shift ;;
-    --oneshot-max) [[ $# -ge 2 && "$2" =~ ^[0-9]+$ ]] || { usage >&2; exit 64; }; oneshot_max="$2"; shift ;;
+    --oneshot-max) [[ $# -ge 2 ]] && oneshot_max="$(dec "$2")" && [[ -n "$oneshot_max" ]] || { usage >&2; exit 64; }; shift ;;
     --prefix=*) prefix="${1#*=}" ;;
     --state) [[ $# -ge 2 ]] || { usage >&2; exit 64; }; state="$2"; shift ;;
     --state=*) state="${1#*=}" ;;
@@ -91,8 +104,8 @@ remote_check() {
       [[ -n "$legacy" && "${l%%"$t"*}" == "$legacy" ]] && legacy_line="$l"
     done <<< "$old"
     [[ -n "$line" ]] || line="$legacy_line"
-    if [[ -n "$line" ]]; then IFS="$t" read -r _ pstate pfails palerted <<< "$line"; fi
-    [[ "$pfails" =~ ^[0-9]+$ ]] || pfails=0
+    if [[ -n "$line" ]]; then tsv_split "$line"; pstate="${F[1]-}"; pfails="${F[2]-}"; palerted="${F[3]-}"; fi
+    pfails="$(dec "$pfails")"; [[ -n "$pfails" ]] || pfails=0
     [[ "$palerted" == 1 ]] || palerted=0
     case "$st" in
       healthy|unconfigured)
@@ -153,7 +166,7 @@ if [[ "$ack" == true || "$first_run" == true ]]; then
 else
   while IFS= read -r cur; do
     [[ -n "$cur" ]] || continue
-    IFS="$tab" read -r name id started count image exitcode status <<< "$cur"
+    tsv_split "$cur"; name="${F[0]-}" id="${F[1]-}" started="${F[2]-}" count="${F[3]-}" image="${F[4]-}" exitcode="${F[5]-}" status="${F[6]-}"
     if ! prev="$(lookup "$name" "$old")"; then
       if [[ "$strict" == true ]]; then
         if ! send warning "$name appeared" "New container $name (image $image, started $started, status $status)."; then
@@ -164,8 +177,12 @@ else
       fi
       keep "$cur"; continue
     fi
-    IFS="$tab" read -r _ pid pstarted pcount pimage _ pstatus <<< "$prev"
-    if [[ "$pid" == "$id" && "$pstarted" == "$started" && "$pcount" == "$count" && "$pimage" == "$image" ]]; then
+    tsv_split "$prev"; pid="${F[1]-}" pstarted="${F[2]-}" pcount="${F[3]-}" pimage="${F[4]-}" pstatus="${F[6]-}"
+    # Counters as decimal numbers (empty: not a number): a hand-edited 08 is 8, never an arithmetic error (#2915).
+    dcount="$(dec "$count")"; dpcount="$(dec "$pcount")"
+    same_count=false
+    if [[ -n "$dcount" && -n "$dpcount" ]]; then [[ "$dcount" == "$dpcount" ]] && same_count=true; else [[ "$pcount" == "$count" ]] && same_count=true; fi
+    if [[ "$pid" == "$id" && "$pstarted" == "$started" && "$same_count" == true && "$pimage" == "$image" ]]; then
       # Same run: only a running -> not-running transition is news (stop/death).
       if [[ "$pstatus" == running && "$status" != running ]]; then
         logs="$(docker logs --tail 3 "$name" 2>&1 | cut -c1-200 | awk 'NR>1{printf " | "} {printf "%s", $0}')"
@@ -176,15 +193,15 @@ else
       keep "$cur"; continue
     fi
     expected=false
-    if [[ "$pid" == "$id" && "$pimage" == "$image" && "$exitcode" == 0 && "$count" =~ ^[0-9]+$ && "$pcount" =~ ^[0-9]+$ \
-          && "$count" -ge "$pcount" && $((count - pcount)) -le "$oneshot_max" ]]; then
+    if [[ "$pid" == "$id" && "$pimage" == "$image" && "$exitcode" == 0 && -n "$dcount" && -n "$dpcount" \
+          && "$dcount" -ge "$dpcount" && $((dcount - dpcount)) -le "$oneshot_max" ]]; then
       for o in ${oneshot_names[@]+"${oneshot_names[@]}"}; do
         [[ -n "$o" && "$name" == *"$o"* ]] && expected=true
       done
     fi
     if [[ "$expected" == true ]]; then keep "$cur"; continue; fi
     level=warning
-    if [[ "$count" =~ ^[0-9]+$ && "$pcount" =~ ^[0-9]+$ && "$count" -gt "$pcount" ]] || [[ "$exitcode" != 0 ]]; then
+    if [[ -n "$dcount" && -n "$dpcount" && "$dcount" -gt "$dpcount" ]] || [[ "$exitcode" != 0 ]]; then
       level=alert
     fi
     logs="$(docker logs --tail 3 "$name" 2>&1 | cut -c1-200 | awk 'NR>1{printf " | "} {printf "%s", $0}')"
@@ -200,8 +217,10 @@ else
   while IFS= read -r prev; do
     [[ -n "$prev" ]] || continue
     name="${prev%%"$tab"*}"
+    # #2915: a line of another prefix (the prefix changed) is not this run's container: dropped, not "gone".
+    [[ "$name" == "$prefix"* ]] || continue
     lookup "$name" "$current" >/dev/null && continue
-    IFS="$tab" read -r _ pid pstarted _ pimage _ _ <<< "$prev"
+    tsv_split "$prev"; pid="${F[1]-}" pstarted="${F[2]-}" pimage="${F[4]-}"
     if ! send alert "$name gone" "Container $name (${pid:0:12}, image $pimage, started $pstarted) no longer exists."; then
       echo "notify failed for $name; will retry next run" >&2; keep "$prev"
     fi

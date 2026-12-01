@@ -328,6 +328,16 @@ for p in 0100:2100:1100 08021:10021:9021; do
   run UI_PORT="$p" >/dev/null 2>"$work/err"
   check "UI_PORT=$p is read as decimal: store port $want_store, legacy port $want_legacy" 'grep -q "^node SSTORE= SPORT=$want_store STOKLEN=64$" "$work/log" && grep -q "^node UI_HOST=127.0.0.1 UI_PORT=$want_legacy " "$work/log"'
 done
+# #3512: UI_PORT is 1 to 5 digits. A longer number (20 digits overflow the shell's integers) is refused before any
+# test or arithmetic reads it: exit 2, the usual message, no shell error, nothing started. 00100 (5 digits) is still port 100.
+for p in 18446744073709559637 99999999999999999999 000000000000000008021 123456; do
+  reset; touch "$work/die-front"
+  run UI_PORT="$p" >/dev/null 2>"$work/err"; rc=$?
+  check "UI_PORT=$p (more than 5 digits) is refused before the range test, nothing started" '[ $rc -eq 2 ] && grep -q "UI_PORT '"'"'$p'"'"' leaves no room for the legacy port" "$work/err" && ! grep -qiE "integer|expected|base|syntax" "$work/err" && [ ! -s "$work/log" ]'
+done
+reset; touch "$work/die-front"
+run UI_PORT=00100 >/dev/null 2>"$work/err"
+check "UI_PORT=00100 (5 digits) is still port 100: store port 2100" 'grep -q "^node SSTORE= SPORT=2100 STOKLEN=64$" "$work/log"'
 # The start id (#1071): one fresh 32-hex id per start, the same for both processes, never inherited.
 start_of() { sed -n "s/^$1 START=//p" "$work/log"; }
 reset; touch "$work/die-front"
