@@ -737,8 +737,6 @@ jobs:
           set -euo pipefail
           NOEVIA_CORE_CHECKOUT="$GITHUB_WORKSPACE/core" cargo test --locked -p noevia-server --test history_store --test history_save
           cargo test --locked -p server-projects --test history_sanitize_differential
-      - name: The checked-in transcript sanitiser fixture is what core's own sanitiser records today (sbstndalton/noevia#2157)
-        run: tools/check-history-sanitize-fixture.sh "$GITHUB_WORKSPACE/core"
       - name: Project replay seed contract and corruption controls
         run: python3 -B tools/project-seed.test.py
       - name: Replay against Node directly (reference data dir)

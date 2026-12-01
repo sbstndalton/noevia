@@ -27,7 +27,7 @@ const EDIT_QUEUED: &str =
     "Correction is queued but could not be saved yet. It will retry when storage is available.";
 const MALFORMED: &str = "The entry cannot be edited safely: malformed or missing block";
 /// The 503 for an append whose journal entry was quarantined (noevia#2377), as `log_exchange` raises it.
-const QUARANTINED: &str = "The entry could not be saved and was set aside";
+pub(crate) const QUARANTINED: &str = "The entry could not be saved and was set aside";
 
 /// What a write route needs of the tenant.
 pub struct Ctx<'a> {

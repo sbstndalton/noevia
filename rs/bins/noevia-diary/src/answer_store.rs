@@ -301,6 +301,9 @@ pub fn log_exchange(
             Ok(xid)
         }
         Ok(false) => Err((true, writes::PENDING_NATIVE.to_string())),
+        // The journal row exists (and changed state: quarantined, older rows recovered), so the
+        // caller must still note the native write; only the wording says it was set aside.
+        Err(e) if e.is_quarantined() => Err((true, writes::QUARANTINED.to_string())),
         Err(e) => Err(failed(e)),
     }
 }

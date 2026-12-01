@@ -39,6 +39,14 @@ use std::time::{Duration, Instant};
 /// A lock file older than this belongs to a writer that died.
 pub const LOCK_STALE: Duration = Duration::from_secs(30);
 const LOCK_WAIT: Duration = Duration::from_secs(5);
+/// Added to every waiter bound in `reply_within`.
+const REPLY_MARGIN: Duration = Duration::from_secs(1);
+/// The longest the front takes to answer a request for ONE write (noevia#2340): the writer may be
+/// in a lock wait for an earlier write or a heal try (`LOCK_WAIT`) while this request's own job,
+/// already queued when `reply_within` runs, waits a second `LOCK_WAIT`, plus `REPLY_MARGIN`. That is
+/// 11 s (about 10 s in practice). Core's bridge deadline (`BRIDGE_TIMEOUT_MS` in
+/// `core/server/preset-reload.cjs`) must be longer; its test reads this line.
+pub const BRIDGE_REPLY_BOUND: Duration = Duration::from_secs(11);
 
 const LOADED: &str = "A model is loaded. Unload it to apply the new settings.";
 const IN_PROGRESS: &str = "Requests are in progress. Try again when chats finish.";
@@ -371,8 +379,8 @@ impl Shared {
     /// How long a waiter waits for its write: every write queued up to and including its own, plus
     /// the one (or a heal try) in progress, at the lock wait each, and a margin. Past that it counts
     /// as not saved, so a stuck writer can never hold a caller (or the maintenance hold) forever.
-    /// For one write that is the lock wait plus the second: 6 s with the production lock wait. Core's
-    /// bridge deadline (`BRIDGE_TIMEOUT_MS`, 7 s) is chosen to outlast it (noevia#2340).
+    /// The caller's own job is already queued when this runs, so for one write that is two lock waits
+    /// plus the margin: `BRIDGE_REPLY_BOUND`, 11 s with the production lock wait (noevia#2340).
     fn reply_within(&self, st: &State) -> Duration {
         let writes = u32::try_from(st.queue.len())
             .unwrap_or(u32::MAX)
@@ -380,7 +388,7 @@ impl Shared {
         self.timing
             .lock_wait
             .saturating_mul(writes)
-            .saturating_add(Duration::from_secs(1))
+            .saturating_add(REPLY_MARGIN)
     }
 }
 
@@ -1644,6 +1652,13 @@ mod tests {
         // Its own it does remove.
         drop(take_lock(&file, LOCK_WAIT).unwrap());
         assert!(!lock_path(&file).exists());
+    }
+
+    /// noevia#2340: the bound Core's bridge deadline is checked against is what `reply_within` gives
+    /// the production lock wait for one write whose own job is already queued behind one in progress.
+    #[test]
+    fn the_bridge_reply_bound_is_two_lock_waits_and_the_margin() {
+        assert_eq!(BRIDGE_REPLY_BOUND, LOCK_WAIT * 2 + REPLY_MARGIN);
     }
 
     /// Fast clocks for the tests: no heal unless asked, a short lock wait.

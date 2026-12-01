@@ -76,6 +76,11 @@ jobs:
               - 'docs/research-skills-mcp-loading.md'
               - 'docs/handoffs/2026-09-25-run-plan-26*.md'
               - 'release/versions.lock'
+              # #2157: the transcript sanitiser fixture check below.
+              - 'rs/tools/**'
+              - 'rs/crates/server-projects/tests/fixtures/**'
+              - 'core/server/chat-sources.cjs'
+              - 'core/server/chat-variants.cjs'
             assembly:
               - 'deploy/**'
               - 'build/**'
@@ -164,6 +169,11 @@ jobs:
         if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-chat-mirror-pairing.sh
         if: env.RUN_JOB == 'true'
+      # sbstndalton/noevia#2157: the checked-in transcript sanitiser fixture is what core's own sanitiser
+      # records today (needs node and jq; a missing jq fails the step).
+      - name: Transcript sanitiser fixture matches core
+        if: env.RUN_JOB == 'true'
+        run: bash rs/tools/check-history-sanitize-fixture.sh "$GITHUB_WORKSPACE/core"
       - name: Reranker Core/Rust pairing guard
         if: env.RUN_JOB == 'true'
         env:

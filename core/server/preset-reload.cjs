@@ -179,10 +179,13 @@ function createReloadGuard({ stateFile = null, check = (req) => require('./dav-p
 // the baseline needs a front with the rust-preset-baseline capability.
 const PRESET_BASELINE_BRIDGE = 'noevia-preset-baseline-bridge/1';
 const NODE_BOOT = crypto.randomUUID();
-// noevia#2340: longer than the front's worst answer for one write (its lock wait, LOCK_WAIT_MS, plus
-// the 1 s reply margin in noevia-rs model_maint/reload.rs `reply_within`: 6 s), so a busy lock is
-// answered "not saved" by the front, not logged here as "did not reach the front".
-const BRIDGE_TIMEOUT_MS = 7000;
+// noevia#2340: longer than the front's worst answer for one write: `BRIDGE_REPLY_BOUND` in
+// rs/bins/noevia-server/src/model_maint/reload.rs (11 s: two lock waits, because the request's own job
+// is already queued while an earlier write or heal try waits on the lock, plus a 1 s margin; about
+// 10 s in practice). A busy lock is then answered "not saved" by the front, not logged here as "did
+// not reach the front". preset-reload-bridge.test.cjs reads that constant. A request that queues
+// behind several writes can still wait longer; that case is not covered (it fails closed).
+const BRIDGE_TIMEOUT_MS = 12000;
 const BRIDGE_PROTOCOL = 1;
 const SESSION_TRIES = 3;
 const ORIGIN = /^[a-z0-9_-]{1,64}$/;

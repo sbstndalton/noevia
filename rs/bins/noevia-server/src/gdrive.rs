@@ -1274,8 +1274,11 @@ impl Drive {
             let _ = self.disconnect(slot.clone()).await;
         }
         self.mem().remove(&slot.key());
-        // noevia#2213: the backup slot is this account's too when it is the recorded owner; left
-        // as it was, no other administrator would own it (owns_backup) and none could disconnect it.
+        // noevia#2213: the backup slot is this account's too when it is the recorded owner. Another
+        // administrator could already disconnect or reconnect it from Off-site backup (those routes
+        // need only the Admin role); what this changes is that the deleted account's id is no longer
+        // kept in the record or published. The slot stays ownerless (owns_backup is false for every
+        // user) until an administrator signs in again.
         self.release_backup_owner(user);
         self.publish();
     }

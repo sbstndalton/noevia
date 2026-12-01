@@ -298,7 +298,7 @@ pub fn update_standing_sections(
         ("today", PyVal::Str(today)),
     ]);
     let id = c.journal.enqueue("index_update", &payload)?;
-    let _ = writes::apply_entry(c, &id, || {
+    let applied = writes::apply_entry(c, &id, || {
         c.store.guarded_write_fallible(&index_path, |current| {
             let mut idx = ix::parse_index(current)
                 .map_err(|e| WriteFailure::Infra(write::Error::other(e.to_string())))?;
@@ -312,7 +312,14 @@ pub fn update_standing_sections(
             };
             Ok((next, changed))
         })
-    })?;
+    });
+    // A quarantined row is set aside, not a failure of this update (noevia#2377): as before, the
+    // caller still gets the id and the journal row carries the outcome.
+    match applied {
+        Ok(_) => {}
+        Err(e) if e.is_quarantined() => {}
+        Err(e) => return Err(e),
+    }
     Ok(Some(id))
 }
 
