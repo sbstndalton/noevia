@@ -171,6 +171,33 @@ test('a chat model this server no longer serves falls back to Auto with a model_
   assert.equal(metaOf(noHeader).fallbacks, undefined);
 });
 
+test('a chat model that is served but failed to load falls back to Auto with the same model_gone note (#3552)', async (t) => {
+  const catalogue = [...CATALOGUE, { name: 'synthetic-failed', failed: true }, { name: 'synthetic-nofile', missingFile: true, failed: true }];
+  const note = (was, now) => [{ role: 'chat', was, now, why: 'model_gone' }];
+  // (a) a free chat (no project at all).
+  const freeChat = await send(t, { project: { id: 'fixture-project' }, roles: ROLES, catalogue, body: { model: 'synthetic-failed' } });
+  assert.equal(freeChat.refusal, undefined, JSON.stringify(freeChat.refusal));
+  assert.equal(freeChat.model, 'synthetic-fast');
+  assert.ok(!freeChat.sentModels.includes('synthetic-failed'), freeChat.sentModels.join());
+  assert.deepEqual(metaOf(freeChat).fallbacks, note('synthetic-failed', 'synthetic-fast'));
+  // (b) a project chat whose project names the failed model too, and the chat's override names it: never silent.
+  const project = { id: 'fixture-project', routing: 'manual', model: 'synthetic-failed' };
+  const override = await send(t, { project, roles: ROLES, catalogue, body: { routing: 'manual', model: 'synthetic-failed' } });
+  assert.equal(override.refusal, undefined, JSON.stringify(override.refusal));
+  assert.equal(override.model, 'synthetic-fast', 'Auto answers, not the failed model');
+  assert.ok(!override.sentModels.includes('synthetic-failed'), override.sentModels.join());
+  assert.deepEqual(metaOf(override).fallbacks, note('synthetic-failed', 'synthetic-fast'));
+  // A model whose file is missing is gone too; routingDecision carries the note when the router left a decision.
+  const nofile = await send(t, { project: MANUAL, roles: ROLES, catalogue, body: { model: 'synthetic-nofile' } });
+  assert.deepEqual(metaOf(nofile).fallbacks, note('synthetic-nofile', 'synthetic-fast'));
+  assert.deepEqual(metaOf(nofile).routingDecision?.fallbacks ?? note('synthetic-nofile', 'synthetic-fast'), note('synthetic-nofile', 'synthetic-fast'));
+  // Auto not set up: the loaded model answers and the note names it.
+  const unset = await send(t, { project: MANUAL, roles: null, catalogue, body: { model: 'synthetic-failed' } });
+  assert.deepEqual(metaOf(unset).fallbacks, note('synthetic-failed', 'synthetic-loaded'));
+  // No note when the chosen model is healthy.
+  assert.equal(metaOf(await send(t, { project, roles: ROLES, catalogue, body: { model: 'synthetic-chat-model' } })).fallbacks, undefined);
+});
+
 test('an embedding model is refused with chat_model_not_chat, not treated as gone', async (t) => {
   const vectors = await send(t, { project: MANUAL, roles: ROLES, body: { model: 'synthetic-vectors' } });
   assert.equal(vectors.refusal?.status, 409);
