@@ -35,7 +35,8 @@ use axum::http::{Response, StatusCode};
 use chat_prepare::offer::{self, OfferInput, ToolTurn};
 use chat_prepare::retrieval::{self, Answer as RetrievalAnswer, Loaded};
 use chat_prepare::roles::{
-    creative_move_is_free, is_chat_generation_model, missing_roles, stale_roles_error, Role,
+    creative_move_is_free, fall_back_stale_roles, fallbacks_note, is_chat_generation_model,
+    missing_roles, stale_roles_error, Role,
 };
 use chat_prepare::shadow::{ShadowRetrieval, CODE_ROUTE_NOTE};
 use chat_prepare::toolboxes::{Toolbox, Writes};
@@ -1616,6 +1617,8 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     // Lines core writes to stdout on this turn's path ([tools] move), written once the turn is served.
     let mut pending_lines: Vec<String> = Vec::new();
 
+    // #3505: the roles that fell back to a served model this turn (the stored roles stay as saved).
+    let mut fallbacks: Vec<chat_prepare::roles::Fallback> = Vec::new();
     if wants_auto {
         if !roles.truthy() {
             return Outcome::Response(json_error(
@@ -1632,9 +1635,28 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             .into_iter()
             .filter(|(r, _)| *r != Role::Creative)
             .collect();
-        if let Ok(Some(err_msg)) = stale_roles_error(&non_creative_missing) {
-            return Outcome::Response(json_error(StatusCode::CONFLICT, &err_msg));
-        }
+        // #3505: a role whose model is gone answers with a served chat model (the stored roles stay
+        // as they are); only when nothing served can answer does the 409 stand.
+        let roles = if non_creative_missing.is_empty() {
+            roles.clone()
+        } else {
+            let sys_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
+            match fall_back_stale_roles(&roles, &non_creative_missing, &cat_jvalue, &sys_roles) {
+                Some((r, done)) => {
+                    fallbacks = done;
+                    r
+                }
+                None => {
+                    if let Ok(Some(err_msg)) = stale_roles_error(&non_creative_missing) {
+                        return Outcome::Response(stale_roles_response(
+                            &err_msg,
+                            &non_creative_missing,
+                        ));
+                    }
+                    roles.clone()
+                }
+            }
+        };
         // System One (system-one-router.cjs classifyWithDetails, features.systemOneRouting): with a
         // backend and Fast + Smart set, a plainly simple ask goes Fast with no call (precheck); any other
         // message asks the decision service (chat_decision_native, port-6e) with core's sealed deadline, and a
@@ -1798,6 +1820,11 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         }
         if let Some(entry) = classifier_log {
             decision_logs.push(("route", entry));
+        }
+        if !fallbacks.is_empty() {
+            if let Some(JValue::Obj(items)) = routing_decision.as_mut() {
+                wtf16::set(items, "fallbacks", fallbacks_note(&fallbacks));
+            }
         }
         // core main chat.cjs (969e51d): each Automatic turn logs who chose the route and the decision
         // call's milliseconds, nothing else (no content), so the live proof can measure its p95.
@@ -2041,6 +2068,18 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                             crate::chat_tool_move_native::fresh_roles(&user_dir).await
                         else {
                             return Outcome::Defer("tool-move-roles");
+                        };
+                        // #3505: the same substitutes as the pick, so the move never lands on a
+                        // model that is gone.
+                        let fresh = match missing_roles(&fresh, &cat_jvalue) {
+                            Ok(m) if !m.is_empty() => {
+                                let sys = crate::model_kind::roles_beside(
+                                    app.config.sizing.presets_path(),
+                                );
+                                fall_back_stale_roles(&fresh, &m, &cat_jvalue, &sys)
+                                    .map_or(fresh, |(r, _)| r)
+                            }
+                            _ => fresh,
                         };
                         let moved = match crate::chat_tool_move_native::route(
                             crate::chat_tool_move_native::gate(),
@@ -2286,6 +2325,10 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         }
         if let Some(d) = &routing_decision {
             meta.push(("routingDecision".to_string(), d.clone()));
+        }
+        // Also beside the decision, so a turn without one still says it fell back.
+        if !fallbacks.is_empty() {
+            meta.push(("fallbacks".to_string(), fallbacks_note(&fallbacks)));
         }
         if let Some(cp) = context_profile {
             meta.push(("contextProfile".to_string(), JValue::Str(cp.to_owned())));
@@ -2672,6 +2715,24 @@ fn with_effective_role(decision: JValue, role: Role) -> JValue {
 
 /// core main chat.cjs's per-Automatic-turn line: `[route] source=<source> decisionMs=<n|none>`,
 /// `n` being `Math.round(routingDecision.latencyMs)` when that is a finite number.
+/// The 409 for Automatic roles that name models no longer installed when nothing served can stand
+/// in: the error text plus a fixed code and the gone roles, so a client needs no sentence parsing.
+fn stale_roles_response(error: &str, missing: &[(Role, JValue)]) -> Response<Body> {
+    let gone = JValue::Arr(
+        missing
+            .iter()
+            .map(|(r, m)| JValue::obj([("role", JValue::from(r.as_str())), ("model", m.clone())]))
+            .collect(),
+    );
+    let body = wtf16::stringify(&JValue::obj([
+        ("error", JValue::Str(error.to_owned())),
+        ("code", JValue::from("auto_roles_stale")),
+        ("missing", gone),
+    ]))
+    .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned());
+    reply::json_text(StatusCode::CONFLICT, body, true)
+}
+
 fn route_line(source: &str, decision: Option<&JValue>) -> String {
     match decision.map(|d| d.get("latencyMs")) {
         Some(JValue::Num(n)) if n.is_finite() => {

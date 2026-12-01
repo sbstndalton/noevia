@@ -673,8 +673,15 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
         r#"{"chatId":"qa-stale","message":"hi","history":[]}"#,
     )
     .await;
-    assert_eq!(st, 409, "{body}");
+    // #3505: a role whose model is gone answers with a served chat model instead of the 409, the
+    // saved roles stay as they are, and the route says it fell back.
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("\"fallbacks\""), "{body}");
     assert!(body.contains("gone-model"), "{body}");
+    assert_eq!(
+        std::fs::read_to_string(f.user_dir.join("auto-roles.json")).unwrap(),
+        r#"{"fast":"gone-model","smart":"good"}"#
+    );
     assert!(f.node.hits.lock().unwrap().is_empty());
 
     // 8. Fail-closed deferral of uncovered turns (assets, compactOnly, skillId -> hits DeadNode 503).
@@ -788,6 +795,55 @@ async fn supervision_and_tool_gate_are_native() {
             .any(|h| h == "POST /internal/chat/turn"),
         "a gated turn is native"
     );
+}
+
+/// #3505: every saved role names a model that is no longer installed (the production case after
+/// the llama-1 switch): the Automatic chat still answers, on the one served chat model, and the
+/// roles file is left alone. With the switch OFF the turn is Node's, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_auto_roles_fall_back_to_a_served_model() {
+    const ROLES: &str = r#"{"fast":"gone-a","smart":"gone-b","vision":"gone-c"}"#;
+    let f = spawn_front(true, true, false, &[]).await;
+    std::fs::write(f.user_dir.join("auto-roles.json"), ROLES).unwrap();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-3505","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("model_gone"), "{body}");
+    let reqs = f.engine.chat_requests.lock().unwrap().clone();
+    let streamed = reqs
+        .iter()
+        .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
+        .expect("a streamed request");
+    assert_eq!(streamed["model"], "good", "{streamed}");
+    assert_eq!(
+        std::fs::read_to_string(f.user_dir.join("auto-roles.json")).unwrap(),
+        ROLES
+    );
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // Switch OFF: Node answers the turn (the test's Node is dead), nothing is decided here.
+    let off = spawn_front(false, true, false, &[]).await;
+    std::fs::write(off.user_dir.join("auto-roles.json"), ROLES).unwrap();
+    let (st, body) = post_chat(
+        off.addr,
+        Some(&off.jar),
+        Some(&off.csrf),
+        r#"{"chatId":"qa-3505-off","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(off
+        .node
+        .hits
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|h| h == "POST /internal/chat/turn"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
