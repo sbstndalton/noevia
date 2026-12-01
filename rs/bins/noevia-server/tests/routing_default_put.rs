@@ -200,6 +200,29 @@ async fn recorded_node_cases_through_the_front() {
                 assert_eq!(projects_after, projects, "{name}");
                 continue;
             }
+            Some("internal-projects-skipped") => {
+                // #2388: Node flips the internal projects too (updated 4); the front leaves them alone.
+                assert_eq!(
+                    (status, reply.as_str()),
+                    (200, r#"{"routing":"manual","updated":1}"#),
+                    "{name}"
+                );
+                assert_eq!(
+                    prefs_after,
+                    expected["preferences"].as_str().map(decode_hex),
+                    "{name}"
+                );
+                let saved: Value = serde_json::from_slice(&projects_after.unwrap()).unwrap();
+                for project in saved["projects"].as_array().unwrap() {
+                    let id = project["id"].as_str().unwrap();
+                    assert_eq!(
+                        project.get("routing").is_some(),
+                        id == "proj-qa-4",
+                        "{name}: {id}"
+                    );
+                }
+                continue;
+            }
             Some(other) => panic!("{name}: unknown difference {other}"),
             None => {}
         }

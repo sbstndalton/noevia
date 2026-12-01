@@ -160,15 +160,30 @@ fn units(s: &str) -> Vec<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotAProject;
 
+/// core's `diaryExtras.internalProject`: the Diary's extras project, a chat's attachments project and a
+/// coworker's backing project. They are never listed to the person.
+fn internal_project(project: &JValue) -> bool {
+    project.get("id").as_str().is_some_and(|id| {
+        id == "cowork-diary-extras"
+            || id.starts_with("cowork-chat-context-")
+            || id.starts_with("specialist-")
+    })
+}
+
 /// `for (const project of ws.projects) if (project.routing !== routing) { project.routing = routing;
 /// project.updatedAt = now; updated++; }`: the number of projects changed.
+///
+/// Deliberate difference from Node (#2388, approved): the internal projects (see `internal_project`) are
+/// skipped, so the Diary extras project keeps its manual routing and `updated` counts only projects the
+/// person can see. Node's route still flips them (its recorded case `projects-internal-ids` is marked
+/// `internal-projects-skipped` in the differential tests).
 pub fn apply(projects: &mut [JValue], routing: Routing, now_ms: i64) -> Result<usize, NotAProject> {
     if projects.iter().any(|p| !matches!(p, JValue::Obj(_))) {
         return Err(NotAProject);
     }
     let mut updated = 0usize;
     for project in projects.iter_mut() {
-        if project.get("routing").as_str() == Some(routing.as_str()) {
+        if internal_project(project) || project.get("routing").as_str() == Some(routing.as_str()) {
             continue;
         }
         if let JValue::Obj(items) = project {
