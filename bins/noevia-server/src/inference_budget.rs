@@ -273,6 +273,11 @@ impl Reader {
         }
     }
 
+    /// A model manager is configured (`MODEL_LOADER_URL`): the engine may run on another machine.
+    pub fn machine_configured(&self) -> bool {
+        self.host.is_some()
+    }
+
     /// `INFERENCE_RAM_FLOOR_GIB`.
     pub fn with_ram_floor(mut self, floor_gib: f64) -> Reader {
         self.ram_floor_gib = floor_gib;

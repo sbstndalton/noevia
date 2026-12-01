@@ -258,6 +258,13 @@ pub trait Deps: Send + Sync + 'static {
     // ── memory and sizing ──
     /// `readMemory()`: MemAvailable in GiB.
     fn read_memory(&self) -> Option<f64>;
+    /// The memory the models can use, in GiB, for SIZING the ladder and the plan: on the machine
+    /// that runs the engine (its GPUs' VRAM plus its free RAM), not the web host's. `None`: not
+    /// known (the budget alone then bounds the sizing). The default is [`Deps::read_memory`]
+    /// (engine and runner on one machine), so an implementer that is not split keeps its reading.
+    fn read_sizing_memory(&self) -> impl Future<Output = Option<f64>> + Send {
+        async move { self.read_memory() }
+    }
     /// `budgetGib()` (throws `autoconfig_impl` when the budget cannot be read).
     fn budget_gib(&self) -> Result<f64, Fail>;
     /// llamacpp-calibration.cjs `ladder(native)` (throws `autoconfig_impl`).

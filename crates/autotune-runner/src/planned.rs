@@ -111,7 +111,7 @@ impl<D: Deps> Runner<D> {
                 JValue::from("its prompt cache is unbounded (cache-ram -1)"),
             )]));
         }
-        let free = self.deps().read_memory();
+        let free = self.deps().read_sizing_memory().await;
         let u = |key: &str, max: f64| JValue::Num(uint(m.get(key), max));
         let b20 = f64::from(1u32 << 20);
         let b24 = f64::from(1u32 << 24);
