@@ -60,6 +60,13 @@ pub(crate) enum Stage {
     BeforeRename,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test seam: the error [`Root::read_head`] returns for one relative path (this thread only).
+    pub(crate) static READ_HEAD_FAULT: std::cell::RefCell<Option<(String, GraphError)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn io_err(e: &io::Error) -> GraphError {
     GraphError::Io(e.kind())
 }
@@ -303,6 +310,13 @@ impl Root {
     /// file is longer; `None` when absent. Works on files of any size: it finds a page's
     /// properties without reading the whole page.
     pub fn read_head(&self, rel: &str, max: usize) -> Result<Option<String>, GraphError> {
+        #[cfg(test)]
+        if let Some(e) = READ_HEAD_FAULT.with(|f| match &*f.borrow() {
+            Some((r, e)) if r == rel => Some(*e),
+            _ => None,
+        }) {
+            return Err(e);
+        }
         let p = self.resolve(rel)?;
         let Some((f, _)) = self.open_existing(&p)? else {
             return Ok(None);
@@ -350,16 +364,24 @@ impl Root {
     }
 
     /// Like [`Root::stems`] for a reader: never creates the folder (missing: empty), and skips
-    /// an entry it cannot list instead of failing.
+    /// an entry it cannot list instead of failing. At most `max_entries` directory entries are
+    /// read (valid or not); the flag is `true` when the folder had more, which are not read.
     pub(crate) fn stems_existing(
         &self,
         f: Folder,
-    ) -> Result<BTreeMap<String, Vec<String>>, GraphError> {
+        max_entries: usize,
+    ) -> Result<(BTreeMap<String, Vec<String>>, bool), GraphError> {
         let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let Some(dir) = self.folder_existing(f)? else {
-            return Ok(out);
+            return Ok((out, false));
         };
-        for e in fs::read_dir(&dir).map_err(|e| io_err(&e))?.flatten() {
+        let mut more = false;
+        for (read, e) in fs::read_dir(&dir).map_err(|e| io_err(&e))?.enumerate() {
+            if read >= max_entries {
+                more = true;
+                break;
+            }
+            let Ok(e) = e else { continue };
             let name = e.file_name();
             let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".md")) else {
                 continue;
@@ -373,7 +395,7 @@ impl Root {
         for v in out.values_mut() {
             v.sort();
         }
-        Ok(out)
+        Ok((out, more))
     }
 
     /// Every `*.md` stem in the folder (temp and invalid names skipped; any file type, so a
@@ -869,6 +891,28 @@ mod tests {
             1
         );
         assert_eq!(root.read("pages/A.md").unwrap().as_deref(), Some("a\n"));
+    }
+
+    #[test]
+    fn a_reader_listing_stops_at_the_entry_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Root::open(tmp.path()).unwrap();
+        fs::create_dir_all(tmp.path().join("pages")).unwrap();
+        for i in 0..20 {
+            fs::write(tmp.path().join(format!("pages/P{i}.md")), "- x\n").unwrap();
+        }
+        let count = |m: &BTreeMap<String, Vec<String>>| m.values().map(Vec::len).sum::<usize>();
+        let (m, more) = root.stems_existing(Folder::Pages, 5).unwrap();
+        assert_eq!((count(&m), more), (5, true));
+        let (m, more) = root.stems_existing(Folder::Pages, 0).unwrap();
+        assert_eq!((count(&m), more), (0, true));
+        let (m, more) = root.stems_existing(Folder::Pages, 20).unwrap();
+        assert_eq!((count(&m), more), (20, false));
+        let (m, more) = root.stems_existing(Folder::Pages, 1000).unwrap();
+        assert_eq!((count(&m), more), (20, false));
+        // A missing folder is empty, not truncated.
+        let (m, more) = root.stems_existing(Folder::Journals, 5).unwrap();
+        assert_eq!((count(&m), more), (0, false));
     }
 
     #[test]

@@ -403,6 +403,7 @@ fn hard_ceilings_lower_absurd_limits() {
         max_page_bytes: usize::MAX,
         max_total_bytes: usize::MAX,
         max_scan_files: usize::MAX,
+        max_list_entries: usize::MAX,
         scan_head_bytes: usize::MAX,
         max_file_bytes: u64::MAX,
         max_read_bytes: usize::MAX,
@@ -411,6 +412,7 @@ fn hard_ceilings_lower_absurd_limits() {
     assert_eq!(huge.max_pages, reader::CEILING_MAX_PAGES);
     assert_eq!(huge.max_total_bytes, reader::CEILING_MAX_TOTAL_BYTES);
     assert_eq!(huge.max_scan_files, reader::CEILING_MAX_SCAN_FILES);
+    assert_eq!(huge.max_list_entries, reader::CEILING_MAX_LIST_ENTRIES);
     assert_eq!(huge.max_file_bytes, reader::CEILING_MAX_FILE_BYTES);
     let d = ReadLimits::default();
     assert_eq!(d, d.clamped());
@@ -525,8 +527,9 @@ fn oversized_and_non_utf8_files_are_skipped_not_fatal() {
             (Relation::Link, "Fine".to_string()),
         ]
     );
-    // Huge (oversized to include) and Binary (not UTF-8: skipped by the scan as well as the read).
-    assert!(ctx.skipped >= 2, "{}", ctx.skipped);
+    // Huge (oversized to include) and Binary (not UTF-8: refused by the scan as well as by the
+    // read, but one file): two distinct files.
+    assert_eq!(ctx.skipped, 2);
 }
 
 #[test]
@@ -855,5 +858,137 @@ mod unix {
             ]
         );
         assert!(ctx.skipped >= 1);
+    }
+}
+
+#[test]
+fn a_file_refused_by_the_scan_and_again_by_the_read_is_skipped_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    put(root, "pages/Hub.md", "- [[Binary]]\n");
+    fs::write(
+        root.join("pages/Binary.md"),
+        [0xff, 0xfe, b'\n', 0xc3, 0x28],
+    )
+    .unwrap();
+    let ctx = read(
+        root,
+        &Target::Page { name: "Hub".into() },
+        T0,
+        &ReadLimits::default(),
+    );
+    assert_eq!(names(&ctx), vec![(Relation::Current, "Hub".to_string())]);
+    assert_eq!(ctx.skipped, 1);
+    // The same graph read twice does not accumulate anything.
+    let again = read(
+        root,
+        &Target::Page { name: "Hub".into() },
+        T0,
+        &ReadLimits::default(),
+    );
+    assert_eq!(again.skipped, 1);
+}
+
+#[test]
+fn a_folder_listing_stops_at_the_entry_cap_and_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    put(root, "pages/Hub.md", "- hub\n");
+    for i in 0..20 {
+        put(root, &format!("pages/A{i}.md"), "- filler\n");
+    }
+    let target = Target::Page { name: "Hub".into() };
+    // Nothing is read past the cap: with room for 0 entries no page is seen at all.
+    let none = ReadLimits {
+        max_list_entries: 0,
+        ..ReadLimits::default()
+    };
+    let ctx = read(root, &target, T0, &none);
+    assert!(ctx.scan_truncated);
+    assert!(ctx.pages.is_empty());
+    // The page count of a capped listing is bounded by the cap.
+    put(
+        root,
+        "pages/Hub.md",
+        &(0..20).map(|i| format!("- [[A{i}]]\n")).collect::<String>(),
+    );
+    let few = ReadLimits {
+        max_list_entries: 5,
+        ..ReadLimits::default()
+    };
+    let ctx = read(root, &target, T0, &few);
+    assert!(ctx.scan_truncated);
+    assert!(ctx.pages.len() <= 5, "{}", ctx.pages.len());
+    // The default cap leaves a small graph whole.
+    let ctx = read(root, &target, T0, &ReadLimits::default());
+    assert!(!ctx.scan_truncated);
+    assert_eq!(ctx.pages.len(), 12);
+}
+
+#[test]
+fn multi_byte_text_is_cut_on_a_character_boundary_at_the_page_and_total_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let cjk = "日本語の長い文章".repeat(30);
+    let emoji = "😀🌱🍅🧑\u{200d}🌾".repeat(30);
+    put(root, "pages/Hub.md", "- [[Wide]] [[Emoji]]\n");
+    put(root, "pages/Wide.md", &format!("- {cjk}\n- second {cjk}\n"));
+    put(
+        root,
+        "pages/Emoji.md",
+        &format!("- {emoji}\n- second {emoji}\n"),
+    );
+    let target = Target::Page { name: "Hub".into() };
+
+    // Per-page limit: every size, including those that land inside a 3- or 4-byte character.
+    for max_page_bytes in 64..=200 {
+        let limits = ReadLimits {
+            max_page_bytes,
+            ..ReadLimits::default()
+        };
+        let ctx = read(root, &target, T0, &limits);
+        assert_eq!(ctx.pages.len(), 3, "{max_page_bytes}");
+        for p in &ctx.pages {
+            check_cut(p, &cjk, &emoji, max_page_bytes);
+        }
+    }
+    // Total limit: the room left for the last pages shrinks through every byte offset.
+    for max_total_bytes in 100..=400 {
+        let limits = ReadLimits {
+            max_total_bytes,
+            ..ReadLimits::default()
+        };
+        let ctx = read(root, &target, T0, &limits);
+        assert!(ctx.total_bytes <= max_total_bytes, "{max_total_bytes}");
+        assert_eq!(
+            ctx.total_bytes,
+            ctx.pages.iter().map(|p| p.bytes).sum::<usize>()
+        );
+        for p in &ctx.pages {
+            check_cut(p, &cjk, &emoji, max_total_bytes);
+        }
+    }
+}
+
+/// A page's counted bytes are its title and blocks, within `limit`; every block is whole or a
+/// prefix of the source text (never a lossy, half-cut character).
+fn check_cut(p: &ContextPage, cjk: &str, emoji: &str, limit: usize) {
+    let counted: usize = p.title.len()
+        + p.user_blocks
+            .iter()
+            .chain(&p.noevia_blocks)
+            .map(String::len)
+            .sum::<usize>();
+    assert_eq!(counted, p.bytes, "{}", p.name);
+    assert!(p.bytes <= limit, "{} {} > {limit}", p.name, p.bytes);
+    for b in p.user_blocks.iter().chain(&p.noevia_blocks) {
+        assert!(!b.contains('\u{fffd}'), "{b:?}");
+        let src = match p.name.as_str() {
+            "Wide" => cjk,
+            "Emoji" => emoji,
+            _ => continue,
+        };
+        let body = b.strip_prefix("second ").unwrap_or(b);
+        assert!(src.starts_with(body), "{b:?}");
     }
 }

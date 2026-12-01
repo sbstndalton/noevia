@@ -14,6 +14,16 @@
 //! Noevia does not own count as the user's. The text is untrusted user content: the caller
 //! frames it as such before it reaches a model.
 //!
+//! # Trust: `noevia_blocks` is a position, not an author
+//!
+//! [`ContextPage::noevia_blocks`] only says where a block sits: under a `noevia-owned::` line.
+//! It does **not** say who wrote it, because a user can type a `noevia-owned::` line into any
+//! page, and anyone who can write to the graph folder (the outliner, a sync client, a shared
+//! graph) can too. A page's title (the `title::` property and the file name) is just as free.
+//! The prompt builder (slice 3) must therefore treat **both lists and the titles as untrusted
+//! text**: escape or fence them in the prompt, never place them where a model could read them as
+//! instructions, and never give them more trust because they sit in `noevia_blocks`.
+//!
 //! # Limits ([`ReadLimits`], all configurable, all clamped to hard ceilings)
 //!
 //! - at most [`DEFAULT_MAX_PAGES`] pages (12), the current page and the journal included;
@@ -30,7 +40,13 @@
 //!   [`GraphContext::scan_truncated`] says so. Links written after the first 8 KiB of a page are
 //!   not seen either.
 //!
-//! Everything is deterministic: the same graph and limits give the same output. Direct links and
+//! - **listing cost**: a folder is listed up to [`DEFAULT_MAX_LIST_ENTRIES`] (50 000) directory
+//!   entries (hard ceiling [`CEILING_MAX_LIST_ENTRIES`]); past that the listing stops,
+//!   [`GraphContext::scan_truncated`] is set, and which files lie past the stop is up to the
+//!   file system (a directory has no order), so only a graph below the cap is read
+//!   deterministically.
+//!
+//! Everything is deterministic (for a graph below the listing cap): the same graph and limits give the same output. Direct links and
 //! backlinks are sorted by file name (case-insensitive); backlinks from pages come before those
 //! from journals, which are newest first.
 //!
@@ -64,6 +80,10 @@ pub const DEFAULT_MAX_PAGE_BYTES: usize = 8 * 1024;
 pub const DEFAULT_MAX_TOTAL_BYTES: usize = 32 * 1024;
 /// Default most page files (and, separately, journals) read by the backlink scan.
 pub const DEFAULT_MAX_SCAN_FILES: usize = 1000;
+/// Default most directory entries read when a folder is listed. Past it the listing stops (and
+/// [`GraphContext::scan_truncated`] says so), so a folder of millions of files cannot exhaust
+/// memory.
+pub const DEFAULT_MAX_LIST_ENTRIES: usize = 50_000;
 /// Default bytes read from the head of each scanned file.
 pub const DEFAULT_SCAN_HEAD_BYTES: usize = 8 * 1024;
 /// Default largest page file that is read at all.
@@ -76,6 +96,7 @@ pub const CEILING_MAX_PAGES: usize = 64;
 pub const CEILING_MAX_PAGE_BYTES: usize = 256 * 1024;
 pub const CEILING_MAX_TOTAL_BYTES: usize = 1024 * 1024;
 pub const CEILING_MAX_SCAN_FILES: usize = 10_000;
+pub const CEILING_MAX_LIST_ENTRIES: usize = 200_000;
 pub const CEILING_SCAN_HEAD_BYTES: usize = 64 * 1024;
 pub const CEILING_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const CEILING_MAX_READ_BYTES: usize = 256 * 1024;
@@ -107,6 +128,8 @@ pub struct ReadLimits {
     pub max_total_bytes: usize,
     /// Most page files, and most journals, read by the backlink scan.
     pub max_scan_files: usize,
+    /// Most directory entries read when a folder is listed (hard cap on the listing).
+    pub max_list_entries: usize,
     /// Bytes read from the head of each scanned file.
     pub scan_head_bytes: usize,
     /// A page file larger than this is skipped.
@@ -122,6 +145,7 @@ impl Default for ReadLimits {
             max_page_bytes: DEFAULT_MAX_PAGE_BYTES,
             max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
             max_scan_files: DEFAULT_MAX_SCAN_FILES,
+            max_list_entries: DEFAULT_MAX_LIST_ENTRIES,
             scan_head_bytes: DEFAULT_SCAN_HEAD_BYTES,
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
             max_read_bytes: DEFAULT_MAX_READ_BYTES,
@@ -137,6 +161,7 @@ impl ReadLimits {
             max_page_bytes: self.max_page_bytes.min(CEILING_MAX_PAGE_BYTES),
             max_total_bytes: self.max_total_bytes.min(CEILING_MAX_TOTAL_BYTES),
             max_scan_files: self.max_scan_files.min(CEILING_MAX_SCAN_FILES),
+            max_list_entries: self.max_list_entries.min(CEILING_MAX_LIST_ENTRIES),
             scan_head_bytes: self.scan_head_bytes.min(CEILING_SCAN_HEAD_BYTES),
             max_file_bytes: self.max_file_bytes.min(CEILING_MAX_FILE_BYTES),
             max_read_bytes: self.max_read_bytes.min(CEILING_MAX_READ_BYTES),
@@ -189,10 +214,27 @@ pub struct GraphContext {
     pub total_bytes: usize,
     /// Candidate pages left out because a limit was reached.
     pub pages_omitted: usize,
-    /// Files and folders skipped: unreadable, oversized, not UTF-8, a symlink or hard link.
+    /// Distinct files and folders skipped: unreadable, oversized, not UTF-8, a symlink or hard
+    /// link. A file the scan and a later read both refuse counts once.
     pub skipped: usize,
-    /// The graph has more files than the scan reads; some pages may not have been seen.
+    /// The graph has more files than the scan reads (or a folder more entries than a listing
+    /// reads); some pages may not have been seen.
     pub scan_truncated: bool,
+    /// What `skipped` has counted (`pages/<stem>`, `journals/<stem>`, or the folder).
+    skipped_seen: BTreeSet<String>,
+}
+
+impl GraphContext {
+    /// Count a skipped file or folder once, however many times it is met.
+    fn skip(&mut self, folder: Folder, stem: Option<&str>) {
+        let key = match stem {
+            Some(s) => format!("{}/{s}", folder.as_str()),
+            None => folder.as_str().to_string(),
+        };
+        if self.skipped_seen.insert(key) {
+            self.skipped += 1;
+        }
+    }
 }
 
 /// One user's graph folder, read-only.
@@ -240,7 +282,7 @@ impl GraphReader {
     ) -> Result<GraphContext, GraphError> {
         let limits = limits.clamped();
         let mut ctx = GraphContext::default();
-        let listing = self.listing(Folder::Pages, &mut ctx);
+        let listing = self.listing(Folder::Pages, limits.max_list_entries, &mut ctx);
         let scans = self.scan_pages(&listing, &limits, &mut ctx);
 
         let mut remaining = limits.max_total_bytes;
@@ -357,11 +399,19 @@ impl GraphReader {
 
     /// The stems of a folder (missing folder: none). A refused folder (symlink, ...) is counted
     /// as skipped.
-    fn listing(&self, f: Folder, ctx: &mut GraphContext) -> BTreeMap<String, Vec<String>> {
-        match self.root.stems_existing(f) {
-            Ok(l) => l,
+    fn listing(
+        &self,
+        f: Folder,
+        max_entries: usize,
+        ctx: &mut GraphContext,
+    ) -> BTreeMap<String, Vec<String>> {
+        match self.root.stems_existing(f, max_entries) {
+            Ok((l, more)) => {
+                ctx.scan_truncated |= more;
+                l
+            }
             Err(_) => {
-                ctx.skipped += 1;
+                ctx.skip(f, None);
                 BTreeMap::new()
             }
         }
@@ -387,7 +437,7 @@ impl GraphReader {
             }),
             Ok(None) => None,
             Err(_) => {
-                ctx.skipped += 1;
+                ctx.skip(folder, Some(stem));
                 None
             }
         }
@@ -413,7 +463,7 @@ impl GraphReader {
             {
                 Ok(Some(p)) => out.push(scan_of(stem, &p.text)),
                 Ok(None) => {}
-                Err(_) => ctx.skipped += 1,
+                Err(_) => ctx.skip(Folder::Pages, Some(stem)),
             }
         }
         out
@@ -428,7 +478,7 @@ impl GraphReader {
         limits: &ReadLimits,
         ctx: &mut GraphContext,
     ) -> Vec<String> {
-        let listing = self.listing(Folder::Journals, ctx);
+        let listing = self.listing(Folder::Journals, limits.max_list_entries, ctx);
         let mut stems: Vec<&String> = listing
             .values()
             .flatten()
@@ -452,7 +502,7 @@ impl GraphReader {
                     }
                 }
                 Ok(None) => {}
-                Err(_) => ctx.skipped += 1,
+                Err(_) => ctx.skip(Folder::Journals, Some(stem)),
             }
         }
         out
@@ -768,17 +818,24 @@ fn block_text<'a>(lines: impl IntoIterator<Item = &'a String>) -> String {
     out.trim().to_string()
 }
 
-/// Lines with their common leading whitespace removed.
+/// Lines with their common leading whitespace removed. The indent is counted in characters, not
+/// bytes, so a multi-byte space (U+3000, U+00A0) is never cut in the middle.
 fn dedent(lines: &[String]) -> Vec<String> {
     let indent = lines
         .iter()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| l.len() - l.trim_start().len())
+        .map(|l| l.chars().take_while(|c| c.is_whitespace()).count())
         .min()
         .unwrap_or(0);
     lines
         .iter()
-        .map(|l| l.get(indent.min(l.len())..).unwrap_or("").to_string())
+        .map(|l| {
+            l.char_indices()
+                .nth(indent)
+                .and_then(|(i, _)| l.get(i..))
+                .unwrap_or("")
+                .to_string()
+        })
         .collect()
 }
 
@@ -888,4 +945,42 @@ fn render(
         bytes,
         truncated,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+    use super::dedent;
+
+    fn lines(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn dedent_never_cuts_a_multi_byte_indent() {
+        // Indent is counted in characters: the byte count of the first line (3) would fall in the
+        // middle of the second line's U+3000 (bytes 1..4).
+        assert_eq!(
+            dedent(&lines(&["\u{3000}- a", " \u{3000}- b"])),
+            lines(&["- a", "\u{3000}- b"])
+        );
+        assert_eq!(
+            dedent(&lines(&["\u{a0}x", "  \u{a0}y", "\u{2003}\u{2003}z"])),
+            lines(&["x", " \u{a0}y", "\u{2003}z"])
+        );
+        assert_eq!(
+            dedent(&lines(&["\u{3000}\u{3000}a", "\u{3000}\u{3000}\u{3000}b"])),
+            lines(&["a", "\u{3000}b"])
+        );
+        // A blank line shorter than the indent becomes empty; a longer one keeps the rest.
+        assert_eq!(
+            dedent(&lines(&["  a", "\u{3000}", "", "  b"])),
+            lines(&["a", "", "", "b"])
+        );
+        // ASCII behaviour is unchanged.
+        assert_eq!(
+            dedent(&lines(&["    a", "  b", "\t\tc"])),
+            lines(&["  a", "b", "c"])
+        );
+    }
 }

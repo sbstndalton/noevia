@@ -56,8 +56,10 @@
 //! first, then the other pages) and renamed. That scan is bounded: at most [`MAX_LOCATE_SCAN`]
 //! pages, the first [`SCAN_HEAD_BYTES`] of each (4 MiB at most, once per first write of a chat
 //! or project); a renamed page past the cap without a `previous_title` is not found and the
-//! object gets a new page. A page that cannot be read (permissions, vanished) is treated as not
-//! Noevia's, and the write goes on.
+//! object gets a new page. A page Noevia is not permitted to read is treated as not Noevia's, and
+//! the write goes on; any other read failure (the file was replaced under the read, a temporary
+//! I/O error) fails the write ([`GraphError::Conflict`] or [`GraphError::Io`]) so the caller
+//! starts it again, rather than risk a second page for the same id.
 //!
 //! # Safety and bounds
 //!
@@ -86,6 +88,8 @@
 mod date;
 mod doc;
 pub mod fs;
+#[cfg(test)]
+mod locate_tests;
 pub mod names;
 pub mod reader;
 mod text;
@@ -336,8 +340,9 @@ impl GraphWriter {
 
     /// Whether `pages/<stem>.md` is the page of the object with id hash `hash`, judged by the
     /// first `head_bytes` of it (any file size). A file Noevia may not touch is not, and neither
-    /// is one it cannot read (permissions, a file that vanished): the page then simply is not
-    /// found there, and the write goes on.
+    /// is one it is not permitted to read: the page then simply is not found there, and the
+    /// write goes on. Any other read failure (a concurrent replace, [`GraphError::Conflict`], or
+    /// another I/O error) is returned, never read as "not ours".
     fn is_ours(
         &self,
         kind: Kind,
@@ -351,9 +356,12 @@ impl GraphWriter {
             | Err(
                 GraphError::PathEscape
                 | GraphError::NotAFile
-                | GraphError::Conflict
-                | GraphError::Io(_),
+                | GraphError::Io(std::io::ErrorKind::PermissionDenied),
             ) => return Ok(false),
+            // A conflict (the file was replaced under the read: an editor's atomic save) and any
+            // other I/O error (a temporary EMFILE, a disk error) say nothing about whose page it
+            // is: guessing "not ours" would write a second page with the same id. The write
+            // fails and the caller starts it again.
             Err(e) => return Err(e),
         };
         if !head.contains(hash) {
