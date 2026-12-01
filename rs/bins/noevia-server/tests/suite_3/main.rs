@@ -1,5 +1,8 @@
 //! Grouped integration test binary for noevia-server to reduce link overhead.
 
+#[path = "../system_one_roles/mod.rs"]
+mod system_one_roles;
+
 mod auto_roles;
 mod change_journal;
 mod chat_framing_native;
