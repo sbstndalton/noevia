@@ -43,37 +43,37 @@ const BLOCKS: [(&str, &str, [f64; 2]); 10] = [
     (
         "requestToolboxes",
         "9a4737d19f1840d1ce12535336cad93d3a55d3a9299d8e124b36c164fdc09e03",
-        [532.0, 556.0],
+        [536.0, 560.0],
     ),
     (
         "privateTools",
         "7e0e1165ea3aaf9464dae663e67308e347d3c552859f978423e7a3d27cb46a38",
-        [1202.0, 1249.0],
+        [1210.0, 1257.0],
     ),
     (
         "tools",
         "a06a9dd2df8e54425c6a347429f862e593ad5926c2d4c2b9bcc6808fc1b17c34",
-        [1288.0, 1351.0],
+        [1296.0, 1359.0],
     ),
     (
         "gate",
         "16afa2e03431d99a822151f4db6d2be8adafc726e6ce0d118d73a41dffcc8f4a",
-        [1355.0, 1355.0],
+        [1363.0, 1363.0],
     ),
     (
         "activeTools",
         "bfb281ab578bc44c987c84b91250f7019045c32aa219eba9bd472e1baec34251",
-        [1667.0, 1705.0],
+        [1675.0, 1713.0],
     ),
     (
         "names",
         "127722f1f10a0356f3aef18a9e51db2a86dcec688dae613228c174daa54ecce7",
-        [1799.0, 1799.0],
+        [1807.0, 1807.0],
     ),
     (
         "frame",
         "40b4dc2d1d28554d2626927af19fd2ff8e0bf0382a5c2ea5ef527ed170cfdba8",
-        [1810.0, 1813.0],
+        [1819.0, 1822.0],
     ),
 ];
 /// The modules the port follows, pinned: a change must be reviewed against the port.

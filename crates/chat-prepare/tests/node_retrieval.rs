@@ -55,32 +55,32 @@ const BLOCKS: [(&str, &str, [f64; 2]); 6] = [
     (
         "projectWait",
         "83b9773c3d2186d3a1f808d464be0f2bfd246aa2cf571cc694143232af09c11d",
-        [485.0, 501.0],
+        [489.0, 505.0],
     ),
     (
         "retrieval",
         "f6ebb4d93849cda2e35f11864dec1cfd2e7b42f962dbcdf15b3a207afd4e08ed",
-        [600.0, 629.0],
+        [604.0, 633.0],
     ),
     (
         "sourcesEvent",
         "28b462f447d656fc898eacd858340795dec9176f8987f9dbe51614690957e35a",
-        [1481.0, 1481.0],
+        [1489.0, 1489.0],
     ),
     (
         "injectedRefusal",
         "58022f5d802536cccd70c1f3c3353b048a4a0cb95a4a6fb18454ada5d7c32c33",
-        [1775.0, 1775.0],
+        [1783.0, 1783.0],
     ),
     (
         "frameSources",
         "36ac814c9047a4111be35bf147c7ef4d1076f02510e40389e943d2b32a0e333a",
-        [1823.0, 1823.0],
+        [1832.0, 1832.0],
     ),
     (
         "coverageWarning",
         "e0fcdb20e9e39c3c932774b11717db668d9f9230c1c6095b378c5478cc4f6c76",
-        [1834.0, 1834.0],
+        [1843.0, 1843.0],
     ),
 ];
 
