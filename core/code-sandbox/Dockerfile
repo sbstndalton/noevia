@@ -78,7 +78,7 @@ FROM node:22-bookworm-slim
 
 ARG HARNESS_PACKAGE=opencode-ai
 ARG HARNESS_VERSION=1.18.31
-# python3 (#3498): Debian's interpreter and standard library only. No pip, no venv, no dev headers:
+# python3 (#3498): Debian's interpreter and standard library only. No pip, no ensurepip, no dev headers:
 # with no network a task cannot install packages anyway, and node and bash already run arbitrary
 # code as the agent user, so this adds no new kind of capability. Without it every approved
 # `python3 ...` command a task asks for exits 127.

@@ -288,7 +288,10 @@ kit_dry_check() {  # kit_dry_check <state dir> <scope> <digest>: returns 0 when 
   local f="$1/dry/$2" at dg age
   [ -n "${CONFIRM_DRY:-}" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_first (run with DRY=1, read it, then CONFIRM_DRY=<digest>)"; return 1; }
   [ -f "$f" ] || { echo "${KIT_PREFIX:-kit}_error=no_dry_run_recorded"; return 1; }
-  read -r at dg <"$f"
+  read -r at dg <"$f" || true
+  # #2903: the record's time is a number of seconds, or the record is refused (no arithmetic on what a hand edit left).
+  [[ "$at" =~ ^[0-9]{1,12}$ ]] || { echo "${KIT_PREFIX:-kit}_error=dry_record_unreadable (run DRY=1 again)"; return 1; }
+  at=$((10#$at))
   [ "$dg" = "$3" ] && [ "${CONFIRM_DRY}" = "${3:0:12}" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_digest_differs (the files changed since the DRY, or another command): run DRY=1 again"; return 1; }
   age=$(($(kit_epoch) - at))
   [ "$age" -ge "$KIT_DRY_MIN_AGE" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_too_recent_${age}s (read it first; at least $KIT_DRY_MIN_AGE s)"; return 1; }

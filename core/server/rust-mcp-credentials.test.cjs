@@ -12,6 +12,11 @@ const path = require('node:path');
 const test = require('node:test');
 const owned = require('./rust-mcp-credentials.cjs');
 const { createRustAuthGuard, FRONT_TABLES } = require('./rust-auth.cjs');
+// #3497: like rust-chatgpt-oauth.test.cjs (#3439), the tests that seal or open a secret envelope (or load index.cjs,
+// which checks auth tokens through the port) need dav-parse.wasm (gitignored, built from server/dav-parse.lock). They are
+// skipped when it is not built, unless DAV_PARSE_WASM_REQUIRED=1 (the image build sets it: there they run).
+const skipWasm = !fs.existsSync(process.env.DAV_PARSE_WASM || require('./dav-parse-wasm.cjs').DEFAULT_WASM)
+  && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built (set DAV_PARSE_WASM_REQUIRED=1 to require it)';
 
 // Shared with noevia-rs tests/mcp_credentials.rs: key [7;32], nonce 0x01..0x0c, sealed with Node's
 // own crypto.createCipheriv (iv | tag | body, AAD noevia:user:<id> for enc:v2).
@@ -120,7 +125,7 @@ test('no Node source writes the four tables', () => {
   assert.ok(!names.includes('directory_mcp_servers'), 'a server\'s shared key is re-sealed by the front now (#2202 round 2)');
 });
 
-test('the stored formats the broker writes: the golden vectors both ways, tokens and keys bound to their owner', (t) => {
+test('the stored formats the broker writes: the golden vectors both ways, tokens and keys bound to their owner', { skip: skipWasm }, (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-mcp-golden-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'secrets.key'), Buffer.alloc(32, 7), { mode: 0o600 });
