@@ -106,7 +106,10 @@ pub fn served_model_for(
     get: &impl Fn(&str) -> Option<String>,
     chosen_id: Option<&str>,
 ) -> Option<String> {
-    for k in ["NOEVIA_DECISION_SERVED_MODEL", "COWORK_DECISION_SERVED_MODEL"] {
+    for k in [
+        "NOEVIA_DECISION_SERVED_MODEL",
+        "COWORK_DECISION_SERVED_MODEL",
+    ] {
         if let Some(v) = get(k) {
             let v = js_trim(&v);
             if !v.is_empty() && js_json::js_len(v) <= 200 {
@@ -606,9 +609,15 @@ mod tests {
             ("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new-key"),
             ("LAYA_API_KEY", "syn-old-key"),
         ]);
-        assert_eq!(served_model_for(&both, Some("typesafe")).as_deref(), Some("syn/new"));
+        assert_eq!(
+            served_model_for(&both, Some("typesafe")).as_deref(),
+            Some("syn/new")
+        );
         assert_eq!(system_one_api_key(&both).as_deref(), Some("syn-new-key"));
-        let old = env(&[("COWORK_DECISION_SERVED_MODEL", "syn/old"), ("LAYA_API_KEY", "syn-old-key")]);
+        let old = env(&[
+            ("COWORK_DECISION_SERVED_MODEL", "syn/old"),
+            ("LAYA_API_KEY", "syn-old-key"),
+        ]);
         assert_eq!(served_model_for(&old, None).as_deref(), Some("syn/old"));
         assert_eq!(system_one_api_key(&old).as_deref(), Some("syn-old-key"));
         let none = env(&[]);

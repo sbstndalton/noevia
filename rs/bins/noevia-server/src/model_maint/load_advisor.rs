@@ -192,7 +192,9 @@ impl Endpoint {
             JValue::obj([
                 (
                     "model",
-                    self.served_model.as_deref().map_or(JValue::Null, JValue::from),
+                    self.served_model
+                        .as_deref()
+                        .map_or(JValue::Null, JValue::from),
                 ),
                 ("state", JValue::from(state)),
                 (
