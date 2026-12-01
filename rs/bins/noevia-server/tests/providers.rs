@@ -1905,3 +1905,50 @@ async fn disconnect_order_and_partial_failures_match_real_core_handler() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_member_listing_never_shows_the_engine_or_a_shared_endpoint() {
+    // noevia#3480: the engine row and a shared row point at internal addresses an operator set.
+    // A member sees the rows and its own addresses, never where the shared ones point.
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let f = front(d.path(), "0").await;
+    write_rows(
+        &shared_path(&f),
+        &serde_json::json!([
+            {"id":"team","label":"Team","baseUrl":"http://10.0.0.5:8000/v1","apiKey":seal_v1("sk-shared-aaaa1111", 1),
+             "defaultModel":"team-model","shared":true},
+        ]),
+    );
+    write_rows(
+        &private_path(&f, B),
+        &serde_json::json!([{"id":"theirs","label":"Theirs","baseUrl":"http://127.0.0.1:6","apiKey":"","shared":false}]),
+    );
+    let (status, member) = call(f.addr, "GET", "/api/providers", MEMBER, "").await;
+    assert_eq!(status, 200, "{member}");
+    // The key stays, empty: the web parses every row and needs a string `baseUrl` on each.
+    assert_eq!(find(&member, "default")["baseUrl"], "", "{member}");
+    assert_eq!(find(&member, "team")["baseUrl"], "", "{member}");
+    assert!(!member.to_string().contains("10.0.0.5"), "{member}");
+    assert!(!member.to_string().contains("127.0.0.1:9"), "{member}");
+    // A member keeps the address of its own row.
+    assert_eq!(find(&member, "theirs")["baseUrl"], "http://127.0.0.1:6");
+    // An administrator still sees every address.
+    let (_, admin) = call(f.addr, "GET", "/api/providers", ADMIN, "").await;
+    assert_eq!(find(&admin, "team")["baseUrl"], "http://10.0.0.5:8000/v1");
+    assert_eq!(find(&admin, "default")["baseUrl"], "http://127.0.0.1:9");
+    // The web's own parser (web/tests/client/providers-member-listing-3480.test.cjs) reads this
+    // exact listing. The file is written by this handler (NOEVIA_WRITE_GOLDEN=1), never by hand,
+    // and this test fails if the handler's answer and the file ever differ.
+    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/member-providers-3480.json");
+    let text = format!("{}\n", serde_json::to_string_pretty(&member).unwrap());
+    if std::env::var_os("NOEVIA_WRITE_GOLDEN").is_some() {
+        std::fs::write(&golden, &text).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(&golden).expect("member-providers-3480.json is missing"),
+        text,
+        "the member listing changed: rerun with NOEVIA_WRITE_GOLDEN=1 and rerun the web test"
+    );
+}
