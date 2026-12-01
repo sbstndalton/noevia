@@ -21,7 +21,7 @@ test('#1520: a named connector that is on is answered with its own tools, and ev
 test('#1520: a Google Drive request with Drive not connected says so, instead of a Nextcloud search answering it', () => {
   const note = toolRouteNotes({ message: 'What is in my Google Drive?', offered: ['nextcloud-files'], onServer: ALL });
   assert.match(note, /named Google Drive, but Google Drive is not available in this chat/);
-  assert.match(note, /connect it under Settings > Connectors/);
+  assert.match(note, /connect it under Settings > Integrations/);
 });
 
 test('#1520: a message that names no connector adds nothing to the system text', () => {
@@ -55,7 +55,7 @@ test('non-string or empty input is never a note', () => {
 
 test('#1550: in Automatic there is no list to tick, so the notes point at the connection instead of + > Tools', () => {
   const nc = toolRouteNotes({ message: 'List my Nextcloud folders', offered: ['core'], onServer: ALL, automatic: true });
-  assert.match(nc, /Nextcloud Files is not available in this chat \(connect it under Settings > Connectors/);
+  assert.match(nc, /Nextcloud Files is not available in this chat \(connect it under Settings > Integrations/);
   assert.doesNotMatch(nc, /\+ > Tools/);
   const web = toolRouteNotes({ message: 'What is the latest Rust version?', offered: ['core'], onServer: ALL, automatic: true });
   assert.match(web, /Web search could not be used for this message/);

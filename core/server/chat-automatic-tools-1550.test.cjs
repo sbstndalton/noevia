@@ -170,7 +170,7 @@ test('#1550: Manual tools are unchanged: a hand-picked list without Web search o
 test('#1550: Nextcloud is not added for an account whose Nextcloud connection is not usable; the reply is told to say so', async (t) => {
   const r = await run(t, { message: NC_QUESTION, nextcloudReady: false });
   assert.ok(!r.tools.some((n) => n.startsWith('nc_')));
-  assert.match(r.system, /Nextcloud Files is not available in this chat \(connect it under Settings > Connectors/);
+  assert.match(r.system, /Nextcloud Files is not available in this chat \(connect it under Settings > Integrations/);
 });
 
 test('#1550: a box of writes only is never added by Automatic, even when the message names it', async (t) => {

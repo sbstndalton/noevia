@@ -45,9 +45,9 @@ function toolRouteNotes({ message, offered, onServer, automatic = false, localMo
     if (on.has(c.boxId)) {
       notes.push(`The user named ${c.label}. Answer that request with the ${c.label} tools (${c.prefix}*), and do not search another storage in its place.`);
     } else {
-      const how = !automatic ? 'turn it on under + > Tools, or connect it under Settings > Connectors if it is not connected yet'
+      const how = !automatic ? 'turn it on under + > Tools, or connect it under Settings > Integrations if it is not connected yet'
         : !localModel && c.boxId !== 'gdrive' ? 'your own files are only offered to a local model; choose a local model to use it'
-        : 'connect it under Settings > Connectors, or ask the administrator to offer it on this server';
+        : 'connect it under Settings > Integrations, or ask the administrator to offer it on this server';
       notes.push(`The user named ${c.label}, but ${c.label} is not available in this chat (${how}). Do not use another storage's tools in its place: say that ${c.label} is not available in this chat.`);
     }
   }

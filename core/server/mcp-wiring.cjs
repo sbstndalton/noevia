@@ -480,7 +480,7 @@ function createMcpWiring({
       auth = directoryMcp.headersFor(server.id);
     } else if (server.auth === 'bearer') {
       auth = mcpStaticAuth(server);
-      if (!auth) return `ERROR: ${name} needs ${server.tokenEnv}, which is not configured on this deployment.`;
+      if (!auth) return `ERROR: ${name} is not set up on this server yet: an administrator must add its access key.`; // #3493: no setting name
     } else if (server.auth === 'internal') {
       auth = mcpInternalAuth(name);
       if (!auth) return `ERROR: ${name} needs a signed-in session and there is none.`;
@@ -489,7 +489,7 @@ function createMcpWiring({
       if (!auth) {
         // Actionable on purpose: the model relays this to the user, and the fix
         // is something only the user can do.
-        return 'ERROR: this tool needs your Nextcloud account. Connect Nextcloud in Settings → Storage, then try again. (If it is already connected, the administrator has not listed its address in MCP_NEXTCLOUD_ORIGINS.)';
+        return 'ERROR: this tool needs your storage account. Connect it in Settings → Integrations → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools.';
       }
     }
 

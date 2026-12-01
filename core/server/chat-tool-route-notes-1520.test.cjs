@@ -73,7 +73,7 @@ test('#1550: in Automatic, a Web search that could not be added is not blamed on
 
 test('#1550: in Automatic, a named Nextcloud that is not usable points at the connection, not at + > Tools', async (t) => {
   const sys = await systemTextFor(t, 'List the folders at the top of my Nextcloud files (names only).');
-  assert.match(sys, /named Nextcloud Files, but Nextcloud Files is not available in this chat \(connect it under Settings > Connectors/);
+  assert.match(sys, /named Nextcloud Files, but Nextcloud Files is not available in this chat \(connect it under Settings > Integrations/);
   assert.doesNotMatch(sys, /\+ > Tools/);
 });
 

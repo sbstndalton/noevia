@@ -168,7 +168,7 @@ async fn the_view_is_computed_by_the_front_from_the_catalogue_and_the_account() 
     );
     assert_eq!(
         b["dir-x"]["reason"],
-        "Sign in to this service in Settings → Connected apps first."
+        "Sign in to this service in Settings → Integrations first."
     );
     assert_eq!(perm(&b["dir-x"], "x_read"), "unavailable");
     assert_eq!(b["dir-x"]["tools"][0]["reasonCode"], "signIn");
@@ -416,7 +416,7 @@ async fn the_list_joins_drive_with_nextcloud_from_the_storage_connection_the_ori
             json!("disconnected")
         )
     );
-    assert_eq!(n["message"], "Connect Nextcloud under Settings → Diary & storage; its tools then use that same connection.");
+    assert_eq!(n["message"], "Connect your storage in Settings → Integrations → Storage; these tools then use that same connection.");
     assert_eq!(
         (n["account"].clone(), n["baseUrl"].clone()),
         (Value::Null, Value::Null)

@@ -17,8 +17,8 @@
  *  (`tools.reason.<code>`); a client that does not know a code shows this text. Kept here as the list the
  *  client's catalogue is checked against. */
 const REASONS = {
-  connect: 'Connect this account in Settings → Connected apps first.',
-  signIn: 'Sign in to this service in Settings → Connected apps first.',
+  connect: 'Connect this account in Settings → Integrations first.',
+  signIn: 'Sign in to this service in Settings → Integrations first.',
   diaryOff: 'The Diary add-on is off for this account.',
   blocked: 'Blocked in your tool permissions.',
   notConnected: 'Not connected on this server right now.',

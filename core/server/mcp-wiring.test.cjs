@@ -218,7 +218,10 @@ test("a user's Nextcloud credential is never forwarded to an origin the operator
   const { wiring, scope, mcp } = build({ servers, catalogues: { 'http://nc/mcp': [rawTool('nc_read')] }, storage: { kind: 'nextcloud', baseUrl: 'https://elsewhere.example', username: 'u', secret: 'p' }, origins: 'https://cloud.example' });
   await wiring.discoverMcpTools();
   const out = await asUser(scope, 'alice', () => wiring.executeMcpToolCall('nc_read', {}));
-  assert.match(out, /^ERROR: this tool needs your Nextcloud account/);
+  assert.match(out, /^ERROR: this tool needs your storage account/);
+  // #3493: one user-facing path, and no server setting name (the model relayed MCP_NEXTCLOUD_ORIGINS to the user).
+  assert.match(out, /Settings → Integrations → Storage/);
+  assert.doesNotMatch(out, /MCP_|_ORIGINS|Settings → Storage|Diary & storage/);
   assert.equal(mcp.calls.length, 0);
   assert.equal(wiring.mcpAuthHeaders(), null, 'no request scope, no credential');
 });
@@ -227,7 +230,7 @@ test('a bearer server whose token is not configured is refused by name, and an u
   const servers = [{ id: 'b', url: 'http://b/mcp', auth: 'bearer', tokenEnv: 'MISSING_TOKEN' }];
   const { wiring, scope } = build({ servers, catalogues: { 'http://b/mcp': [rawTool('b_read')] } });
   await wiring.discoverMcpTools();
-  assert.equal(await asUser(scope, 'a', () => wiring.executeMcpToolCall('b_read', {})), 'ERROR: b_read needs MISSING_TOKEN, which is not configured on this deployment.');
+  assert.equal(await asUser(scope, 'a', () => wiring.executeMcpToolCall('b_read', {})), 'ERROR: b_read is not set up on this server yet: an administrator must add its access key.');
   assert.equal(await wiring.executeMcpToolCall('nope', {}), 'ERROR: unknown tool "nope"');
 });
 

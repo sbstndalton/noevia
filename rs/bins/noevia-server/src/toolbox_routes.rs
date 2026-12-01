@@ -40,11 +40,11 @@ const CODE_BOX: &str = "code";
 const REASONS: [(&str, &str); 11] = [
     (
         "connect",
-        "Connect this account in Settings → Connected apps first.",
+        "Connect this account in Settings → Integrations first.",
     ),
     (
         "signIn",
-        "Sign in to this service in Settings → Connected apps first.",
+        "Sign in to this service in Settings → Integrations first.",
     ),
     ("diaryOff", "The Diary add-on is off for this account."),
     ("blocked", "Blocked in your tool permissions."),
