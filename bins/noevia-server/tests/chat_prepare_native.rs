@@ -2618,24 +2618,6 @@ async fn an_explicit_chat_auto_with_no_roles_answers_with_the_manual_default() {
     assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_per_chat_model_flag_needs_native_prepare_as_well_as_the_switch() {
-    // Switch on, native prepare off: the web would show rows that all 409, so the flag is absent.
-    let no_prepare = spawn_front(false, true, false, &[PER_CHAT_FLAG]).await;
-    let (st, body) = http_json(&no_prepare, "GET", "/api/features", None).await;
-    assert_eq!(st, 200, "{body}");
-    assert!(body["flags"].get("perChatModel").is_none(), "{body}");
-    // Both on: true.
-    let both = per_chat_front(true).await;
-    let (st, body) = http_json(&both, "GET", "/api/features", None).await;
-    assert_eq!(st, 200, "{body}");
-    assert_eq!(body["flags"]["perChatModel"], true, "{body}");
-    // Switch off, native prepare on: absent.
-    let off = per_chat_front(false).await;
-    let (_, body) = http_json(&off, "GET", "/api/features", None).await;
-    assert!(body["flags"].get("perChatModel").is_none(), "{body}");
-}
-
 /// One request with a session; the JSON of its answer.
 async fn http_json(
     f: &TestFront,

@@ -97,6 +97,13 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Choice, Invalid> {
     }
 }
 
+/// Whether the web is told the feature exists: the switch is on AND the native chat prepare answers
+/// turns (`NOEVIA_RUST_CHAT_PREPARE`). Without the native prepare every turn that carries a choice is
+/// refused, so the web must not show the choice at all.
+pub fn flag_live(switch: bool, native_prepare: bool) -> bool {
+    switch && native_prepare
+}
+
 /// The `perChatModel` flag in `GET /api/features`: with the switch on, `flags.perChatModel` is
 /// `true`. Off, the reply is left exactly as it is (the key is absent, which the web reads as off,
 /// as it does from a server that does not know the flag), so the flag is also the rollback.
@@ -278,6 +285,32 @@ mod tests {
             deferred_response(&Choice::Auto).status(),
             StatusCode::CONFLICT
         );
+    }
+
+    #[test]
+    fn the_flag_needs_the_switch_and_native_prepare() {
+        let base = features_reply(200);
+        for (switch, prepare, shown) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            let out = with_flag(
+                flag_live(switch, prepare),
+                "GET",
+                "/api/features",
+                base.clone(),
+            );
+            assert_eq!(
+                out.body.contains(r#""perChatModel":true"#),
+                shown,
+                "switch {switch} prepare {prepare}"
+            );
+            if !shown {
+                assert_eq!(out, base, "absent means byte for byte today's reply");
+            }
+        }
     }
 
     #[test]
