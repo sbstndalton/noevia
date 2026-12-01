@@ -77,3 +77,10 @@ test('#2595: a plain id that names no file is still a missing image', async (t) 
   assert.ok(!requests.map((r) => r.body).join('\n').includes('data:image/png;base64,'), 'nothing attached');
   assert.ok(warned.some((l) => l.includes('img-ffff is listed on project qa-project but its bytes are missing')));
 });
+
+test('#2802 item 3: a null entry in project.assets is skipped, the turn still runs and attaches the plain image', async (t) => {
+  const { events, requests } = await turn(t, [null, image('img-0a1b', 'qa-plain.png'), undefined]);
+  assert.ok(requests.length >= 1, 'the turn reached the engine');
+  assert.ok(requests.map((r) => r.body).join('\n').includes(b64(IMAGE)), 'the plain asset is attached');
+  assert.ok(events.some((e) => e.type === 'done'), 'the turn completes');
+});
