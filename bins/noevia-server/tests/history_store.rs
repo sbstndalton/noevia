@@ -355,7 +355,10 @@ async fn route_fallbacks_and_failure_action_survive_save_and_read() {
     }
     let recorded = wtf16::stringify(&turn.partial_entry().unwrap()).unwrap();
     let entry: Value = serde_json::from_str(&recorded).unwrap();
-    assert_eq!(entry["routeFallbacks"], serde_json::from_str::<Value>(note).unwrap());
+    assert_eq!(
+        entry["routeFallbacks"],
+        serde_json::from_str::<Value>(note).unwrap()
+    );
 
     let (root, addr) = start().await;
     let base = json!([{"role": "user", "content": "q"}]);
@@ -373,7 +376,10 @@ async fn route_fallbacks_and_failure_action_survive_save_and_read() {
     assert_eq!((status, saved["outcome"].as_str()), (200, Some("saved")));
     let (_, now) = op(addr, "read", json!({"user": USER, "chat": "c-762"})).await;
     assert_eq!(now["history"][1]["routeFallbacks"], entry["routeFallbacks"]);
-    assert_eq!(now["history"][1]["routingDecision"]["fallbacks"], entry["routeFallbacks"]);
+    assert_eq!(
+        now["history"][1]["routingDecision"]["fallbacks"],
+        entry["routeFallbacks"]
+    );
 
     // A failed Automatic reply is saved by the client (the 409 comes before any stream): its
     // `failureAction`, and a long `routeFallbacks` beyond the unknown-field bounds, are kept whole.
@@ -392,7 +398,10 @@ async fn route_fallbacks_and_failure_action_survive_save_and_read() {
     assert_eq!(status, 200);
     let (_, back) = op(addr, "read", json!({"user": USER, "chat": "c-762b"})).await;
     assert_eq!(back["history"][1]["failureAction"], "auto-roles");
-    assert_eq!(back["history"][1]["routeFallbacks"], client[1]["routeFallbacks"]);
+    assert_eq!(
+        back["history"][1]["routeFallbacks"],
+        client[1]["routeFallbacks"]
+    );
 }
 
 #[tokio::test]

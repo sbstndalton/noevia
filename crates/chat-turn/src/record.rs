@@ -783,7 +783,8 @@ mod tests {
         assert_eq!(tail("x😀", 2), "😀");
     }
 
-    const FALLBACKS: &str = r#"[{"role":"fast","was":"qa-gone","now":"qa-here","why":"model_gone"}]"#;
+    const FALLBACKS: &str =
+        r#"[{"role":"fast","was":"qa-gone","now":"qa-here","why":"model_gone"}]"#;
 
     fn routed(fallbacks: Option<&str>) -> TurnRecord {
         let extra = fallbacks.map_or(String::new(), |f| format!(r#","fallbacks":{f}"#));
@@ -799,7 +800,10 @@ mod tests {
     fn a_role_that_fell_back_is_kept_on_the_entry_and_in_the_decision() {
         let entry = routed(Some(FALLBACKS)).assistant_entry().unwrap();
         assert_eq!(entry.get("routeFallbacks"), &ev(FALLBACKS));
-        assert_eq!(entry.get("routingDecision").get("fallbacks"), &ev(FALLBACKS));
+        assert_eq!(
+            entry.get("routingDecision").get("fallbacks"),
+            &ev(FALLBACKS)
+        );
         // A partial (the client left) keeps it too.
         let partial = routed(Some(FALLBACKS)).partial_entry().unwrap();
         assert_eq!(partial.get("routeFallbacks"), &ev(FALLBACKS));
@@ -816,7 +820,9 @@ mod tests {
     #[test]
     fn a_turn_without_a_decision_still_says_it_fell_back() {
         let mut r = TurnRecord::at(0);
-        r.observe(&ev(&format!(r#"{{"type":"meta","model":"qa","fallbacks":{FALLBACKS}}}"#)));
+        r.observe(&ev(&format!(
+            r#"{{"type":"meta","model":"qa","fallbacks":{FALLBACKS}}}"#
+        )));
         r.observe(&ev(r#"{"type":"delta","text":"answer"}"#));
         let entry = r.assistant_entry().unwrap();
         assert_eq!(entry.get("routeFallbacks"), &ev(FALLBACKS));
@@ -829,7 +835,9 @@ mod tests {
         let entry = routed(Some(&many)).assistant_entry().unwrap();
         assert!(matches!(entry.get("routeFallbacks"), JValue::Arr(a) if a.len() == FALLBACKS_CAP));
         let mut r = TurnRecord::at(0);
-        r.observe(&ev(&format!(r#"{{"type":"meta","model":"qa","route":"fast","fallbacks":{FALLBACKS}}}"#)));
+        r.observe(&ev(&format!(
+            r#"{{"type":"meta","model":"qa","route":"fast","fallbacks":{FALLBACKS}}}"#
+        )));
         r.observe(&ev(r#"{"type":"tool","index":0,"name":"qa_tool"}"#));
         let stopped = r.assistant_entry().unwrap();
         assert_eq!(stopped.get("model").as_str(), Some(STOPPED_SENDER));
@@ -848,7 +856,13 @@ mod tests {
         if let Some(e) = entry {
             assert_eq!(e.get("failureAction"), &JValue::Undefined);
         }
-        assert!(routed(Some(FALLBACKS)).partial_entry().unwrap().get("failureAction") == &JValue::Undefined);
+        assert!(
+            routed(Some(FALLBACKS))
+                .partial_entry()
+                .unwrap()
+                .get("failureAction")
+                == &JValue::Undefined
+        );
     }
 
     #[test]
