@@ -1,0 +1,16 @@
+[package]
+name = "chat-graph-writer"
+version = "0.1.0"
+description = "Writes a user's chats, projects and daily journals into a per-user outliner graph folder (plain-markdown page/journal file format) without ever overwriting blocks the user wrote: tenant-rooted paths, safe names, atomic writes, bounded pages"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"
