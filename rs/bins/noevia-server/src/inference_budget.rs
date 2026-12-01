@@ -453,7 +453,7 @@ mod tests {
         let f = r.get().unwrap();
         assert_eq!(
             (f.budget_gib, f.range.max_gib, f.range.host_ram_gib),
-            (100.0, 1024.0, None)
+            (100.0, 1_000_000.0, None)
         );
     }
 
