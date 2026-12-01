@@ -639,7 +639,14 @@ async fn a_multimodal_embedding_model_is_not_labelled_vision() {
         {"id":"syn-chat-mm","source":"preset","status":{"value":"unloaded","args":mm},"architecture":modalities},
     ]}))
     .await;
-    let addr = front(d.path(), np, Some(ep)).await;
+    // #3516: the embedding service's assigned model, not its name, makes it a non-chat model.
+    let addr = front_with(
+        d.path(),
+        np,
+        Some(ep),
+        &[("EMBEDDING_MODEL", "syn-embeddinggemma-mm")],
+    )
+    .await;
     let (status, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
     assert_eq!(status, 200, "{body}");
     let labels: Vec<(String, Value)> = parse(&body)
@@ -655,4 +662,112 @@ async fn a_multimodal_embedding_model_is_not_labelled_vision() {
             ("syn-chat-mm".to_owned(), json!(["vision"])),
         ]
     );
+}
+
+/// sbstndalton/noevia#3516: the router's listing, loaded rows first: the model `models.roles.json`
+/// gives the system-routing role, the embedding service's model started without an embedding flag
+/// (served with an `--mmproj`, as the live router lists it), a reranker started with its flag, then
+/// the chat model. Only the chat model may become the first-loaded (default) model.
+fn first_loaded_listing() -> Value {
+    json!({"data":[
+        {"id":"syn-router","source":"preset","status":{"value":"loaded","args":["--model","/models/s.gguf"]}},
+        {"id":"syn-vectors-mm","source":"preset","status":{"value":"loaded","args":["--model","/models/e.gguf","--mmproj","/models/mmproj.gguf"]},"architecture":{"input_modalities":["text","image"]}},
+        {"id":"syn-scores","source":"preset","status":{"value":"loaded","args":["--model","/models/r.gguf","--reranking"]}},
+        {"id":"syn-chat","source":"preset","status":{"value":"loaded","args":["--model","/models/c.gguf"]}},
+    ]})
+}
+
+/// The assignments of [`first_loaded_listing`]: the section role and the embedding service's model.
+fn assign_first_loaded(dir: &Path) -> [(&'static str, &'static str); 1] {
+    std::fs::write(
+        dir.join("models.roles.json"),
+        r#"{"syn-router":"system-routing"}"#,
+    )
+    .unwrap();
+    [("EMBEDDING_MODEL", "syn-vectors-mm")]
+}
+
+/// sbstndalton/noevia#3516, through real HTTP: the installed list's first-loaded pick (sent to Core
+/// as `firstLoaded` and adopted as the front's default model) skips every model the role checks
+/// refuse as a chat model (assignments, section roles, launch flags), not only one started with an
+/// embedding flag.
+#[tokio::test]
+async fn the_first_loaded_pick_is_a_chat_model_by_the_role_checks_rule() {
+    let d = tempfile::tempdir().unwrap();
+    lay(d.path());
+    let extra = assign_first_loaded(d.path());
+    let _db = seed(d.path(), None);
+    let (np, n) = node(json!({"sidecarNames":[],"sidecarLoaded":[],"scan":null})).await;
+    let (ep, _e) = router(first_loaded_listing()).await;
+    let addr = front_with(d.path(), np, Some(ep), &extra).await;
+    let (status, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
+    assert_eq!(status, 200, "{body}");
+    let asked = n.seen();
+    assert_eq!(asked.len(), 1);
+    let sent = parse(asked[0].split_once("\r\n\r\n").unwrap().1);
+    assert_eq!(sent["firstLoaded"], "syn-chat", "{sent}");
+    let vectors = parse(&body)
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "syn-vectors-mm")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        vectors["labels"],
+        json!([]),
+        "no vision on the embedding model"
+    );
+}
+
+/// sbstndalton/noevia#3516: the chat-prepare catalogue's first-loaded pick (the default model of a
+/// chat with none named) follows the same rule; with no chat model loaded there is none.
+#[tokio::test]
+async fn the_chat_catalogue_first_loaded_pick_skips_non_chat_models() {
+    for (listing, want) in [
+        (first_loaded_listing(), Some("syn-chat")),
+        (
+            json!({"data":[
+                {"id":"syn-vectors-mm","source":"preset","status":{"value":"loaded","args":["--model","/models/e.gguf"]}},
+                {"id":"syn-chat","source":"preset","status":{"value":"unloaded","args":["--model","/models/c.gguf"]}},
+            ]}),
+            None,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        lay(d.path());
+        let extra = assign_first_loaded(d.path());
+        let (ep, _e) = router(listing).await;
+        let meminfo = d.path().join("meminfo");
+        std::fs::write(&meminfo, "MemTotal:       67108864 kB\n").unwrap();
+        let mut env: HashMap<String, String> = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_owned()),
+            ("NOEVIA_TEST_MEMINFO_PATH", meminfo.display().to_string()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", SECRET.to_owned()),
+            ("UI_DATA_DIR", d.path().display().to_string()),
+            ("MODEL_MANAGER_KIND", "llamacpp".to_owned()),
+            ("MODEL_MANAGER_BASE_URL", format!("http://127.0.0.1:{ep}")),
+            (
+                "LLAMACPP_PRESET_PATH",
+                d.path().join("models.ini").display().to_string(),
+            ),
+            (
+                "LLAMACPP_MODELS_PATH",
+                d.path().join("models").display().to_string(),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+        for (k, v) in extra {
+            env.insert(k.to_owned(), v.to_owned());
+        }
+        let app = Arc::new(App::new(
+            Config::from_lookup(|k| env.get(k).cloned()).unwrap(),
+        ));
+        let cat = noevia_server::chat_prepare_native::served_catalogue_and_loaded(&app)
+            .await
+            .expect("a llama.cpp catalogue");
+        assert_eq!(cat.first_loaded.as_deref(), want);
+    }
 }
