@@ -18,6 +18,9 @@ use std::path::PathBuf;
 
 /// Set by the web supervisor on a front it starts without Node (see [`Config::front_only`]).
 pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
+/// The `perChatModel` flag (see [`Config::per_chat_model`]); not one of the pinned 23-flag catalog,
+/// so it has no admin toggle, only this operator switch.
+pub const PER_CHAT_MODEL: &str = "NOEVIA_FEATURE_PER_CHAT_MODEL";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -63,6 +66,9 @@ pub struct Config {
     /// `/api/ready` from its own state (health.rs `ready_alone`) instead of asking Node. Unset, ""
     /// or "0" is off; any other value stops startup (the value is not echoed).
     pub front_only: bool,
+    /// `NOEVIA_FEATURE_PER_CHAT_MODEL` (the `perChatModel` flag, default off): a chat may hold its own
+    /// `routing` / `model` (see `chat_model.rs`). Off is today's behaviour, and the rollback switch.
+    pub per_chat_model: bool,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -687,9 +693,13 @@ impl Config {
             Some("1") => true,
             Some(_) => return Err(format!("{FRONT_ONLY} must be unset, 0 or 1")),
         };
+        let per_chat_model = server_features::parse_env(get(PER_CHAT_MODEL).as_deref())
+            .map_err(|e| format!("{PER_CHAT_MODEL}: {e}"))?
+            .unwrap_or(false);
         Ok(Config {
             system_one_deadline_ms,
             front_only,
+            per_chat_model,
             chat_executor,
             chat_prepare,
             chat_prepare_native,

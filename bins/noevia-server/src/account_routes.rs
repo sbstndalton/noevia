@@ -240,7 +240,12 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         );
     };
     match outcome {
-        Outcome::Reply(r) => account_response(r),
+        Outcome::Reply(r) => account_response(crate::chat_model::with_flag(
+            app.config.per_chat_model,
+            &request.method,
+            &request.path,
+            r,
+        )),
         Outcome::Pass => {
             if request.body.over {
                 return reply::error(
