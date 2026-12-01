@@ -13,11 +13,12 @@
 // Tokens are estimated at CHARS_PER_TOKEN characters. The cut lands before the SSE chunk that
 // crosses the cap, so the cap is exact up to that estimate.
 
-const THINKING_CAP_TOKENS = Object.freeze({ low: 512, default: 2048, high: 8192 });
+const THINKING_CAP_TOKENS = Object.freeze({ low: 512, default: 2048, high: 4096 });
 const MIN_ANSWER_TOKENS = 1024;
 const OUTPUT_CAP_MAX = 8192;
 const OUTPUT_CONTEXT_SHARE = 0.25;
-const CHARS_PER_TOKEN = 4;
+// 2.5 (#3534): a live reasoning stream measured about 2.9; erring early lets the cap cut before the engine's max_tokens.
+const CHARS_PER_TOKEN = 2.5;
 // Sent to the reader at the cut, before the forced-answer request runs (#1585). It starts with a newline,
 // so a forwarded chunk that ended mid-line is closed off and the retry's first `data:` line is not glued
 // onto it; and the idle limit (chat.cjs withIdleLimit) restarts its clock on it, because the new request may
@@ -55,10 +56,10 @@ function readerOf(body) {
  * reasoning only is treated the same way once (#1477); `onCut(reason)` gets 'cap' or 'no-answer'.
  */
 function capReasoning(response, { cap, retry, onCut = () => {} }) {
-  const limitChars = cap * CHARS_PER_TOKEN;
+  const limitChars = Math.floor(cap * CHARS_PER_TOKEN);
   const decoder = new TextDecoder();
   let reader = readerOf(response.body);
-  let buffer = '', reasoningChars = 0, answered = false, forced = false, ended = false;
+  let buffer = '', reasoningChars = 0, liveTokens = null, answered = false, forced = false, ended = false;
 
   // Reads the complete SSE lines in `value`; true when this chunk takes the reasoning past the cap.
   function overCap(value) {
@@ -69,14 +70,19 @@ function capReasoning(response, { cap, retry, onCut = () => {} }) {
       buffer = buffer.slice(at + 1);
       if (!line.startsWith('data:')) continue;
       if (line.slice(5).trim() === '[DONE]') { ended = true; continue; }
-      let delta;
-      try { delta = JSON.parse(line.slice(5).trim())?.choices?.[0]?.delta; } catch { continue; }
+      let frame, delta;
+      try { frame = JSON.parse(line.slice(5).trim()); delta = frame?.choices?.[0]?.delta; } catch { continue; }
+      // The engine's own token count, when the stream carries one, stands in for the character estimate (#3534).
+      for (const n of [frame?.usage?.completion_tokens, frame?.timings?.predicted_n]) {
+        if (Number.isSafeInteger(n) && n >= 0) { liveTokens = liveTokens === null ? n : Math.max(liveTokens, n); break; }
+      }
       if (!delta) continue;
       if (delta.content || (Array.isArray(delta.tool_calls) && delta.tool_calls.length)) answered = true;
       const thought = delta.reasoning_content || delta.reasoning;
       if (typeof thought === 'string') reasoningChars += thought.length;
     }
-    return !answered && reasoningChars > limitChars;
+    if (answered) return false;
+    return liveTokens !== null ? liveTokens > cap : reasoningChars > limitChars;
   }
 
   let retryDue = false;
