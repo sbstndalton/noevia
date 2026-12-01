@@ -51,7 +51,7 @@ test('a relayed Cowork start with the header never takes the choice path, and th
   assert.deepEqual(choice.fromTurn({ routing: 'manual', model: 'synthetic-chat-model' }, turn.relayedChoice(cowork)), choice.INHERIT);
 });
 
-async function send(t, { project, body, req = relayed(), roles = null, ledger = false, catalogue = CATALOGUE }) {
+async function send(t, { project, body, req = relayed(), roles = null, ledger = false, catalogue = CATALOGUE, classify = async () => 'fast' }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-chat-choice-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   if (ledger) {
     // A skills ledger on file: the turn the front's native prepare defers as `skills-ledger`.
@@ -77,7 +77,7 @@ async function send(t, { project, body, req = relayed(), roles = null, ledger = 
     resolveTools: () => ({ tools: [], dropped: [] }), isWriteTool: () => false,
     rag: { filesContext: async () => null }, prefill: { recordSample() {} }, reduceToolResult: (r) => ({ text: String(r) }), diaryExtras: require('./diary-extras.cjs'),
     DIARY_BASE: 'http://fixture.invalid', TOOL_RESULT_CAP: 8000, saveChats() {}, endpointApproved: () => true, diaryHeaders: () => ({}),
-    lastLoadedModel: () => 'synthetic-loaded', classifyFastOrSmart: async () => 'fast', servedCatalogue: async () => catalogue, modelsInstalled: async () => catalogue, missingRoles: () => [], staleRolesError: () => null,
+    lastLoadedModel: () => 'synthetic-loaded', classifyFastOrSmart: classify, servedCatalogue: async () => catalogue, modelsInstalled: async () => catalogue, missingRoles: () => [], staleRolesError: () => null,
     allToolboxes: () => [], grantContext: async raw => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }), chatWideApproved: () => false, awaitApproval: async () => 'deny', recordUsage() {}, recordToolUse() {}, executeToolCall: async () => '',
     json: (_res, status, payload) => { replies.push({ status, body: payload }); },
   });
@@ -134,17 +134,86 @@ test('no choice, or no header from the front, is exactly today\'s turn', async (
   assert.equal(invalidIgnored.refusal, undefined);
 });
 
-test('a chat model this server cannot serve is refused with a fixed code, never swapped silently', async (t) => {
-  const gone = await send(t, { project: MANUAL, ledger: true, body: { routing: 'manual', model: 'synthetic-gone-model' } });
-  assert.equal(gone.refusal?.status, 409);
-  assert.equal(gone.refusal.body.code, 'chat_model_unavailable');
-  assert.match(gone.refusal.body.error, /synthetic-gone-model/);
-  assert.deepEqual(gone.sentModels, [], 'nothing is sent upstream');
+function metaOf(r) {
+  for (const line of r.replies.map((x) => x.sse || '').join('').split('\n')) {
+    const m = line.replace(/^data:\s*/, '').trim();
+    if (!m.startsWith('{')) continue;
+    try { const o = JSON.parse(m); if (o.type === 'meta') return o; } catch { /* not a whole event */ }
+  }
+  return null;
+}
+
+test('a chat model this server no longer serves falls back to Auto with a model_gone note, never a 409', async (t) => {
+  const gone = await send(t, { project: MANUAL, roles: ROLES, ledger: true, body: { routing: 'manual', model: 'synthetic-gone-model' } });
+  assert.equal(gone.refusal, undefined, JSON.stringify(gone.refusal));
+  assert.equal(gone.model, 'synthetic-fast', 'Auto\'s pick answers, not the gone model and not the project\'s');
+  assert.ok(!gone.sentModels.includes('synthetic-gone-model') && gone.sentModels.every((m) => m === 'synthetic-fast'), gone.sentModels.join()); // the harness's engine call may not be captured; meta.model above is the answer's model
+  const note = { role: 'chat', was: 'synthetic-gone-model', now: 'synthetic-fast', why: 'model_gone' };
+  const meta = metaOf(gone);
+  assert.deepEqual(meta.fallbacks, [note]);
+  assert.deepEqual(meta.routingDecision?.fallbacks ?? [note], [note], 'on the route too when the router left a decision');
+  // Auto not set up: the loaded model answers and the note still says so.
+  const unset = await send(t, { project: MANUAL, roles: null, body: { model: 'synthetic-gone-model' } });
+  assert.equal(unset.refusal, undefined, JSON.stringify(unset.refusal));
+  assert.equal(unset.model, 'synthetic-loaded');
+  assert.deepEqual(metaOf(unset).fallbacks, [{ role: 'chat', was: 'synthetic-gone-model', now: 'synthetic-loaded', why: 'model_gone' }]);
+  // A model that is served is no fallback.
+  const served = await send(t, { project: MANUAL, roles: ROLES, body: { model: 'synthetic-chat-model' } });
+  assert.equal(served.model, 'synthetic-chat-model');
+  assert.equal(metaOf(served).fallbacks, undefined);
+  // An unreadable catalogue cannot say a model is gone: the chosen model stays (as on the native path).
   const unreadable = await send(t, { project: MANUAL, catalogue: null, body: { model: 'synthetic-chat-model' } });
-  assert.equal(unreadable.refusal?.body.code, 'chat_model_unavailable');
-  const vectors = await send(t, { project: MANUAL, body: { model: 'synthetic-vectors' } });
+  assert.equal(unreadable.refusal, undefined, JSON.stringify(unreadable.refusal));
+  assert.equal(unreadable.model, 'synthetic-chat-model');
+  // No header: the field is ignored and nothing falls back.
+  const noHeader = await send(t, { project: MANUAL, req: relayed({ choiceHeader: false }), body: { model: 'synthetic-gone-model' } });
+  assert.equal(noHeader.model, 'synthetic-project-model');
+  assert.equal(metaOf(noHeader).fallbacks, undefined);
+});
+
+test('a chat model that is served but failed to load falls back to Auto with the load_failed note (#3552), a missing file keeps model_gone', async (t) => {
+  const catalogue = [...CATALOGUE, { name: 'synthetic-failed', failed: true }, { name: 'synthetic-nofile', missingFile: true, failed: true }];
+  const note = (was, now, why = 'load_failed') => [{ role: 'chat', was, now, why }];
+  // (a) a free chat (no project at all).
+  const freeChat = await send(t, { project: { id: 'fixture-project' }, roles: ROLES, catalogue, body: { model: 'synthetic-failed' } });
+  assert.equal(freeChat.refusal, undefined, JSON.stringify(freeChat.refusal));
+  assert.equal(freeChat.model, 'synthetic-fast');
+  assert.ok(!freeChat.sentModels.includes('synthetic-failed'), freeChat.sentModels.join());
+  assert.deepEqual(metaOf(freeChat).fallbacks, note('synthetic-failed', 'synthetic-fast'));
+  // (b) a project chat whose project names the failed model too, and the chat's override names it: never silent.
+  const project = { id: 'fixture-project', routing: 'manual', model: 'synthetic-failed' };
+  const override = await send(t, { project, roles: ROLES, catalogue, body: { routing: 'manual', model: 'synthetic-failed' } });
+  assert.equal(override.refusal, undefined, JSON.stringify(override.refusal));
+  assert.equal(override.model, 'synthetic-fast', 'Auto answers, not the failed model');
+  assert.ok(!override.sentModels.includes('synthetic-failed'), override.sentModels.join());
+  assert.deepEqual(metaOf(override).fallbacks, note('synthetic-failed', 'synthetic-fast'));
+  // A model whose file is missing is gone too; routingDecision carries the note when the router left a decision.
+  const nofile = await send(t, { project: MANUAL, roles: ROLES, catalogue, body: { model: 'synthetic-nofile' } });
+  assert.deepEqual(metaOf(nofile).fallbacks, note('synthetic-nofile', 'synthetic-fast', 'model_gone'));
+  assert.deepEqual(metaOf(nofile).routingDecision?.fallbacks ?? note('synthetic-nofile', 'synthetic-fast', 'model_gone'), note('synthetic-nofile', 'synthetic-fast', 'model_gone'));
+  // The router's decision carries the note too (routingDecision.fallbacks), next to meta.fallbacks.
+  const decided = await send(t, { project, roles: ROLES, catalogue, body: { model: 'synthetic-failed' },
+    classify: async () => ({ role: 'fast', routingDecision: { status: 'ok', latencyMs: 1 } }) });
+  assert.deepEqual(metaOf(decided).routingDecision.fallbacks, note('synthetic-failed', 'synthetic-fast'));
+  assert.deepEqual(metaOf(decided).fallbacks, note('synthetic-failed', 'synthetic-fast'));
+  // Auto not set up: the loaded model answers and the note names it.
+  const unset = await send(t, { project: MANUAL, roles: null, catalogue, body: { model: 'synthetic-failed' } });
+  assert.deepEqual(metaOf(unset).fallbacks, note('synthetic-failed', 'synthetic-loaded'));
+  // R1: Auto settling on the very model that failed (it is also the Fast role): no 'was X, now X' note; the turn answers as X.
+  const same = await send(t, { project, roles: { fast: 'synthetic-failed', smart: 'synthetic-smart' }, catalogue, body: { model: 'synthetic-failed' } });
+  assert.equal(same.refusal, undefined, JSON.stringify(same.refusal));
+  assert.equal(same.model, 'synthetic-failed');
+  assert.equal(metaOf(same).fallbacks, undefined);
+  assert.equal(metaOf(same).routingDecision?.fallbacks, undefined);
+  // No note when the chosen model is healthy.
+  assert.equal(metaOf(await send(t, { project, roles: ROLES, catalogue, body: { model: 'synthetic-chat-model' } })).fallbacks, undefined);
+});
+
+test('an embedding model is refused with chat_model_not_chat, not treated as gone', async (t) => {
+  const vectors = await send(t, { project: MANUAL, roles: ROLES, body: { model: 'synthetic-vectors' } });
   assert.equal(vectors.refusal?.status, 409);
   assert.equal(vectors.refusal.body.code, 'chat_model_not_chat');
+  assert.deepEqual(vectors.sentModels, []);
 });
 
 test('an invalid choice is a 400 with chat_model_invalid', async (t) => {

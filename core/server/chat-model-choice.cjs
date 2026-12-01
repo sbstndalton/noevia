@@ -8,7 +8,8 @@
 // |-----------------------------------------------|----------------------------------------------------------|
 // | neither field (or both null)                  | inherit: the project's setting, else the account default |
 // | routing "auto" (model absent or null)         | auto: true Auto, even where the project holds a model    |
-// | model "<id>" (routing absent or "manual")     | manual: that model, on this box's engine                 |
+// | model "<id>" (routing absent or "manual")     | manual: that model, on this box's engine; one this box  |
+// |                                               | does not serve falls back to Auto with a model_gone note |
 // | anything else                                 | invalid: 400 chat_model_invalid, never ignored           |
 //
 // No model name decides anything here: a manual id is only compared with the served catalogue.
@@ -16,7 +17,6 @@
 /** The longest `model`, in UTF-16 units: server-projects chats.rs CHAT_MODEL_MAX (what a saved chat holds). */
 const MODEL_MAX = 400;
 const INVALID_CODE = 'chat_model_invalid';
-const UNAVAILABLE_CODE = 'chat_model_unavailable';
 const NOT_CHAT_CODE = 'chat_model_not_chat';
 const INVALID_TEXT = 'The model choice for this chat is not valid. Pick Auto or a model from the list.';
 const INHERIT = Object.freeze({ kind: 'inherit', model: null });
@@ -48,13 +48,11 @@ function fromTurn(body, honoured) {
 }
 
 const invalidAnswer = () => ({ error: INVALID_TEXT, code: INVALID_CODE });
-const unavailableAnswer = (model) => ({
-  error: `The model chosen for this chat (${model}) is not available on this server any more. Pick another model or Auto for this chat.`,
-  code: UNAVAILABLE_CODE,
-});
+/** The note a chat's gone model leaves on the route (noevia-rs chat_prepare_native shape, never a 409): `why` is 'model_gone' for a model that is missing or not listed, 'load_failed' for one that is listed but failed to load. */
+const goneNote = (was, now, why = 'model_gone') => ({ role: 'chat', was, now, why });
 const notChatAnswer = (model) => ({
   error: `${model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup.`,
   code: NOT_CHAT_CODE,
 });
 
-module.exports = { MODEL_MAX, INVALID_CODE, UNAVAILABLE_CODE, NOT_CHAT_CODE, INHERIT, parse, fromTurn, invalidAnswer, unavailableAnswer, notChatAnswer };
+module.exports = { MODEL_MAX, INVALID_CODE, NOT_CHAT_CODE, INHERIT, parse, fromTurn, invalidAnswer, goneNote, notChatAnswer };
