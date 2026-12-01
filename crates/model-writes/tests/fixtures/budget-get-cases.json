@@ -1,116 +1,1201 @@
 {
-  "about": "Inputs for tests/budget_get.rs: core inference-budget.cjs createInferenceBudget over a stub settings store. reads[0] is the read createInferenceBudget makes at its start, every later read is one get(). A row is what better-sqlite3's .get(key)?.value gives for its storage class. meminfo: the /proc/meminfo text (null: the read throws; absent: 64 GiB). expect: worked out by hand from core's code (b budgetGib, s source, d defaultGib, max maxGib, host hostRamGib; minGib is 2). unsupported: Node reads the row, this port cannot hold it.",
+  "about": "Inputs for tests/budget_get.rs: core inference-budget.cjs createInferenceBudget over a stub settings store. reads[0] is the read createInferenceBudget makes at its start, every later read is one get(). A row is what better-sqlite3's .get(key)?.value gives for its storage class. meminfo: the /proc/meminfo text (null: the read throws; absent: 64 GiB). expect: worked out by hand from core's code (b budgetGib, s source, d defaultGib, max maxGib (1000000 since 2026-12-01: no host-RAM cap), host hostRamGib; minGib is 2). unsupported: Node reads the row, this port cannot hold it.",
   "cases": [
-    { "name": "qa-no-row", "reads": [{"class":"missing"},{"class":"missing"}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-deployment-figure", "env": "12", "reads": [{"class":"missing"},{"class":"null"}],
-      "expect": [{"b":12,"s":"deployment","d":12,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-saved-wins", "env": "12", "reads": [{"class":"text","text":"{\"budgetGib\":24.5}"},{"class":"text","text":"{\"budgetGib\":24.5}"}],
-      "expect": [{"b":24.5,"s":"admin","d":12,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-saved-above-host", "reads": [{"class":"missing"},{"class":"text","text":"{\"budgetGib\":100}"}],
-      "expect": [{"b":60,"s":"admin","d":16,"max":60,"host":64,"lim":true,"logs":[]}] },
-    { "name": "qa-startup-throws", "env": "8", "reads": [{"class":"throws"},{"class":"text","text":"{\"budgetGib\":24}"}],
-      "startupLogs": ["[inference-budget] saved budget could not be read at startup; using deployment limit."],
-      "expect": [{"b":24,"s":"admin","d":8,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-last-known-and-log-once", "reads": [
-        {"class":"text","text":"{\"budgetGib\":24}"},{"class":"throws"},{"class":"throws"},{"class":"text","text":"{\"budgetGib\":30}"},{"class":"throws"},{"class":"missing"},{"class":"throws"}],
+    {
+      "name": "qa-no-row",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "missing"
+        }
+      ],
       "expect": [
-        {"b":24,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":["[inference-budget] saved budget could not be read; using the last known figure."]},
-        {"b":24,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":30,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":30,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":["[inference-budget] saved budget could not be read; using the last known figure."]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":["[inference-budget] saved budget could not be read; using deployment limit."]}] },
-    { "name": "qa-startup-throws-then-throws", "reads": [{"class":"throws"},{"class":"throws"}],
-      "startupLogs": ["[inference-budget] saved budget could not be read at startup; using deployment limit."],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-empty-text", "reads": [{"class":"text","text":""},{"class":"text","text":""}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-empty-blob", "reads": [{"class":"blob","base64":""},{"class":"blob","base64":""}],
-      "startupLogs": ["[inference-budget] saved budget could not be read at startup; using deployment limit."],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-blob-row", "reads": [{"class":"missing"},{"class":"blob","base64":"eyJidWRnZXRHaWIiOjI0fQ=="}],
-      "expect": [{"b":24,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-integer-row", "reads": [{"class":"integer","value":24},{"class":"integer","value":24}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-zero-rows", "reads": [{"class":"integer","value":0},{"class":"real","value":0}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-real-row", "reads": [{"class":"missing"},{"class":"real","value":24.5}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-string-figure", "reads": [{"class":"missing"},{"class":"text","text":"{\"budgetGib\":\"24\"}"},{"class":"text","text":"{\"budgetGib\":\" 0x18 \"}"},{"class":"text","text":"{\"budgetGib\":\"1e1\"}"},{"class":"text","text":"{\"budgetGib\":\"10GiB\"}"}],
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-deployment-figure",
+      "env": "12",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "null"
+        }
+      ],
       "expect": [
-        {"b":24,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":24,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":10,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-infinity-string", "reads": [{"class":"missing"},{"class":"text","text":"{\"budgetGib\":\"Infinity\"}"}],
-      "expect": [{"b":60,"s":"admin","d":16,"max":60,"host":64,"lim":true,"logs":[]}] },
-    { "name": "qa-true-figure", "reads": [{"class":"missing"},{"class":"text","text":"{\"budgetGib\":true}"}],
-      "expect": [{"b":2,"s":"admin","d":16,"max":60,"host":64,"lim":true,"logs":[]}] },
-    { "name": "qa-array-figures", "reads": [{"class":"missing"},{"class":"text","text":"{\"budgetGib\":[24]}"},{"class":"text","text":"{\"budgetGib\":[[\"20\"]]}"},{"class":"text","text":"{\"budgetGib\":[null]}"},{"class":"text","text":"{\"budgetGib\":[1,2]}"},{"class":"text","text":"{\"budgetGib\":[]}"},{"class":"text","text":"{\"budgetGib\":[true]}"}],
+        {
+          "b": 12,
+          "s": "deployment",
+          "d": 12,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-saved-wins",
+      "env": "12",
+      "reads": [
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":24.5}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":24.5}"
+        }
+      ],
       "expect": [
-        {"b":24,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":20,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-object-figures", "reads": [{"class":"text","text":"{\"budgetGib\":20}"},{"class":"text","text":"{\"budgetGib\":{}}"},{"class":"text","text":"{\"budgetGib\":{\"valueOf\":24}}"},{"class":"text","text":"{\"budgetGib\":20}"},{"class":"text","text":"{\"budgetGib\":{\"toString\":24}}"},{"class":"text","text":"{\"budgetGib\":[{\"toString\":1}]}"}],
+        {
+          "b": 24.5,
+          "s": "admin",
+          "d": 12,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-saved-above-host",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":100}"
+        }
+      ],
       "expect": [
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":20,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":20,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":["[inference-budget] saved budget could not be read; using the last known figure."]},
-        {"b":20,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-not-a-figure", "reads": [{"class":"text","text":"{\"budgetGib\":24}"},{"class":"text","text":"{\"budgetGib\":0}"},{"class":"text","text":"{\"budgetGib\":-3}"},{"class":"text","text":"{\"budgetGib\":null}"},{"class":"text","text":"\"qa\""},{"class":"text","text":"null"},{"class":"text","text":"[]"},{"class":"text","text":"{}"}],
+        {
+          "b": 100,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-startup-throws",
+      "env": "8",
+      "reads": [
+        {
+          "class": "throws"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":24}"
+        }
+      ],
+      "startupLogs": [
+        "[inference-budget] saved budget could not be read at startup; using deployment limit."
+      ],
       "expect": [
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-small-figure", "reads": [{"class":"missing"},{"class":"text","text":"{\"budgetGib\":1.5}"}],
-      "expect": [{"b":2,"s":"admin","d":16,"max":60,"host":64,"lim":true,"logs":[]}] },
-    { "name": "qa-bad-json", "reads": [{"class":"text","text":"{\"budgetGib\":22}"},{"class":"text","text":"{bad"},{"class":"text","text":"{\"budgetGib\":22} x"}],
+        {
+          "b": 24,
+          "s": "admin",
+          "d": 8,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-last-known-and-log-once",
+      "reads": [
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":24}"
+        },
+        {
+          "class": "throws"
+        },
+        {
+          "class": "throws"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":30}"
+        },
+        {
+          "class": "throws"
+        },
+        {
+          "class": "missing"
+        },
+        {
+          "class": "throws"
+        }
+      ],
       "expect": [
-        {"b":22,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":["[inference-budget] saved budget could not be read; using the last known figure."]},
-        {"b":22,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-bom-and-space", "reads": [{"class":"missing"},{"class":"text","base64":"77u/eyJidWRnZXRHaWIiOjI0fQ=="},{"class":"text","text":" {\"budgetGib\":24}\n"}],
+        {
+          "b": 24,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": [
+            "[inference-budget] saved budget could not be read; using the last known figure."
+          ]
+        },
+        {
+          "b": 24,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 30,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 30,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": [
+            "[inference-budget] saved budget could not be read; using the last known figure."
+          ]
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": [
+            "[inference-budget] saved budget could not be read; using deployment limit."
+          ]
+        }
+      ]
+    },
+    {
+      "name": "qa-startup-throws-then-throws",
+      "reads": [
+        {
+          "class": "throws"
+        },
+        {
+          "class": "throws"
+        }
+      ],
+      "startupLogs": [
+        "[inference-budget] saved budget could not be read at startup; using deployment limit."
+      ],
       "expect": [
-        {"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":["[inference-budget] saved budget could not be read; using deployment limit."]},
-        {"b":24,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-bad-utf8", "reads": [{"class":"missing"},{"class":"text","base64":"eyJidWRnZXRHaWIiOv99"}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":["[inference-budget] saved budget could not be read; using deployment limit."]}] },
-    { "name": "qa-repeated-key", "reads": [{"class":"missing"},{"class":"text","text":"{\"budgetGib\":8,\"budgetGib\":12}"}],
-      "expect": [{"b":12,"s":"admin","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-lone-surrogate", "reads": [{"class":"missing"},{"class":"text","text":"{\"budgetGib\":\"\\ud800\"}"}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-meminfo-unreadable", "meminfo": null, "reads": [{"class":"missing"},{"class":"text","text":"{\"budgetGib\":100}"},{"class":"missing"}],
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-empty-text",
+      "reads": [
+        {
+          "class": "text",
+          "text": ""
+        },
+        {
+          "class": "text",
+          "text": ""
+        }
+      ],
       "expect": [
-        {"b":100,"s":"admin","d":16,"max":1024,"host":null,"lim":false,"logs":[]},
-        {"b":16,"s":"deployment","d":16,"max":1024,"host":null,"lim":false,"logs":[]}] },
-    { "name": "qa-meminfo-tiny", "meminfo": "MemTotal:       1 kB\n", "reads": [{"class":"missing"},{"class":"missing"}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":1024,"host":0,"lim":false,"logs":[]}] },
-    { "name": "qa-meminfo-small-host", "meminfo": "MemTotal:       31142707 kB\nMemFree:  1 kB\n", "reads": [{"class":"missing"},{"class":"missing"},{"class":"text","text":"{\"budgetGib\":28}"}],
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-empty-blob",
+      "reads": [
+        {
+          "class": "blob",
+          "base64": ""
+        },
+        {
+          "class": "blob",
+          "base64": ""
+        }
+      ],
+      "startupLogs": [
+        "[inference-budget] saved budget could not be read at startup; using deployment limit."
+      ],
       "expect": [
-        {"b":16,"s":"deployment","d":16,"max":25,"host":29.7,"lim":false,"logs":[]},
-        {"b":25,"s":"admin","d":16,"max":25,"host":29.7,"lim":true,"logs":[]}] },
-    { "name": "qa-meminfo-tiny-host", "meminfo": "MemTotal:       4194304 kB\n", "reads": [{"class":"missing"},{"class":"missing"}],
-      "expect": [{"b":2,"s":"deployment","d":16,"max":2,"host":4,"lim":true,"logs":[]}] },
-    { "name": "qa-meminfo-garbage", "meminfo": "qa garbage\n", "reads": [{"class":"missing"},{"class":"missing"}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":1024,"host":null,"lim":false,"logs":[]}] },
-    { "name": "qa-env-values", "env": "lots", "reads": [{"class":"missing"},{"class":"missing"}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-env-zero", "env": "0", "reads": [{"class":"missing"},{"class":"missing"}],
-      "expect": [{"b":16,"s":"deployment","d":16,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-env-small", "env": "1", "reads": [{"class":"missing"},{"class":"missing"}],
-      "expect": [{"b":2,"s":"deployment","d":1,"max":60,"host":64,"lim":true,"logs":[]}] },
-    { "name": "qa-env-spaced", "env": " 8 ", "reads": [{"class":"missing"},{"class":"missing"}],
-      "expect": [{"b":8,"s":"deployment","d":8,"max":60,"host":64,"lim":false,"logs":[]}] },
-    { "name": "qa-env-huge", "env": "500", "reads": [{"class":"missing"},{"class":"missing"}],
-      "expect": [{"b":60,"s":"deployment","d":500,"max":60,"host":64,"lim":true,"logs":[]}] },
-    { "name": "qa-out-of-range-number", "unsupported": true, "reads": [{"class":"missing"},{"class":"text","text":"{\"budgetGib\":1e999}"}] }
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-blob-row",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "blob",
+          "base64": "eyJidWRnZXRHaWIiOjI0fQ=="
+        }
+      ],
+      "expect": [
+        {
+          "b": 24,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-integer-row",
+      "reads": [
+        {
+          "class": "integer",
+          "value": 24
+        },
+        {
+          "class": "integer",
+          "value": 24
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-zero-rows",
+      "reads": [
+        {
+          "class": "integer",
+          "value": 0
+        },
+        {
+          "class": "real",
+          "value": 0
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-real-row",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "real",
+          "value": 24.5
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-string-figure",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":\"24\"}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":\" 0x18 \"}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":\"1e1\"}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":\"10GiB\"}"
+        }
+      ],
+      "expect": [
+        {
+          "b": 24,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 24,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 10,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-infinity-string",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":\"Infinity\"}"
+        }
+      ],
+      "expect": [
+        {
+          "b": 1000000,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": true,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-true-figure",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":true}"
+        }
+      ],
+      "expect": [
+        {
+          "b": 2,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": true,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-array-figures",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":[24]}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":[[\"20\"]]}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":[null]}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":[1,2]}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":[]}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":[true]}"
+        }
+      ],
+      "expect": [
+        {
+          "b": 24,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 20,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-object-figures",
+      "reads": [
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":20}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":{}}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":{\"valueOf\":24}}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":20}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":{\"toString\":24}}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":[{\"toString\":1}]}"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 20,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 20,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": [
+            "[inference-budget] saved budget could not be read; using the last known figure."
+          ]
+        },
+        {
+          "b": 20,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-not-a-figure",
+      "reads": [
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":24}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":0}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":-3}"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":null}"
+        },
+        {
+          "class": "text",
+          "text": "\"qa\""
+        },
+        {
+          "class": "text",
+          "text": "null"
+        },
+        {
+          "class": "text",
+          "text": "[]"
+        },
+        {
+          "class": "text",
+          "text": "{}"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-small-figure",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":1.5}"
+        }
+      ],
+      "expect": [
+        {
+          "b": 2,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": true,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-bad-json",
+      "reads": [
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":22}"
+        },
+        {
+          "class": "text",
+          "text": "{bad"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":22} x"
+        }
+      ],
+      "expect": [
+        {
+          "b": 22,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": [
+            "[inference-budget] saved budget could not be read; using the last known figure."
+          ]
+        },
+        {
+          "b": 22,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-bom-and-space",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "base64": "77u/eyJidWRnZXRHaWIiOjI0fQ=="
+        },
+        {
+          "class": "text",
+          "text": " {\"budgetGib\":24}\n"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": [
+            "[inference-budget] saved budget could not be read; using deployment limit."
+          ]
+        },
+        {
+          "b": 24,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-bad-utf8",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "base64": "eyJidWRnZXRHaWIiOv99"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": [
+            "[inference-budget] saved budget could not be read; using deployment limit."
+          ]
+        }
+      ]
+    },
+    {
+      "name": "qa-repeated-key",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":8,\"budgetGib\":12}"
+        }
+      ],
+      "expect": [
+        {
+          "b": 12,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-lone-surrogate",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":\"\\ud800\"}"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-meminfo-unreadable",
+      "meminfo": null,
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":100}"
+        },
+        {
+          "class": "missing"
+        }
+      ],
+      "expect": [
+        {
+          "b": 100,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": null,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": null,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-meminfo-tiny",
+      "meminfo": "MemTotal:       1 kB\n",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "missing"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 0,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-meminfo-small-host",
+      "meminfo": "MemTotal:       31142707 kB\nMemFree:  1 kB\n",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":28}"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 29.7,
+          "lim": false,
+          "logs": []
+        },
+        {
+          "b": 28,
+          "s": "admin",
+          "d": 16,
+          "max": 1000000,
+          "host": 29.7,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-meminfo-tiny-host",
+      "meminfo": "MemTotal:       4194304 kB\n",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "missing"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 4,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-meminfo-garbage",
+      "meminfo": "qa garbage\n",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "missing"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": null,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-env-values",
+      "env": "lots",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "missing"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-env-zero",
+      "env": "0",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "missing"
+        }
+      ],
+      "expect": [
+        {
+          "b": 16,
+          "s": "deployment",
+          "d": 16,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-env-small",
+      "env": "1",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "missing"
+        }
+      ],
+      "expect": [
+        {
+          "b": 2,
+          "s": "deployment",
+          "d": 1,
+          "max": 1000000,
+          "host": 64,
+          "lim": true,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-env-spaced",
+      "env": " 8 ",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "missing"
+        }
+      ],
+      "expect": [
+        {
+          "b": 8,
+          "s": "deployment",
+          "d": 8,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-env-huge",
+      "env": "500",
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "missing"
+        }
+      ],
+      "expect": [
+        {
+          "b": 500,
+          "s": "deployment",
+          "d": 500,
+          "max": 1000000,
+          "host": 64,
+          "lim": false,
+          "logs": []
+        }
+      ]
+    },
+    {
+      "name": "qa-out-of-range-number",
+      "unsupported": true,
+      "reads": [
+        {
+          "class": "missing"
+        },
+        {
+          "class": "text",
+          "text": "{\"budgetGib\":1e999}"
+        }
+      ]
+    }
   ]
 }
