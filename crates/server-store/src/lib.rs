@@ -1291,6 +1291,23 @@ impl WriteTx<'_> {
         )?)
     }
 
+    /// [`WriteTx::set_inference_budget`] only if the row is still exactly `was` (a compare-and-set,
+    /// so a save made since `was` was read is never overwritten). The number of rows written (0: the
+    /// row changed).
+    pub fn set_inference_budget_if(
+        &self,
+        _owner: RustInferenceBudget,
+        was: &str,
+        value: &str,
+    ) -> Result<usize, StoreError> {
+        self.settings_open.store(true, Ordering::SeqCst);
+        let _close = SettingsWindow(self.settings_open);
+        Ok(self.conn.execute(
+            "UPDATE settings SET value=?1 WHERE key='inference:memory-budget' AND value=?2",
+            [value, was],
+        )?)
+    }
+
     /// The machine registry's sole writer; no arbitrary settings capability.
     pub fn set_inference_machines(
         &self,

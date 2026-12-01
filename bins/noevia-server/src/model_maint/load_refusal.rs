@@ -160,11 +160,24 @@ pub trait LoadFacts {
     ) -> Result<JValue, EstimateFault>;
     /// `Date.now()`.
     fn now_ms(&self) -> f64;
-    /// The engine machine's real free memory, read just now (`None`: not known, then the check
-    /// below does not apply). Independent of the budget and of any number an administrator typed.
-    fn machine_ram(&mut self) -> Option<MachineRam> {
+    /// The engine machine's real free memory, for a model whose estimate is `total_gib` (`None`:
+    /// not known, or the check is off, or the model fits the cards so there is nothing to ask;
+    /// then the check below does not apply). Independent of the budget and of any number an
+    /// administrator typed.
+    fn machine_ram(&mut self, _total_gib: f64) -> Option<MachineRam> {
         None
     }
+    /// The same, read again now (before a refusal: an unload may have freed memory since the cached read).
+    fn machine_ram_fresh(&mut self) -> Option<MachineRam> {
+        None
+    }
+    /// The models the engine has loaded or loading (`None`: not known). Asked only when a load
+    /// is about to be refused for memory.
+    fn residents(&mut self) -> Option<Vec<String>> {
+        None
+    }
+    /// A refusal the shadow mode would have given (numbers and a model id only).
+    fn shadow_note(&mut self, _line: &str) {}
 }
 
 /// The engine machine's memory as a load sees it (the model manager's `GET /api/v1/host`).
@@ -176,52 +189,161 @@ pub struct MachineRam {
     pub floor_gib: f64,
     /// All the GPUs' VRAM, GiB: what a model's footprint can hold before it spills into RAM.
     pub vram_gib: f64,
+    /// The engine unloads the model it holds when another is asked for (`--models-max 1`,
+    /// `INFERENCE_MAX_RESIDENT` 1): what it holds is then free for the new one.
+    pub evicts_resident: bool,
+    /// The check refuses (`INFERENCE_RAM_CHECK=on`); false: it only logs what it would refuse.
+    pub enforce: bool,
 }
 
 /// The `reason` of the refusal when a load would not fit the machine's real free memory.
 pub const MACHINE_RAM: &str = "machineRam";
 
-/// The always-on real-free-RAM check (#697 was a RAM hang, so the budget number is not the only
-/// net): the part of the estimate that cannot sit in VRAM must fit the machine's free RAM less the
-/// floor. `None` when it fits or the estimate has no finite total. The body is the budget refusal's
-/// (`code: inference_budget`) with a fixed `reason`, and the three numbers.
+/// The real-free-RAM check (#697 was a RAM hang, so the budget number is not the only net): the
+/// part of the estimate that cannot sit in VRAM must fit the machine's free RAM, plus `freed_gib`
+/// (what the models the engine will unload hold), less the floor. `None` when it fits or the
+/// estimate has no finite total. The body is the budget refusal's (`code: inference_budget`)
+/// with a fixed `reason` and the numbers.
 pub fn machine_ram_refusal(
     model: &str,
     budget_gib: f64,
     machine: &MachineRam,
     est: &JValue,
+    freed_gib: f64,
 ) -> Option<JValue> {
     let total = est.get("totalGib").as_num().filter(|n| n.is_finite())?;
     let need = (total - machine.vram_gib).max(0.0);
-    let room = machine.available_gib - machine.floor_gib;
+    let room = machine.available_gib + freed_gib - machine.floor_gib;
     // A footprint that sits in VRAM needs no RAM: it never refuses, however little RAM is free.
     if need <= 0.0 || need <= room {
         return None;
     }
     let r1 = model_writes::round1;
-    let (need, free, floor) = (r1(need), r1(machine.available_gib), r1(machine.floor_gib));
+    let (need, free, floor, freed) = (
+        r1(need),
+        r1(machine.available_gib),
+        r1(machine.floor_gib),
+        r1(freed_gib),
+    );
     let t = js_json::number_to_string;
+    let after = if freed > 0.0 {
+        format!(
+            ", counting the {} GiB the model it replaces frees,",
+            t(freed)
+        )
+    } else {
+        String::new()
+    };
     let error = format!(
-        "{model} was not loaded: it needs about {} GiB of system memory beyond the graphics memory, but this machine has only {} GiB free and keeps {} GiB spare. Unload something, pick a smaller quantization, or lower its context or prompt cache.",
+        "{model} was not loaded: it needs about {} GiB of system memory beyond the graphics memory, but this machine has only {} GiB free{after} and keeps {} GiB spare. Close other programs on the inference machine, pick a smaller quantization, or lower its context or prompt cache.",
         t(need),
         t(free),
         t(floor)
     );
+    let mut numbers = vec![
+        ("neededGib", JValue::Num(need)),
+        ("freeGib", JValue::Num(free)),
+        ("floorGib", JValue::Num(floor)),
+    ];
+    if freed > 0.0 {
+        numbers.push(("freedGib", JValue::Num(freed)));
+    }
     Some(JValue::obj([
         ("error", JValue::Str(error)),
         ("code", JValue::from("inference_budget")),
         ("reason", JValue::from(MACHINE_RAM)),
         ("budgetGib", JValue::Num(budget_gib)),
         ("estimate", est.clone()),
-        (
-            "machine",
-            JValue::obj([
-                ("neededGib", JValue::Num(need)),
-                ("freeGib", JValue::Num(free)),
-                ("floorGib", JValue::Num(floor)),
-            ]),
-        ),
+        ("machine", JValue::obj(numbers)),
     ]))
+}
+
+/// Whether a model whose estimate is `total_gib` can need RAM past the cards, so the machine must be
+/// read: not when it fits the cards' VRAM as last read (`known_vram_gib`); yes when the cards are
+/// not known yet.
+pub fn needs_machine_read(known_vram_gib: Option<f64>, total_gib: f64) -> bool {
+    !known_vram_gib.is_some_and(|vram| total_gib <= vram)
+}
+
+/// The memory a model holds in RAM when loaded: the part of its estimate past the cards.
+fn ram_part(est: &JValue, vram_gib: f64) -> Option<f64> {
+    let total = est.get("totalGib").as_num().filter(|n| n.is_finite())?;
+    Some((total - vram_gib).max(0.0))
+}
+
+/// What the models the engine holds free when it unloads them for `model`: the RAM part of each
+/// one's estimate. `None` when one cannot be estimated (the check then does not apply).
+fn freed_by_residents<H: LoadFacts, S: StateAccess + ?Sized>(
+    host: &mut H,
+    state: &mut S,
+    residents: &[String],
+    model: &str,
+    vram_gib: f64,
+) -> Option<f64> {
+    let mut freed = 0.0;
+    for other in residents.iter().filter(|r| r.as_str() != model) {
+        let profiled = host.profile(other);
+        let est = footprint(host, state, other, &profiled).ok()??;
+        freed += ram_part(&est, vram_gib)?;
+    }
+    Some(freed)
+}
+
+/// The machine's verdict on a load the budget allows. Only when a load would be refused does it
+/// look further: a model the engine already holds is never refused (its memory is in the reading
+/// already), and with one resident model the engine frees what that one holds. Anything unknown
+/// (the machine, the resident set, a resident's estimate) lets the load through.
+fn machine_verdict<H: LoadFacts, S: StateAccess + ?Sized>(
+    host: &mut H,
+    state: &mut S,
+    model: &str,
+    budget_gib: f64,
+    est: &JValue,
+) -> Decision {
+    let Some(total) = est.get("totalGib").as_num().filter(|n| n.is_finite()) else {
+        return Decision::Proceed;
+    };
+    let Some(machine) = host.machine_ram(total) else {
+        return Decision::Proceed;
+    };
+    if machine_ram_refusal(model, budget_gib, &machine, est, 0.0).is_none() {
+        return Decision::Proceed;
+    }
+    // About to refuse: read the machine again (an unload may have freed memory since the cached reading).
+    let machine = host.machine_ram_fresh().unwrap_or(machine);
+    if machine_ram_refusal(model, budget_gib, &machine, est, 0.0).is_none() {
+        return Decision::Proceed;
+    }
+    let Some(residents) = host.residents() else {
+        return Decision::Proceed;
+    };
+    if residents.iter().any(|r| r == model) {
+        return Decision::Proceed;
+    }
+    let freed = if machine.evicts_resident {
+        match freed_by_residents(host, state, &residents, model, machine.vram_gib) {
+            Some(freed) => freed,
+            None => return Decision::Proceed,
+        }
+    } else {
+        0.0
+    };
+    match machine_ram_refusal(model, budget_gib, &machine, est, freed) {
+        None => Decision::Proceed,
+        Some(body) if machine.enforce => Decision::Refused(body),
+        Some(body) => {
+            let n = |k: &str| {
+                js_json::number_to_string(body.get("machine").get(k).as_num().unwrap_or(0.0))
+            };
+            host.shadow_note(&format!(
+                "[inference-budget] free-RAM check (shadow): would refuse {model}: needs {} GiB, {} GiB free, {} GiB spare",
+                n("neededGib"),
+                n("freeGib"),
+                n("floorGib")
+            ));
+            Decision::Proceed
+        }
+    }
 }
 
 /// llamacpp-manager.cjs `quarantined` (#697): models the runtime watchdog unloaded, with the preset
@@ -498,12 +620,9 @@ pub fn over_budget<H: LoadFacts, S: StateAccess + ?Sized>(
     if !est.truthy() {
         return Decision::Proceed;
     }
-    // The budget's verdict first (unchanged); then the machine's real free memory, always on.
+    // The budget's verdict first (unchanged); then the machine's real free memory.
     match estimate_verdict(model, budget_gib, est.clone()) {
-        Decision::Proceed => host
-            .machine_ram()
-            .and_then(|m| machine_ram_refusal(model, budget_gib, &m, &est))
-            .map_or(Decision::Proceed, Decision::Refused),
+        Decision::Proceed => machine_verdict(host, state, model, budget_gib, &est),
         other => other,
     }
 }
@@ -812,6 +931,27 @@ fn listing_of(reply: Result<super::router::RawReply, super::router::Fault>) -> R
     }
 }
 
+/// The ids of the models a router listing says are `loaded` or `loading`; `None` when it is not a
+/// listing (or a row is null: the whole listing is then unknown).
+fn loaded_ids(bytes: &[u8]) -> Option<Vec<String>> {
+    let body: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let rows = body.get("data")?.as_array()?;
+    let mut out = Vec::new();
+    for row in rows {
+        if row.is_null() {
+            return None;
+        }
+        let status = row
+            .get("status")
+            .and_then(|s| s.get("value"))
+            .and_then(serde_json::Value::as_str);
+        if matches!(status, Some("loaded" | "loading")) {
+            out.push(row.get("id")?.as_str()?.to_owned());
+        }
+    }
+    Some(out)
+}
+
 /// [`LoadFacts`] over what the front has: its own preset file (`LLAMACPP_PRESET_PATH`, read once
 /// per decision), the fence directory its memory watchdog writes (`<UI_DATA_DIR>/budget-watch-
 /// <suffix>`, core index.cjs `budgetWatchDir`), the router's listing (asked for only when an
@@ -825,7 +965,13 @@ pub struct FrontFacts<L: FnMut() -> Read2> {
     dir: Option<std::path::PathBuf>,
     listing: L,
     now: f64,
-    machine: Option<MachineRam>,
+    /// The budget reader (it reads the engine machine) and the runtime to wait for it on.
+    machine: Option<(
+        std::sync::Arc<crate::inference_budget::Reader>,
+        tokio::runtime::Handle,
+    )>,
+    /// The router's loaded or loading models (asked for only when a load is about to be refused).
+    residents: Option<Box<dyn FnMut() -> Option<Vec<String>>>>,
 }
 
 impl<L: FnMut() -> Read2> FrontFacts<L> {
@@ -846,12 +992,23 @@ impl<L: FnMut() -> Read2> FrontFacts<L> {
             listing,
             now,
             machine: None,
+            residents: None,
         }
     }
 
-    /// The engine machine's free memory, read by the caller just before the decision.
-    pub fn with_machine(mut self, machine: Option<MachineRam>) -> Self {
-        self.machine = machine;
+    /// The engine machine's free memory is read through `reader` (lazily: only for a model whose
+    /// estimate is past the cards, and only when `INFERENCE_RAM_CHECK` is not off), and the
+    /// engine's loaded models through `residents`.
+    pub fn with_machine(
+        mut self,
+        reader: Option<(
+            std::sync::Arc<crate::inference_budget::Reader>,
+            tokio::runtime::Handle,
+        )>,
+        residents: Option<Box<dyn FnMut() -> Option<Vec<String>>>>,
+    ) -> Self {
+        self.machine = reader;
+        self.residents = residents;
         self
     }
 }
@@ -915,8 +1072,26 @@ impl<L: FnMut() -> Read2> LoadFacts for FrontFacts<L> {
     fn now_ms(&self) -> f64 {
         self.now
     }
-    fn machine_ram(&mut self) -> Option<MachineRam> {
-        self.machine
+    fn machine_ram(&mut self, total_gib: f64) -> Option<MachineRam> {
+        let (reader, rt) = self.machine.as_ref()?;
+        if reader.ram_check() == crate::inference_budget::RamCheck::Off {
+            return None;
+        }
+        // A model that fits the cards needs no RAM: no read of the machine on the hot path.
+        if !needs_machine_read(reader.known_vram_gib(), total_gib) {
+            return None;
+        }
+        rt.block_on(reader.machine_ram())
+    }
+    fn machine_ram_fresh(&mut self) -> Option<MachineRam> {
+        let (reader, rt) = self.machine.as_ref()?;
+        rt.block_on(reader.machine_ram_fresh())
+    }
+    fn residents(&mut self) -> Option<Vec<String>> {
+        self.residents.as_mut()?()
+    }
+    fn shadow_note(&mut self, line: &str) {
+        eprintln!("{line}");
     }
 }
 
@@ -947,18 +1122,27 @@ pub async fn decide(
     let rt = tokio::runtime::Handle::current();
     let model = model.to_owned();
     let hold = hold.map(str::to_owned);
-    // The engine machine's real free memory (the always-on check), read now and at most 5 s old.
-    let machine = match maint.inference_budget.as_ref() {
-        Some((_, reader)) => reader.machine_ram().await,
-        None => None,
-    };
+    let reader = maint
+        .inference_budget
+        .as_ref()
+        .map(|(_, reader)| std::sync::Arc::clone(reader));
     let decided = tokio::task::spawn_blocking(move || {
+        let rt2 = rt.clone();
+        let (router2, hold2) = (router.clone(), hold.clone());
         let listing = move || match &router {
             Some(r) => listing_of(rt.block_on(r.models_raw(hold.as_deref()))),
             None => Read2::Rejected,
         };
-        let mut facts =
-            FrontFacts::new(sizing, budget_gib, dir, listing, now_ms()).with_machine(machine);
+        // The engine's loaded or loading models, read only when a load is about to be refused.
+        let residents: Box<dyn FnMut() -> Option<Vec<String>>> = Box::new(move || {
+            let raw = rt2
+                .block_on(router2.as_ref()?.models_raw(hold2.as_deref()))
+                .ok()?;
+            loaded_ids(&raw.bytes?)
+        });
+        let machine = reader.map(|r| (r, tokio::runtime::Handle::current()));
+        let mut facts = FrontFacts::new(sizing, budget_gib, dir, listing, now_ms())
+            .with_machine(machine, Some(residents));
         // noevia#2912: the lock is taken per look-up, never across the listing.
         over_budget(&mut facts, &mut &*state, &model)
     })

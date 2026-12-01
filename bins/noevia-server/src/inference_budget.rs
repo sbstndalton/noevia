@@ -165,6 +165,12 @@ pub struct Reader {
     ram_floor_gib: f64,
     /// The last read of the machine for the load check, and when.
     machine: Mutex<MachineRead>,
+    /// `INFERENCE_RAM_CHECK`.
+    ram_check: RamCheck,
+    /// `INFERENCE_MAX_RESIDENT`: how many models the engine keeps (1: it unloads the one it holds).
+    max_resident: u32,
+    /// All the GPUs' VRAM as last read (GiB): a model that fits it needs no read of the machine.
+    known_vram: Mutex<Option<f64>>,
     /// The same single flight for the load check's reads.
     machine_flight: tokio::sync::Mutex<()>,
     /// Writes the Automatic row's number (set once the store's writer exists).
@@ -173,8 +179,32 @@ pub struct Reader {
     row_tried: Mutex<Option<Instant>>,
 }
 
-/// Rewrites the Automatic row `{"mode":"auto","budgetGib":n}` (no audit record); `false`: it failed.
-pub type RowSink = Arc<dyn Fn(f64) -> bool + Send + Sync>;
+/// Rewrites the Automatic row from `(row text read, new figure)`: writes `{"mode":"auto","budgetGib":n}`
+/// (no audit record) only if the row is STILL exactly the text that was read (a compare-and-set, so
+/// an administrator's save in between is never overwritten); `false`: it did not write.
+pub type RowSink = Arc<dyn Fn(&str, f64) -> bool + Send + Sync>;
+
+/// `INFERENCE_RAM_CHECK`: what the real-free-RAM check of a load does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RamCheck {
+    /// No read of the machine, no check.
+    Off,
+    /// The check runs and logs what it would refuse, and refuses nothing (default).
+    Shadow,
+    /// The check refuses.
+    On,
+}
+
+/// `INFERENCE_RAM_CHECK`: unset or empty is `shadow`; `off`, `shadow` and `on` are strict; anything
+/// else refuses startup (the value is not echoed).
+pub fn parse_ram_check(raw: Option<&str>) -> Result<RamCheck, String> {
+    match raw {
+        None | Some("") | Some("shadow") => Ok(RamCheck::Shadow),
+        Some("off") => Ok(RamCheck::Off),
+        Some("on") => Ok(RamCheck::On),
+        Some(_) => Err("INFERENCE_RAM_CHECK must be unset, off, shadow or on".to_owned()),
+    }
+}
 
 /// The engine machine's facts: the model manager's `GET /api/v1/host`.
 pub trait HostFacts: Send + Sync {
@@ -196,6 +226,8 @@ struct AutoState {
     logged: Option<String>,
 }
 
+/// A free-memory sample older than this (by the manager's own clock) is not used.
+const MAX_SAMPLE_AGE_S: f64 = 10.0;
 /// A re-measured Auto figure replaces the published one only when it moved by at least this much
 /// (GiB): the figure is a budget change that clears the memory watchdog's fences, so jitter of a
 /// tenth of a GiB must not count as one (the plan's 0.5 GiB hysteresis).
@@ -208,6 +240,9 @@ const AUTO_RETRY: Duration = Duration::from_secs(10);
 const ROW_RETRY: Duration = Duration::from_secs(30);
 /// A reading of the machine's free memory for a load is used for this long.
 const MACHINE_FRESH: Duration = Duration::from_secs(5);
+/// A failed reading is remembered this long (a hanging model manager must not stall every chat
+/// turn by 2 s; a refusal re-reads anyway).
+const MACHINE_FAIL_FRESH: Duration = Duration::from_secs(30);
 /// One ask of the model manager.
 const AUTO_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -237,6 +272,9 @@ impl Reader {
             auto_flight: tokio::sync::Mutex::new(()),
             ram_floor_gib: budget_auto::DEFAULT_RAM_FLOOR_GIB,
             machine: Mutex::new(None),
+            ram_check: RamCheck::Shadow,
+            max_resident: 1,
+            known_vram: Mutex::new(None),
             machine_flight: tokio::sync::Mutex::new(()),
             row_sink: OnceLock::new(),
             row_tried: Mutex::new(None),
@@ -253,9 +291,15 @@ impl Reader {
 
     /// The row follows Auto: only an Automatic row (an admin number is the admin's), only when
     /// enforcing, only on a move of a full step, and a failed write waits 30 s.
-    fn sync_row(&self, row_gib: Option<f64>, row_auto: bool, auto: Option<&AutoFigure>) {
-        let (Some(sink), true, Some(auto), Some(row_gib)) =
-            (self.row_sink.get(), row_auto, auto, row_gib)
+    fn sync_row(
+        &self,
+        row_gib: Option<f64>,
+        row_auto: bool,
+        row_text: Option<&str>,
+        auto: Option<&AutoFigure>,
+    ) {
+        let (Some(sink), true, Some(auto), Some(row_gib), Some(row_text)) =
+            (self.row_sink.get(), row_auto, auto, row_gib, row_text)
         else {
             return;
         };
@@ -268,9 +312,31 @@ impl Reader {
             }
             *tried = Some(Instant::now());
         }
-        if !sink(auto.gib) {
-            (self.log)("[inference-budget] could not refresh the Automatic row");
+        if !sink(row_text, auto.gib) {
+            (self.log)("[inference-budget] did not refresh the Automatic row");
         }
+    }
+
+    /// `INFERENCE_RAM_CHECK`.
+    pub fn with_ram_check(mut self, check: RamCheck) -> Reader {
+        self.ram_check = check;
+        self
+    }
+
+    /// `INFERENCE_MAX_RESIDENT` (at least 1).
+    pub fn with_max_resident(mut self, n: u32) -> Reader {
+        self.max_resident = n.max(1);
+        self
+    }
+
+    /// What `INFERENCE_RAM_CHECK` says.
+    pub fn ram_check(&self) -> RamCheck {
+        self.ram_check
+    }
+
+    /// All the GPUs' VRAM as last read from the engine machine (`None`: never read).
+    pub fn known_vram_gib(&self) -> Option<f64> {
+        *self.known_vram.lock().ok()?
     }
 
     /// `INFERENCE_RAM_FLOOR_GIB`.
@@ -305,12 +371,26 @@ impl Reader {
                 }
             }
         }?;
-        let vram_gib = facts.gpus.as_ref()?.iter().map(|g| g.vram_gib).sum();
+        let vram_gib: f64 = facts.gpus.as_ref()?.iter().map(|g| g.vram_gib).sum();
+        if let Ok(mut known) = self.known_vram.lock() {
+            *known = Some(vram_gib);
+        }
         Some(crate::model_maint::load_refusal::MachineRam {
             available_gib: facts.ram_available_gib?,
             floor_gib: self.ram_floor_gib,
             vram_gib,
+            evicts_resident: self.max_resident <= 1,
+            enforce: self.ram_check == RamCheck::On,
         })
+    }
+
+    /// [`Reader::machine_ram`] from a read made now (what a refusal rests on: an unload may have
+    /// freed memory since the cached reading).
+    pub async fn machine_ram_fresh(&self) -> Option<crate::model_maint::load_refusal::MachineRam> {
+        if let Ok(mut slot) = self.machine.lock() {
+            *slot = None;
+        }
+        self.machine_ram().await
     }
 
     /// The last read of the machine when it is at most [`MACHINE_FRESH`] old (`Some(None)`: it
@@ -320,7 +400,14 @@ impl Reader {
             .lock()
             .ok()?
             .as_ref()
-            .filter(|(at, _)| at.elapsed() < MACHINE_FRESH)
+            .filter(|(at, facts)| {
+                at.elapsed()
+                    < if facts.is_some() {
+                        MACHINE_FRESH
+                    } else {
+                        MACHINE_FAIL_FRESH
+                    }
+            })
             .map(|(_, facts)| facts.clone())
     }
 
@@ -414,17 +501,21 @@ impl Reader {
         self
     }
 
-    /// The row's figure and whether the row says Automatic.
-    fn saved(&self, when: &str) -> Option<(Option<f64>, bool)> {
+    /// The row's figure, whether the row says Automatic, and its text (what a rewrite is conditional on).
+    fn saved(&self, when: &str) -> Option<(Option<f64>, bool, Option<String>)> {
         let stored = self.rows.read();
         let row_auto = budget_auto::stored_is_auto(&stored);
+        let text = match &stored {
+            Stored::Text(bytes) => String::from_utf8(bytes.clone()).ok(),
+            _ => None,
+        };
         let saved = self.memory.lock().ok()?.saved_gib(&stored, when);
         match saved {
             Saved::Figure(figure, line) => {
                 if let Some(line) = line {
                     (self.log)(&line);
                 }
-                Some((figure, row_auto))
+                Some((figure, row_auto, text))
             }
             Saved::Unsupported => None,
         }
@@ -460,7 +551,7 @@ impl Reader {
         // `range()` first, then `savedGib()`, as core's `get()`.
         let text = std::fs::read(&self.meminfo).map(|b| String::from_utf8_lossy(&b).into_owned());
         let r = budget::range(budget::host_ram_gib(text.as_deref().map_err(|_| ())));
-        let (saved, row_auto) = self.saved("")?;
+        let (saved, row_auto, row_text) = self.saved("")?;
         if self.auto_switch == Switch::Off {
             return Some((budget::figure(saved, self.default_gib, r), None));
         }
@@ -473,7 +564,7 @@ impl Reader {
             self.default_gib,
         );
         self.log_auto(&choice, auto.as_ref());
-        self.sync_row(saved, row_auto, auto.as_ref());
+        self.sync_row(saved, row_auto, row_text.as_deref(), auto.as_ref());
         // The figure is held to the range as ever; `source` is `admin` only for a saved number.
         let mut figure = budget::figure(Some(choice.gib), self.default_gib, r);
         figure.admin = choice.mode == budget_auto::MODE_ADMIN;
@@ -604,7 +695,9 @@ pub fn host_from_json(v: &serde_json::Value) -> Option<EngineHost> {
     Some(EngineHost {
         gpus,
         ram_total_gib: num(current.and_then(|c| c.get("mem_total_gb"))).filter(|n| *n > 0.0),
-        ram_available_gib: num(current.and_then(|c| c.get("mem_available_gb"))),
+        // A sample the manager says is old (its sampler stalled) is unknown, not free memory.
+        ram_available_gib: num(current.and_then(|c| c.get("mem_available_gb")))
+            .filter(|_| num(obj.get("sampled_ago_s")).is_none_or(|age| age <= MAX_SAMPLE_AGE_S)),
         // Absent or false: the manager could not read Docker, so an absent limit is unknown, not "no limit".
         docker_read: obj.get("docker_read").and_then(serde_json::Value::as_bool) == Some(true),
         engine_limit_gib: num(obj.get("engine_mem_limit_gb")).filter(|n| *n > 0.0),
@@ -680,6 +773,7 @@ pub fn build_source(
 ) -> Result<Option<(Mode, Arc<Reader>)>, String> {
     let mode = parse_switch(get(SWITCH).as_deref())?;
     let auto = budget_auto::parse_switch(get(budget_auto::SWITCH).as_deref())?;
+    let ram_check = parse_ram_check(get("INFERENCE_RAM_CHECK").as_deref())?;
     if mode == Mode::Core {
         return Ok(None);
     }
@@ -691,6 +785,12 @@ pub fn build_source(
         .with_ram_floor(budget_auto::ram_floor_gib(
             get("INFERENCE_RAM_FLOOR_GIB").as_deref(),
         ))
+        .with_ram_check(ram_check)
+        .with_max_resident(
+            get("INFERENCE_MAX_RESIDENT")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(1),
+        )
         .with_auto(
             auto,
             budget_auto::reserve_gib(get("INFERENCE_SYSTEM_RESERVE_GIB").as_deref()),
@@ -1362,7 +1462,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         (
-            Arc::new(move |gib| {
+            Arc::new(move |_was, gib| {
                 log.lock().unwrap().push(gib);
                 ok
             }),
@@ -1413,7 +1513,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .any(|l| l == "[inference-budget] could not refresh the Automatic row"));
+            .any(|l| l == "[inference-budget] did not refresh the Automatic row"));
         *r.row_tried.lock().unwrap() = Some(Instant::now() - ROW_RETRY - Duration::from_secs(1));
         futures_block(r.budget_gib());
         assert_eq!(seen.lock().unwrap().len(), 2);
@@ -1435,6 +1535,161 @@ mod tests {
             }
         });
         assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    // ── The free-RAM check's reader: switch, fresh read, stale sample, laziness ───────────────
+
+    #[test]
+    fn the_ram_check_switch_is_strict_and_defaults_to_shadow() {
+        assert_eq!(parse_ram_check(None), Ok(RamCheck::Shadow));
+        assert_eq!(parse_ram_check(Some("")), Ok(RamCheck::Shadow));
+        assert_eq!(parse_ram_check(Some("shadow")), Ok(RamCheck::Shadow));
+        assert_eq!(parse_ram_check(Some("off")), Ok(RamCheck::Off));
+        assert_eq!(parse_ram_check(Some("on")), Ok(RamCheck::On));
+        for bad in ["1", "0", "true", "On", " on", "secret-val"] {
+            let err = parse_ram_check(Some(bad)).unwrap_err();
+            assert!(
+                err.contains("INFERENCE_RAM_CHECK") && !err.contains("secret-val"),
+                "{bad}: {err}"
+            );
+        }
+        // It reaches the reader through build_source, with the engine's resident count.
+        let env = |k: &str| match k {
+            "NOEVIA_RUST_INFERENCE_BUDGET" => Some("1".to_owned()),
+            "MODEL_LOADER_URL" => Some("http://127.0.0.1:9".to_owned()),
+            "INFERENCE_RAM_CHECK" => Some("on".to_owned()),
+            "INFERENCE_MAX_RESIDENT" => Some("2".to_owned()),
+            _ => None,
+        };
+        let (_, r) = build_source(&env).unwrap().unwrap();
+        assert_eq!(r.ram_check(), RamCheck::On);
+        let bad = |k: &str| match k {
+            "NOEVIA_RUST_INFERENCE_BUDGET" => Some("1".to_owned()),
+            "INFERENCE_RAM_CHECK" => Some("yes".to_owned()),
+            _ => None,
+        };
+        assert!(build_source(&bad).is_err());
+    }
+
+    #[test]
+    fn the_machine_reading_says_whether_it_enforces_and_whether_the_engine_evicts() {
+        let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
+        let m = futures_block(r.machine_ram()).unwrap();
+        // The default is shadow (it enforces nothing) and one resident model (the engine evicts it).
+        assert!(!m.enforce && m.evicts_resident);
+        assert_eq!(
+            r.known_vram_gib().map(|v| (v * 10.0).round() / 10.0),
+            Some(31.8)
+        );
+        let (r, _l, _d) = reader(vec![Stored::Missing], None, HOST_64);
+        let (host, _asked) = fake(vec![Some(ms02())]);
+        let r = Arc::new(
+            r.with_auto(Switch::Off, 8.0, Some(host))
+                .with_ram_check(RamCheck::On)
+                .with_max_resident(2),
+        );
+        let m = futures_block(r.machine_ram()).unwrap();
+        assert!(m.enforce && !m.evicts_resident);
+    }
+
+    #[test]
+    fn a_refusal_can_ask_for_a_fresh_reading_and_a_failed_one_is_remembered_longer() {
+        let (r, asked, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
+        futures_block(r.machine_ram());
+        futures_block(r.machine_ram());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        futures_block(r.machine_ram_fresh());
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            2,
+            "a fresh read bypasses the cache"
+        );
+        // A failed read is kept 30 s, not 5: a hanging manager cannot stall every turn.
+        let (r, asked, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![None]);
+        futures_block(r.machine_ram());
+        {
+            let mut slot = r.machine.lock().unwrap();
+            if let Some((at, facts)) = slot.take() {
+                *slot = Some((at - MACHINE_FRESH - Duration::from_secs(1), facts));
+            }
+        }
+        futures_block(r.machine_ram());
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "still remembered after 6 s"
+        );
+        {
+            let mut slot = r.machine.lock().unwrap();
+            if let Some((at, facts)) = slot.take() {
+                *slot = Some((at - MACHINE_FAIL_FRESH, facts));
+            }
+        }
+        futures_block(r.machine_ram());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_stale_sample_is_unknown_free_memory() {
+        let mut body = ms02_json();
+        body["sampled_ago_s"] = serde_json::json!(3.0);
+        assert_eq!(host_from_json(&body).unwrap().ram_available_gib, Some(44.0));
+        body["sampled_ago_s"] = serde_json::json!(45.0);
+        let stale = host_from_json(&body).unwrap();
+        assert_eq!(
+            stale.ram_available_gib, None,
+            "the manager's sampler stalled 45 s ago"
+        );
+        // Everything else about the machine is still known (Auto does not need the free figure).
+        assert!(stale.docker_read && stale.gpus.is_some() && stale.ram_total_gib == Some(61.5));
+        // An older manager does not say: its figure is taken as it was.
+        assert_eq!(
+            host_from_json(&ms02_json()).unwrap().ram_available_gib,
+            Some(44.0)
+        );
+    }
+
+    #[test]
+    fn a_footprint_that_fits_the_cards_needs_no_read_of_the_machine() {
+        // Before any read the cards are unknown: the first big model reads the machine.
+        let (r, asked, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
+        assert_eq!(r.known_vram_gib(), None);
+        futures_block(r.machine_ram());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let vram = r.known_vram_gib().unwrap();
+        assert!(crate::model_maint::load_refusal::needs_machine_read(
+            Some(vram),
+            vram + 1.0
+        ));
+        assert!(!crate::model_maint::load_refusal::needs_machine_read(
+            Some(vram),
+            vram
+        ));
+        assert!(!crate::model_maint::load_refusal::needs_machine_read(
+            Some(vram),
+            20.0
+        ));
+        assert!(crate::model_maint::load_refusal::needs_machine_read(
+            None, 20.0
+        ));
+    }
+
+    #[test]
+    fn the_row_rewrite_is_conditional_on_the_row_that_was_read() {
+        let auto_row = r#"{"mode":"auto","budgetGib":60}"#;
+        let (r, _a, _l, _d) = auto_reader(Switch::On, text(auto_row), vec![Some(ms02())]);
+        let seen: Arc<Mutex<Vec<(String, f64)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        r.set_row_sink(Arc::new(move |was, gib| {
+            log.lock().unwrap().push((was.to_owned(), gib));
+            true
+        }));
+        futures_block(r.budget_gib());
+        // The sink is told which row it may replace: exactly the text that was read.
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [(auto_row.to_owned(), 71.8)]
+        );
     }
 
     /// Runs one future to its end on a throwaway runtime.

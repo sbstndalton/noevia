@@ -865,19 +865,19 @@ impl App {
         // The Automatic budget row follows Auto (core's own readers see a current figure).
         if let Some((_, reader)) = config.inference_budget.as_ref() {
             let writes = Arc::clone(&writes);
-            reader.set_row_sink(Arc::new(move |gib| {
+            reader.set_row_sink(Arc::new(move |was, gib| {
                 writes
                     .writer()
                     .and_then(|w| {
                         w.write(|tx| {
-                            tx.set_inference_budget(
+                            tx.set_inference_budget_if(
                                 server_store::RustInferenceBudget::owned(),
+                                was,
                                 &model_writes::budget_auto::row_auto(gib),
                             )
-                            .map(|_| ())
                         })
                     })
-                    .is_ok()
+                    .is_ok_and(|changed| changed > 0)
             }));
         }
         let accounts = Arc::new(account_routes::AccountLayer::new(&config));
