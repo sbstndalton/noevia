@@ -200,6 +200,40 @@ mod tests {
         assert_eq!(DIR_SYNCS.with(std::cell::Cell::get), 1);
     }
 
+    /// #2999 cost measurement (run by hand: `cargo test -p noevia-server --release --lib
+    /// -- --ignored --nocapture write_cost`). One usage record per sample on a synthetic account.
+    #[test]
+    #[ignore = "timing measurement, run by hand"]
+    fn write_cost_of_one_usage_record() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("users").join(USER);
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = JValue::Str("qa-model".into());
+        let u = usage();
+        let mut micros: Vec<u128> = Vec::new();
+        for i in 0..550 {
+            let t = std::time::Instant::now();
+            let r = record(
+                d.path(),
+                USER,
+                Record::Reply {
+                    model: &model,
+                    usage: &u,
+                },
+            );
+            assert_eq!(r, Recorded::Written);
+            if i >= 50 {
+                micros.push(t.elapsed().as_micros());
+            }
+        }
+        micros.sort_unstable();
+        println!(
+            "WRITE_COST usage record n=500 median_us={} p95_us={}",
+            micros[micros.len() / 2],
+            micros[micros.len() * 95 / 100]
+        );
+    }
+
     #[test]
     fn records_only_into_an_existing_account_and_never_through_a_link() {
         let d = tempfile::tempdir().unwrap();

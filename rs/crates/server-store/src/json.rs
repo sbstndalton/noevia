@@ -598,6 +598,34 @@ mod tests {
         );
     }
 
+    /// #2999 cost measurement (not part of the normal run: `cargo test -p server-store --release
+    /// -- --ignored --nocapture write_cost`). Synthetic chat-sized JSON, one write per sample.
+    #[test]
+    #[ignore = "timing measurement, run by hand"]
+    fn write_cost_of_one_chat_sized_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let messages: Vec<Value> = (0..40)
+            .map(|i| json!({"role": if i % 2 == 0 {"user"} else {"assistant"}, "content": "synthetic text ".repeat(70), "n": i}))
+            .collect();
+        let value = json!({"id": "synthetic", "title": "Synthetic", "messages": messages});
+        let file = dir.path().join("chats").join("synthetic.json");
+        let mut micros: Vec<u128> = Vec::new();
+        for _ in 0..50 {
+            write_atomic(&file, &value, Format::Compact).unwrap();
+        }
+        for _ in 0..500 {
+            let t = std::time::Instant::now();
+            write_atomic(&file, &value, Format::Compact).unwrap();
+            micros.push(t.elapsed().as_micros());
+        }
+        micros.sort_unstable();
+        println!(
+            "WRITE_COST json write_atomic ~40 KB n=500 median_us={} p95_us={}",
+            micros[micros.len() / 2],
+            micros[micros.len() * 95 / 100]
+        );
+    }
+
     #[test]
     fn a_failed_write_keeps_the_old_file() {
         let dir = tempfile::tempdir().unwrap();
