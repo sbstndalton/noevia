@@ -194,7 +194,8 @@ pub fn machine_ram_refusal(
     let total = est.get("totalGib").as_num().filter(|n| n.is_finite())?;
     let need = (total - machine.vram_gib).max(0.0);
     let room = machine.available_gib - machine.floor_gib;
-    if need <= room {
+    // A footprint that sits in VRAM needs no RAM: it never refuses, however little RAM is free.
+    if need <= 0.0 || need <= room {
         return None;
     }
     let r1 = model_writes::round1;
