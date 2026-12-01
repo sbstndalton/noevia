@@ -243,6 +243,36 @@ for (let i = 0; i < 160; i++) {
   route(input, pick(OPTIONS));
 }
 
+// #3547: the attached-file text (`files`) and the user-written system text (`system`) are user content, so a cut of
+// either is incomplete; only the app-written text (`appSystem`) over the chunk never makes the input incomplete.
+route({ message: 'QA hi', appSystem: textOf(5000) });
+route({ message: 'QA hi', appSystem: 'y'.repeat(5000), history: [{ role: 'user', content: 'QA earlier' }], attachments: ['qa.pdf'] });
+route({ message: 'x'.repeat(880), appSystem: 'y'.repeat(3000) });
+route({ message: 'x'.repeat(1200), appSystem: 'y'.repeat(3000) });
+route({ message: 'QA', files: textOf(300) });
+route({ message: 'QA', files: 'f'.repeat(1200), appSystem: 'QA app text' });
+route({ message: 'QA', files: 'f'.repeat(400), appSystem: 'y'.repeat(3000) });
+route({ message: 'QA', files: 'f'.repeat(400), appSystem: 'y'.repeat(3000) }, { maxChunks: 2 });
+route({ message: '', system: '', appSystem: '', files: 'f'.repeat(50) });
+route({ message: 'QA', files: '   ', appSystem: 'QA app text' });
+route({ message: 'QA', history: [{ role: 'user', content: 'h'.repeat(1200) }], appSystem: 'y'.repeat(3000) });
+route({ message: 'QA', attachments: Array.from({ length: 80 }, (_, k) => `qa-file-${k}.md`), appSystem: 'y'.repeat(3000) });
+// The user-written system text (memory, custom instructions, project text): read when it fits, partial when cut.
+route({ message: 'QA hi', system: 'QA account memory: likes tea.' });
+route({ message: 'QA hi', system: textOf(1200) });
+route({ message: 'QA hi', system: 'm'.repeat(5000) });
+route({ message: 'QA hi', system: 'm'.repeat(1200), appSystem: 'y'.repeat(3000) });
+route({ message: 'QA hi', system: 'm'.repeat(400), appSystem: 'y'.repeat(3000) });
+route({ message: 'QA hi', system: 'm'.repeat(1500), appSystem: 'QA frame' }, { maxChunks: 4 });
+route({ message: 'QA hi', system: 'm'.repeat(1500), appSystem: 'QA frame' }, { maxChunks: 1 });
+route({ message: 'QA hi', system: '   ', appSystem: 'QA frame' });
+for (let i = 0; i < 80; i++) {
+  const input = { message: textOf(pick([0, 5, 100, 600, 999, 1500])), system: textOf(pick([0, 10, 700, 1200, 4000])), appSystem: textOf(pick([0, 10, 700, 4000])),
+    files: textOf(pick([0, 0, 20, 300, 900, 1500])),
+    history: Array.from({ length: pick([0, 1, 3, 8]) }, entry), attachments: Array.from({ length: int(0, 3) }, () => pick(['qa.pdf', '', 'QA notes 😀.md', 7])) };
+  route(input, pick(OPTIONS));
+}
+
 // ── chunkCharsFor ───────────────────────────────────────────────────────────────────────────
 const chunkCharsFor = [];
 for (const limit of [undefined, null, 0, 199, 199.99, 200, 200.9, 517.5, 999.9, 1000, 1000.5, 4000, -5, 1e300]) {

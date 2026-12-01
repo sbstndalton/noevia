@@ -1277,15 +1277,14 @@ impl Regate {
     }
 }
 
-/// The answer to a request the gate refused on a later pass.
-/// Pending-revocation 503: attaches `Retry-After: 3` under `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` (#3332).
+/// Pending-revocation 503: attaches `Retry-After: 3` while [`App::revocation_retry_after`] (#3332, #3346).
 fn revocation_pending(app: &App) -> Response<Body> {
     let mut res = reply::error(
         StatusCode::SERVICE_UNAVAILABLE,
         "Approval revocation pending; retry",
         true,
     );
-    if app.config.node_presence_eager {
+    if app.revocation_retry_after() {
         res.headers_mut().insert(
             header::RETRY_AFTER,
             HeaderValue::from_static(crate::node_presence::RETRY_AFTER_SECS),
@@ -1294,6 +1293,7 @@ fn revocation_pending(app: &App) -> Response<Body> {
     res
 }
 
+/// The answer to a request the gate refused on a later pass.
 fn refusal(refused: Refused) -> Response<Body> {
     match refused {
         Refused::Removed => reply::json(
