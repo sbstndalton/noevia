@@ -181,13 +181,13 @@ fn error(status: StatusCode, message: &str) -> Response<Body> {
     reply(status, &json!({ "error": message }))
 }
 
-/// Pending-revocation 503: attaches `Retry-After: 3` under `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` (#3332).
+/// Pending-revocation 503: attaches `Retry-After: 3` while [`crate::App::revocation_retry_after`] (#3332, #3346).
 fn revocation_pending(app: &crate::App) -> Response<Body> {
     let mut res = error(
         StatusCode::SERVICE_UNAVAILABLE,
         "Approval revocation pending; retry",
     );
-    if app.config.node_presence_eager {
+    if app.revocation_retry_after() {
         res.headers_mut().insert(
             axum::http::header::RETRY_AFTER,
             axum::http::HeaderValue::from_static(crate::node_presence::RETRY_AFTER_SECS),

@@ -1,9 +1,13 @@
 //! Integration tests for sbstndalton/noevia#3332 (`NOEVIA_RUST_NODE_PRESENCE_EAGER=1`):
 //! - OFF (default): sampler stays lazy; first revoke after Node-stopped boot returns 503 without Retry-After.
 //! - ON (`=1`):
-//!   - before SETTLE elapses, pending-revocation 503 carries `Retry-After: 3` (store + public routes).
+//!   - before SETTLE elapses, pending-revocation 503 carries `Retry-After: 3` (store route; the public
+//!     project routes share the same `App::revocation_retry_after` decision).
 //!   - after `App::start_node_presence()` + SETTLE, the very first revoke succeeds with 200 immediately.
-//!   - with a listening Node, `start_node_presence()` never marks Node absent (revokes still require Node ack).
+//!   - with a listening Node, `start_node_presence()` never marks Node absent (revokes still require Node ack),
+//!     and the 503 carries no `Retry-After`: absence is not pending, Node answered (#3346).
+//!   - with both `NOEVIA_RUST_APPROVAL_REVOKE` and `NOEVIA_RUST_EMBEDDING_OWNER` off, the sampler is not
+//!     started at all (#3346).
 #![allow(clippy::unwrap_used)]
 
 use axum::body::Body;
@@ -86,7 +90,7 @@ async fn off_switch_stays_lazy_and_omits_retry_after() {
     let (app, dir) = build_app(&authority, &[], "off");
     assert!(!app.config.node_presence_eager);
     // Even if start_node_presence() is called, it is a no-op while the switch is OFF.
-    app.start_node_presence();
+    assert!(!app.start_node_presence());
     tokio::time::sleep(node_presence::SETTLE + Duration::from_millis(400)).await;
 
     let res = store_revoke(Arc::clone(&app), &dir, "qa-chat-off").await;
@@ -107,7 +111,7 @@ async fn on_switch_sends_retry_after_before_settle_and_succeeds_first_try_after_
         &[(node_presence::EAGER_SWITCH, "1")],
         "early",
     );
-    app_early.start_node_presence();
+    assert!(app_early.start_node_presence());
     let early = store_revoke(Arc::clone(&app_early), &dir_early, "qa-chat-early").await;
     assert_eq!(early.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
@@ -162,11 +166,54 @@ async fn on_switch_never_treats_listening_node_as_absent() {
 
     let res = store_revoke(Arc::clone(&app), &dir, "qa-chat-live").await;
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        res.headers()
-            .get(header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok()),
-        Some(node_presence::RETRY_AFTER_SECS)
+    // #3346: Node is present and its ack failed; absence is not pending, so no Retry-After hint.
+    assert!(!app.config.node_presence.absence_unproven());
+    assert!(
+        res.headers().get(header::RETRY_AFTER).is_none(),
+        "a present Node whose ack failed must not get Retry-After"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #3346: the eager switch alone does not start the sampler when nothing reads its proof.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn eager_switch_without_a_reader_does_not_start_the_sampler() {
+    let authority = dead_authority().await;
+    let (app, dir) = build_app(
+        &authority,
+        &[
+            (node_presence::EAGER_SWITCH, "1"),
+            ("NOEVIA_RUST_APPROVAL_REVOKE", "0"),
+        ],
+        "noreader",
+    );
+    assert!(app.config.node_presence_eager);
+    assert!(!app.config.approval_revoke && !app.config.embedding_owner);
+    assert!(!app.start_node_presence(), "nothing reads the proof");
+    tokio::time::sleep(node_presence::SETTLE + Duration::from_millis(500)).await;
+    assert!(
+        !app.config.node_presence.reading(),
+        "no sampler ran: no refusals were counted"
+    );
+    // The revoke path does not read the proof either, so its 503 carries no Retry-After.
+    let res = store_revoke(Arc::clone(&app), &dir, "qa-chat-noreader").await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(res.headers().get(header::RETRY_AFTER).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // The embedding owner alone is a reader: the sampler starts and proves absence.
+    let authority = dead_authority().await;
+    let (app, dir) = build_app(
+        &authority,
+        &[
+            (node_presence::EAGER_SWITCH, "1"),
+            ("NOEVIA_RUST_APPROVAL_REVOKE", "0"),
+            ("NOEVIA_RUST_EMBEDDING_OWNER", "1"),
+        ],
+        "embedonly",
+    );
+    assert!(app.start_node_presence());
+    tokio::time::sleep(node_presence::SETTLE + Duration::from_millis(500)).await;
+    assert!(app.config.node_presence.reading());
     let _ = std::fs::remove_dir_all(&dir);
 }
