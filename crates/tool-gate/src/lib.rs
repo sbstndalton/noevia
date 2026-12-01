@@ -53,8 +53,13 @@ const JSON_CAP: usize = 5;
 pub const SEARCH_PREFETCH_MAX_CHARS: usize = 120;
 /// `MAX_OPTIONS`.
 pub const MAX_OPTIONS: usize = 25;
-/// `MIN_LABEL_CHARS`.
+/// `MIN_LABEL_CHARS`: the hard floor of one option label, used only when not even one tool can get
+/// [`TARGET_LABEL_CHARS`] (a tiny `maxChoiceChars`).
 pub const MIN_LABEL_CHARS: f64 = 12.0;
+/// What each option label should get: enough of the description to tell the tools apart (#3547). A
+/// 16-character label ("Search the web fo") left a small decision model choosing `none`, so the options are
+/// capped (the box-preferred tools first) until each label has this many characters.
+pub const TARGET_LABEL_CHARS: f64 = 40.0;
 /// `QUESTION`.
 pub const QUESTION: &str =
     "Which tool, if any, must the assistant call before answering this user message?";
@@ -976,39 +981,44 @@ pub fn options(
     let none_chars = (NONE_ID.len() + NONE_LABEL_LIMITED.len() + 2) as f64;
     let budget = limits.max_choice - question_chars as f64 - none_chars;
     let first = (limits.max_options.min(MAX_OPTIONS as f64) - 1.0).max(0.0);
-    let mut tools: Vec<&Tool> = slice_to_tools(&ordered, first);
-    loop {
-        work.charge(tools.len())?;
-        let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
-        let per = if tools.is_empty() {
-            0.0
-        } else {
-            limits
-                .max_label
-                .min(((budget - id_chars) / tools.len() as f64).floor())
-        };
-        if tools.is_empty() || per >= MIN_LABEL_CHARS {
-            let trimmed = read.len() - tools.len();
+    let all: Vec<&Tool> = slice_to_tools(&ordered, first);
+    // First the readable target (capped at `maxLabelChars`); only when not even one tool can get it, the old
+    // floor, so a tiny budget still offers what it can.
+    let target = TARGET_LABEL_CHARS
+        .min(limits.max_label)
+        .max(MIN_LABEL_CHARS);
+    for floor in [target, MIN_LABEL_CHARS] {
+        let mut tools = all.clone();
+        loop {
+            work.charge(tools.len())?;
             if tools.is_empty() {
-                return Ok((trimmed, Vec::new()));
+                break;
             }
-            let mut opts = Vec::with_capacity(tools.len() + 1);
-            for t in &tools {
-                let d = describe(t, work)?;
-                let base = if d.is_empty() { &t.name } else { &d };
+            let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
+            let per = limits
+                .max_label
+                .min(((budget - id_chars) / tools.len() as f64).floor());
+            if per >= floor {
+                let trimmed = read.len() - tools.len();
+                let mut opts = Vec::with_capacity(tools.len() + 1);
+                for t in &tools {
+                    let d = describe(t, work)?;
+                    let base = if d.is_empty() { &t.name } else { &d };
+                    opts.push(Opt {
+                        id: t.name.clone(),
+                        label: slice_to(base, per).to_vec(),
+                    });
+                }
                 opts.push(Opt {
-                    id: t.name.clone(),
-                    label: slice_to(base, per).to_vec(),
+                    id: units(NONE_ID),
+                    label: units(NONE_LABEL_LIMITED),
                 });
+                return Ok((trimmed, opts));
             }
-            opts.push(Opt {
-                id: units(NONE_ID),
-                label: units(NONE_LABEL_LIMITED),
-            });
-            return Ok((trimmed, opts));
+            tools.pop();
         }
-        tools.pop();
     }
+    Ok((read.len(), Vec::new()))
 }
 
 fn slice_to_tools<'a>(tools: &[&'a Tool], end: f64) -> Vec<&'a Tool> {
