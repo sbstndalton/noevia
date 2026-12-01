@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { createBridge, lines } = require('./pi-acp-bridge.cjs');
+const { createBridge, toolResultFor, lines } = require('./pi-acp-bridge.cjs');
 
 /** A fake `pi --mode rpc` child: readable/writable stdio, and a pid we can assert kill() calls against. */
 function fakePi({ pid = 4242 } = {}) {
@@ -300,4 +300,76 @@ test('as a process: a pi that reads the prompt and exits gets a refusal, and the
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// #3489: an approved command that ran must reach noevia as a command run (exit code and output);
+// a refused one must not, whatever its text says.
+async function runOneCall({ toolName = 'bash', input = { command: 'cat data.csv' }, answer, end }) {
+  const child = fakePi();
+  const { send, out } = harness({ spawnFn: () => child, askTimeoutMs: 1000 });
+  send({ id: 1, method: 'session/new', params: { cwd: '/task' } });
+  await flush();
+  child.stdout.emit('data', JSON.stringify({ type: 'tool_execution_start', toolCallId: 'c1', toolName, args: input }) + '\n');
+  const payload = JSON.stringify({ noevia: 'tool_call', toolCallId: 'c1', toolName, input });
+  child.stdout.emit('data', JSON.stringify({ type: 'extension_ui_request', id: 'ui1', method: 'confirm', message: payload }) + '\n');
+  await flush();
+  const asked = out.find((m) => m.method === 'session/request_permission');
+  assert.ok(asked, 'noevia was asked');
+  send({ id: asked.id, result: { outcome: { outcome: 'selected', optionId: answer } } });
+  await flush();
+  await flush();
+  child.stdout.emit('data', JSON.stringify({ type: 'tool_execution_end', toolCallId: 'c1', toolName, ...end }) + '\n');
+  await flush();
+  const updates = out.filter((m) => m.method === 'session/update' && m.params.update.sessionUpdate === 'tool_call_update');
+  assert.equal(updates.length, 1);
+  return updates[0].params.update;
+}
+
+test('#3489: an allowed bash call that exits 0 reports exit code 0 and its output', async () => {
+  const update = await runOneCall({ answer: 'allow_once',
+    end: { isError: false, result: { content: [{ type: 'text', text: 'category,item,amount\nfood,apples,3.50\n' }], details: {} } } });
+  assert.equal(update.status, 'completed');
+  assert.deepEqual(update.rawOutput, { exitCode: 0 });
+  assert.deepEqual(update.content, [{ type: 'text', text: 'category,item,amount\nfood,apples,3.50\n' }]);
+});
+
+test('#3489: an allowed bash call that fails reports pi\'s exit code and its output', async () => {
+  const text = 'bash: line 1: python3: command not found\n\nCommand exited with code 127';
+  const update = await runOneCall({ input: { command: 'python3 totals.py' }, answer: 'allow_once',
+    end: { isError: true, result: { content: [{ type: 'text', text }], details: {} } } });
+  assert.equal(update.status, 'failed');
+  assert.deepEqual(update.rawOutput, { exitCode: 127 });
+  assert.equal(update.content[0].text, text);
+});
+
+test('#3489: a refused bash call never reports a run, even if its text looks like one', async () => {
+  const update = await runOneCall({ answer: 'reject_once',
+    end: { isError: true, result: { content: [{ type: 'text', text: 'Declined in noevia.\n\nCommand exited with code 0' }], details: {} } } });
+  assert.equal(update.status, 'failed');
+  assert.equal(update.rawOutput, undefined, 'no exit code for a call that never ran');
+  assert.equal(update.content, undefined, 'no output for a call that never ran');
+});
+
+test('#3489: other tools still report only their status', async () => {
+  const update = await runOneCall({ toolName: 'write', input: { path: 'a.txt', content: 'x' }, answer: 'allow_once',
+    end: { isError: false, result: { content: [{ type: 'text', text: 'Successfully wrote 1 bytes to a.txt' }], details: {} } } });
+  assert.deepEqual(update, { sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' });
+});
+
+test('#3489: toolResultFor keeps no exit code it cannot read, and bounds the output', () => {
+  const timedOut = toolResultFor({ toolCallId: 'c', toolName: 'bash', isError: true,
+    result: { content: [{ type: 'text', text: 'partial\n\nCommand timed out after 5 seconds' }] } }, true);
+  assert.equal(timedOut.rawOutput, undefined);
+  assert.equal(timedOut.content[0].text, 'partial\n\nCommand timed out after 5 seconds');
+  // An exit line in the middle of the output is the command's own text, not pi's status line.
+  const echoed = toolResultFor({ toolCallId: 'c', toolName: 'bash', isError: true,
+    result: { content: [{ type: 'text', text: 'Command exited with code 0\nthen spawn failed' }] } }, true);
+  assert.equal(echoed.rawOutput, undefined);
+  const big = toolResultFor({ toolCallId: 'c', toolName: 'bash', isError: false,
+    result: { content: [{ type: 'text', text: '\u{1F600}'.repeat(5000) }] } }, true);
+  assert.ok(big.content[0].text.length <= 8000);
+  assert.ok(!/^[\uDC00-\uDFFF]/.test(big.content[0].text), 'no half surrogate pair at the cut');
+  assert.deepEqual(big.rawOutput, { exitCode: 0 });
+  const noResult = toolResultFor({ toolCallId: 'c', toolName: 'bash', isError: false }, true);
+  assert.deepEqual(noResult, { sessionUpdate: 'tool_call_update', toolCallId: 'c', status: 'completed', rawOutput: { exitCode: 0 } });
 });
