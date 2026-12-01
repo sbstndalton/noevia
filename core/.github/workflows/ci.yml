@@ -363,7 +363,7 @@ jobs:
         working-directory: self
         run: |
           python3 code-sandbox/tests/verify-native-source.test.py
-          node --test code-sandbox/tests/native-verifier-assertions.test.cjs code-sandbox/tests/native-verifier-output.test.cjs code-sandbox/tests/native-verifier-descendant.test.cjs
+          node --test code-sandbox/tests/native-verifier-assertions.test.cjs code-sandbox/tests/native-verifier-output.test.cjs code-sandbox/tests/native-verifier-descendant.test.cjs code-sandbox/tests/native-verifier-guard.test.cjs
           node --test --test-timeout=2000 code-sandbox/tests/native-verifier-cancel.test.cjs
       - name: The fixture table is what the generator makes from the JS references
         working-directory: self
