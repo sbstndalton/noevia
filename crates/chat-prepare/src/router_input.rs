@@ -1,10 +1,12 @@
 //! What the router role reads of a turn (#779 F1, #1640, slice P5d, part 3): noevia-core
-//! `server/routing-modes.cjs` `routerInput({ message, system, files, history, attachments }, { chunkChars,
+//! `server/routing-modes.cjs` `routerInput({ message, system, appSystem, files, history, attachments }, { chunkChars,
 //! maxChunks })`, with `fairShares` and `chunkCharsFor`. The hybrid route's sensitivity check
 //! (`routingModes.sensitivity`, a decision seam) reads these chunks; `complete` is false when
-//! any USER content a cloud route would send (the message, the history, the attached-file text, the
-//! attachment names) was dropped or cut, and then the check may not clear the turn. The app's own system
-//! text (`system`) takes the room user content leaves and never makes the input incomplete (#3547).
+//! any USER-authored content a cloud route would send (the message, the history, the attached-file text, the
+//! user-written system text `system` (custom instructions, memory, project name/goal/instructions, shared Code
+//! tasks, notices that quote file names, skills) and the attachment names) was dropped or cut, and then the
+//! check may not clear the turn. Only the app-written system text (`appSystem`: the style lines, the frame
+//! block) takes the room user content leaves and never makes the input incomplete (#3547).
 //!
 //! Lengths, cuts and chunks are in UTF-16 code units (a cut may split a surrogate pair: the halves
 //! are lone surrogates, held as `wtf16` text). Recorded in `tests/fixtures/node-prerules.v1.json`
@@ -92,7 +94,8 @@ pub fn fair_shares(needs: &[usize], budget: i64) -> Vec<usize> {
     shares
 }
 
-/// `routerInput(...)`. `system` is the app's own system text, `files` the user's attached-file text
+/// `routerInput(...)`. `system` is the user-written system text, `app_system` the app-written one (exempt), `files` the
+/// user's attached-file text
 /// (a project's excerpts, a free chat's files). `history` is `mappedHistory` (anything but an array reads as none);
 /// `attachments` the attachment names (the non-text ones are left out, as Node's filter does);
 /// `chunk_chars` and `max_chunks` the options (`None`: `undefined`). `Err` where Node throws:
@@ -100,6 +103,7 @@ pub fn fair_shares(needs: &[usize], budget: i64) -> Vec<usize> {
 pub fn router_input(
     message: &str,
     system: &str,
+    app_system: &str,
     files: &str,
     history: &JValue,
     attachments: &[JValue],
@@ -157,8 +161,9 @@ pub fn router_input(
         ("Message", message.to_string(), true),
         ("Recent history (most recent first)", hist, true),
         ("Attached files", files.to_string(), true),
-        ("Context", system.to_string(), false),
+        ("Context", system.to_string(), true),
         ("Attachments", names, true),
+        ("App context", app_system.to_string(), false),
     ]
     .into_iter()
     .filter(|(_, text, _)| !js::trim(text).is_empty())
