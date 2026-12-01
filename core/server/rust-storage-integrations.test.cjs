@@ -12,6 +12,11 @@ const path = require('node:path');
 const { Readable, Writable } = require('node:stream');
 const test = require('node:test');
 const owned = require('./rust-storage-integrations.cjs');
+// #3497: like rust-chatgpt-oauth.test.cjs (#3439), the tests that seal or open a secret envelope (or load index.cjs,
+// which checks auth tokens through the port) need dav-parse.wasm (gitignored, built from server/dav-parse.lock). They are
+// skipped when it is not built, unless DAV_PARSE_WASM_REQUIRED=1 (the image build sets it: there they run).
+const skipWasm = !fs.existsSync(process.env.DAV_PARSE_WASM || require('./dav-parse-wasm.cjs').DEFAULT_WASM)
+  && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built (set DAV_PARSE_WASM_REQUIRED=1 to require it)';
 
 const parseRequestUrl = (req, base = 'http://localhost') => { try { return new URL(req.url, base); } catch { return null; } };
 const json = (res, status, body) => Object.assign(res, { status, body });
@@ -47,7 +52,7 @@ test('the Node sign-in, flow store and probe are gone', () => {
   for (const gone of ['login/v2', 'apppassword', 'createFolder', 'PROPFIND', 'signS3Request', 'flowStore']) assert.equal(routes.includes(gone), false, gone);
 });
 
-test('golden vector: Node seals and opens exactly as the Rust front', () => {
+test('golden vector: Node seals and opens exactly as the Rust front', { skip: skipWasm }, () => {
   const envelope = require('./secret-envelope.cjs');
   const davParseWasm = require('./dav-parse-wasm.cjs');
   assert.equal(davParseWasm.secretSeal(KEY, NONCE, Buffer.from('synthetic-app-password'), A), GOLDEN);
@@ -63,18 +68,23 @@ test('golden vector: Node seals and opens exactly as the Rust front', () => {
 
 // ── through the real router and database ──────────────────────────────────────
 
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-rust-storage-'));
-process.env.UI_DATA_DIR = dataDir;
-require('../tests/server/project-store-server.cjs').installProjectStore(dataDir);
-process.env.PUBLIC_ORIGIN = 'http://localhost';
-process.env.LEGACY_AUTH_COMPAT = 'false';
-const originalWarn = console.warn;
-console.warn = () => {};
-const index = require('./index.cjs');
-console.warn = originalWarn;
-const { seedAccount } = require('../tests/server/seed-account.cjs');
-
-test.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+// index.cjs checks auth tokens through the port when it loads: without dav-parse.wasm it throws, so it is loaded only
+// when the module is there (or required, where a missing module then fails loudly here).
+let dataDir = null;
+let index = null;
+let seedAccount = null;
+if (!skipWasm) {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-rust-storage-'));
+  process.env.UI_DATA_DIR = dataDir;
+  require('../tests/server/project-store-server.cjs').installProjectStore(dataDir);
+  process.env.PUBLIC_ORIGIN = 'http://localhost';
+  process.env.LEGACY_AUTH_COMPAT = 'false';
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try { index = require('./index.cjs'); } finally { console.warn = originalWarn; }
+  ({ seedAccount } = require('../tests/server/seed-account.cjs'));
+  test.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+}
 
 async function request(url, { method = 'GET', headers = {}, body } = {}) {
   const payload = body === undefined ? '' : typeof body === 'string' ? body : JSON.stringify(body);
@@ -94,7 +104,7 @@ async function request(url, { method = 'GET', headers = {}, body } = {}) {
   return { status: res.statusCode, text, json: parsed };
 }
 
-test('through the router: refused signed out and signed in, before the body is read', async () => {
+test('through the router: refused signed out and signed in, before the body is read', { skip: skipWasm }, async () => {
   const admin = seedAccount(dataDir, { username: 'storage-admin', displayName: 'Synthetic', role: 'admin', publicOrigin: 'http://localhost' });
   const as = { cookie: admin.cookie, origin: 'http://localhost', 'x-csrf-token': admin.csrf, 'content-type': 'application/json' };
   for (const url of owned.OWNED_PATHS) {
@@ -108,7 +118,7 @@ test('through the router: refused signed out and signed in, before the body is r
   assert.equal((await request('/api/integrations/storage/folder', { headers: { cookie: admin.cookie } })).status, 404, 'a GET still falls through to Node as before');
 });
 
-test('through the real database: the row the Rust front saved (its golden bytes) is read on Node\'s next use', (t) => {
+test('through the real database: the row the Rust front saved (its golden bytes) is read on Node\'s next use', { skip: skipWasm }, (t) => {
   const Database = require('better-sqlite3');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-rust-storage-row-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
