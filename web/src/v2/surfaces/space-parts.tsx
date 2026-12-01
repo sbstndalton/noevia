@@ -20,7 +20,7 @@ export function BackLink({ label, onClick }: { label: string; onClick: () => voi
 /** A calm message in place of a list or a page: a title, one line, and at most one way forward. */
 export function Notice({ title, children, action, alert }: { title: string; children?: ReactNode; action?: ReactNode; alert?: boolean }) {
   return (
-    <div role={alert ? 'alert' : undefined} className="flex flex-col items-start gap-2 rounded-lg border border-border bg-surface p-5">
+    <div role={alert ? 'alert' : undefined} className="flex flex-col items-start gap-2 rounded-lg bg-surface p-5">
       <h2 className="text-base font-medium text-fg">{title}</h2>
       {children && <p className="break-words text-sm text-fg-muted">{children}</p>}
       {action}

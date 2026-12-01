@@ -78,10 +78,10 @@ export const MODELS_LOADERS: Record<string, () => Promise<Catalogue>> = {
   'sv-SE': () => import('./models/sv-SE').then((m) => m.SV_SE_MODELS),
 };
 const SEGMENT_LOADERS: Record<Segment, Record<string, () => Promise<Catalogue>>> = { settings: SETTINGS_LOADERS, projects: PROJECTS_LOADERS, diary: DIARY_LOADERS, customise: CUSTOMISE_LOADERS, models: MODELS_LOADERS,
-  // Coworkers and Spaces (#2446): no per-locale chunks yet. noevia-core's tests/server/i18n.test.cjs lists the segments it allows dynamic
-  // imports for, so until `coworkers` is added to its SEGMENT_DEFS the whole segment is registered by coworkers/index.ts, in the
-  // Spaces and Coworkers chunk itself. Moving it here is one COWORKERS_LOADERS map like the others plus that entry.
-  coworkers: {} };
+  // Assistants and Spaces (#2446): no per-locale chunks yet. noevia-core's tests/server/i18n.test.cjs lists the segments it allows dynamic
+  // imports for, so until `assistants` is added to its SEGMENT_DEFS the whole segment is registered by assistants/index.ts, in the
+  // Spaces and Assistants chunk itself. Moving it here is one ASSISTANTS_LOADERS map like the others plus that entry.
+  assistants: {} };
 
 const pending = new Map<string, Promise<boolean>>();
 const failed = new Set<string>();

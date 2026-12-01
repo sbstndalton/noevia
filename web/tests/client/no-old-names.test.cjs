@@ -1,7 +1,8 @@
 'use strict';
 // Owner order 2026-12-01: no trace of the old "Cowork" brand and no named decision models (Laya, Kev) in the web client.
 // The decision model is "System one": whatever model the server assigns to that role, never a name the client knows.
-// "Coworker(s)" is a different word (the Coworkers feature, renamed separately) and is not matched.
+// The Coworkers feature is called Assistants (owner order 2026-12-01, Overseer's word): "coworker" in any case is forbidden too, in
+// src/, public/, scripts/, qa/, docs/ and tests/, outside src/shared/legacy-assistant-names.ts (old addresses that are redirected).
 //
 // The only exceptions are names the server or a browser still uses on the wire or on disk. They live in
 // src/shared/legacy-wire-names.ts (and the matching fallback in public/layout-mode.js), plus a short list of
@@ -14,9 +15,11 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..', '..');
 const OLD_BRAND = /cowork(?!er)/gi; // "cowork", "Cowork", "COWORK", but not "coworker"/"Coworkers"
 const OLD_MODELS = /(?<![a-z])(laya|kev)(?![a-z])/gi;
+const OLD_FEATURE = /coworker/gi; // "Coworkers", "coworker", "COWORKER_NAME_MAX", "sidebar.coworkers"
 
 // Files where the legacy names are allowed: the one place the client keeps them.
-const LEGACY_FILES = new Set(['src/shared/legacy-wire-names.ts']);
+const LEGACY_FILES = new Set(['src/shared/legacy-wire-names.ts', 'src/shared/legacy-assistant-names.ts']);
+const THIS_FILE = 'tests/client/no-old-names.test.cjs';
 // Identifiers the server sends or stores (saved chat history fields, a toolbox reason code). Renamed with the server.
 const WIRE_TOKENS = ['coworkTask', 'coworkRepository', 'codeNeedsCowork'];
 // Exactly the legacy strings the public layout script may still read (and then remove).
@@ -27,19 +30,19 @@ function walk(dir) {
   for (const entry of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
     const rel = `${dir}/${entry.name}`;
     if (entry.isDirectory()) out.push(...walk(rel));
-    else if (/\.(ts|tsx|js|cjs|mjs|css|html|json)$/.test(entry.name)) out.push(rel);
+    else if (/\.(ts|tsx|js|cjs|mjs|css|html|json|md)$/.test(entry.name)) out.push(rel);
   }
   return out;
 }
 
-function offenders(files, allowFor = () => []) {
+function offenders(files, allowFor = () => [], patterns = [OLD_BRAND, OLD_MODELS, OLD_FEATURE]) {
   const found = [];
   for (const rel of files) {
-    if (LEGACY_FILES.has(rel)) continue;
+    if (LEGACY_FILES.has(rel) || rel === THIS_FILE) continue;
     let text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     for (const token of [...WIRE_TOKENS, ...allowFor(rel)]) text = text.split(token).join('');
     text.split('\n').forEach((line, i) => {
-      for (const re of [OLD_BRAND, OLD_MODELS]) {
+      for (const re of patterns) {
         re.lastIndex = 0;
         const m = re.exec(line);
         if (m) found.push(`${rel}:${i + 1}: "${m[0]}" in ${line.trim().slice(0, 140)}`);
@@ -75,8 +78,25 @@ test('the legacy wire-name list holds only what still has to work during the ser
   }, 'a new legacy name needs a matching server-rename entry in the inventory');
 });
 
-test('the guard itself catches the old names and leaves Coworker alone', () => {
-  const hit = (s) => { OLD_BRAND.lastIndex = 0; OLD_MODELS.lastIndex = 0; return OLD_BRAND.test(s) || OLD_MODELS.test(s); };
+test('the Assistants feature\'s old name appears nowhere in the client, its QA stub, docs or tests, outside the legacy address list', () => {
+  const files = [...walk('src'), ...walk('public'), ...walk('scripts'), ...walk('qa'), ...walk('docs'), ...walk('tests'), 'package.json', 'ui-v2.html'];
+  assert.ok(files.some((f) => f.startsWith('tests/')) && files.some((f) => f.startsWith('docs/')), 'the walk found tests and docs');
+  assert.deepEqual(offenders(files, () => [], [OLD_FEATURE]), []);
+});
+
+test('the legacy Assistants list holds only the old address segment and search word', () => {
+  const legacy = fs.readFileSync(path.join(ROOT, 'src/shared/legacy-assistant-names.ts'), 'utf8');
+  const values = [...legacy.matchAll(/export const (\w+)(?::[^=]+)? = ([^;]+);/g)].map(([, name, value]) => [name, value.trim()]);
+  assert.deepEqual(Object.fromEntries(values), {
+    LEGACY_ASSISTANTS_ROUTE: "'coworkers'",
+    LEGACY_ASSISTANTS_SEARCH_WORD: "'coworkers'",
+  }, 'a new legacy name needs a matching entry in the inventory');
+});
+
+test('the guard itself catches the old names, the old feature name in any case, and leaves look-alikes alone', () => {
+  const hit = (s, res = [OLD_BRAND, OLD_MODELS]) => res.some((re) => { re.lastIndex = 0; return re.test(s); });
   for (const bad of ['Cowork task', "mode: 'cowork'", 'COWORK_VERSION', 'cowork-web', 'Decisions (Laya/Kev)', 'laya_router', 'kev-1b']) assert.equal(hit(bad), true, bad);
-  for (const fine of ['Coworkers', 'coworker', 'sidebar.coworkers', 'Coworker', 'System one', 'kevlar', 'playa']) assert.equal(hit(fine), false, fine);
+  for (const fine of ['Coworkers', 'coworker', 'System one', 'kevlar', 'playa']) assert.equal(hit(fine), false, fine);
+  for (const bad of ['Coworkers', 'coworker', 'sidebar.coworkers', 'COWORKER_NAME_MAX', 'CoworkerForm', '#/coworkers/x']) assert.equal(hit(bad, [OLD_FEATURE]), true, bad);
+  for (const fine of ['Assistants', 'assistant', 'cowork', 'co-worker']) assert.equal(hit(fine, [OLD_FEATURE]), false, fine);
 });

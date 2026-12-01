@@ -40,7 +40,7 @@ function ModeControl({ tool, busy, onChange }: { tool: ConnTool; busy: boolean; 
   const t = useT();
   const modes = modesFor(tool.write);
   return (
-    <span role="radiogroup" aria-label={t('account.conn.mayDo', { tool: tool.label })} className="inline-flex shrink-0 rounded-md border border-border p-0.5 text-xs">
+    <span role="radiogroup" aria-label={t('account.conn.mayDo', { tool: tool.label })} className="inline-flex shrink-0 rounded-md p-0.5 text-xs bg-field">
       {modes.map((m) => (
         <button key={m} type="button" role="radio" aria-checked={tool.mode === m} disabled={busy} onClick={() => tool.mode !== m && onChange(m)}
           className={cn('h-7 whitespace-nowrap rounded-sm px-2 disabled:opacity-50', tool.mode === m ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg')}>{modeWords(m)}</button>
@@ -64,13 +64,13 @@ function ToolPermissions({ tools, busy, onSet }: { tools: ConnTool[]; busy: bool
         const shared = sharedMode(g.tools);
         const write = g.id === 'write';
         return (
-          <div key={g.id} role="group" aria-label={g.title} className="flex flex-col gap-1.5 rounded-lg border border-border bg-surface p-3">
+          <div key={g.id} role="group" aria-label={g.title} className="flex flex-col gap-1.5 rounded-lg bg-surface p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-medium text-fg">{g.title} <span className="text-xs font-normal text-fg-subtle">({g.tools.length})</span></span>
               <label className="flex items-center gap-2 text-xs text-fg-muted">
                 {t('account.conn.setAll')}
                 <select aria-label={t('account.conn.setEvery', { group: g.title })} disabled={busy} value={shared ?? ''} onChange={(e) => onSet(g.tools.map((t) => t.name), e.target.value as ToolMode)}
-                  className="h-8 rounded-md border border-border bg-elevated px-2 text-sm text-fg">
+                  className="h-8 rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   {shared === null && <option value="" disabled>{t('account.conn.mixed')}</option>}
                   {modesFor(write).map((m) => <option key={m} value={m}>{modeWords(m)}</option>)}
                 </select>
@@ -104,7 +104,7 @@ function DriveCard({ drive, isAdmin, onChange, reload, pollMs }: { drive: DriveI
   const connected = drive.state === 'connected';
   const badge = connected && drive.email ? t('account.conn.connectedAs', { who: drive.email.replace(/@gmail\.com$/, '') }) : driveBadge(drive.state);
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-3" data-connector="gdrive">
+    <div className="flex flex-col gap-3 rounded-lg bg-surface p-3" data-connector="gdrive">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex min-w-0 flex-col">
           <span className="text-sm text-fg">Google Drive</span>
@@ -120,7 +120,7 @@ function DriveCard({ drive, isAdmin, onChange, reload, pollMs }: { drive: DriveI
         </div>
       )}
       {drive.state === 'pending' && (
-        <div aria-live="polite" className="flex flex-col gap-2 rounded-md border border-border p-3">
+        <div aria-live="polite" className="flex flex-col gap-2 rounded-md p-3 bg-field">
           <p className="text-sm text-fg">{t('account.conn.openGoogleThen')}</p>
           <output aria-label={t('account.backups.googleCode')} className="font-mono text-lg tracking-widest text-fg">{drive.userCode}</output>
           <p className={note}>{t('account.conn.waitingAllow')}</p>
@@ -171,7 +171,7 @@ function NextcloudCard({ nc, onChange }: { nc: NextcloudInfo; onChange: (n: Next
   };
   const badge = nc.state === 'connected' ? (nc.account ? t('account.conn.connectedAs', { who: nc.account }) : t('account.conn.badgeConnected')) : nc.state === 'error' ? t('account.conn.badgeError') : nc.state === 'not-configured' ? t('account.conn.badgeNotConfigured') : t('account.conn.badgeDisconnected');
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-3" data-connector="nextcloud">
+    <div className="flex flex-col gap-3 rounded-lg bg-surface p-3" data-connector="nextcloud">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex min-w-0 flex-col">
           <span className="flex items-center gap-1.5 text-sm text-fg"><HardDrive className="size-4 text-fg-muted" aria-hidden /> Nextcloud</span>

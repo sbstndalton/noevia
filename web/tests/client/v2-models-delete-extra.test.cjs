@@ -45,11 +45,12 @@ async function engine(d) {
   const { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx');
   const shell = { isMobile: false, isTablet: true, inspectorOpen: true, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: {}, setLayout() {} };
   await d.mount(d.React.createElement(ShellContext.Provider, { value: shell }, d.React.createElement(EngineSurface)));
+  await d.waitFor(() => d.q('[data-model]'), { what: 'the model list' });
   await d.settle(120);
 }
 // Each model is a row that opens to its controls (2026-12-01 redesign: no side card; the controls sit in the opened row).
 const pick = async (d, name) => { const b = d.q(`[data-model="${name}"] > button`); if (b.getAttribute('aria-expanded') !== 'true') await d.click(b); await d.settle(); };
-const open = async (d, name) => { await pick(d, name); await d.click(d.q(`button[aria-label="Delete ${name}"]`)); await d.settle(120); };
+const open = async (d, name) => { await pick(d, name); await d.click(d.q(`button[aria-label="Delete ${name}"]`)); await d.waitFor(() => d.q('[role="alertdialog"]'), { what: 'the delete dialog' }); await d.settle(120); };
 const deleteCalls = (d) => d.requests.filter((r) => r.url === '/api/models/delete').length;
 const fast = async () => { (await server.ssrLoadModule('/src/v2/data/engine-admin.ts')).RELEASE_RETRY.waitMs = 5; };
 
@@ -64,7 +65,7 @@ test('a model that holds a chat or vision role: the confirm names the roles and 
     assert.match(note.textContent, /those roles are cleared and auto-routing will pick another model for them/);
     assert.equal(deleteCalls(d), 0);
     await d.click(dialogButton(d, 'Delete for good'));
-    await d.settle(150);
+    await d.waitFor(() => /synth-27b was deleted/.test(d.text()), { what: 'synth-27b was deleted' });
     assert.equal(deleteCalls(d), 1);
     assert.match(d.text(), /synth-27b was deleted/);
     assert.match(d.text(), /Smart and Vision were cleared from auto-routing, which will pick another model/);
@@ -97,14 +98,18 @@ test('one role reads in the singular; a model with no role shows no warning; an 
 test('the service lets go slowly: Delete waits with a plain message and tries again until it goes through', async () => {
   await fast();
   const st = world({ refuseFirst: 3 });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
+  // The fourth (successful) delete is held until the test lets it go, so the "Waiting…" note stays on screen while the test
+  // looks at it however slowly the machine runs the retry timers (#160). Nothing here depends on a fixed pause.
+  let release; const held = new Promise((r) => { release = r; });
+  const handler = (rel, method, body) => (rel === '/api/models/delete' && st.deletes === 3 ? held.then(() => st.handler(rel, method, body)) : st.handler(rel, method, body));
+  await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {
     await engine(d);
     await open(d, 'plain-7b');
     await d.click(dialogButton(d, 'Delete for good'));
-    await d.settle(1);
+    await d.waitFor(() => deleteCalls(d) === 4, { what: 'the fourth delete request' });
     assert.match(d.text(), /Waiting for the service to let go of this model…/);
-    // Wait for the retries instead of a fixed pause: a loaded build machine runs the timers late (#160).
-    for (let end = Date.now() + 10000; Date.now() < end && !/plain-7b was deleted/.test(d.text()); ) await d.settle(25);
+    release();
+    await d.waitFor(() => /plain-7b was deleted/.test(d.text()), { what: 'plain-7b was deleted' });
     assert.equal(deleteCalls(d), 4, 'three refusals, then the delete');
     assert.equal(st.models.some((m) => m.name === 'plain-7b'), false);
     assert.match(d.text(), /plain-7b was deleted/);
@@ -119,7 +124,8 @@ test('a service that really uses the model is not waited for: one try, then the 
     await engine(d);
     await open(d, 'plain-7b');
     await d.click(dialogButton(d, 'Delete for good'));
-    await d.settle(150);
+    await d.waitFor(() => /plain-7b is in use/.test(d.text()), { what: 'the in-use explanation' });
+    await d.settle(150); // nothing more may be sent: a negative check, so it keeps a short quiet period after the outcome
     assert.equal(deleteCalls(d), 1);
     assert.match(d.text(), /plain-7b is in use/);
     assert.match(d.text(), /Choose a different model for that service first/);
@@ -136,7 +142,7 @@ test('a model opened as "in use" whose service has already let go can still be d
     assert.match(d.text(), /has just stopped using this model/);
     assert.match(d.text(), /permanently deletes its downloaded files from this server’s disk/, 'a downloaded model: the engine deletes its files');
     await d.click(dialogButton(d, 'Delete for good'));
-    await d.settle(250);
+    await d.waitFor(() => /embed-small was deleted/.test(d.text()), { what: 'embed-small was deleted' });
     assert.equal(deleteCalls(d), 3);
     assert.match(d.text(), /embed-small was deleted/);
   });
@@ -176,7 +182,7 @@ test('system model: Delete goes by name with confirmSystem, and a modelInUse ref
     await open(d, 'decision-router');
     assert.match(d.q('[role="alertdialog"]').textContent, /auto routing[\s\S]*permanently deletes its downloaded files/);
     await d.click(dialogButton(d, 'Delete for good'));
-    for (let end = Date.now() + 10000; Date.now() < end && !/decision-router was deleted/.test(d.text()); ) await d.settle(25);
+    await d.waitFor(() => /decision-router was deleted/.test(d.text()), { what: 'decision-router was deleted' });
     const bodies = d.requests.filter((r) => r.url === '/api/models/delete').map((r) => r.body);
     assert.deepEqual(bodies, [1, 2, 3].map(() => ({ name: 'decision-router', confirmSystem: true })), 'two refusals, then the delete, all by name');
     assert.equal(d.requests.some((r) => r.url === '/api/model-manager/models/delete'), false);
@@ -190,13 +196,13 @@ test('a systemModel refusal switches to the plain system explanation instead of 
     await engine(d);
     await open(d, 'plain-7b');
     await d.click(dialogButton(d, 'Delete for good'));
-    await d.settle(150);
+    await d.waitFor(() => /Noevia uses this model itself/.test(d.q('[role="alertdialog"]')?.textContent || ''), { what: 'the system-model explanation' });
     const dialog = d.q('[role="alertdialog"]').textContent;
     assert.match(dialog, /Noevia uses this model itself to check messages before they are sent \(auto routing\)/);
     assert.doesNotMatch(dialog, /could not be deleted/);
     assert.ok(st.models.some((m) => m.name === 'plain-7b'), 'nothing deleted yet');
     await d.click(dialogButton(d, 'Delete for good'));
-    await d.settle(150);
+    await d.waitFor(() => /plain-7b was deleted/.test(d.text()), { what: 'plain-7b was deleted' });
     assert.deepEqual(d.requests.filter((r) => r.url === '/api/models/delete').at(-1).body, { name: 'plain-7b', confirmSystem: true });
     assert.match(d.text(), /plain-7b was deleted/);
   });
@@ -213,7 +219,7 @@ test('the wait ends after classic\'s number of tries, and "Stop waiting" ends it
       await engine(d);
       await open(d, 'plain-7b');
       await d.click(dialogButton(d, 'Delete for good'));
-      await d.settle(300);
+      await d.waitFor(() => deleteCalls(d) >= 3 && /plain-7b is in use|has just stopped using/.test(d.text()), { what: 'the third refusal and the plain explanation' });
       assert.equal(deleteCalls(d), 3);
       assert.match(d.text(), /plain-7b is in use|has just stopped using/);
     });
@@ -223,9 +229,9 @@ test('the wait ends after classic\'s number of tries, and "Stop waiting" ends it
       await engine(d);
       await open(d, 'plain-7b');
       await d.click(dialogButton(d, 'Delete for good'));
-      await d.settle(30);
+      await d.waitFor(() => dialogButton(d, 'Stop waiting'), { what: 'the Stop waiting button' });
       await d.click(dialogButton(d, 'Stop waiting'));
-      await d.settle(40);
+      await d.waitFor(() => d.q('[role="alertdialog"]') === null, { what: 'the dialog to close' });
       const seen = deleteCalls(d);
       await d.settle(300);
       assert.equal(deleteCalls(d), seen, 'no more tries after Stop waiting');

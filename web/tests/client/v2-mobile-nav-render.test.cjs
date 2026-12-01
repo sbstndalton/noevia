@@ -23,6 +23,7 @@ async function phone(d) {
   const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
   const E = d.React.createElement;
   await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(AgentsAvailabilityProvider, null, E(AppShell))))));
+  await d.waitFor(() => bar(d), { what: 'the bottom bar' });
   await d.settle(300);
 }
 const bar = (d) => d.q('nav[aria-label="Main"]');
@@ -76,11 +77,7 @@ test('phone: the sidebar (hamburger) has no Chat, Agents, Diary or Engine entrie
 });
 
 // The Settings dialog is its own lazy chunk: wait for it instead of a fixed pause, so a slow build box does not fail the test.
-async function until(d, check, what, ms = 15000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { if (check()) return; await d.settle(50); }
-  throw new Error(`timed out waiting for ${what}`);
-}
+const until = (d, check, what) => d.waitFor(check, { what });
 const searchBox = (d) => d.q('input[type="search"][aria-label="Search settings"]');
 async function openSettingsFromMore(d) {
   await phone(d);
@@ -96,7 +93,7 @@ test('phone: a Settings search with no match says so and shows no stale page; re
     assert.ok(searchBox(d), 'the search field is there');
     assert.ok(dlg().querySelector('h2, [role="heading"]') || dlg().textContent.includes('Appearance'), 'a page is showing before the search');
     await d.setValue(searchBox(d), 'zzqxnomatch');
-    await d.settle(100);
+    await d.waitFor(() => [...d.qa('[role="status"]')].some((n) => n.textContent.includes('No page matches that')), { what: 'the no-match message' });
     const status = [...d.qa('[role="status"]')].find((n) => n.textContent.includes('No page matches that'));
     assert.ok(status, 'the no-match message shows');
     const select = d.q('select[aria-label="Page"], label select');
@@ -109,7 +106,7 @@ test('phone: a Settings search with no match says so and shows no stale page; re
     assert.ok(dlg().querySelector('[data-testid="settings-no-match"]'), 'the page body is replaced by the no-match state');
     // Close with Escape, then reopen.
     await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
-    await d.settle(200);
+    await d.waitFor(() => !searchBox(d), { what: 'Settings to close' });
     await d.click(barButton(d, 'More'));
     await d.click(d.byText('[role="dialog"] button', 'Settings'));
     await until(d, () => searchBox(d), 'the Settings search field after reopening');

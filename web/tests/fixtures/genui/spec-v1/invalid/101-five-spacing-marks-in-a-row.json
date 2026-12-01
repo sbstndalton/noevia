@@ -1,0 +1,30 @@
+{
+  "description": "Five spacing combining marks (category Mc, U+0903) in a row are stacked marks.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "a\u0903\u0903\u0903\u0903\u0903",
+          "2"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "too_many_marks",
+    "path": "spec.root.rows[0][0]"
+  }
+}

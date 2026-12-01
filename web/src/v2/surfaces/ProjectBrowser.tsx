@@ -27,7 +27,7 @@ function ApprovalCard({ approval, busy, onDecide }: { approval: BrowserApproval;
   const t = useT();
   const id = approval.id; // bound to the card on screen, so a click answers this card and no later one
   return (
-    <div role="group" aria-label={t('projects.browser.asking')} className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-surface p-3 text-sm">
+    <div role="group" aria-label={t('projects.browser.asking')} className="flex min-w-0 flex-col gap-2 rounded-md bg-surface p-3 text-sm">
       <p className="flex min-w-0 items-center gap-2 font-medium"><ShieldQuestion className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span className="min-w-0 break-words">{actionWords(approval.action)}{approval.origin ? ` — ${approval.origin}` : ''}</span></p>
       {approval.reason && <p className="break-words text-fg-muted">{plainError(new Error(approval.reason), t('projects.browser.wantsNext'))}</p>}
       {approval.element?.text && <><span className="text-xs text-fg-subtle">{t('projects.browser.actOn')}</span><pre aria-label={t('projects.browser.actOn')} className={PRE}>{approval.element.text}</pre></>}
@@ -36,7 +36,7 @@ function ApprovalCard({ approval, busy, onDecide }: { approval: BrowserApproval;
       {approval.file && <p className="break-all text-xs text-fg-muted">{t('projects.browser.file', { file: approval.file })}</p>}
       {approval.screenshotOmitted
         ? <p className="text-xs text-fg-subtle">{t('projects.browser.noPicture')}</p>
-        : approval.screenshot && <img alt={t('projects.browser.pageAlt')} src={`data:image/png;base64,${approval.screenshot}`} className="max-h-64 w-full rounded-sm border border-border object-contain object-top" />}
+        : approval.screenshot && <img alt={t('projects.browser.pageAlt')} src={`data:image/png;base64,${approval.screenshot}`} className="max-h-64 w-full rounded-sm object-contain object-top bg-field" />}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('approve', id)}>{t('projects.approval.allowOnce')}</Button>
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</Button>

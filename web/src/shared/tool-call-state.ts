@@ -23,7 +23,7 @@ export function pendingToolCall(ev: { name?: string; args?: string; id?: string;
     ...(ev.targetKind === 'drive' || ev.targetKind === 'drive-new' ? { targetKind: ev.targetKind } : {}),
     // #658: the same change as one already saved in this chat. A flag on the card, nothing more.
     ...(ev.repeatOf === true ? { repeatOf: true } : {}),
-    // #2446: a call the server asks about every time (the coworker's page save): no chat-wide button.
+    // #2446: a call the server asks about every time (the assistant's page save): no chat-wide button.
     ...(ev.once === true ? { once: true } : {}),
     // #769: where a sensitive argument's text came from. A note on the card; all three actions stay.
     ...(provenance.length ? { provenance } : {}),

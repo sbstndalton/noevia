@@ -1,4 +1,4 @@
-// Client for the coworker routes (sbstndalton/noevia#2446; the server side is sbstndalton/noevia-rs#445, routed
+// Client for the assistant routes (sbstndalton/noevia#2446; the server side is sbstndalton/noevia-rs#445, routed
 // as `specialist`). Lists answer `{revision, specialists}`, one record `{revision, specialist}`; a PATCH or DELETE
 // carries the list `revision` it was based on and a mismatch is a 409 `stale_revision` with the current one.
 import { areaRequest, isObject, num, SpacesError } from './spaces-api';
@@ -8,7 +8,7 @@ export interface Specialist {
   /** The backing project and conversation: null until the server creates them. */
   projectId: string | null; chatId: string | null;
   spaces: string[]; defaultSpace: string | null;
-  /** Allowed toolboxes. Present only when the server keeps them on the record (see CoworkerSettings). */
+  /** Allowed toolboxes. Present only when the server keeps them on the record (see src/v2/surfaces/AssistantForm.tsx). */
   toolboxes?: string[];
   createdAt: number; updatedAt: number;
 }
@@ -21,7 +21,7 @@ const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is
 const orNull = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 
 export function parseSpecialist(v: unknown): Specialist {
-  if (!isObject(v) || typeof v.id !== 'string' || typeof v.name !== 'string') throw new SpacesError('Coworker response was invalid.', 200);
+  if (!isObject(v) || typeof v.id !== 'string' || typeof v.name !== 'string') throw new SpacesError('Assistant response was invalid.', 200);
   return {
     id: v.id, name: v.name, glyph: typeof v.glyph === 'string' ? v.glyph : '', tint: typeof v.tint === 'string' ? v.tint : '',
     brief: typeof v.brief === 'string' ? v.brief : '', projectId: orNull(v.projectId), chatId: orNull(v.chatId),
@@ -31,11 +31,11 @@ export function parseSpecialist(v: unknown): Specialist {
   };
 }
 export function parseSpecialistList(v: unknown): SpecialistList {
-  if (!isObject(v) || !Array.isArray(v.specialists)) throw new SpacesError('Coworker list was invalid.', 200);
+  if (!isObject(v) || !Array.isArray(v.specialists)) throw new SpacesError('Assistant list was invalid.', 200);
   return { revision: num(v.revision), specialists: v.specialists.map(parseSpecialist) };
 }
 export function parseSpecialistRecord(v: unknown): SpecialistRecord {
-  if (!isObject(v)) throw new SpacesError('Coworker response was invalid.', 200);
+  if (!isObject(v)) throw new SpacesError('Assistant response was invalid.', 200);
   return { revision: num(v.revision), specialist: parseSpecialist(v.specialist) };
 }
 

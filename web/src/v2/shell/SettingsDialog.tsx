@@ -551,7 +551,7 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
                 aria-label={t('settings.pageLabel')}
                 value={cat}
                 onChange={(e) => setCat(e.target.value as (typeof CATEGORIES)[number])}
-                className="min-h-touch w-full rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand"
+                className="min-h-touch w-full rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
                 {matches.map((m) => <option key={m.id} value={m.id}>{settingsPageLabel(t, m.id)}</option>)}
                 {!matches.some((m) => m.id === cat) && <option value={cat}>{settingsPageLabel(t, cat)}</option>}

@@ -585,8 +585,16 @@ export const fetchRoutingDefault = () => getJson<{ routing: 'auto' | 'manual' }>
 export const putRoutingDefault = (routing: 'auto' | 'manual', applyToExisting = false) =>
   putJson<{ routing: 'auto' | 'manual'; updated: number }>('/api/routing-default', { routing, applyToExisting });
 
-export function setAutoRoles(roles: AutoRoles): Promise<{ configured: boolean }> {
-  return putJson<{ configured: boolean }>('/api/auto-roles', roles).then(v => { invalidateModelReads(); return v; });
+/** The error keeps the server's stable `code` (when it sends one) and the HTTP status, so the editor words the failure itself. */
+export async function setAutoRoles(roles: AutoRoles): Promise<{ configured: boolean }> {
+  const res = await apiFetch('/api/auto-roles', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(roles) });
+  if (!res.ok) {
+    const payload = await res.clone().json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+    throw failureWithCode(typeof payload?.error === 'string' && payload.error ? payload.error : `PUT /api/auto-roles failed: ${res.status}`, payload?.code, res.status);
+  }
+  const v = await res.json() as { configured: boolean };
+  invalidateModelReads();
+  return v;
 }
 
 /** A whole-list chat save; `skipped` lists ids another list holds, which were not saved (#765). */
@@ -812,6 +820,8 @@ export async function* streamChat(
   reasoningEffort?: string;
   route?: string;
   routingDecision?: import('./types').RoutingDecision;
+  /** 'meta' (#3505): the Automatic roles whose saved model is gone and which model answered instead, as the server sent them (read with parseFallbacks). */
+  fallbacks?: unknown;
   /** 'sources' (#552): the project passages placed in the prompt. */
   sources?: import('./types').SourceRef[];
   /** 'tools_scope' (#624): the same toolboxes as `text`, by stable id. */
@@ -870,12 +880,13 @@ export async function* streamChat(
   }
   if (!res.ok || !res.body) {
     const detail = await res.text().catch(() => '');
-    let message = '', code: string | undefined;
-    try { const error = JSON.parse(detail); message = typeof error.error === 'string' ? error.error : ''; if (typeof error.code === 'string') code = error.code; } catch { /* Proxy HTML is not a useful error. */ }
+    let message = '', code: string | undefined, missing: unknown;
+    try { const error = JSON.parse(detail); message = typeof error.error === 'string' ? error.error : ''; if (typeof error.code === 'string') code = error.code; missing = error.missing; } catch { /* Proxy HTML is not a useful error. */ }
     // Still refused after the one retry: say what is going on instead of a bare failure (the reason is the server's own text).
     if (retryableBusy) throw new Error(`${t('chat.failure.stillFinishing')}${message ? ` (${message})` : ''}`);
     // A coded refusal keeps its code (#2232: `diaryUnavailable`); the Diary exchange is a write, so a timeout is not "nothing saved".
-    if (code) throw Object.assign(new Error(message), { code, write: !!body.files });
+    // #3505: the 409 `auto_roles_stale` also keeps its status and the gone roles, so the chat can say which ones in the interface language.
+    if (code) throw Object.assign(new Error(message), { code, write: !!body.files }, code === 'auto_roles_stale' ? { status: res.status, missing } : {});
     throw new Error(message || (res.status === 524
       ? (body.spaceId === 'diary' ? 'The connection timed out. Your diary entry may still be saving; check the saved diary before sending again.' : 'The model connection timed out. Try compacting this chat or check the backend.')
       : `Chat request failed (${res.status}). Please check the connection.`));

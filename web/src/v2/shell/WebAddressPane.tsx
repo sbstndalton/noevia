@@ -96,16 +96,16 @@ function WebAddressForm() {
       {current && (
         <>
           <Section title={t('account.web.current')}>
-            <p className="min-w-0 break-all rounded-lg border border-border bg-surface p-3 text-sm text-fg">{current.origin || t('account.backups.notSet')}</p>
+            <p className="min-w-0 break-all rounded-lg bg-surface p-3 text-sm text-fg">{current.origin || t('account.backups.notSet')}</p>
           </Section>
 
           {current.previous.length > 0 && (
             <Section title={t('account.web.earlier')} hint={t('account.web.earlierHint')}>
               <ul aria-label={t('account.web.earlier')} className="flex flex-col gap-2">
                 {current.previous.map((origin) => (
-                  <li key={origin} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-surface p-3">
+                  <li key={origin} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-surface p-3">
                     <span className="min-w-0 flex-1 basis-40 break-all text-sm text-fg">{origin}</span>
-                    <Button size="sm" variant="outline" className="border-danger text-danger hover:bg-hover" disabled={busy} aria-label={t('account.admin.removeFor', { name: origin })} onClick={() => setConfirm({ kind: 'remove', origin })}>{t('common.remove')}</Button>
+                    <Button size="sm" variant="outline" className="text-danger hover:bg-hover bg-danger/10" disabled={busy} aria-label={t('account.admin.removeFor', { name: origin })} onClick={() => setConfirm({ kind: 'remove', origin })}>{t('common.remove')}</Button>
                   </li>
                 ))}
               </ul>

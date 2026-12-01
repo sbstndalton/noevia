@@ -15,6 +15,7 @@ import { interruptedFlag, storedInterrupted } from './interrupted-reply';
 import { settleToolCalls } from './tool-call-state';
 import { isRouteTarget } from './route-target';
 import { capVariants } from './variant-cap';
+import { parseFallbacks } from './route-fallbacks';
 
 /** One saved history entry as a message. Used when the transcript loads, when another device's copy
  *  is merged in, and when a stored version of a turn is shown again. */
@@ -25,6 +26,7 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     content: h.content,
     senderLabel: h.model,
     routingDecision: h.routingDecision,
+    ...(h.role === 'assistant' && parseFallbacks(h.routeFallbacks).length ? { routeFallbacks: parseFallbacks(h.routeFallbacks) } : {}),
     ...(isRouteTarget(h.routeTarget) ? { routeTarget: h.routeTarget } : {}),
     reasoning: h.reasoning,
     reasoningMs: h.reasoningMs,
@@ -36,7 +38,7 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     ...(h.role === 'assistant' && storedPause(h) ? { paused: storedPause(h) } : {}),
     ...(storedInterrupted(h) ? { interrupted: true } : {}),
     ...(h.role === 'assistant' && h.stopped === true ? { stopped: true } : {}),
-    ...(storedFailure(h) ? { error: true, failure: storedFailure(h) } : {}),
+    ...(storedFailure(h) ? { error: true, failure: storedFailure(h), ...(h.failureAction === 'auto-roles' ? { failureAction: 'auto-roles' as const } : {}) } : {}),
     ...(h.role === 'user' && h.answers !== undefined ? { answers: h.answers, answer: h.answer } : {}),
     ...(h.role === 'user' && h.branches !== undefined ? { branches: h.branches, branch: h.branch } : {}),
   };
@@ -49,6 +51,7 @@ function entryOf(m: Message): HistoryEntry {
     content: m.content,
     model: m.senderLabel,
     routingDecision: m.routingDecision,
+    ...(m.role === 'assistant' && m.routeFallbacks?.length ? { routeFallbacks: m.routeFallbacks } : {}),
     ...(m.routeTarget ? { routeTarget: m.routeTarget } : {}),
     reasoning: m.reasoning || undefined,
     reasoningMs: m.reasoningMs,
@@ -61,6 +64,7 @@ function entryOf(m: Message): HistoryEntry {
     interrupted: interruptedFlag(m),
     stopped: m.role === 'assistant' && m.stopped === true ? true : undefined,
     failure: m.role === 'assistant' && m.error === true ? m.failure : undefined,
+    ...(m.role === 'assistant' && m.error === true && m.failureAction === 'auto-roles' ? { failureAction: m.failureAction } : {}),
     ...(m.role === 'user' && m.answers !== undefined ? { answers: m.answers, answer: m.answer } : {}),
     ...(m.role === 'user' && m.branches !== undefined ? { branches: m.branches, branch: m.branch } : {}),
   };
@@ -89,6 +93,7 @@ export function answerOf(m: Message): ReplyVariant {
     ...(m.stats ? { stats: m.stats } : {}),
     ...(m.senderLabel ? { senderLabel: m.senderLabel } : {}),
     ...(m.routingDecision ? { routingDecision: m.routingDecision } : {}),
+    ...(m.routeFallbacks?.length ? { routeFallbacks: m.routeFallbacks } : {}),
     ...(m.sources?.length ? { sources: m.sources } : {}),
     ...(m.role === 'assistant' && m.stopped === true ? { stopped: true as const } : {}),
   };
@@ -105,6 +110,7 @@ export function answerFields(v: ReplyVariant): Partial<Message> {
     stats: v.stats,
     senderLabel: v.senderLabel,
     routingDecision: v.routingDecision,
+    routeFallbacks: v.routeFallbacks,
     sources: v.sources,
     error: undefined,
     warning: undefined,

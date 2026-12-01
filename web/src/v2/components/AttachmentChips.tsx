@@ -14,7 +14,7 @@ export function AttachmentChips({ names, label, className }: { names: readonly s
       {names.map((name) => {
         const Icon = looksLikeImage({ name }) ? ImageIcon : FileText;
         return (
-          <li key={name} className="inline-flex max-w-64 items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-fg-muted">
+          <li key={name} className="inline-flex max-w-64 items-center gap-1.5 rounded-full bg-surface px-2.5 py-1 text-xs text-fg-muted">
             <Icon className="size-3.5 shrink-0" strokeWidth={1.75} />
             <span className="truncate" title={name}>{name}</span>
           </li>
@@ -33,7 +33,7 @@ export function ComposerChips({ items, inProject, disabled, onRemove }: { items:
       {items.map((a) => {
         const Icon = a.image ? ImageIcon : FileText;
         return (
-          <li key={a.name} className="inline-flex max-w-64 items-center gap-1 rounded-full border border-border bg-surface py-0.5 pl-2.5 pr-0.5 text-xs text-fg">
+          <li key={a.name} className="inline-flex max-w-64 items-center gap-1 rounded-full bg-surface py-0.5 pl-2.5 pr-0.5 text-xs text-fg">
             <Icon className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
             <span className="truncate" title={a.name}>{a.name}</span>
             <Button variant="ghost" size="icon-sm" className="size-6 rounded-full" disabled={disabled} aria-label={removeHint(inProject, a.name)} onClick={() => onRemove(a.name)}><X className="size-3" /></Button>

@@ -18,7 +18,7 @@ function loadTs(f) {
   const exp = {}; vm.runInNewContext(code, { exports: exp, require: () => ({}) });
   return Object.assign({}, ...Object.values(exp).filter((v) => v && typeof v === 'object'));
 }
-const dirs = [SHARED, ...['settings', 'diary', 'projects', 'customise', 'models', 'coworkers'].map((d) => path.join(SHARED, d)),
+const dirs = [SHARED, ...['settings', 'diary', 'projects', 'customise', 'models', 'assistants'].map((d) => path.join(SHARED, d)),
   ...fs.readdirSync(V2, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(V2, e.name))];
 const byLoc = {};
 for (const loc of LOCALES) {

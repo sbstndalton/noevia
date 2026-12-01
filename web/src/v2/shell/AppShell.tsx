@@ -10,7 +10,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { AccountRow, RAIL_SEARCH_EVENT, Rail, RailSections, SURFACE_META } from './Rail';
-import { hashCommand, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
+import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
 import { go, hashIsUnknownSurface, useSurface, type Surface } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
@@ -30,7 +30,7 @@ const ProjectsSurface = lazyNamed(() => import('../surfaces/Projects'), 'Project
 const DiarySurface = lazyNamed(() => import('../surfaces/Diary'), 'DiarySurface');
 const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
-const CoworkersSurface = lazyNamed(() => import('../surfaces/Coworkers'), 'CoworkersSurface');
+const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const SettingsDialog = lazyNamed(() => import('./SettingsDialog'), 'SettingsDialog');
 import { useRadioGroupKeys } from '../lib/radio-keys';
 const ActiveTasksBanner = lazyNamed(() => import('../components/ActiveTasksBanner'), 'ActiveTasksBanner');
@@ -43,7 +43,7 @@ import { surfaceLabel } from '../i18n/labels';
 // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More. Projects lives under More.
 const TABS: Surface[] = ['chat', 'agents', 'diary'];
 /** Surfaces the phone's More button holds (the tab bar has no room for them). */
-const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'coworkers'];
+const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'assistants'];
 
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
@@ -52,7 +52,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'diary': return <DiarySurface />;
     case 'engine': return <EngineSurface />;
     case 'spaces': return <SpacesSurface />;
-    case 'coworkers': return <CoworkersSurface />;
+    case 'assistants': return <AssistantsSurface />;
     default: return <ChatSurface />;
   }
 }
@@ -66,18 +66,24 @@ export function AppShell() {
   const surface = resolveSurface(urlSurface, facts);
   const agentsProbed = useAgentsProbeSettled();
   const areasSettled = useAreas().settled;
-  // A deep link to a surface the server may not have (Agents, Spaces, Coworkers) waits for that surface's probe instead of flashing Chat.
-  const probed = urlSurface === 'agents' ? agentsProbed : urlSurface === 'spaces' || urlSurface === 'coworkers' ? areasSettled : true;
+  // A deep link to a surface the server may not have (Agents, Spaces, Assistants) waits for that surface's probe instead of flashing Chat.
+  const probed = urlSurface === 'agents' ? agentsProbed : urlSurface === 'spaces' || urlSurface === 'assistants' ? areasSettled : true;
   // Keep the address honest too: `#/agents/tasks` would otherwise open Chat with a chat id of "tasks".
   useEffect(() => {
+    // An old Assistants address (`#/<old>/<id>`) reads as Chat here, so apply the rename first: the check below would send it to Chat before the listener further down renames it.
+    const renamed = renamedHash(window.location.hash);
+    if (renamed) { window.location.replace(renamed); return; }
     if ((urlSurface !== surface && probed) || hashIsUnknownSurface()) {
-      if (urlSurface !== surface && probed && (urlSurface === 'spaces' || urlSurface === 'coworkers')) setEntryNotice(urlSurface === 'spaces' ? t('shell.notice.spaces') : t('shell.notice.coworkers'));
+      if (urlSurface !== surface && probed && (urlSurface === 'spaces' || urlSurface === 'assistants')) setEntryNotice(urlSurface === 'spaces' ? t('shell.notice.spaces') : t('shell.notice.assistants'));
       window.location.replace('#/chat');
     }
   }, [urlSurface, surface, probed, t]);
   // Pasting an unknown address (#/vault) into an open tab changes the hash without changing the surface.
   useEffect(() => {
-    const fix = () => { if (hashIsUnknownSurface()) window.location.replace('#/chat'); };
+    const fix = () => {
+      const renamed = renamedHash(window.location.hash); // an old Assistants address keeps its place, under the new name
+      if (renamed) window.location.replace(renamed); else if (hashIsUnknownSurface()) window.location.replace('#/chat');
+    };
     window.addEventListener('hashchange', fix);
     return () => window.removeEventListener('hashchange', fix);
   }, []);
@@ -258,9 +264,9 @@ export function AppShell() {
                       <Library className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'spaces')}
                     </button>
                   )}
-                  {surfaceVisible('coworkers', facts) && (
-                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('coworkers'); setMoreOpen(false); }}>
-                      <Users className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'coworkers')}
+                  {surfaceVisible('assistants', facts) && (
+                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('assistants'); setMoreOpen(false); }}>
+                      <Users className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'assistants')}
                     </button>
                   )}
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('engine'); setMoreOpen(false); }}>

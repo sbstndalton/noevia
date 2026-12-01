@@ -12,6 +12,6 @@ export function RouteBadge({ target }: { target: RouteTarget }) {
   const label = target.reason === 'check-unavailable' ? t(REASON_KEY[target.reason]) : t('chat.routing.badgeLabel', { route, reason: t(REASON_KEY[target.reason]) });
   return (
     <small data-testid="route-badge" data-route={target.route} data-reason={target.reason} data-detail={detail} title={label} aria-label={label}
-      className="w-fit rounded-full border border-border px-2 py-0.5 text-xs text-fg-muted">{route}</small>
+      className="w-fit rounded-full px-2 py-0.5 text-xs text-fg-muted bg-field">{route}</small>
   );
 }

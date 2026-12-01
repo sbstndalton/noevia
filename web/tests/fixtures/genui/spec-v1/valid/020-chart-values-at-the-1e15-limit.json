@@ -1,0 +1,25 @@
+{
+  "description": "Chart values of exactly +/-1e15 (as whole numbers) are valid.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "chart",
+      "kind": "bar",
+      "xLabel": "Month",
+      "yLabel": "Sales",
+      "points": [
+        {
+          "label": "a",
+          "value": 1000000000000000
+        },
+        {
+          "label": "b",
+          "value": -1000000000000000
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

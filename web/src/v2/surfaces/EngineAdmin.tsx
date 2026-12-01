@@ -31,6 +31,10 @@ type DeleteHow = 'cache' | 'file' | 'notFound' | 'unknown' | 'checking' | 'byNam
 /** A refusal in plain words: the codes classic words, then plainError's fixed fallback. */
 export function modelErrorText(e: unknown, fallback: string, name: string): string {
   const err = e as Partial<ModelOpError> | null;
+  // The person chose "Unload anyway" and the server still refused: word it as a refused forced unload (codes of noevia-rs load_model.rs:
+  // 403 `admin_required` when the server has no gate admin token, 409 `model_in_use` when the gate still refuses), never as "try again when idle".
+  if (err?.forced && err.code === 'admin_required') return t('engine.err.forceNotAllowed', { name });
+  if (err?.forced && err.code === 'model_in_use') return t('engine.err.forceRefused', { name });
   if (err?.code === 'model_in_use') return t('engine.err.inUse', { name });
   if (err?.code && ['inference_queue_timeout', 'inference_queue_full', 'gate_busy', 'engine_busy'].includes(err.code)) return t('engine.err.busy');
   if (err?.code === 'engine_unavailable') return t('engine.err.unavailable');
@@ -90,14 +94,14 @@ export function ModelAdminControls({ model, onChanged, onNotice }: { model: Inst
             {busy ? t('engine.ctl.working') : resident ? t('engine.ctl.unload') : t('engine.ctl.load')}
           </Button>
         )}
-        <Button variant="outline" className="border-danger text-danger hover:bg-hover" disabled={!!busy} aria-label={t('engine.ctl.deleteName', { name: model.name })} onClick={() => setDeleting(true)}>{t('engine.ctl.delete')}</Button>
+        <Button variant="outline" className="text-danger hover:bg-hover bg-danger/10" disabled={!!busy} aria-label={t('engine.ctl.deleteName', { name: model.name })} onClick={() => setDeleting(true)}>{t('engine.ctl.delete')}</Button>
       </div>
       {isSleeping(model) && <p className="text-xs text-fg-subtle">{t('engine.ctl.asleep')}</p>}
       {system && <p className="text-xs text-fg-subtle">{t('engine.ctl.system')}</p>}
       {protectedModel && <p className="text-xs text-fg-subtle">{t('engine.ctl.protected')}</p>}
       {missing && <p className="text-xs text-fg-muted">{t('engine.nf.rowNote')}</p>}
       {inUse && (
-        <div role="group" aria-label={t('engine.ctl.busyAria', { name: model.name })} className="flex flex-col gap-2 rounded-lg border border-warning p-3">
+        <div role="group" aria-label={t('engine.ctl.busyAria', { name: model.name })} className="flex flex-col gap-2 rounded-lg p-3 bg-warning/10">
           <p role="status" className="text-xs text-fg-muted">{inUse.canForce ? t('engine.ctl.busyForce', { name: model.name }) : t('engine.ctl.busyNoForce', { name: model.name })}</p>
           <div className="flex flex-wrap gap-2">
             {inUse.canForce && <Button variant="destructive" disabled={!!busy} onClick={() => void run('unload', true)}>{busy ? t('engine.ctl.working') : t('engine.ctl.unloadAnyway')}</Button>}
@@ -228,7 +232,7 @@ function DeleteModelDialog({ model, system, onClose, onDone }: { model: Installe
           </label>
         )}
         {kind !== 'inuse' && roles.length > 0 && (
-          <p role="note" className="rounded-md border border-warning px-3 py-2 text-sm text-warning">
+          <p role="note" className="rounded-md px-3 py-2 text-sm text-warning bg-warning/10">
             {t.plural('engine.del.roles', roles.length, { name: model.name, roles: formatList(roles) })}
           </p>
         )}
@@ -289,7 +293,7 @@ export function CleanUpMissing({ models, onChanged, onNotice }: { models: Instal
             <AlertDialogTitle>{t.plural('engine.nf.title', leftover.length)}</AlertDialogTitle>
             <AlertDialogDescription className="break-words">{t('engine.nf.body')}</AlertDialogDescription>
           </AlertDialogHeader>
-          <ul aria-label={t('engine.nf.listAria')} className="max-h-48 overflow-y-auto rounded-md border border-border bg-surface px-3 py-2 font-mono text-xs text-fg-muted">
+          <ul aria-label={t('engine.nf.listAria')} className="max-h-48 overflow-y-auto rounded-md bg-surface px-3 py-2 font-mono text-xs text-fg-muted">
             {leftover.map((m) => <li key={m.name} className="break-all py-0.5">{m.name}</li>)}
           </ul>
           {error && <p role="alert" className="text-xs text-danger">{error}</p>}
@@ -351,7 +355,7 @@ function BudgetSection() {
     } finally { setBusy(false); }
   };
   return (
-    <section aria-labelledby="v2-budget-title" className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3">
+    <section aria-labelledby="v2-budget-title" className="flex flex-col gap-2 rounded-lg bg-surface p-3">
       <h3 id="v2-budget-title" className="text-sm font-medium text-fg">{t('engine.bud.title')}</h3>
       <p className="text-xs text-fg-subtle">{t('engine.bud.intro')}</p>
       {!info && !loadError && <p role="status" className="text-xs text-fg-subtle">Loading…</p>}
@@ -438,7 +442,7 @@ function IdleSection({ reloader }: { reloader: Reloader }) {
   const pending = !!info && info.applied === false && draft === info.seconds && (info.source === 'setting' || savedHere);
   const source = !info ? '' : info.source === 'setting' ? t('engine.idle.srcSetting', { value: idleLabel(info.fallbackSeconds ?? info.defaultSeconds) }) : info.source === 'env' ? t('engine.idle.srcEnv') : t('engine.idle.srcDefault');
   return (
-    <section aria-labelledby="v2-idle-title" className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3">
+    <section aria-labelledby="v2-idle-title" className="flex flex-col gap-2 rounded-lg bg-surface p-3">
       <h3 id="v2-idle-title" className="text-sm font-medium text-fg">{t('engine.idle.title')}</h3>
       <p className="text-xs text-fg-subtle">{t('engine.idle.intro')}</p>
       {!info && !loadError && <p role="status" className="text-xs text-fg-subtle">Loading…</p>}
@@ -458,7 +462,7 @@ function IdleSection({ reloader }: { reloader: Reloader }) {
               value={String(draft)}
               disabled={busy}
               onChange={(e) => { setDraft(Number(e.target.value)); setStatus(''); }}
-              className="min-h-touch w-full max-w-xs rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand"
+              className="min-h-touch w-full max-w-xs rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               {choices.map((s) => <option key={s} value={String(s)}>{idleLabel(s)}{s === info.defaultSeconds ? ` ${t('engine.idle.default')}` : ''}</option>)}
             </select>
@@ -490,12 +494,12 @@ export function MemoryAndIdle({ onChanged }: { onChanged: () => void }) {
       </div>
       <BudgetSection />
       <IdleSection reloader={reloader} />
-      <section aria-labelledby="v2-reload-title" className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3">
+      <section aria-labelledby="v2-reload-title" className="flex flex-col gap-2 rounded-lg bg-surface p-3">
         <h3 id="v2-reload-title" className="text-sm font-medium text-fg">{t('engine.rel.title')}</h3>
         <p className="text-xs text-fg-subtle">{t('engine.rel.intro')}</p>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" disabled={reloader.busy} onClick={() => void reloader.run(false)}>{reloader.busy ? t('engine.rel.reloading') : t('engine.rel.reload')}</Button>
-          {reloader.loaded && <Button variant="outline" className="border-danger text-danger hover:bg-hover" disabled={reloader.busy} onClick={reloader.askUnload}>{t('engine.rel.unloadApply')}</Button>}
+          {reloader.loaded && <Button variant="outline" className="text-danger hover:bg-hover bg-danger/10" disabled={reloader.busy} onClick={reloader.askUnload}>{t('engine.rel.unloadApply')}</Button>}
         </div>
         {reloader.message && <p role={reloader.message.ok ? 'status' : 'alert'} className={reloader.message.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{reloader.message.text}</p>}
       </section>

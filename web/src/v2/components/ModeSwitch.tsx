@@ -70,7 +70,7 @@ export function ModeCaption({ mode, access, projectId, repository, disabled, onR
       <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted" aria-live="polite">
         <span>{t('chat.modeSwitch.runsIn')}</span>
         {access.repositories.length > 1
-          ? <select aria-label={t('chat.modeSwitch.repository')} value={repository ?? ''} disabled={disabled} onChange={(e) => onRepository(e.currentTarget.value)} className="h-7 min-w-0 max-w-full rounded-md border border-border bg-bg px-1.5 text-xs text-fg outline-none focus-visible:border-brand">{access.repositories.map((r) => <option key={r} value={r}>{r}</option>)}</select>
+          ? <select aria-label={t('chat.modeSwitch.repository')} value={repository ?? ''} disabled={disabled} onChange={(e) => onRepository(e.currentTarget.value)} className="h-7 min-w-0 max-w-full rounded-md bg-field px-1.5 text-xs text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">{access.repositories.map((r) => <option key={r} value={r}>{r}</option>)}</select>
           : <strong className="min-w-0 break-all font-medium text-fg">{repository}</strong>}
       </p>
     );

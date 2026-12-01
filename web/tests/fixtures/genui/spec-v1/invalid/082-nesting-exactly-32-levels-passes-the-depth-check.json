@@ -1,0 +1,9 @@
+{
+  "description": "Nesting of exactly 32 levels is allowed by the depth rule; this card is then refused for its unknown top-level key, which proves the depth check let it through.",
+  "spec_text": "{\"v\":1,\"extra\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+  "expect": {
+    "valid": false,
+    "code": "unknown_key",
+    "path": "spec"
+  }
+}

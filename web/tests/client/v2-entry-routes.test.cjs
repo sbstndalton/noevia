@@ -100,16 +100,16 @@ test('only the one-time ?invite= and ?recovery= links survive the rewrite; every
   assert.equal((await act({ pathname: '/c/abc', search: '%%%bad' })).url, '/#/chat/abc', 'an unreadable query never throws');
 });
 
-test('Spaces and Coworkers links land on their own v2 routes (no notice); a junk id falls back to chat home', async () => {
+test('Spaces and Assistants links land on their own v2 routes (no notice); a junk id falls back to chat home', async () => {
   const m = await load('/src/v2/lib/entry-routes.ts');
-  const want = { '/spaces': '/#/spaces', '/spaces/s1': '/#/spaces/s1', '/spaces/s1/page-2': '/#/spaces/s1/page-2', '/coworkers': '/#/coworkers', '/coworkers/cw1': '/#/coworkers/cw1' };
+  const want = { '/spaces': '/#/spaces', '/spaces/s1': '/#/spaces/s1', '/spaces/s1/page-2': '/#/spaces/s1/page-2', '/assistants': '/#/assistants', '/assistants/cw1': '/#/assistants/cw1' };
   for (const [old, url] of Object.entries(want)) {
     const r = m.entryAction({ pathname: old });
     assert.deepEqual([r.kind, r.url, r.notice], ['replace', url, undefined], old);
   }
   assert.equal(m.entryAction({ pathname: '/spaces/', search: '?utm=x' }).url, '/#/spaces', 'a trailing slash and tracking words are dropped');
   assert.equal(m.entryAction({ pathname: '/spaces/s1', hash: '#/chat/abc' }).url, '/#/chat/abc', 'a typed hash wins over the old path');
-  for (const bad of ['/spaces/a b', '/spaces/s1/p/x', '/spaces/s1/a b', '/coworkers/a/b', '/coworkers/a%20b', '/spaces/' + 'x'.repeat(121)]) {
+  for (const bad of ['/spaces/a b', '/spaces/s1/p/x', '/spaces/s1/a b', '/assistants/a/b', '/assistants/a%20b', '/spaces/' + 'x'.repeat(121)]) {
     const r = m.entryAction({ pathname: bad });
     assert.deepEqual([r.kind, r.url], ['replace', '/'], bad);
   }
@@ -173,14 +173,14 @@ const handler = (rel) => (rel === '/api/workspace' ? WS : undefined);
 test('through the shell: #/settings/<page> opens that Settings page once and puts the address back to chat home', async () => {
   await withDom(server, { role: 'admin', hash: '#/settings/backups', handler }, async (d) => {
     await shell(d);
-    for (let end = Date.now() + 15000; Date.now() < end && !d.q('nav[aria-label="Settings pages"] [aria-current="page"]'); ) await d.settle(50); // the Settings dialog is a lazy chunk (#160)
+    await d.waitFor(() => d.q('nav[aria-label="Settings pages"] [aria-current="page"]'), { what: 'the open Settings page' }); // the Settings dialog is a lazy chunk (#160)
     assert.ok(d.q('[role="dialog"]'), 'Settings is open');
     assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim().startsWith('Backups'), true);
     assert.equal(d.w.location.hash, '#/chat', 'Back and reload do not repeat the command');
   });
   await withDom(server, { role: 'member', hash: '#/settings/backups', handler }, async (d) => {
     await shell(d);
-    for (let end = Date.now() + 15000; Date.now() < end && !d.q('nav[aria-label="Settings pages"] [aria-current="page"]'); ) await d.settle(50); // the Settings dialog is a lazy chunk (#160)
+    await d.waitFor(() => d.q('nav[aria-label="Settings pages"] [aria-current="page"]'), { what: 'the open Settings page' }); // the Settings dialog is a lazy chunk (#160)
     assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim().startsWith('Appearance'), true, 'an administrator page falls back to the first page for a member');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0, 'and a member sends no administrator request');
   });
@@ -189,6 +189,7 @@ test('through the shell: #/settings/<page> opens that Settings page once and put
 test('through the shell: #/archived shows the archived chats, and a notice on chat home can be dismissed', async () => {
   await withDom(server, { role: 'member', hash: '#/archived', handler }, async (d) => {
     await shell(d);
+    await d.waitFor(() => /Old archived chat/.test(d.text()), { what: 'the archived list' });
     assert.match(d.text(), /Old archived chat/, 'the archived list is open');
     assert.doesNotMatch(d.text(), /Live chat/);
     assert.equal(d.w.location.hash, '#/chat');
@@ -197,6 +198,7 @@ test('through the shell: #/archived shows the archived chats, and a notice on ch
     const m = await d.ssr('/src/v2/lib/entry-routes.ts');
     m.setEntryNotice('Some one-line notice for this test.');
     await shell(d);
+    await d.waitFor(() => d.q('[role="status"]')?.textContent.includes('one-line notice'), { what: 'the notice' });
     assert.equal(d.q('[role="status"]').textContent.includes('one-line notice'), true);
     await d.click(d.byText('button', 'Dismiss'));
     assert.equal(d.text().includes('one-line notice'), false);

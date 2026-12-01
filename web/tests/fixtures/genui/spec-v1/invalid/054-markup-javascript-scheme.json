@@ -1,0 +1,30 @@
+{
+  "description": "A javascript: address is refused.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "javascript:alert(1)",
+          "2"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "html_markup",
+    "path": "spec.root.rows[0][0]"
+  }
+}

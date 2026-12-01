@@ -1,0 +1,30 @@
+{
+  "description": "A left-to-right isolate (U+2066).",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "Total\u2066",
+          "2"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "hidden_character",
+    "path": "spec.root.rows[0][0]"
+  }
+}

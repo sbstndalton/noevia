@@ -21,6 +21,8 @@ import { mergeTranscripts } from '../../shared/transcript-merge';
 import { answerInFlight, declineOnStop, declinedOnStop } from '../../shared/stop-approvals';
 import { contextMeterFromEvent, utf8Bytes } from '../../shared/context-meter';
 import { isRouteTarget } from '../../shared/route-target';
+import { fallbacksFromMeta, staleRolesOf } from '../../shared/route-fallbacks';
+import { staleRolesSentence } from '../lib/route-fallback-note';
 import { replyExtrasFromUsage } from '../lib/reply-stats';
 import {
   answersBeforeRegenerate, branchesBeforeEdit, entriesFor, messageFromEntry, selectAnswer, selectBranch, withStoredAnswers,
@@ -188,7 +190,11 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           patchReply(replyId, { routeTarget: { route: ev.routing.route, reason: ev.routing.reason, ...(typeof ev.routing.detail === 'string' ? { detail: ev.routing.detail } : {}) }, routePending: undefined });
         }
         if (ev.type === 'status' && ev.text) patchReply(replyId, { processingStatus: ev.text });
-        else if (ev.type === 'meta' && ev.model) patchReply(replyId, { senderLabel: ev.route ? `Auto (${ev.route}) · ${ev.model}` : ev.model, routingDecision: ev.routingDecision });
+        else if (ev.type === 'meta' && ev.model) {
+          // #3505: roles whose saved model is gone answered with another model; read defensively (an older server sends none).
+          const fallbacks = fallbacksFromMeta(ev);
+          patchReply(replyId, { senderLabel: ev.route ? `Auto (${ev.route}) · ${ev.model}` : ev.model, routingDecision: ev.routingDecision, ...(fallbacks.length ? { routeFallbacks: fallbacks } : {}) });
+        }
         else if (ev.type === 'route_pending' && typeof ev.id === 'string') patchReply(replyId, { routePending: { id: ev.id, flag: (typeof ev.flag === 'string' ? ev.flag : 'unavailable') as NonNullable<Message['routePending']>['flag'] } });
         else if (ev.type === 'warning' && ev.text) patchReply(replyId, { warning: ev.text });
         else if (ev.type === 'reasoning' && ev.text) { reasoning += ev.text; patchReply(replyId, { reasoning, processingStatus: undefined }); }
@@ -273,7 +279,9 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           // The stored sender stays the language-neutral token; the sender line words it when drawn (senderLabelText).
           patchReply(replyId, (m) => (m.content ? { ...m, stopped: true } : { ...m, senderLabel: STOPPED_SENDER }));
         } else {
-          patchReply(replyId, (m) => failedReply(m, failureCopy(err, sharedT, Boolean(m.content.trim()))));
+          // #3505: the 409 `auto_roles_stale` (every Automatic role names a model that is gone) is worded here, in the interface language, with a way to the roles.
+          const stale = staleRolesOf(err);
+          patchReply(replyId, (m) => (stale ? failedReply(m, staleRolesSentence(stale.missing), 'auto-roles') : failedReply(m, failureCopy(err, sharedT, Boolean(m.content.trim())))));
           notifyIfAway(t('chat.notify.failedTitle'), t('chat.notify.failedBody'), `reply-${chatId}`, 'replyFinished');
         }
       }

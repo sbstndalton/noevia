@@ -1,0 +1,30 @@
+{
+  "description": "An Egyptian hieroglyph format character (U+13430, outside the basic plane).",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "Total\ud80d\udc30",
+          "2"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "hidden_character",
+    "path": "spec.root.rows[0][0]"
+  }
+}

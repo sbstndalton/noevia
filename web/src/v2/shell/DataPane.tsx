@@ -167,7 +167,7 @@ function RetentionSection() {
       )}
       {loading && !state && !loadError && <p role="status" className="text-xs text-fg-subtle">{t('common.loading')}</p>}
       <Choice label={t('account.data.retentionChoice')} value={state ? String(state.days) : ''} disabled={!state || busy} options={options} onChange={(v) => void choose(Number(v))} />
-      <p className="rounded-lg border border-warning p-3 text-xs text-fg-muted">
+      <p className="rounded-lg p-3 text-xs text-fg-muted bg-warning/10">
         {t('account.data.careful')}
       </p>
       {state && state.days > 0 && <p className="text-xs text-fg-muted">{t.plural('account.data.rightNow', state.days)}</p>}

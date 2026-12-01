@@ -37,7 +37,7 @@ export function TaskApproval({ approval, busy, onDecide }: { approval: CodeAppro
   const noChange = review && isNoChange(approval);
   const pipeline = review && isPipelineCard(approval);
   return (
-    <div role="group" aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')} className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-surface p-3 text-sm">
+    <div role="group" aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')} className="flex min-w-0 flex-col gap-2 rounded-md bg-surface p-3 text-sm">
       <p className="flex min-w-0 items-center gap-2 font-medium"><ShieldQuestion className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span className="min-w-0 break-words">{label}{approval.title && approval.title !== label && !review && !plan ? ` — ${approval.title}` : ''}</span></p>
       {review && !noChange && approval.review && <ReviewVerdict review={approval.review} />}
       {review && !noChange && !approval.review && !pipeline && <p className="text-fg-muted">{t('projects.pipe.notReviewed')}</p>}

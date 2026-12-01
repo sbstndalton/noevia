@@ -406,10 +406,11 @@ test('Auto-tune status words: passed = Finished, interrupted = Interrupted; anot
 
 test('a failed poll keeps the last good data and retries; an access error does not retry', () => {
   const src = read('surfaces', 'Engine.tsx');
+  const poll = read('data', 'poll.ts');
   assert.match(src, /if \(error && !jobs\) return/);
   assert.match(src, /if \(error && !data\) return/);
-  assert.match(src, /failures <= 5\) later\(Math\.min\(30_000, 4000 \* failures\)\)/);
-  assert.match(src, /e instanceof EngineAccessError && \(e\.status === 401 \|\| e\.status === 403\)\) return/);
+  assert.match(poll, /failures <= ONE_SHOT_RETRIES\) later\(retryDelay\(pollMs, failures, keepRetrying\)\)/, 'a one-shot read retries a few times, a dashboard poll keeps going (back-off in retryDelay)');
+  assert.match(poll, /code === 401 \|\| code === 403\) return/, 'an access error does not retry');
 });
 
 test('Cancel download is disabled while a cancel is in flight; job errors go through plainError; Diary clears its error per month', () => {
@@ -430,7 +431,7 @@ test('compactCount never prints 1000.0 K and the shell fixes an unknown hash typ
 
 test('members get a read-only Models page: Models, their own Connections and Usage; administrators keep every area', () => {
   const src = read('surfaces', 'Engine.tsx');
-  assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'connections', 'usage'\]/);
+  assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'live', 'connections', 'usage'\]/);
   assert.match(src, /allowedTabs\.includes\(sub\)/, 'a member deep link to #/engine/autotune falls back to Models');
   // The main sections are filtered by the same allowed list (Get a model is not a member area).
   assert.match(src, /\['get', t\('engine\.tab\.get'\)\][\s\S]*?\.filter\(\(\[id\]\) => allowedTabs\.includes\(id\)\)/);

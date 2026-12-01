@@ -42,9 +42,9 @@ export function failureCopy(err: unknown, say: Say, partialShown = false): strin
 
 /** A reply that failed. Text that had already streamed in is kept as the reply (shown as incomplete),
  *  and the failure is set beside it, so the screen never claims output that is not there (#1547). */
-export function failedReply(message: Message, failure: string): Message {
+export function failedReply(message: Message, failure: string, action?: Message['failureAction']): Message {
   const partial = message.content.trim() ? message.content : '';
-  return { ...message, error: true, failure, content: partial };
+  return { ...message, error: true, failure, content: partial, ...(action ? { failureAction: action } : {}) };
 }
 
 /** #1593: the patch for a Task start that failed. The sentence is the failure and nothing had

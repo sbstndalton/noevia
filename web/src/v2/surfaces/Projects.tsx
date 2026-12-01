@@ -222,7 +222,7 @@ export function ProjectHome({ project }: { project: Project }) {
         )}
         {archive.error && <p role="alert" className="text-sm text-danger">{archive.error}</p>}
         {sync.note && (
-          <div role="status" aria-label={t('projects.sync.title')} data-testid="source-sync-note" className="flex flex-col gap-1 rounded-md border border-border px-3 py-2 text-sm text-fg-muted">
+          <div role="status" aria-label={t('projects.sync.title')} data-testid="source-sync-note" className="flex flex-col gap-1 rounded-md px-3 py-2 text-sm text-fg-muted bg-field">
             <span className="flex items-start gap-2">
               <span className="min-w-0 flex-1">{sync.note.kind === 'skipped' ? t.plural('projects.sync.skipped', sync.note.count ?? 1) : sync.note.text}</span>
               <Button size="sm" variant="ghost" onClick={sync.dismiss}>{t('projects.sync.dismiss')}</Button>

@@ -96,7 +96,7 @@ export function DeviceApprovalPage({ initialCode = '' }: { initialCode?: string 
     return (
       <Card title={t('setup.device.signInQuestion', { name: request.clientName })} headingRef={heading}>
         <p className="text-sm text-fg-muted">{DEVICE_TEXT.compare}</p>
-        <output aria-label={t('setup.device.codeToCompare')} className="rounded-lg border border-border bg-elevated py-3 text-center font-mono text-2xl tracking-widest text-fg">{request.userCode}</output>
+        <output aria-label={t('setup.device.codeToCompare')} className="rounded-lg bg-elevated py-3 text-center font-mono text-2xl tracking-widest text-fg">{request.userCode}</output>
         <p className="text-sm text-fg-muted">{request.ip ? t('setup.device.askedFrom', { ip: request.ip, when }) : t('setup.device.askedOn', { when })}</p>
         {account && <p className="text-sm text-fg">{t('setup.device.asAccount')} <strong>{account.displayName}</strong> ({account.username}).</p>}
         <p className="text-xs text-fg-subtle">{DEVICE_TEXT.warning}</p>

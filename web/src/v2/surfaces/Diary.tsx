@@ -144,7 +144,7 @@ export function DiarySurface() {
           {/* The journal stays mounted while another tab is open, so a half-written entry is never torn down. */}
           <TabsContent value="journal" forceMount className="flex flex-col gap-6 data-[state=inactive]:hidden">
         {drafts.map((d) => (
-          <div key={d} role="note" className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-sm text-fg-muted">
+          <div key={d} role="note" className="flex flex-wrap items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted">
             <span className="flex-1">{t('diary.unsavedFor', { day: dayTitle(d, today) })}</span>
             <Button size="sm" variant="outline" onClick={() => setEditing(d)}>{t('diary.continueIt')}</Button>
             <Button size="sm" variant="ghost" onClick={() => setDiscardDay(d)}>{t('diary.discard')}</Button>
@@ -181,7 +181,7 @@ export function DiarySurface() {
             <div role="radiogroup" aria-label={t('diary.month')} className="flex flex-wrap gap-1.5">
               {months.map((m) => (
                 <button key={m.id} type="button" role="radio" aria-checked={open === m.id} onClick={() => setOpen(m.id)}
-                  className={cn('inline-flex h-7 items-center rounded-full border px-3 text-xs transition-colors duration-instant', open === m.id ? 'border-transparent bg-selected font-medium text-fg' : 'border-border text-fg-muted hover:border-border-strong hover:text-fg')}>
+                  className={cn('inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors duration-instant', open === m.id ? 'bg-selected font-medium text-fg ring-2 ring-brand' : 'text-fg-muted hover:bg-field hover:text-fg')}>
                   {m.label}
                 </button>
               ))}

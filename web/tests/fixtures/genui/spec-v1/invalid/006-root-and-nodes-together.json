@@ -1,0 +1,47 @@
+{
+  "description": "Give exactly one of root or nodes.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A"
+        },
+        {
+          "id": "b",
+          "label": "Option B"
+        }
+      ]
+    },
+    "nodes": [
+      {
+        "type": "table",
+        "columns": [
+          {
+            "id": "a",
+            "label": "A"
+          },
+          {
+            "id": "b",
+            "label": "B"
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "2"
+          ]
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "valid": false,
+    "code": "root_or_nodes",
+    "path": "spec"
+  }
+}

@@ -25,7 +25,7 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
-const BOX = 'min-h-20 max-h-60 overflow-y-auto rounded-md border border-border px-3 py-2 text-sm focus-visible:border-brand';
+const BOX = 'min-h-20 max-h-60 overflow-y-auto rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field';
 
 /** D8: deep research for one project. Shown only for an administrator with the server's deepResearch switch on (ProjectTabs asks `useProjectGate`).
  *  One job runs per project at a time. The list is read again only while a job runs and the page is open, slowing down as it goes. */
@@ -100,9 +100,9 @@ export function ResearchTab({ project, initial }: { project: Project; initial: R
           <Textarea value={question} maxLength={2000} rows={3} disabled={!!busy || running} onChange={(e) => setQuestion(e.target.value)} aria-label={t('projects.research.questionAria')} className={BOX} placeholder={t('projects.research.questionPlaceholder')} />
         </label>
         {plan && (
-          <fieldset className="flex flex-col gap-2 rounded-md border border-border p-3">
+          <fieldset className="flex flex-col gap-2 rounded-md p-3 bg-field">
             <legend className="px-1 text-sm font-medium">{t('projects.research.thePlan')} · {t.plural('projects.research.questions', plan.length)}</legend>
-            <p className="text-xs text-fg-subtle">{t('projects.research.planHint')}</p>
+            <p className="text-xs text-fg-muted">{t('projects.research.planHint')}</p>
             <ol className="flex flex-col gap-2">
               {plan.map((item, i) => (
                 <li key={i} className="flex items-center gap-2">

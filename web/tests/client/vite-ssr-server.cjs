@@ -38,12 +38,16 @@ function armWatchdog(env = process.env) {
 }
 
 /** The options every client test server gets on top of the test's own (these always win). */
-// Each test process gets its own Vite cache folder. With one shared node_modules/.vite, parallel test files raced on
-// Vite's deps_temp -> deps rename (ENOTEMPTY on slow build machines, e.g. the N5 gate run of #157).
+// Each test process gets its own Vite cache folder, outside the checkout. With one shared node_modules/.vite, parallel test
+// files raced on Vite's deps_temp -> deps rename (ENOTEMPTY on slow build machines, e.g. the N5 gate run of #157; #160).
+// It is removed when the process ends, including when a timeout or Ctrl-C stops it.
 const path = require('node:path');
 const fs = require('node:fs');
-const TEST_CACHE_DIR = path.join(__dirname, '..', '..', 'node_modules', '.vite-tests', String(process.pid));
-process.once('exit', () => { try { fs.rmSync(TEST_CACHE_DIR, { recursive: true, force: true }); } catch { /* best effort */ } });
+const os = require('node:os');
+const TEST_CACHE_DIR = path.join(os.tmpdir(), `noevia-vite-${process.pid}`);
+const dropCache = () => { try { fs.rmSync(TEST_CACHE_DIR, { recursive: true, force: true }); } catch { /* best effort */ } };
+process.once('exit', dropCache);
+for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(sig, () => process.exit(code));
 
 function hermeticOptions(config = {}) {
   return {

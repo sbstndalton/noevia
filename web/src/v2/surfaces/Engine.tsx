@@ -1,6 +1,6 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { plainError } from '../lib/errors';
-import { CheckCircle2, ChevronDown, ChevronRight, Circle, Download, Loader2, Pause, X } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, Circle, Download, Loader2, Pause, TriangleAlert, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -16,11 +16,13 @@ import {
 import { StatusDot } from '../components/StatusDot';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { fetchAutoRoles, fetchInstalledModels, fetchUsage, setAutoRoles } from '../../shared/api';
+import { invalidateModelReads } from '../../shared/model-reads';
+import { ShellContext } from '../shell/shell-context';
+import { buildRolesBody, offeredForRole, parseRolesReply, type RoleId, type RolesPlan, type RolesReply } from '../lib/auto-roles';
 import { fetchMachines, type MachineServiceId, type MachinesView } from '../../shared/machines-api';
 import type { InstalledModel, UsageSummary } from '../../shared/types';
 import type { AutoRoles } from '../../shared/api';
 import { isResident, isSleeping } from '../../shared/model-residency';
-import { isSystemModel } from '../../shared/model-system';
 import { isChatGenerationModel } from '../../shared/model-kind';
 import { useShowUnfinished } from '../lib/unfinished';
 import { t, useT } from '../i18n';
@@ -32,13 +34,19 @@ import { CleanUpMissing, MemoryAndIdle, ModelAdminControls, type Notice } from '
 import { GetModel } from './EngineGet';
 import { Connections } from './EngineConnections';
 import { SessionContext } from '../data/session';
-import { EngineAccessError, cancelDownloadJob, fetchAutotuneStatus, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob, type TuneStatus } from '../data/engine-api';
+import { cancelDownloadJob, fetchAutotuneStatus, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob, type TuneStatus } from '../data/engine-api';
 import { isModelFile, sectionFor } from '../data/hf-paste';
 import { compactCount, usageGrid } from '../data/usage-grid';
 import { useEngineStatsState } from '../data/engine-status';
+import { usePolled } from '../data/poll';
+import { useFeature } from '../data/features';
+import { Later, lazyNamed } from '../shell/lazy';
 import {
   AUTOTUNE_STEPS, DOWNLOADS, ENGINE_MODELS, MACHINES, SEARCH_RESULTS, USAGE_GRID, USAGE_STATS,
 } from '../data/mock';
+
+/** The Live section is its own chunk (fetched the first time it is opened, and never while the `engineView` switch is off). */
+const EngineLive = lazyNamed(() => import('./EngineLive'), 'EngineLive');
 
 type EngineModel = InstalledModel;
 const gb = (v: number | null) => (v == null ? '—' : formatSizeGB(v));
@@ -55,20 +63,66 @@ const ROLE_KEY = { fast: 'engine.role.fast', smart: 'engine.role.smart', vision:
 const rolesOf = (roles: AutoRoles | null, name: string): ChatRole[] => (roles ? CHAT_ROLES.filter((r) => roles[r] === name) : []);
 const dotFor = (m: EngineModel) => (m.missingFile ? 'disconnected' as const : m.failed ? 'busy' as const : isResident(m) ? 'running' as const : 'idle' as const);
 
-/** "Use it for": point one chat role at this model (PUT /api/auto-roles with the whole set, as Settings does). Administrators only. */
+/** What "Use it for" would do: the same whole-body plan as Settings > Models & routing (lib/auto-roles.ts). The server refuses the WHOLE save when any
+ *  other role names a model it does not list, so the other roles are judged first and the person is told BEFORE pressing Set role, never after:
+ *  a Fast or Smart that cannot be sent, or an optional role another machine serves, blocks it with the way to the page that fixes it (only a model installed
+ *  here can be saved, and clearing a role the person set up for another machine is not this button's call); an optional role whose model is gone is
+ *  reset to Automatic, and the note under the picker says so first. */
+interface PickerLists { reply: RolesReply; rows: InstalledModel[] }
+interface PickerVerdict { plan: RolesPlan; block: string | null; toSettings: boolean; warn: string | null }
+function judgePicker(lists: PickerLists, role: ChatRole, modelName: string, t: ReturnType<typeof useT>): PickerVerdict {
+  const plan = buildRolesBody({ ...lists.reply.roles, [role]: modelName }, lists.reply, lists.rows);
+  const names = (rs: RoleId[]) => rs.map((r) => t(ROLE_KEY[r])).join(', ');
+  const machine = plan.cleared.filter((r) => plan.reasons[r] === 'machine');
+  const gone = plan.cleared.filter((r) => plan.reasons[r] === 'gone');
+  const notChat = plan.cleared.filter((r) => plan.reasons[r] === 'notChat');
+  // The model itself cannot hold the role any more (it left the list since the page loaded): nothing to fix elsewhere.
+  if (plan.body[role] !== modelName) return { plan, block: t('engine.row.roleFailed'), toSettings: false, warn: null };
+  if (plan.unresolved.length) {
+    const onlyNotChat = plan.unresolved.every((r) => plan.reasons[r] === 'notChat');
+    return { plan, block: t(onlyNotChat ? 'engine.row.roleFixFirstChat' : 'engine.row.roleFixFirst', { roles: names(plan.unresolved) }), toSettings: true, warn: null };
+  }
+  if (machine.length) return { plan, block: t('engine.row.roleMachineFirst', { roles: names(machine) }), toSettings: true, warn: null };
+  const warn = [gone.length ? t('engine.row.roleWillResetGone', { roles: names(gone) }) : '', notChat.length ? t('engine.row.roleWillResetNotChat', { roles: names(notChat) }) : ''].filter(Boolean).join(' ');
+  return { plan, block: null, toSettings: false, warn: warn || null };
+}
+
+/** "Use it for": point one chat role at this model. Administrators only. */
 function RolePicker({ model, roles, onSaved }: { model: EngineModel; roles: AutoRoles | null; onSaved: () => void }) {
   const t = useT();
+  const openSettings = useContext(ShellContext)?.openSettings;
   const [role, setRole] = useState<ChatRole>('smart');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Notice | null>(null);
+  const messageId = useId();
+  // The lists the warning is judged on: read when the row opens (and again whenever the roles change), and fresh again at Set role.
+  const [lists, setLists] = useState<PickerLists | null>(null);
+  useEffect(() => {
+    let live = true;
+    Promise.all([fetchAutoRoles(), fetchInstalledModels()]).then(([raw, rows]) => { if (live) setLists({ reply: parseRolesReply(raw), rows }); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [roles]);
   if (!roles) return null;
   const held = rolesOf(roles, model.name);
+  const verdict = lists ? judgePicker(lists, role, model.name, t) : null;
+  const message = verdict?.block ?? verdict?.warn ?? null;
+  const unavailable = busy || held.includes(role) || !!verdict?.block;
   const save = async () => {
     if (busy) return;
     setBusy(true); setNote(null);
     try {
-      await setAutoRoles({ ...roles, [role]: model.name });
-      setNote({ ok: true, text: t('engine.row.roleSaved', { name: model.name, role: t(ROLE_KEY[role]) }) });
+      // Read both lists fresh: what this page showed may be older than the server's view (a model removed, a role moved to another machine).
+      invalidateModelReads();
+      const [raw, rows] = await Promise.all([fetchAutoRoles(), fetchInstalledModels()]);
+      const fresh = { reply: parseRolesReply(raw), rows };
+      const now = judgePicker(fresh, role, model.name, t);
+      // Nothing is sent while a role needs fixing, or while the fresh lists add a reset the person has not been shown yet: the note under the picker says it, then they press again.
+      if (now.block || (now.warn && now.warn !== verdict?.warn)) { setLists(fresh); return; }
+      await setAutoRoles(now.plan.body);
+      const resetOf = (why: 'gone' | 'notChat') => now.plan.cleared.filter((r) => now.plan.reasons[r] === why).map((r) => t(ROLE_KEY[r])).join(', ');
+      const reset = [resetOf('gone') && t('engine.row.roleReset', { roles: resetOf('gone') }), resetOf('notChat') && t('engine.row.roleResetNotChat', { roles: resetOf('notChat') })].filter(Boolean).map((x) => ` ${x}`).join('');
+      setLists({ reply: { ...fresh.reply, roles: now.plan.body, missing: {}, machine: {} }, rows });
+      setNote({ ok: true, text: `${t('engine.row.roleSaved', { name: model.name, role: t(ROLE_KEY[role]) })}${reset}` });
       onSaved();
     } catch (e) { setNote({ ok: false, text: plainError(e, t('engine.row.roleFailed')) }); } finally { setBusy(false); }
   };
@@ -78,12 +132,24 @@ function RolePicker({ model, roles, onSaved }: { model: EngineModel; roles: Auto
         <label className="flex min-w-0 flex-col gap-1 text-xs text-fg-muted">
           {t('engine.row.useFor')}
           <select value={role} disabled={busy} onChange={(e) => { setRole(e.target.value as ChatRole); setNote(null); }}
-            className="min-h-touch w-full max-w-xs rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand">
+            className="min-h-touch w-full max-w-xs rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">
             {CHAT_ROLES.map((r) => <option key={r} value={r}>{t(ROLE_KEY[r])}{roles[r] && roles[r] !== model.name ? ` · ${t('engine.row.nowModel', { model: roles[r]! })}` : ''}</option>)}
           </select>
         </label>
-        <Button variant="outline" disabled={busy || held.includes(role)} onClick={() => void save()}>{busy ? t('common.saving') : t('engine.row.setRole')}</Button>
+        {/* aria-disabled, not disabled: a disabled button that has focus drops it to the page (the person pressed it, or the reason appeared under it).
+            aria-disabled keeps it focusable and announced as dimmed, with the same look, and the reason is linked with aria-describedby. */}
+        <Button variant="outline" aria-disabled={unavailable || undefined} aria-describedby={message ? messageId : undefined}
+          className="aria-disabled:pointer-events-none aria-disabled:opacity-50" onClick={() => { if (!unavailable) void save(); }}>
+          {busy ? t('common.saving') : t('engine.row.setRole')}
+        </Button>
       </div>
+      {(verdict?.block || verdict?.warn) && (
+        <div className="flex min-w-0 items-start gap-2 text-xs text-fg">
+          <TriangleAlert aria-hidden className={cn('mt-0.5 size-4 shrink-0', verdict.block ? 'text-danger' : 'text-fg-muted')} strokeWidth={2} />
+          <p id={messageId} role={verdict.block ? 'alert' : 'status'} className="min-w-0 break-words">{verdict.block ?? verdict.warn}</p>
+        </div>
+      )}
+      {verdict?.block && verdict.toSettings && openSettings && <Button variant="outline" size="sm" className="min-h-touch self-start" onClick={() => openSettings('Engine')}>{t('engine.row.openRoles')}</Button>}
       {note && <p role={note.ok ? 'status' : 'alert'} className={cn('text-xs', note.ok ? 'text-fg-muted' : 'text-danger')}>{note.text}</p>}
     </div>
   );
@@ -96,9 +162,9 @@ function ModelRow({ model, roles, admin, open, onToggle, onChanged, onNotice }: 
   const held = rolesOf(roles, model.name);
   const panel = `v2-model-${model.name.replace(/[^A-Za-z0-9_-]/g, '_')}`;
   const meta = model.missingFile && model.sizeGB == null ? t('engine.st.notFound') : [gb(model.sizeGB), model.maxContext != null ? t('engine.row.context', { n: ctxLabel(model.maxContext) }) : null].filter(Boolean).join(' · ');
-  const canHoldRole = !model.missingFile && !model.servedElsewhere && !model.sidecarProtected && !isSystemModel(model.name);
+  const canHold = offeredForRole(model); // a chat model by the server's rule (not a system, embedding or reranking model) whose file is here and that this engine runs
   return (
-    <li data-model={model.name} className={cn('rounded-lg bg-field', open && 'ring-1 ring-border')}>
+    <li data-model={model.name} className="rounded-lg bg-field">
       <button type="button" aria-expanded={open} aria-controls={panel} onClick={onToggle}
         className="flex min-h-touch w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2.5 text-left outline-none transition-colors duration-fast hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
         <StatusDot state={dotFor(model)} />
@@ -123,7 +189,7 @@ function ModelRow({ model, roles, admin, open, onToggle, onChanged, onNotice }: 
           </dl>
           {model.labels.length > 0 && <p className="text-xs text-fg-subtle">{t('engine.row.reported', { labels: model.labels.join(', ') })}</p>}
           {admin && <ModelAdminControls model={model} onChanged={onChanged} onNotice={onNotice} />}
-          {admin && canHoldRole && <RolePicker model={model} roles={roles} onSaved={() => { notifyModelsChanged(); onChanged(); }} />}
+          {admin && canHold && <RolePicker model={model} roles={roles} onSaved={() => { notifyModelsChanged(); onChanged(); }} />}
         </div>
       )}
     </li>
@@ -341,47 +407,6 @@ function SampleUsage() {
   );
 }
 
-/** Loads once, then again every `pollMs` while `keepPolling` says so (the tab is only mounted while it is open). */
-function usePolled<T>(load: () => Promise<T>, pollMs: number, keepPolling: (v: T) => boolean = () => true): { data: T | null; error: string; reload: () => void } {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState('');
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    let live = true;
-    let timer = 0;
-    let waiting = false; // a next read is scheduled: only then does coming back to the tab read early
-    let failures = 0;
-    const later = (ms: number) => { waiting = true; timer = window.setTimeout(run, ms); };
-    const run = (): void => {
-      waiting = false;
-      // A hidden tab asks nothing: the next look is scheduled, and the tab coming back reads straight away (onShow).
-      if (document.visibilityState === 'hidden' && started) { later(pollMs); return; }
-      started = true;
-      load().then((v) => {
-        if (!live) return;
-        failures = 0;
-        setData(v); setError('');
-        if (keepPolling(v)) later(pollMs);
-      }).catch((e: unknown) => {
-        if (!live) return;
-        setError(plainError(e, t('engine.pollFailed')));
-        // A dropped connection or restart must not freeze the list: keep the last good data and try again a few times.
-        failures += 1;
-        if (e instanceof EngineAccessError && (e.status === 401 || e.status === 403)) return;
-        if (failures <= 5) later(Math.min(30_000, 4000 * failures));
-      });
-    };
-    let started = false;
-    const onShow = () => { if (document.visibilityState === 'visible' && waiting) { window.clearTimeout(timer); run(); } };
-    document.addEventListener('visibilitychange', onShow);
-    run();
-    return () => { live = false; window.clearTimeout(timer); document.removeEventListener('visibilitychange', onShow); };
-    // `load` is a stable module function; `tick` re-reads after a change.
-  }, [tick, pollMs]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { data, error, reload: () => setTick((n) => n + 1) };
-}
-
-
 const jobStatus = (status: string): string => (status === 'queued' ? t('engine.job.queued') : status === 'done' ? t('engine.job.done') : status === 'canceled' || status === 'cancelled' ? t('engine.job.cancelled') : status);
 
 function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void; refreshKey?: number }) {
@@ -426,7 +451,7 @@ function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void
       }).catch(() => undefined);
     }
   }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (error && !jobs) return <p role="alert" className="rounded-lg border border-border px-3 py-4 text-sm text-fg-muted">{error}</p>;
+  if (error && !jobs) return <p role="alert" className="rounded-lg bg-surface px-3 py-4 text-sm text-fg-muted">{error}</p>;
   if (!jobs) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.dl.reading')}</p>;
   const running = (j: DownloadJob) => j.status === 'queued' || j.status === 'downloading';
   const shown = [...jobs.filter(running), ...jobs.filter((j) => !running(j)).slice(0, 5)];
@@ -469,7 +494,7 @@ function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void
 function RealAutoTune({ model }: { model: string }) {
   const t = useT();
   const { data, error } = usePolled<TuneStatus>(() => fetchAutotuneStatus(model), 3000, (v) => v.job?.status === 'running');
-  if (error && !data) return <p role="alert" className="rounded-lg border border-border px-3 py-4 text-sm text-fg-muted">{error}</p>;
+  if (error && !data) return <p role="alert" className="rounded-lg px-3 py-4 text-sm text-fg-muted bg-surface">{error}</p>;
   if (!data) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.tune.reading')}</p>;
   const { history } = data;
   // A tune for another model is not this model's: the same ownership rule the classic Models page uses.
@@ -520,7 +545,7 @@ const serviceLabel = (id: string): string => (id in SERVICE_KEY ? t(SERVICE_KEY[
 function RealMachines() {
   const t = useT();
   const { data, error } = usePolled<MachinesView>(() => fetchMachines(), 60_000, () => false);
-  if (error && !data) return <p role="alert" className="rounded-lg border border-border px-3 py-4 text-sm text-fg-muted">{error}</p>;
+  if (error && !data) return <p role="alert" className="rounded-lg px-3 py-4 text-sm text-fg-muted bg-surface">{error}</p>;
   if (!data) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.mach.reading')}</p>;
   if (data.machines.length === 0) return <p className="text-sm text-fg-subtle">{t('engine.mach.none')}</p>;
   return (
@@ -552,7 +577,7 @@ function RealMachines() {
 function RealUsage() {
   const t = useT();
   const { data, error } = usePolled<UsageSummary>(() => fetchUsage(), 60_000, () => false);
-  if (error && !data) return <p role="alert" className="rounded-lg border border-border px-3 py-4 text-sm text-fg-muted">{error}</p>;
+  if (error && !data) return <p role="alert" className="rounded-lg px-3 py-4 text-sm text-fg-muted bg-surface">{error}</p>;
   if (!data) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.use.reading')}</p>;
   const tiles = [
     { label: t('engine.use.replies'), value: compactCount(data.allTime.replies) },
@@ -616,7 +641,7 @@ function AutoTunePicker({ models, roles }: { models: InstalledModel[] | null; ro
       <label className="flex min-w-0 flex-col gap-1 text-xs text-fg-muted">
         {t('engine.tune.modelLabel')}
         <select value={model} onChange={(e) => setPicked(e.target.value)}
-          className="min-h-touch w-full max-w-sm rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand">
+          className="min-h-touch w-full max-w-sm rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">
           {list.map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}
         </select>
       </label>
@@ -659,11 +684,11 @@ function TelemetryStrip() {
 
 /** The page's places: three main sections, then the secondary areas (reached from the "More" links, not tabs of the same weight). The
  *  old addresses still land: #/engine/downloads opens Get a model, #/engine/machines opens Connections. */
-const MAIN_TABS = ['models', 'get', 'connections'] as const;
-const ENGINE_TABS = ['models', 'get', 'connections', 'autotune', 'memory', 'usage'];
+const MAIN_TABS = ['models', 'live', 'get', 'connections'] as const;
+const ENGINE_TABS = ['models', 'live', 'get', 'connections', 'autotune', 'memory', 'usage'];
 const ALIASES: Record<string, string> = { downloads: 'get', machines: 'connections' };
 /** Members see the models (read only), their own cloud accounts and their usage; everything else stays with administrators. */
-export const MEMBER_ENGINE_TABS = ['models', 'connections', 'usage'];
+export const MEMBER_ENGINE_TABS = ['models', 'live', 'connections', 'usage'];
 
 export function EngineSurface() {
   const t = useT();
@@ -678,7 +703,10 @@ export function EngineSurface() {
   // No session around the screen counts as a member (the safe side); the real app always has one.
   const session = useContext(SessionContext);
   const isAdmin = session ? session.user.role === 'admin' : false;
-  const allowedTabs = isAdmin ? ENGINE_TABS : MEMBER_ENGINE_TABS;
+  // The Live section is behind the server's `engineView` switch (off until the server says yes): with it off the section is not in the page's
+  // navigation, its address falls back to the model list, and it asks for nothing.
+  const liveOn = useFeature('engineView').on;
+  const allowedTabs = (isAdmin ? ENGINE_TABS : MEMBER_ENGINE_TABS).filter((id) => id !== 'live' || liveOn);
   const tab = allowedTabs.includes(sub) ? sub : 'models';
   const setTab = (next: string) => go('engine', next === 'models' ? undefined : next);
   // Read the list (again) after a load, unload, delete, role change or clean-up. A failed re-read keeps the list that is on screen.
@@ -697,7 +725,7 @@ export function EngineSurface() {
   // Something else changed the list (a download finished, a model was registered): ask again.
   useModelsChanged(refresh);
   const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
-  const main = ([['models', t('engine.tab.models')], ['get', t('engine.tab.get')], ['connections', t('engine.tab.connections')]] as const).filter(([id]) => allowedTabs.includes(id));
+  const main = ([['models', t('engine.tab.models')], ['live', t('engine.tab.live')], ['get', t('engine.tab.get')], ['connections', t('engine.tab.connections')]] as const).filter(([id]) => allowedTabs.includes(id));
   const more = ([['autotune', t('engine.tab.autotune')], ['memory', t('engine.tab.memory')], ['usage', t('engine.tab.usage')]] as const).filter(([id]) => allowedTabs.includes(id));
   const secondary = !(MAIN_TABS as readonly string[]).includes(tab);
   return (
@@ -711,7 +739,8 @@ export function EngineSurface() {
           <p className="max-w-prose text-sm text-fg-muted">{isAdmin ? t('engine.page.lede') : t('engine.memberNote')}</p>
           {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
         </header>
-        <TelemetryStrip />
+        {/* The Live section shows the same reading itself (and polls it faster), so the strip steps aside there. */}
+        {tab !== 'live' && <TelemetryStrip />}
         {/* Page navigation, not tabs: each section is its own address (#/engine/<section>) and only the open one is rendered, so these are
             buttons with aria-current rather than tab roles whose aria-controls would point at panels that do not exist. */}
         <nav aria-label={t('engine.page.navAria')} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -747,6 +776,7 @@ export function EngineSurface() {
             <Downloads refreshKey={queuedCount} onFinished={refresh} />
           </div>
         )}
+        {tab === 'live' && <Later><EngineLive isAdmin={isAdmin} models={models} /></Later>}
         {tab === 'connections' && <Connections isAdmin={isAdmin} models={models} roles={roles} />}
         {tab === 'autotune' && isAdmin && <AutoTunePicker models={models} roles={roles} />}
         {tab === 'memory' && isAdmin && <MemoryAndIdle onChanged={refresh} />}

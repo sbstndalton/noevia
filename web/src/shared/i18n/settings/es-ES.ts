@@ -910,6 +910,10 @@ export const ES_ES_SETTINGS: SettingsCatalogue = {
   'security.devices.revokeError': "No se ha podido revocar la app. Vuelve a intentarlo.",
   'features.item.routingModes.label': "Modos de enrutamiento",
   'features.item.routingModes.description': "Cada cuenta elige adónde envía Auto sus chats: solo modelos locales, un proveedor en la nube que indique, o híbrido. En híbrido, un mensaje que parece sensible (contenido del Diario, contraseñas, números de cuenta o de tarjeta, o el enrutador lo considera privado) nunca se envía a la nube sin preguntar: eliges Enviar a la nube o Mantener local, y un chat puede ponerse en Forzar local. Un modelo que eliges a mano se usa como antes, y el texto del Diario y las imágenes de proyecto siguen sin ir nunca a un proveedor en la nube.",
+  'features.item.engineView.label': "Vista del motor",
+  'features.item.engineView.description': "Añade una sección En vivo a la página Motor que muestra cómo van ahora el motor y cada máquina. Solo lee y no cambia nada. Desactivada hasta que la actives.",
+  'features.item.enginePlacementApply.label': "Mover modelos (Vista del motor)",
+  'features.item.enginePlacementApply.description': "Permite a los administradores cambiar dónde se ejecuta un modelo, en la Vista del motor. El cambio se guarda en los ajustes del modelo. Necesita que la Vista del motor esté activada. Desactivada hasta que la actives.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Máquinas de inferencia",
   "settings.keywords.machines": "máquinas máquina pi raspberry rock lan tailscale remoto host embedding reranker decisión",

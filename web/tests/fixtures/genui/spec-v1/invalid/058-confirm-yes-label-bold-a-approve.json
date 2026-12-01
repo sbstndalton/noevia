@@ -1,0 +1,17 @@
+{
+  "description": "A mathematical bold capital A followed by \"pprove\" is still the word approve.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "confirm",
+      "id": "ask",
+      "question": "Shall I continue with the plan?",
+      "yesLabel": "\ud835\udc00pprove"
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "role_word",
+    "path": "spec.root.yesLabel"
+  }
+}

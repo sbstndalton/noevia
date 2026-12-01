@@ -134,11 +134,11 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
   };
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-3">
+    <div className="flex flex-col gap-3 rounded-lg bg-surface p-3">
       <label className="flex flex-col gap-1.5 text-sm">
         <span className="text-xs text-fg-muted">{t('account.storage.where')}</span>
         <select aria-label={t('account.storage.where')} disabled={waiting} value={kind} onChange={(e) => switchKind(e.target.value as StorageConnection['kind'])}
-          className="min-h-touch w-full rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand disabled:opacity-50">
+          className="min-h-touch w-full rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50">
           {storageKinds().map(([k, label]) => <option key={k} value={k}>{label}</option>)}
         </select>
       </label>

@@ -1,0 +1,25 @@
+{
+  "description": "A no-break space (French spacing) and an emoji variation selector are ordinary text, not hidden characters.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "✔\ufe0f Lundi"
+        },
+        {
+          "id": "b",
+          "label": "Mardi"
+        }
+      ],
+      "prompt": "Quel jour\u00a0?"
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

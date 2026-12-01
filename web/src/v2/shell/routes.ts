@@ -3,7 +3,7 @@ import { isHashCommand } from '../lib/entry-routes';
 
 // Five fixed surfaces (NEON plan §2). Hash routing keeps the Phase 1 shell independent of the
 // legacy client router and of the server's SPA fallback.
-export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'coworkers'] as const;
+export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants'] as const;
 export type Surface = (typeof SURFACES)[number];
 
 function read(): Surface {

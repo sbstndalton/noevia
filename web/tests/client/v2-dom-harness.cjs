@@ -57,6 +57,16 @@ async function withDom(server, { role = 'admin', hash = '#/chat', handler = () =
     // A screen fetched on first use (React.lazy, src/v2/shell/lazy.tsx) shows its Loading note until its chunk arrives; on a busy machine that takes longer than any fixed pause.
     for (let i = 0; i < 120 && w.document.querySelector('[data-lazy-loading]'); i++) await act(async () => { await new Promise((r) => setTimeout(r, 25)); });
   };
+  // Wait for an outcome instead of sleeping a fixed time: a loaded build machine runs lazy chunks and retry timers late (#160).
+  // Returns the first truthy value of `check()`; throws after `timeout` ms so a real failure still reads as one.
+  const waitFor = async (check, { timeout = 15000, interval = 50, what = 'the expected state' } = {}) => {
+    for (const end = Date.now() + timeout; ; ) {
+      const v = check();
+      if (v) return v;
+      if (Date.now() >= end) throw new Error(`timed out after ${timeout} ms waiting for ${what}`);
+      await settle(interval);
+    }
+  };
   const mount = async (el) => { await act(async () => { root.render(React.createElement(SessionContext.Provider, { value: session }, React.createElement(ShellContext.Provider, { value: shell }, el))); }); if (w.document.querySelector('[data-lazy-loading]')) await settle(0); };
   const q = (sel) => w.document.querySelector(sel);
   const qa = (sel) => [...w.document.querySelectorAll(sel)];
@@ -67,7 +77,7 @@ async function withDom(server, { role = 'admin', hash = '#/chat', handler = () =
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
     el.dispatchEvent(new w.Event('input', { bubbles: true }));
   });
-  try { return await fn({ React, ssr, mount, settle, q, qa, byText, click, setValue, text: () => w.document.body.textContent, requests, w, act }); }
+  try { return await fn({ React, ssr, mount, settle, waitFor, q, qa, byText, click, setValue, text: () => w.document.body.textContent, requests, w, act }); }
   finally {
     await act(async () => { root.unmount(); });
     for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(global, k, d); else delete global[k]; }

@@ -1,0 +1,30 @@
+{
+  "description": "A Syriac abbreviation mark (U+070F), a format character.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "Total\u070f",
+          "2"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "hidden_character",
+    "path": "spec.root.rows[0][0]"
+  }
+}

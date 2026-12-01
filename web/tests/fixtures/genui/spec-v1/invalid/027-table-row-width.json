@@ -1,0 +1,29 @@
+{
+  "description": "Every row needs one cell per column.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "row_width",
+    "path": "spec.root.rows[0]"
+  }
+}

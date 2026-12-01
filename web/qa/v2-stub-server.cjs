@@ -5,14 +5,16 @@
 //   npm run build && node qa/v2-stub-server.cjs [port]   → http://127.0.0.1:<port>/ui-v2.html
 //   QA_SETUP=1 starts as a brand-new server (the first-run wizard; setup code qa-setup-code); QA_ONBOARD=member|admin|both makes that account's start unfinished so the guided walk-through shows after sign-in.
 //   QA_NATIVE=1 turns native-app sign-ins on (Settings > Devices lists two synthetic apps, revocable); QA_SHARING=off|lan|unavailable sets file sharing (default off: Connect a device turns it on); QA_FAIL_DEVICES=1 makes app-password and native-app writes answer 500.
-//   QA_FRAMING=1 turns chat organising on (tags on two chats, a link between them, a suggested project and tags after a new chat's first message); QA_CONTEXT=<percent> sets how full the chat memory reads (default 38; Compact lowers it to 30); QA_SKILLS=1 gives the QA HomeLab project one reviewed skill to pin; QA_CODE=1 turns the code harness on (Task mode in the QA HomeLab project, a task that waits for permission); QA_RELEASE=1 makes deleting Synthetic-Embed refuse 'in use' six times before it goes through (the wait-for-release state).
+//   QA_FRAMING=1 turns chat organising on (tags on two chats, a link between them, a suggested project and tags after a new chat's first message); QA_CONTEXT=<percent> sets how full the chat memory reads (default 38; Compact lowers it to 30); QA_SKILLS=1 gives the QA HomeLab project one reviewed skill to pin; QA_CODE=1 turns the code harness on (Task mode in the QA HomeLab project, a task that waits for permission); QA_ENGINE_VIEW=1 turns the `engineView` switch on (Engine > Live) and adds the synthetic data it reads: a varying reply speed, a flagged system model, a loaded model whose name only looks like a system one, and the service assignments; QA_ENGINE_VIEW=1 also serves GET /api/engine/devices in the shape the Backend plan gives (admin: full readings; member: the reduced answer), with QA_ENGINE_NODEVICES=1 answering 404 (the route is not there) and QA_ENGINE_DEVICES_FAIL=1 answering 500; QA_ENGINE_MACHINES_FAIL=1 makes the machines list (GET /api/models/machines) answer 500, so the Live section's "Machines list unavailable" path can be seen; QA_ENGINE_DEVICES_STALE=1 freezing measuredAt at a time a minute before the stub started (a server whose readings stopped moving: the screen must say 'Stale reading'); otherwise measuredAt is the time of each read; QA_RELEASE=1 makes deleting Synthetic-Embed refuse 'in use' six times before it goes through (the wait-for-release state).
 //   QA_CONNECT=drive|nextcloud sets how Settings > Integrations starts (drive: Drive connected with a backup copy switch; default: Drive not connected, Nextcloud sign-in needs repair); QA_CHATGPT=1 turns Sign in with ChatGPT on (device code QA-CHATGPT-1234, approved on the third check); QA_FAIL_CONNECT=1 makes every connection write answer 500.
 //   QA_VERSION=<id> makes /version.json report that build (a page built with another STAMP_VERSION then reloads once, as a phone home-screen app does after a deploy); old addresses such as /c/<chat> answer with the page.
-//   QA_SPACES=off|fail and QA_COWORKERS=off|fail: Spaces and Coworkers are on by default (two Spaces with pages, one coworker); off makes /api/spaces or /api/specialists answer 404 like an older server (the rail entry is absent), fail makes them answer 500. POST /api/qa-spaces {externalEdit:{space,page,title?,content?}} edits a page as another tab would (its version moves on), {failNext:'save'|'save-409'} refuses the next page write, {deletePage:{space,page}} removes one.
+//   QA_SPACES=off|fail and QA_ASSISTANTS=off|fail: Spaces and Assistants are on by default (two Spaces with pages, one assistant); off makes /api/spaces or /api/specialists answer 404 like an older server (the rail entry is absent), fail makes them answer 500. POST /api/qa-spaces {externalEdit:{space,page,title?,content?}} edits a page as another tab would (its version moves on), {failNext:'save'|'save-409'} refuses the next page write, {deletePage:{space,page}} removes one.
 //   QA_STORAGE=down|slow|legacy|backup-failed sets the Diary's storage health (down: the status read and every Diary write answer 503; slow: the status read takes 3.5 s; legacy: the old Diary on the server's own disk, with the copy offer, 3 synthetic files; backup-failed: the backup line fails); POST /api/qa-diary {storage:'ok'|'down'|'slow'|'legacy'|'backup-failed'} changes it while the page is open.
 //   Project tabs (D8 to D11, synthetic; state in memory, QA project 'QA HomeLab'): QA_RESEARCH=1|off|fail|unavailable (deepResearch switch on / off / the research routes answer 500 / research cannot start; a started job runs 9 s: three questions, then a saved report file; stopping it offers a partial report; QA_FAIL_RESEARCH=1 makes a start answer 500); QA_BROWSER=1|off|noproxy|down (browserExecutor on / off / no network proxy set up / proxy not answering; a started task asks to submit a form after 3 s, then finishes 3 s after the answer); QA_SKILLS=1 also serves the skills list (a skill to review, one on, one with scripts, one that needs fixing; QA_SKILLS_CONFLICT=1 makes the first switch answer 409 with a changed file); QA_CODE=1 turns the code harness on and QA_PIPELINE=1 also adds a planned, audited task with its accept card (plan, audit, evidence, reviewer findings, merge offered); the harness's own start also works (POST /api/projects/proj-qa1/code).
 //   QA_SYNC=1 gives the QA project one linked folder (its sources/sync route counts calls: /api/qa-sync-count); QA_APPEARANCE=light|dark|system is the account's saved appearance (/api/profile/appearance); a message containing 'review-events' streams the routing, scope, remembered-route and first-word events.
 //   QA_NOMODEL=1 makes the server report no installed model (the chat home says why a first reply cannot start).
+//   Settings > Automatic roles: QA_ROLE_GONE=code,vision starts those roles on a model that is gone; QA_ROLE_MACHINE=smart starts them on a model another machine serves (a save naming it is refused 400); QA_FAILED_LOAD=1 adds an installed model whose last load failed (offered, saveable); QA_ROLE_SYSTEM=creative starts those roles on the system model (flagged `system`: installed, but not a chat model, so the row says so and a save clears it or blocks); POST /api/qa-roles {moveToMachine:{model,roles:['smart']}} moves a model to another machine while the page is open.
+//   Chat and gone roles (#3505): QA_ROLE_FALLBACK=1 makes every reply say Smart's gone model was replaced (meta `fallbacks` and `routingDecision.fallbacks`; =bare sends only the meta list); QA_ROLES_STALE=1 makes every chat send answer the 409 `auto_roles_stale` with `missing` (=old: the English sentence only, no code).
 //   QA_ENGINE=http://127.0.0.1:18000/v1 QA_ENGINE_MODEL=<model> routes chat to a live llama.cpp engine (via ssh -L); QA_DIST=<dir> serves another build. Sign in as qa-v2 / qa-v2-password.
 'use strict';
 const http = require('node:http');
@@ -44,6 +46,8 @@ let USER = ACCOUNTS['qa-v2'];
 const CODE_ON = process.env.QA_CODE === '1' || process.env.QA_PIPELINE === '1';
 const RESEARCH = process.env.QA_RESEARCH || '';
 const BROWSER = process.env.QA_BROWSER || '';
+const ENGINE_VIEW = process.env.QA_ENGINE_VIEW === '1';
+const STUB_STARTED = Date.now();
 const now = Date.now();
 const state = {
   signedIn: false,
@@ -92,6 +96,15 @@ const state = {
     { name: 'Synthetic-Flash', sizeGB: 9.4, loaded: false, labels: [], maxContext: 65536, suggested: false, source: 'cache' },
     { name: 'Synthetic-Embed', sizeGB: 0.6, loaded: true, labels: ['embedding'], maxContext: 8192, suggested: false, sidecarProtected: true },
     { name: 'Synthetic-Gone-3B', sizeGB: null, loaded: false, failed: true, missingFile: true, labels: [], maxContext: null, suggested: false },
+    // QA_FAILED_LOAD=1: a model whose file is there but whose last load failed (Settings > Automatic roles still offers it, marked).
+    // QA_ROLE_SYSTEM=creative: the system model, flagged by the server's own `system` field (installed, but a role cannot hold it).
+    ...(process.env.QA_ROLE_SYSTEM ? [{ name: 'Synthetic-System-1B', sizeGB: 1.1, loaded: true, labels: [], maxContext: 8192, suggested: false, system: true }] : []),
+    ...(process.env.QA_FAILED_LOAD === '1' ? [{ name: 'Synthetic-Flaky-7B', sizeGB: 6.2, loaded: false, failed: true, labels: [], maxContext: 32768, suggested: false, source: 'cache' }] : []),
+    // Engine > Live (QA_ENGINE_VIEW=1): the server's own system flag marks the router; the look-alike has a system-sounding name and no flag, so it must get no System one chip.
+    ...(process.env.QA_ENGINE_VIEW === '1' ? [
+      { name: 'Synthetic-Router', sizeGB: 1.2, loaded: true, labels: [], maxContext: 8192, suggested: false, system: true, sidecarProtected: true },
+      { name: 'Synthetic-System-One-Lookalike', sizeGB: 2.2, loaded: true, labels: [], maxContext: 16384, suggested: false, source: 'cache' },
+    ] : []),
     // Models & connections: more entries whose file the app cannot see (the library folder case), so the folded group shows a count.
     ...Array.from({ length: Number(process.env.QA_MISSING || 0) }, (_, i) => ({ name: `Synthetic-Library-${i + 1}`, sizeGB: null, loaded: false, failed: true, missingFile: true, labels: [], maxContext: null, suggested: false })),
   ],
@@ -176,7 +189,7 @@ const state = {
   // Diary (synthetic days only). Each file is { content, version }; a save must carry the version it read (409 otherwise).
   // POST /api/qa-diary {failNext:'unavailable'|'unavailable-unsure'|'storage-login', externalEdit:{path,content}} sets a one-shot failure
   // or changes a day behind the editor's back (so the 409 path can be clicked).
-  // H1/H2: Spaces (folders of pages; a page write carries the version it is based on and a stale one is a 409) and Coworkers. Synthetic text only.
+  // H1/H2: Spaces (folders of pages; a page write carries the version it is based on and a stale one is a 409) and Assistants. Synthetic text only.
   spaces: {
     revision: 1, counter: 10, failNext: null,
     list: [
@@ -187,7 +200,7 @@ const state = {
     pages: {
       'sp-notes': [
         { id: 'pg-sync', title: 'Weekly sync', content: '# Weekly sync\n\nSynthetic notes.\n\n- Check the backups\n- Plan the garden\n', version: 'v1', savedBy: 'you', createdAt: now - 5 * 86400000, updatedAt: now - 3600000 },
-        { id: 'pg-ideas', title: 'Ideas from the writer', content: 'A page a coworker wrote.', version: 'v1', savedBy: 'coworker', createdAt: now - 86400000, updatedAt: now - 7200000 },
+        { id: 'pg-ideas', title: 'Ideas from the writer', content: 'A page an assistant wrote.', version: 'v1', savedBy: 'assistant', createdAt: now - 86400000, updatedAt: now - 7200000 },
       ],
       'sp-recipes': [{ id: 'pg-soup', title: 'Tomato soup', content: 'Tomatoes, salt, patience.', version: 'v1', savedBy: 'you', createdAt: now - 9 * 86400000, updatedAt: now - 2 * 86400000 }],
       'sp-empty': [],
@@ -195,7 +208,7 @@ const state = {
   },
   specialists: {
     revision: 1,
-    list: [{ id: 'cw-writer', name: 'Writer', glyph: '✎', tint: 'primary', brief: 'You help me draft and tidy notes. Keep a calm, plain tone.', projectId: 'proj-cw-writer', chatId: 'qa-cw-chat', spaces: ['sp-notes'], defaultSpace: 'sp-notes', toolboxes: ['web-search'], createdAt: now - 3 * 86400000, updatedAt: now - 3 * 86400000 }],
+    list: [{ id: 'asst-writer', name: 'Writer', glyph: '✎', tint: 'primary', brief: 'You help me draft and tidy notes. Keep a calm, plain tone.', projectId: 'proj-asst-writer', chatId: 'qa-asst-chat', spaces: ['sp-notes'], defaultSpace: 'sp-notes', toolboxes: ['web-search'], createdAt: now - 3 * 86400000, updatedAt: now - 3 * 86400000 }],
   },
   diaryConnectors: [{ id: 'dc-phone', name: 'Diary on my phone', createdAt: now - 12 * 86400000 }], diaryConnectorSeq: 1,
   diaryExtras: null,
@@ -209,9 +222,9 @@ const state = {
     ...Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`Archive/note-${String(i + 1).padStart(3, '0')}.md`, { content: `# Archive note ${i + 1}\n\nSynthetic.\n`, version: 'v1' }])),
     'Entries/2026-11-20.md': { content: '# 2026-11-20\n\nSynthetic entry about a walk by the river.\n', version: 'v1' }, 'Entries/2026-10-31.md': { content: '# 2026-10-31\n\nSynthetic entry from the end of October.\n', version: 'v1' } }, counter: 1, failNext: null },
 };
-// The coworker's backing project (the server makes one per coworker); added last so the projects the other QA scripts count come first.
-state.projects.push({ id: 'proj-cw-writer', name: 'Writer (coworker)', goal: '', instructions: 'You help me draft and tidy notes.', memories: [], files: [], routing: 'auto', chats: [{ id: 'qa-cw-chat', title: 'Notes tidy-up', preview: 'notes', updatedAt: now - 7200000 }] });
-state.history['qa-cw-chat'] = [{ role: 'user', content: 'QA: please tidy my notes.' }, { role: 'assistant', content: 'Synthetic answer: done, the notes are tidier now.', model: 'Synthetic-27B' }];
+// The assistant's backing project (the server makes one per assistant); added last so the projects the other QA scripts count come first.
+state.projects.push({ id: 'proj-asst-writer', name: 'Writer (assistant)', goal: '', instructions: 'You help me draft and tidy notes.', memories: [], files: [], routing: 'auto', chats: [{ id: 'qa-asst-chat', title: 'Notes tidy-up', preview: 'notes', updatedAt: now - 7200000 }] });
+state.history['qa-asst-chat'] = [{ role: 'user', content: 'QA: please tidy my notes.' }, { role: 'assistant', content: 'Synthetic answer: done, the notes are tidier now.', model: 'Synthetic-27B' }];
 
 // QA_FRAMING=1: two chats carry tags and one links to the other, so the Tags tree, the #tag filter and the Links panel have something to show.
 if (process.env.QA_FRAMING === '1') {
@@ -242,7 +255,8 @@ const UI_FIXTURES = {
   table: { v: 1, root: { type: 'table', title: 'GPU memory', columns: [{ id: 'c', label: 'Card' }, { id: 'v', label: 'VRAM' }, { id: 'u', label: 'Used' }], rows: [['B50 #1', '16 GB', '12.4 GB'], ['B50 #2', '16 GB', '3.1 GB'], ['Link: https://example.com/x', '-', 'plain text only']] } },
   chart: { v: 1, root: { type: 'chart', title: 'Tokens per second', kind: 'bar', xLabel: 'Quant', yLabel: 'tok/s', points: [{ label: 'Q8', value: 31 }, { label: 'Q6', value: 38 }, { label: 'Q5', value: 44 }, { label: 'Q4', value: 52 }, { label: 'Q3', value: 61 }] } },
   diagram: { v: 1, root: { type: 'diagram', title: 'Request flow', nodes: [{ id: 'u', label: 'Browser' }, { id: 'w', label: 'Web server' }, { id: 'r', label: 'Router' }, { id: 'f', label: 'Fast model' }, { id: 's', label: 'Smart model' }, { id: 'o', label: 'Reply stream' }], edges: [{ from: 'u', to: 'w' }, { from: 'w', to: 'r' }, { from: 'r', to: 'f', label: 'simple' }, { from: 'r', to: 's', label: 'hard' }, { from: 'f', to: 'o' }, { from: 's', to: 'o' }] } },
-  approval: { v: 1, nodes: [{ type: 'approval', id: 'ap', title: 'Restart the worker container?', rows: [{ key: 'Action', value: 'docker restart qa-worker' }, { key: 'Reason', value: 'Health check failed twice' }, { key: 'Risk', value: 'Jobs in flight are retried' }] }, { type: 'code', title: 'Command', text: 'docker restart qa-worker # <safe as text>' }, { type: 'diff', title: 'Config change', text: '- restart: no\n+ restart: unless-stopped' }] },
+  confirm: { v: 1, nodes: [{ type: 'confirm', id: 'ap', question: 'Shall I go ahead and restart the worker container?', rows: [{ key: 'Action', value: 'docker restart qa-worker' }, { key: 'Reason', value: 'Health check failed twice' }, { key: 'Risk', value: 'Jobs in flight are retried' }], yesLabel: 'Go ahead', noLabel: 'Not now' }, { type: 'code', title: 'Command', text: 'docker restart qa-worker # <safe as text>' }, { type: 'diff', title: 'Config change', text: '- restart: no\n+ restart: unless-stopped' }] },
+  keyvalue: { v: 1, root: { type: 'keyvalue', title: 'Worker', rows: [{ key: 'Name', value: 'qa-worker' }, { key: 'State', value: 'unhealthy' }, { key: 'Restarts', value: '2' }] } },
   progress: { v: 1, root: { type: 'progress', title: 'Release steps', steps: [{ label: 'Build web image', state: 'done' }, { label: 'Run tests', state: 'done' }, { label: 'Deploy to staging', state: 'active' }, { label: 'Switch traffic', state: 'pending' }, { label: 'Smoke test', state: 'failed' }] } },
   explainer: { v: 1, nodes: [{ type: 'explainer', heading: 'What is KV cache?', blocks: ['The KV cache stores the attention keys and values of every token already read, so the model does not recompute them.', 'It grows with context length, which is why long chats need more memory.'], tryIt: { type: 'choices', id: 'try', mode: 'multi', prompt: 'Try it: what would you like to see?', options: [{ id: 'sz', label: 'Size for 128K context' }, { id: 'sp', label: 'How spilling to RAM works' }] } }, { type: 'checklist', id: 'todo', title: 'Next steps', items: [{ id: '1', label: 'Measure f16 speed', checked: true }, { id: '2', label: 'Measure compaction' }] }] },
   bad: { v: 1, root: { type: 'form', id: 'x', fields: [{ id: 'a', kind: 'text', label: '<img src=x onerror=alert(1)>' }], injected: true } },
@@ -252,7 +266,12 @@ if (process.env.QA_SYNC === '1') state.projects[0].sourceFolders = ['QA/Docs'];
 function streamReply(res, text, opts = {}) {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
   const send = (d) => res.write(`data: ${JSON.stringify(d)}\n\n`);
-  send({ type: 'meta', model: 'Synthetic-27B', ...(opts.review ? { routing: { route: 'local', reason: 'force-local' } } : {}) });
+  // QA_ROLE_FALLBACK=1 (#3505, noevia-rs PR 757): Smart's saved model is gone, so Synthetic-27B answered. The server says so twice: `fallbacks` on this meta
+  // event and inside `routingDecision`. QA_ROLE_FALLBACK=bare sends only the top-level list (a turn that has no routing decision).
+  const fb = process.env.QA_ROLE_FALLBACK;
+  const fallbacks = fb ? [{ role: 'smart', was: 'Synthetic-Gone-Smart', now: 'Synthetic-27B', why: 'model_gone' }] : null;
+  const decision = fallbacks && fb !== 'bare' ? { offered: [{ id: 'fast', label: 'Fast' }, { id: 'smart', label: 'Smart' }], scores: { fast: 0.2, smart: 0.8 }, selectedRole: 'smart', effectiveRole: 'smart', backend: 'decision-service', model: null, calibrated: false, latencyMs: 40, status: 'accepted', fallbackReason: null, fallbacks } : null;
+  send({ type: 'meta', model: 'Synthetic-27B', ...(opts.review ? { routing: { route: 'local', reason: 'force-local' } } : {}), ...(decision ? { routingDecision: decision } : {}), ...(fallbacks ? { fallbacks } : {}) });
   if (opts.review) {
     // Review B2: what the model was given, the routing flags the server saved, and the wait for the first word.
     send({ type: 'tools_scope', text: 'Diary, Web search', boxes: [{ id: 'diary', label: 'Diary', inApp: true }, { id: 'web-search', label: 'Web search', inApp: true }] });
@@ -362,7 +381,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }], sessions: [{ id: 's1', createdAt: now, lastSeenAt: now, expiresAt: now + 1e9, current: true }, { id: 's2', createdAt: now, lastSeenAt: now - 3600000, expiresAt: now + 1e9, userAgent: 'QA other browser' }] });
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1' } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -518,6 +537,12 @@ http.createServer(async (req, res) => {
       const id = `qa-tc${state.codeTasks.length + 1}`;
       state.codeTasks.push({ id, projectId: pr.id, projectName: pr.name, title: String(b.message).slice(0, 60), status: 'waiting_approval', stage: 'edit', updatedAt: Date.now(), approvalAction: 'edit files', branch: 'task/qa-synthetic' });
       return json({ task: { taskId: id, branch: 'task/qa-synthetic', repository: b.repository } });
+    }
+    // QA_ROLES_STALE=1 (#3505, noevia-rs PR 757 `stale_roles_body`): no served chat model can stand in for the gone roles, so the chat answers 409 with the code and the gone
+    // roles. QA_ROLES_STALE=old answers the same 409 as an older server did: the English sentence only, no code.
+    if (process.env.QA_ROLES_STALE) {
+      const text = 'Auto routing uses models that are no longer installed: Fast (Synthetic-Gone-A), Smart (Synthetic-Gone-B). Choose new ones in Settings → Models & routing.';
+      return json(process.env.QA_ROLES_STALE === 'old' ? { error: text } : { error: text, code: 'auto_roles_stale', missing: [{ role: 'fast', model: 'Synthetic-Gone-A' }, { role: 'smart', model: 'Synthetic-Gone-B' }] }, 409);
     }
     if (ENGINE) return streamEngine(res, b);
     const msg = String(b.message || '');
@@ -691,7 +716,7 @@ http.createServer(async (req, res) => {
     if (codeTask[3] === 'cancel') { if (t.id.startsWith('qa-tc')) { t.status = 'cancelled'; t.stage = null; return json({ id: t.id, status: 'cancelled', steps: [], capabilities: [], approval: null }); } state.codeTasks = state.codeTasks.filter((x) => x.id !== t.id); return json({ id: t.id, status: 'cancelled' }); }
     return json(codeTaskView(t));
   }
-  if (p === '/api/stats') return json({ up: true, tokensPerSecond: 38.5, timeToFirstToken: 0.4, inputTokens: 120, outputTokens: 46, inputTokensTotal: 1200, outputTokensTotal: 460, requestCount: state.chatCalls, cpuPercent: 12, gpuPercent: 63, vramGb: 17.9, memoryGb: 21.4 });
+  if (p === '/api/stats') return json({ up: true, tokensPerSecond: ENGINE_VIEW ? Math.round((38.5 + 7 * Math.sin(Date.now() / 7000)) * 10) / 10 : 38.5, timeToFirstToken: 0.4, inputTokens: 120, outputTokens: 46, inputTokensTotal: 1200, outputTokensTotal: 460, requestCount: state.chatCalls, cpuPercent: 12, gpuPercent: 63, vramGb: ENGINE_VIEW ? 21.6 : 17.9, memoryGb: 21.4 });
   if (p === '/api/code/active') return json({ tasks: state.codeTasks, total: state.codeTasks.length });
   if (p === '/api/models/installed') return json(process.env.QA_NOMODEL === '1' ? [] : state.models);
   if (p === '/api/models/load' || p === '/api/models/unload') {
@@ -728,6 +753,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/model-manager/downloads' && req.method === 'GET') return json({ jobs: state.dlJobs });
   if (p === '/api/models/machines' && req.method === 'GET') {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    if (process.env.QA_ENGINE_MACHINES_FAIL === '1') return json({ error: 'boom' }, 500);
     return json({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
       services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
@@ -746,6 +772,31 @@ http.createServer(async (req, res) => {
       costs: { currency: 'USD', configured: false, allTime: cost(1000), last7: cost(500), last30: cost(1000) },
       ...(p === '/api/usage/aggregate' ? { aggregate: { accounts: 1, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
   }
+  // Engine > Live device readings (synthetic; GET /api/engine/devices, the Backend plan's #8). "This server" carries measured readings, its built-in graphics share the RAM,
+  // a second graphics card reports only a temperature, and the machines that run the engine have no reader yet (source "none"). A member gets the reduced device fields.
+  if (p === '/api/engine/devices' && req.method === 'GET' && ENGINE_VIEW) {
+    if (process.env.QA_ENGINE_NODEVICES === '1') return json({ error: 'not_found' }, 404);
+    if (process.env.QA_ENGINE_DEVICES_FAIL === '1') return json({ error: 'boom' }, 500);
+    const wave = Math.sin(Date.now() / 9000);
+    const GIB = 1073741824;
+    const devices = [
+      { id: 'igpu0', kind: 'igpu', name: 'Synthetic iGPU', memTotalBytes: 17719517184, memUsedBytes: Math.round((2.4 + 0.2 * wave) * GIB), shared: { usedBytes: 411041792, totalBytes: 15572033536 }, sharesMemoryWith: 'ram',
+        utilPct: Math.round(14 + 8 * wave), tempC: Math.round((46 + 3 * wave) * 10) / 10, powerW: 37, powerScope: 'package', clockMhz: 600 + Math.round(40 * wave), link: null },
+      { id: 'gpu0', kind: 'gpu', name: 'Synthetic GPU', memTotalBytes: null, memUsedBytes: null, shared: null, sharesMemoryWith: null, utilPct: null, tempC: 44, powerW: null, powerScope: null, clockMhz: null, link: null },
+      { id: 'ram', kind: 'ram', name: 'RAM', memTotalBytes: 31143071744, memUsedBytes: Math.round((14.8 + 0.3 * wave) * GIB) },
+      { id: 'cpu', kind: 'cpu', name: 'CPU', utilPct: Math.round((12.5 + 4 * wave) * 10) / 10 },
+    ];
+    const reduced = (d) => ({ id: d.id, kind: d.kind, name: d.name, memTotalBytes: d.memTotalBytes ?? null, memUsedBytes: d.memUsedBytes ?? null, sharesMemoryWith: d.sharesMemoryWith ?? null });
+    const admin = USER.role === 'admin';
+    // measuredAt moves on with every read, unless QA_ENGINE_DEVICES_STALE=1 freezes it a minute before the stub started (the figures themselves keep moving, so only the time says they are old).
+    const measuredAt = process.env.QA_ENGINE_DEVICES_STALE === '1' ? new Date(STUB_STARTED - 60_000).toISOString() : new Date().toISOString();
+    return json({ measuredAt, machines: [
+      { machineId: 'server', name: 'This server', kind: 'server', source: 'local', reason: null, devices: admin ? devices : devices.map(reduced) },
+      { machineId: 'local', name: 'Local engine', kind: 'engine', source: 'none', reason: 'noExporter', devices: [] },
+      { machineId: 'qa-m1', name: 'Garage box', kind: 'engine', source: 'none', reason: 'noExporter', devices: [] },
+    ] });
+  }
+  if (p === '/api/models/assignments' && req.method === 'GET' && ENGINE_VIEW) return json({ admin: USER.role === 'admin', services: [{ id: 'embedding', model: 'Synthetic-Embed', state: 'active', canChange: false }, { id: 'reranker', model: null, state: 'off', canChange: false }, { id: 'decision', model: 'Synthetic-Router', state: 'active', canChange: false }, { id: 'sensitivity', model: null, state: 'active', canChange: false, shared: true }] });
   if (p === '/api/models/assignments' && req.method === 'GET') return process.env.QA_RELEASE === '1' ? json({ admin: true, services: [{ id: 'embedding', model: 'Synthetic-Other', state: 'ready', canChange: true, managed: true }, { id: 'reranker', model: null, state: 'off', canChange: true }] }) : json({ error: 'Not found.' }, 404);
   if (p === '/api/models/prune-missing' && req.method === 'POST') {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
@@ -774,7 +825,49 @@ http.createServer(async (req, res) => {
   if (p === '/api/reasoning-settings') { if (req.method === 'PUT') state.reasoningDefault = b.default; return json({ default: state.reasoningDefault, effort: 'default', mode: 'real', admin: true }); }
   if (p === '/api/routing-default') { if (req.method === 'PUT') state.routingDefault = b.routing; return json({ routing: state.routingDefault, updated: 0 }); }
   if (p === '/api/sampling-settings') { if (req.method === 'PUT') state.sampling = b.enabled; return json({ enabled: state.sampling, admin: true }); }
-  if (p === '/api/auto-roles') return json({ configured: true, roles: { fast: 'Synthetic-Flash', smart: 'Synthetic-27B' }, machineModels: [{ model: 'Synthetic-70B-Remote', machine: { id: 'qa-m1', name: 'Garage box' }, roles: ['smart'] }] });
+  if (p === '/api/auto-roles') {
+    // Per account, like the server: any signed-in person reads and saves their own roles (the stub keeps one set). QA_ROLE_GONE=code (or smart,vision ...)
+    // starts those roles on a model the engine does not serve, so the editor's "gone" warning can be seen; QA_ROLE_MACHINE=smart starts those roles on a model
+    // another machine serves (this engine does not list it: a save naming it is refused 400, like the server). QA_FAILED_LOAD=1 adds an installed model whose last
+    // load failed (the server still lists and accepts it: only a missing file drops a model).
+    const ROLE_IDS = ['fast', 'smart', 'code', 'creative', 'vision'];
+    // The names this engine lists: only a missing file drops a model. The system and embedding models are listed but refused for every role with
+    // 400 "needs a chat model" (a second check, after the unknown-model one).
+    const served = () => state.models.filter((x) => !x.missingFile).map((x) => x.name);
+    // The server's rule exactly (noevia-rs model_kind.rs `is_chat_generation_model`): the system model, the embed/rerank name pattern, or an embedding/reranking label; sidecarProtected does not decide it.
+    const notChat = (name) => { const x = state.models.find((m) => m.name === name); return !!x && (x.system === true || /embed|rerank/i.test(x.name) || (x.labels || []).some((l) => /^(embedding|embeddings|rerank|reranking|reranker)$/i.test(l))); };
+    if (!state.autoRoles) {
+      state.autoRoles = { fast: 'Synthetic-Flash', smart: 'Synthetic-27B' };
+      for (const r of String(process.env.QA_ROLE_GONE || '').split(',').map((x) => x.trim()).filter((x) => ROLE_IDS.includes(x))) state.autoRoles[r] = `Synthetic-Retired-${r}`;
+      for (const r of String(process.env.QA_ROLE_SYSTEM || '').split(',').map((x) => x.trim()).filter((x) => ROLE_IDS.includes(x))) state.autoRoles[r] = 'Synthetic-System-1B';
+      for (const r of String(process.env.QA_ROLE_MACHINE || '').split(',').map((x) => x.trim()).filter((x) => ROLE_IDS.includes(x))) state.autoRoles[r] = 'Synthetic-70B-Remote';
+    }
+    if (req.method === 'PUT') {
+      // The server's rules (noevia-rs auto_roles_routes.rs `prepared`): fast and smart are required; an omitted creative keeps its value; an omitted or empty
+      // code or vision is cleared; every name must be a model THIS engine lists (a model another machine serves is not in its list), and ONE unknown name
+      // refuses the WHOLE save (400 "unknown model(s)").
+      if (!b.fast || !b.smart) return json({ error: 'Both fast and smart model names are required.' }, 400);
+      const next = { fast: b.fast, smart: b.smart };
+      for (const r of ['code', 'vision']) if (b[r]) next[r] = b[r];
+      const creative = 'creative' in b ? b.creative : state.autoRoles.creative;
+      if (creative) next.creative = creative;
+      const unknown = Object.values(next).filter((n) => !served().includes(n));
+      if (unknown.length) return json({ error: `unknown model(s): ${[...new Set(unknown)].join(', ')}` }, 400);
+      for (const r of ROLE_IDS) if (next[r] && notChat(next[r])) return json({ error: `The ${r} role needs a chat model; ${next[r]} is an embedding, reranking or routing model.` }, 400);
+      state.autoRoles = next; state.autoRolesPuts = (state.autoRolesPuts || 0) + 1;
+      return json({ configured: true, roles: next });
+    }
+    // POST /api/qa-roles {moveToMachine:{model, roles:['smart']}} takes a model off this engine and gives it to the 'Garage box' machine while a page is open (as a
+    // change elsewhere would), so a Save that still names it is refused 400 and the editor's refreshed view shows it as served by another machine.
+    const moved = state.rolesMoved || [];
+    const machineRoles = new Set([...moved.flatMap((m) => m.roles), ...ROLE_IDS.filter((r) => state.autoRoles[r] === 'Synthetic-70B-Remote')]);
+    const missing = ROLE_IDS.filter((r) => state.autoRoles[r] && !machineRoles.has(r) && !served().includes(state.autoRoles[r]) && state.autoRoles[r] !== 'Synthetic-70B-Remote').map((r) => ({ role: r, model: state.autoRoles[r] }));
+    return json({ configured: true, roles: state.autoRoles, missing, machineModels: [{ model: 'Synthetic-70B-Remote', machine: { id: 'qa-m1', name: 'Garage box' }, roles: ROLE_IDS.some((r) => state.autoRoles[r] === 'Synthetic-70B-Remote') ? ROLE_IDS.filter((r) => state.autoRoles[r] === 'Synthetic-70B-Remote') : ['smart'] }, ...moved.map((m) => ({ model: m.model, machine: { id: 'qa-m1', name: 'Garage box' }, roles: m.roles }))] });
+  }
+  if (p === '/api/qa-roles' && req.method === 'POST') {
+    if (b.moveToMachine) { state.models = state.models.filter((x) => x.name !== b.moveToMachine.model); (state.rolesMoved = state.rolesMoved || []).push(b.moveToMachine); }
+    return json({ ok: true });
+  }
   if (p === '/api/routing-mode') return json({ enabled: true, mode: 'local', storedMode: 'local', whenSensitive: 'ask', allowed: ['local', 'hybrid', 'cloud'], admin: true });
   if (p === '/api/chat-framing/preferences') return json({ autoAccept: false, keepReasoningTraces: true });
   if (p === '/api/chat-framing/suggest' && req.method === 'POST') return process.env.QA_FRAMING === '1' ? json({ frame: { projectId: 'proj-qa1', kind: 'question', tags: ['homelab', 'shares'], links: ['qa-c1'], confirmed: false, source: 'suggested' } }) : json({ frame: null });
@@ -814,7 +907,7 @@ http.createServer(async (req, res) => {
   if ((m = /^\/api\/providers\/([^/]+)$/.exec(p)) && req.method === 'PUT') { state.providers = state.providers.map((x) => (x.id === m[1] ? { ...x, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel } : x)); return json(state.providers.find((x) => x.id === m[1])); }
   if (p === '/api/providers' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); const row = { id: `qa-prov-${state.providers.length + 1}`, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel || '', shared: !!b.shared, apiKeyMasked: b.apiKey ? 'sk-…new1' : null }; state.providers = [...state.providers, row]; return json(row); }
   if (p === '/api/providers') return json({ providers: process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers });
-  // ── H1 Spaces and H2 Coworkers (QA_SPACES / QA_COWORKERS: off = 404 like an older server, fail = 500) ──────────────────────────────────────────────
+  // ── H1 Spaces and H2 Assistants (QA_SPACES / QA_ASSISTANTS: off = 404 like an older server, fail = 500) ──────────────────────────────────────────────
   const SP = state.spaces, CW = state.specialists;
   const pageRow = (pg) => ({ id: pg.id, title: pg.title, version: pg.version, bytes: Buffer.byteLength(pg.content), createdAt: pg.createdAt, updatedAt: pg.updatedAt, savedBy: pg.savedBy });
   const stale = (version) => json({ error: 'This page changed somewhere else.', code: 'stale_revision', version }, 409);
@@ -878,15 +971,15 @@ http.createServer(async (req, res) => {
     return json({ error: 'not found' }, 404);
   }
   if (p === '/api/specialists' || p.startsWith('/api/specialists/')) {
-    if (process.env.QA_COWORKERS === 'off') return json({ error: 'not found' }, 404);
-    if (process.env.QA_COWORKERS === 'fail') return json({ error: 'boom' }, 500);
+    if (process.env.QA_ASSISTANTS === 'off') return json({ error: 'not found' }, 404);
+    if (process.env.QA_ASSISTANTS === 'fail') return json({ error: 'boom' }, 500);
     if (p === '/api/specialists' && req.method === 'GET') return json({ revision: CW.revision, specialists: CW.list });
     if (p === '/api/specialists' && req.method === 'POST') {
       const name = String(b.name || '').trim();
       if (!name) return json({ error: 'bad name', code: 'bad_name' }, 400);
       CW.revision += 1; SP.counter += 1;
-      const id = `cw-${SP.counter}`, projectId = `proj-${id}`;
-      state.projects.push({ id: projectId, name: `${name} (coworker)`, goal: '', instructions: String(b.brief || ''), memories: [], files: [], routing: 'auto', chats: [] });
+      const id = `asst-${SP.counter}`, projectId = `proj-${id}`;
+      state.projects.push({ id: projectId, name: `${name} (assistant)`, goal: '', instructions: String(b.brief || ''), memories: [], files: [], routing: 'auto', chats: [] });
       const specialist = { id, name, glyph: String(b.glyph || ''), tint: String(b.tint || ''), brief: String(b.brief || ''), projectId, chatId: null, spaces: b.spaces || [], defaultSpace: b.defaultSpace || null, toolboxes: [], createdAt: Date.now(), updatedAt: Date.now() };
       CW.list.push(specialist); return json({ revision: CW.revision, specialist }, 201);
     }

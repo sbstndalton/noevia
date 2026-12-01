@@ -50,10 +50,10 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
   diary: { icon: BookOpen },
   engine: { icon: Cpu },
   spaces: { icon: Library },
-  coworkers: { icon: Users },
+  assistants: { icon: Users },
 };
 
-const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'spaces', 'coworkers', 'engine'];
+const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'spaces', 'assistants', 'engine'];
 
 type Nav = (s: Surface, sub?: string) => void;
 
@@ -314,7 +314,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   // C22: besides chats, typed text finds the places Noevia has, Settings pages (by name or task word) and files in the person's projects.
   const navFacts = useNavFacts();
   const settingsPages = SETTINGS_PAGE_LIST.filter((n) => navFacts.isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(n));
-  const destinations = !tagQuery && !showArchived ? destinationHits(textQuery, (['chat', 'agents', 'projects', 'diary', 'spaces', 'coworkers', 'engine'] as Place[]).filter((id) => placeVisible(id, navFacts)), settingsPages, { place: (id) => surfaceLabel(t, id), settings: (page) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page) => settingsPageLabel(t, page) }) : [];
+  const destinations = !tagQuery && !showArchived ? destinationHits(textQuery, (['chat', 'agents', 'projects', 'diary', 'spaces', 'assistants', 'engine'] as Place[]).filter((id) => placeVisible(id, navFacts)), settingsPages, { place: (id) => surfaceLabel(t, id), settings: (page) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page) => settingsPageLabel(t, page) }) : [];
   const fileMatches = !tagQuery && !showArchived ? fileHits(projects, textQuery) : [];
   // C22: pages in the person's Spaces, only where the server has Spaces. One Space-list read per open search, then at most a few page reads per pause in typing.
   const spacesOn = useAreas().spaces;

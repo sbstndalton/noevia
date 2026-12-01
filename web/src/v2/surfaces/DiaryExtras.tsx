@@ -100,7 +100,7 @@ function ExtraFiles({ project, reload, api }: { project: Project; reload: () => 
   const copy = asking ? deleteCopy(asking) : null;
 
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
+    <div className="flex flex-col gap-2 rounded-lg p-3 bg-surface">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-medium text-fg">{t('diary.ex.files')}</h3>
         <Button size="sm" variant="secondary" disabled={uploads.busy} onClick={() => input.current?.click()}><Upload /> {uploads.busy ? t('diary.ex.adding') : t('diary.ex.addFiles')}</Button>
@@ -153,7 +153,7 @@ function ExtraTools({ project, reload }: { project: Project; reload: () => Promi
     finally { setBusy(false); }
   };
   return (
-    <fieldset className="flex min-w-0 flex-col gap-2 rounded-lg border border-border p-3">
+    <fieldset className="flex min-w-0 flex-col gap-2 rounded-lg p-3 bg-surface">
       <legend className="px-1 text-sm font-medium text-fg">{t('diary.ex.toolSets')}</legend>
       <p className="text-xs text-fg-subtle">{t('diary.ex.toolsHint')}</p>
       {failed && <p role="alert" className="text-sm text-danger">{t('diary.ex.toolsFailed')}</p>}

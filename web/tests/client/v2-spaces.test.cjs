@@ -21,12 +21,12 @@ const spaceCalls = (world) => world.calls.filter((c) => c.url.startsWith('/api/s
 
 test('the Spaces entry exists only where the server has the routes; a server without them is asked once and then left alone', async () => {
   // Absent: 404, a failing server, and a 200 that is not the list (a host that answers every path with the app page).
-  for (const [name, mutate] of [['404', (w) => { w.spacesOn = false; w.coworkersOn = false; }], ['500', (w) => { w.handler = (rel, m, b) => (rel === '/api/workspace' ? w.workspace : rel.startsWith('/api/spaces') || rel.startsWith('/api/specialists') ? new Response('boom', { status: 500 }) : undefined); }], ['not a list', (w) => { const h = w.handler; w.handler = (rel, m, b) => (rel === '/api/spaces' || rel === '/api/specialists' ? { hello: 'page' } : h(rel, m, b)); }]]) {
+  for (const [name, mutate] of [['404', (w) => { w.spacesOn = false; w.assistantsOn = false; }], ['500', (w) => { w.handler = (rel, m, b) => (rel === '/api/workspace' ? w.workspace : rel.startsWith('/api/spaces') || rel.startsWith('/api/specialists') ? new Response('boom', { status: 500 }) : undefined); }], ['not a list', (w) => { const h = w.handler; w.handler = (rel, m, b) => (rel === '/api/spaces' || rel === '/api/specialists' ? { hello: 'page' } : h(rel, m, b)); }]]) {
     const world = makeWorld();
     mutate(world);
     await withDom(server, opts(world, { hash: '#/spaces/sp1/pg1' }), async (d) => {
       await mountShell(d);
-      assert.deepEqual(railNames(d).filter((n) => /Spaces|Coworkers/.test(n)), [], `${name}: no rail entry`);
+      assert.deepEqual(railNames(d).filter((n) => /Spaces|Assistants/.test(n)), [], `${name}: no rail entry`);
       assert.equal(d.w.location.hash, '#/chat', `${name}: a deep link falls back to chat home`);
       assert.match(d.text(), /Spaces are not available on this Noevia/, `${name}: and says why in one line`);
       const touched = d.requests.filter((r) => /^\/api\/(spaces|specialists)/.test(r.url));
@@ -35,18 +35,18 @@ test('the Spaces entry exists only where the server has the routes; a server wit
   }
 });
 
-test('where the routes exist the rail offers Spaces and Coworkers (for a member too), outside the unfinished switch, and nothing is read until Spaces opens', async () => {
+test('where the routes exist the rail offers Spaces and Assistants (for a member too), outside the unfinished switch, and nothing is read until Spaces opens', async () => {
   const world = makeWorld();
   await withDom(server, opts(world, { role: 'member', hash: '#/chat' }), async (d) => {
     await mountShell(d);
-    assert.ok(railNames(d).includes('Spaces') && railNames(d).includes('Coworkers'), 'both entries, with the unfinished switch off');
+    assert.ok(railNames(d).includes('Spaces') && railNames(d).includes('Assistants'), 'both entries, with the unfinished switch off');
     assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/spaces') && r.url !== '/api/spaces'), [], 'no Space or page was read yet');
     assert.equal(d.requests.filter((r) => r.url === '/api/spaces').length, 1, 'the probe is the only Spaces request');
     assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin')), [], 'a member uses it as a member');
     await d.click(d.byText('section[aria-label="Surfaces"] button', 'Spaces'));
     await d.settle(200);
     assert.equal(d.w.location.hash, '#/spaces');
-    assert.match(d.text(), /Folders of pages that you and your coworkers can write in/);
+    assert.match(d.text(), /Folders of pages that you and your assistants can write in/);
     assert.match(d.text(), /Notes/);
     assert.match(d.text(), /Recipes/);
   });
@@ -164,7 +164,7 @@ test('a Space\'s pages: list, search is debounced to one request, a long query s
     await mountShell(d);
     assert.match(d.q('h1').textContent, /Notes/);
     assert.match(d.text(), /Weekly sync/);
-    assert.match(d.text(), /Written by a coworker/, 'a page a coworker wrote is marked');
+    assert.match(d.text(), /Written by an assistant/, 'a page an assistant wrote is marked');
     assert.match(d.text(), /Pages · 2 pages/);
     const before = spaceCalls(world).filter((c) => c.url.includes('/pages?')).length;
     const box = labelled(d, 'Search pages');
@@ -360,9 +360,9 @@ test('an address for a Space that is not there says so and leads back to the lib
   });
 });
 
-test('source rules: the new Spaces and Coworkers files hold no route, no server message text, no admin call, and import only the classic pure modules listed', () => {
+test('source rules: the new Spaces and Assistants files hold no route, no server message text, no admin call, and import only the classic pure modules listed', () => {
   const dir = path.join(__dirname, '..', '..', 'src', 'v2');
-  const files = ['surfaces/Spaces.tsx', 'surfaces/SpacePageEditor.tsx', 'surfaces/space-parts.tsx', 'surfaces/Coworkers.tsx', 'surfaces/CoworkerForm.tsx', 'surfaces/CoworkerMark.tsx', 'data/spaces-data.ts', 'data/areas.tsx', 'lib/spaces-model.ts', 'lib/coworkers-model.ts'];
+  const files = ['surfaces/Spaces.tsx', 'surfaces/SpacePageEditor.tsx', 'surfaces/space-parts.tsx', 'surfaces/Assistants.tsx', 'surfaces/AssistantForm.tsx', 'surfaces/AssistantMark.tsx', 'data/spaces-data.ts', 'data/areas.tsx', 'lib/spaces-model.ts', 'lib/assistants-model.ts'];
   const classic = new Set();
   for (const f of files) {
     const src = fs.readFileSync(path.join(dir, f), 'utf8');
@@ -373,7 +373,7 @@ test('source rules: the new Spaces and Coworkers files hold no route, no server 
     assert.doesNotMatch(code, /setInterval|refetchInterval/, `${f} does not poll`);
     for (const m of src.matchAll(/from '(\.\.\/\.\.\/[^']+)'/g)) classic.add(m[1].replace('../../', 'src/'));
   }
-  const allowed = ['src/shared/spaces-api', 'src/shared/specialists-api', 'src/shared/spaces-limits', 'src/shared/spaces-format', 'src/shared/page-autosave', 'src/shared/page-drafts', 'src/shared/coworker-form', 'src/shared/area-gate', 'src/shared/api', 'src/shared/types', 'src/shared/markdown-preview'];
+  const allowed = ['src/shared/spaces-api', 'src/shared/specialists-api', 'src/shared/spaces-limits', 'src/shared/spaces-format', 'src/shared/page-autosave', 'src/shared/page-drafts', 'src/shared/assistant-form', 'src/shared/area-gate', 'src/shared/api', 'src/shared/types', 'src/shared/markdown-preview'];
   assert.deepEqual([...classic].filter((m) => !allowed.includes(m)), [], 'only the listed classic modules are imported');
 });
 

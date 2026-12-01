@@ -21,7 +21,7 @@ const FILES = [{ key: 'models/flash-9b.gguf', name: 'flash-9b.gguf', bytes: 9.4e
 function world(over = {}) {
   const st = {
     models: MODELS(), budget: { budgetGib: 24, source: 'admin', defaultGib: 16, minGib: 4, maxGib: 96 }, idle: { seconds: 1800, source: 'setting', fallbackSeconds: null, defaultSeconds: 900, minSeconds: 60, maxSeconds: 86400, applied: true },
-    unloadBusy: false, canForce: true, failLoad: false, failDelete: null, deleteRefusal: null, pruneMode: 'ok', failBudgetRead: false, hideBudget: false, failBudgetSave: false, loadedAtReload: [], failFiles: false,
+    unloadBusy: false, forceRefusal: null, canForce: true, failLoad: false, failDelete: null, deleteRefusal: null, pruneMode: 'ok', failBudgetRead: false, hideBudget: false, failBudgetSave: false, loadedAtReload: [], failFiles: false,
     ...over,
   };
   const handler = (rel, method, body) => {
@@ -33,6 +33,8 @@ function world(over = {}) {
     }
     if (rel === '/api/models/unload' && method === 'POST') {
       if (st.unloadBusy && !body.force) return json({ error: 'busy', code: 'model_in_use', canForce: st.canForce }, 409);
+      if (body.force && st.forceRefusal === 'admin_required') return json({ error: 'Unloading a model in use is not set up on this server.', code: 'admin_required' }, 403);
+      if (body.force && st.forceRefusal === 'model_in_use') return json({ error: 'busy', code: 'model_in_use' }, 409);
       st.models = st.models.map((m) => (m.name === body.name ? { ...m, loaded: false } : m)); return { ok: true };
     }
     if (rel === '/api/models/delete' && method === 'POST') {
@@ -132,6 +134,29 @@ test('Unload a model that is answering a request says so; "Unload anyway" states
     assert.deepEqual(d.requests.filter((r) => r.url === '/api/models/unload')[1].body, { name: 'synth-27b', force: true });
     assert.equal(w.st.models[0].loaded, false);
   });
+});
+
+test('a refused forced unload says so and why, apart from the plain "try again when idle" refusal (#191)', async () => {
+  for (const [code, want, wantNot] of [
+    ['model_in_use', /could not be unloaded, even when forced/, /Try again when it is idle/],
+    ['admin_required', /does not allow unloading a model that is answering a request[\s\S]*Ask an administrator/, /even when forced/],
+  ]) {
+    const w = world({ unloadBusy: true, forceRefusal: code });
+    await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
+      await engine(d);
+      await pick(d, 'synth-27b');
+      await d.click(d.q('button[aria-label="Unload synth-27b"]'));
+      await d.settle();
+      assert.match(d.text(), /answering a request right now/, 'the plain refusal is unchanged');
+      assert.ok(d.byText('button', 'Unload anyway'));
+      await d.click(d.byText('button', 'Unload anyway'));
+      await d.settle(120);
+      assert.match(d.text(), want, code);
+      assert.doesNotMatch(d.text(), wantNot, code);
+      assert.doesNotMatch(d.text(), /not set up on this server\.|"code"|admin_required|model_in_use/, 'server words are never shown');
+      assert.equal(w.st.models[0].loaded, true, 'nothing unloaded');
+    });
+  }
 });
 
 test('a failed Load says it in plain words, never the server\'s words or a route', async () => {

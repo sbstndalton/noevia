@@ -11,7 +11,7 @@ import { useT } from '../i18n';
 // Everything the server sends is put in as text. The test output especially is what a command printed, so it only ever goes into a text node.
 
 const PRE = 'max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-bg p-2 font-mono text-xs';
-const Fact = ({ label, children }: { label: string; children: React.ReactNode }) => <div className="flex min-w-0 flex-col sm:flex-row sm:gap-2"><dt className="shrink-0 text-fg-subtle sm:w-28">{label}</dt><dd className="min-w-0 break-words">{children}</dd></div>;
+const Fact = ({ label, children }: { label: string; children: React.ReactNode }) => <div className="flex min-w-0 flex-col sm:flex-row sm:gap-2"><dt className="shrink-0 text-fg-muted sm:w-28">{label}</dt><dd className="min-w-0 break-words">{children}</dd></div>;
 const Sha = ({ value }: { value: string | null | undefined }) => <code title={value || undefined}>{shortSha(value)}</code>;
 const Pass = ({ ok, children }: { ok: boolean | null; children: React.ReactNode }) => <strong className={cn('font-medium', ok === true && 'text-success', ok === false && 'text-danger')}>{children}</strong>;
 
@@ -25,13 +25,13 @@ export function PipelineStrip({ task }: { task: CodeTask }) {
       <ol aria-label={t('projects.pipe.stages')} className="flex flex-wrap gap-1.5 text-xs">
         {stages.map((s) => (
           <li key={s.stage} aria-current={s.state === 'current' ? 'step' : undefined} data-state={s.state}
-            className={cn('flex items-center gap-1 rounded-full border px-2 py-0.5', s.state === 'current' ? 'border-brand text-fg' : s.state === 'done' ? 'border-border text-fg-muted' : 'border-border text-fg-subtle', s.stage === 'blocked' && 'border-danger text-danger')}>
+            className={cn('flex items-center gap-1 rounded-full px-2 py-0.5 bg-field', s.state === 'current' ? 'text-fg ring-2 ring-brand' : s.state === 'done' ? 'text-fg' : 'text-fg-muted', s.stage === 'blocked' && 'text-danger bg-danger/10')}>
             <span>{s.name}</span><span className="sr-only">, {stageState(s.state)}</span>
-            {s.time && <span className="text-fg-subtle">{s.time}</span>}
+            {s.time && <span className="text-fg-muted">{s.time}</span>}
           </li>
         ))}
       </ol>
-      {task.revision && <p className="text-xs text-fg-subtle"><span aria-hidden>r{task.revision.n}</span><span className="sr-only">{t('projects.pipe.revisionSr', { n: task.revision.n })}</span></p>}
+      {task.revision && <p className="text-xs text-fg-muted"><span aria-hidden>r{task.revision.n}</span><span className="sr-only">{t('projects.pipe.revisionSr', { n: task.revision.n })}</span></p>}
     </div>
   );
 }
@@ -46,8 +46,8 @@ function TestOutput({ tests }: { tests: PipelineTests }) {
   return (
     <details className="text-xs">
       <summary className="cursor-pointer text-fg-muted">{t('projects.pipe.testOutput')}</summary>
-      {tests.truncated && <p className="py-1 text-fg-subtle">{t('projects.pipe.outputKept')}</p>}
-      {tests.tail ? <pre tabIndex={0} aria-label={t('projects.pipe.testOutput')} className={PRE}>{tests.tail}</pre> : <p className="py-1 text-fg-subtle">{t('projects.pipe.noOutput')}</p>}
+      {tests.truncated && <p className="py-1 text-fg-muted">{t('projects.pipe.outputKept')}</p>}
+      {tests.tail ? <pre tabIndex={0} aria-label={t('projects.pipe.testOutput')} className={PRE}>{tests.tail}</pre> : <p className="py-1 text-fg-muted">{t('projects.pipe.noOutput')}</p>}
     </details>
   );
 }
@@ -57,7 +57,7 @@ function Checks({ checks }: { checks: { name: string; status: PipelineCheckStatu
   return (
     <ul aria-label={t('projects.pipe.completeness')} className="flex flex-col gap-0.5 text-xs">
       {checks.map((c) => (
-        <li key={c.name} className="min-w-0 break-words"><Pass ok={c.status === 'pass' ? true : c.status === 'fail' ? false : null}>{checkStatus(c.status)}</Pass> {checkName(c.name)}{c.detail ? <span className="text-fg-subtle"> — {plainError(new Error(c.detail), '')}</span> : null}</li>
+        <li key={c.name} className="min-w-0 break-words"><Pass ok={c.status === 'pass' ? true : c.status === 'fail' ? false : null}>{checkStatus(c.status)}</Pass> {checkName(c.name)}{c.detail ? <span className="text-fg-muted"> — {plainError(new Error(c.detail), '')}</span> : null}</li>
       ))}
     </ul>
   );
@@ -89,25 +89,25 @@ export function PipelineDetails({ task }: { task: CodeTask }) {
   const plan = planView(pipeline.plan?.plan);
   return (
     <div className="flex min-w-0 flex-col gap-2 text-sm">
-      <section aria-label={t('projects.pipe.evidenceFor', { n })} className="flex flex-col gap-1.5 rounded-md border border-border p-2.5">
+      <section aria-label={t('projects.pipe.evidenceFor', { n })} className="flex flex-col gap-1.5 rounded-md p-2.5 bg-field">
         <h4 className="text-xs font-medium">{t('projects.pipe.evidenceForR', { n })}</h4>
         {evidence ? <>
           <EvidenceFacts evidence={evidence} />
           {evidence.tests && <TestOutput tests={evidence.tests} />}
           {audit && audit.revision === n && <><h5 className="pt-1 text-xs font-medium">{t('projects.pipe.completeness')}</h5><Checks checks={audit.checks} /></>}
-        </> : <p className="text-xs text-fg-subtle">{t('projects.pipe.noEvidence')}</p>}
+        </> : <p className="text-xs text-fg-muted">{t('projects.pipe.noEvidence')}</p>}
       </section>
       {plan && (
-        <details className="rounded-md border border-border p-2.5 text-xs">
+        <details className="rounded-md p-2.5 text-xs bg-field">
           <summary className="cursor-pointer font-medium">{t('projects.pipe.thePlan')}</summary>
           <div className="flex flex-col gap-1.5 pt-1.5">
             {plan.goal && <p><strong className="font-medium">{t('projects.pipe.goal')}</strong> {plan.goal}</p>}
-            {plan.steps.length > 0 && <ol className="flex list-decimal flex-col gap-1 pl-4">{plan.steps.map((s, i) => <li key={i}>{s.text}{s.doneWhen && <span className="block text-fg-subtle">{t('projects.pipe.doneWhen', { text: s.doneWhen })}</span>}</li>)}</ol>}
+            {plan.steps.length > 0 && <ol className="flex list-decimal flex-col gap-1 pl-4">{plan.steps.map((s, i) => <li key={i}>{s.text}{s.doneWhen && <span className="block text-fg-muted">{t('projects.pipe.doneWhen', { text: s.doneWhen })}</span>}</li>)}</ol>}
             {plan.constraints.length > 0 && <><h5 className="font-medium">{t('projects.pipe.rules')}</h5><ul className="flex list-disc flex-col gap-0.5 pl-4">{plan.constraints.map((c, i) => <li key={i}>{c}</li>)}</ul></>}
           </div>
         </details>
       )}
-      <details className="rounded-md border border-border p-2.5 text-xs">
+      <details className="rounded-md p-2.5 text-xs bg-field">
         <summary className="cursor-pointer font-medium">{t('projects.pipe.theAudit')}</summary>
         <div className="flex flex-col gap-1.5 pt-1.5">
           {audit ? <>
@@ -116,11 +116,11 @@ export function PipelineDetails({ task }: { task: CodeTask }) {
             <Checks checks={audit.checks} />
             {!!audit.writeUp?.gaps?.length && <><h5 className="font-medium">{t('projects.pipe.missing')}</h5><ul className="flex list-disc flex-col gap-0.5 pl-4">{audit.writeUp.gaps.map((g, i) => <li key={i}>{g}</li>)}</ul></>}
             {!!audit.writeUp?.evidence?.length && <><h5 className="font-medium">{t('projects.pipe.lookedAt')}</h5><ul className="flex list-disc flex-col gap-0.5 pl-4">{audit.writeUp.evidence.map((e, i) => <li key={i} className="break-words"><code>{e.source}</code>: {e.note}</li>)}</ul></>}
-          </> : <p className="text-fg-subtle">{t('projects.pipe.noAudit')}</p>}
+          </> : <p className="text-fg-muted">{t('projects.pipe.noAudit')}</p>}
         </div>
       </details>
       {earlier.length > 0 && (
-        <details className="rounded-md border border-border p-2.5 text-xs">
+        <details className="rounded-md p-2.5 text-xs bg-field">
           <summary className="cursor-pointer font-medium">{t('projects.pipe.earlier', { count: earlier.length })}</summary>
           <div className="flex flex-col gap-2 pt-1.5">
             {earlier.map((e) => <section key={e.revision} aria-label={t('projects.pipe.revisionSr', { n: e.revision })} className="flex flex-col gap-1"><h5 className="font-medium">{t('projects.pipe.revisionR', { n: e.revision })}</h5><EvidenceFacts evidence={e} />{e.tests && <TestOutput tests={e.tests} />}</section>)}
@@ -182,7 +182,7 @@ export function AcceptWhat({ approval }: { approval: CodeApproval }) {
         {files > 0 && <Fact label={t('projects.pipe.changedFiles')}>{files}</Fact>}
       </dl>
       {withheld && (
-        <div role="group" aria-label={t('projects.pipe.whyNoMerge')} className="flex flex-col gap-1 rounded-sm border border-border p-2 text-xs">
+        <div role="group" aria-label={t('projects.pipe.whyNoMerge')} className="flex flex-col gap-1 rounded-sm p-2 text-xs bg-field">
           <p className="font-medium">{t('projects.pipe.whyNoMerge')}</p>
           {withheld.code === 'audit_incomplete' && failing.length > 0
             ? <ul className="flex flex-col gap-0.5">{failing.map((c) => <li key={c.name}>{checkName(c.name)}: {checkStatus(c.status).toLowerCase()}</li>)}</ul>

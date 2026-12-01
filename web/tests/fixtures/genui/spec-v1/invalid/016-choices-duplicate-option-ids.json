@@ -1,0 +1,26 @@
+{
+  "description": "Option ids must be unique.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "One"
+        },
+        {
+          "id": "a",
+          "label": "Two"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "duplicate_id",
+    "path": "spec.root.options"
+  }
+}

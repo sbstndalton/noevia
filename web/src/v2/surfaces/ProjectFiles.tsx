@@ -28,7 +28,7 @@ function FileLine({ row, onAsk, busy, skill }: { row: FileRow; onAsk: (r: FileRo
   return (
     <li className="flex items-center gap-2 border-t border-border py-2 text-sm first:border-t-0">
       {row.imageSrc
-        ? <img src={row.imageSrc} alt="" loading="lazy" className="size-8 shrink-0 rounded-sm border border-border object-cover" />
+        ? <img src={row.imageSrc} alt="" loading="lazy" className="size-8 shrink-0 rounded-sm object-cover bg-field" />
         : <Icon className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate" title={row.name}>{row.name}</span>
@@ -83,7 +83,7 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
   return (
     <Card
       data-drop={over || undefined}
-      className={cn(over && 'border-brand bg-hover')}
+      className={cn(over && 'bg-hover ring-2 ring-brand')}
       onDragOver={(e) => { if (!dragHasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = uploads.busy ? 'none' : 'copy'; if (!over) setOver(true); }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false); }}
       onDrop={onDrop}
@@ -104,7 +104,7 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
       <UploadList rows={uploads.rows} onClear={uploads.clear} />
       {uploads.folderError && <p role="alert" className="text-sm text-danger">{uploads.folderError}</p>}
       {uploads.folder && !uploads.busy && (
-        <div className="flex flex-col gap-1 rounded-md border border-border px-3 py-2 text-sm" role="status" aria-label={t('projects.files.folderResult')}>
+        <div className="flex flex-col gap-1 rounded-md px-3 py-2 text-sm bg-field" role="status" aria-label={t('projects.files.folderResult')}>
           <span>{uploads.folderNote}</span>
           {uploads.folder.skipped.length > 0 && (
             <details>

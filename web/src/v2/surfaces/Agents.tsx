@@ -318,6 +318,11 @@ const taskLabel = (state: TaskState): string => t(TASK_LABEL_KEY[state]);
 
 /** Task status mark: green dot running, amber half-dot needs input, hollow ring queued, check done, red dot failed, neutral cancelled/interrupted. */
 function TaskDot({ state }: { state: TaskState }) {
+  // One fixed 12px slot for every state (the done check is 12px, the dots are 8px) so titles beside it line up (#156).
+  return <span data-slot="task-dot" className="inline-flex size-3 shrink-0 items-center justify-center"><TaskMark state={state} /></span>;
+}
+
+function TaskMark({ state }: { state: TaskState }) {
   const label = taskLabel(state);
   if (state === 'done') return <Check role="img" aria-label={label} className="size-3 shrink-0 text-fg-subtle" strokeWidth={2.25} />;
   if (state === 'failed') return <span role="img" aria-label={label} className="inline-block size-2 shrink-0 rounded-full bg-danger" />;
@@ -1517,11 +1522,11 @@ function AgentModeMenu() {
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="sm" aria-label={`Agent workspace mode: ${current.label}`}><Icon /> <span className="hidden sm:inline">{current.label}</span></Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-72">
+      <DropdownMenuContent align="end" className="w-72 max-w-menu">
         {AGENT_MODES.map((m) => {
           const MIcon = MODE_ICON[m.id];
           return (
-            <DropdownMenuItem key={m.id} onSelect={() => setLayout({ ...layout, agentMode: m.id })} className="items-start">
+            <DropdownMenuItem key={m.id} onSelect={() => setLayout({ ...layout, agentMode: m.id })} className="items-start py-1.5">
               <MIcon className="mt-0.5" />
               <span className="flex-1">
                 <span className="block text-sm">{m.label}</span>

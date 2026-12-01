@@ -910,6 +910,10 @@ export const NL_NL_SETTINGS: SettingsCatalogue = {
   'security.devices.revokeError': "De app kon niet worden ingetrokken. Probeer het opnieuw.",
   'features.item.routingModes.label': "Routeringsmodi",
   'features.item.routingModes.description': "Elk account kiest waar Auto zijn chats naartoe stuurt: alleen lokale modellen, een cloudprovider die het opgeeft, of hybride. In hybride gaat een bericht dat gevoelig lijkt (Dagboekinhoud, wachtwoorden, rekening- of kaartnummers, of door de router als privé beoordeeld) nooit zonder te vragen naar de cloud: je kiest Naar de cloud sturen of Lokaal houden, en een chat kan op Alleen lokaal worden gezet. Een model dat je zelf kiest, wordt gebruikt zoals voorheen, en Dagboektekst en projectafbeeldingen gaan nog steeds nooit naar een cloudprovider.",
+  'features.item.engineView.label': "Engine-weergave",
+  'features.item.engineView.description': "Voegt een Live-onderdeel toe aan de Engine-pagina dat laat zien hoe het op dit moment met de engine en elke machine gaat. Het leest alleen en wijzigt niets. Uit totdat je het aanzet.",
+  'features.item.enginePlacementApply.label': "Modellen verplaatsen (Engine-weergave)",
+  'features.item.enginePlacementApply.description': "Laat beheerders in de Engine-weergave aanpassen waar een model draait. De wijziging wordt opgeslagen in de instellingen van het model. Vereist dat de Engine-weergave aan staat. Uit totdat je het aanzet.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inferentiemachines",
   "settings.keywords.machines": "machines machine pi raspberry rock lan tailscale extern host embedding reranker beslissing",

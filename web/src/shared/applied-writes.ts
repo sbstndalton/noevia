@@ -127,6 +127,7 @@ export function persistableMessage(m: Message): Message | null {
   const failure = (m.failure ?? m.content).trim().slice(0, STORED_FAILURE_MAX);
   if (!failure) return record;
   return { id: m.id, role: 'assistant', content: m.failure !== undefined ? m.content : '', error: true, failure,
+    ...(m.failureAction ? { failureAction: m.failureAction } : {}),
     ...(record ? { toolCalls: record.toolCalls, paused: record.paused } : {}) };
 }
 

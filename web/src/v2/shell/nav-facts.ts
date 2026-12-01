@@ -10,5 +10,5 @@ export function useNavFacts(): NavFacts {
   const agentsAvailable = useAgentsAvailable();
   const areas = useAreas();
   const { user } = useSession();
-  return { unfinished, agentsAvailable, isAdmin: user.role === 'admin', diaryEnabled: user.diaryEnabled !== false, spacesAvailable: areas.spaces, coworkersAvailable: areas.coworkers };
+  return { unfinished, agentsAvailable, isAdmin: user.role === 'admin', diaryEnabled: user.diaryEnabled !== false, spacesAvailable: areas.spaces, assistantsAvailable: areas.assistants };
 }

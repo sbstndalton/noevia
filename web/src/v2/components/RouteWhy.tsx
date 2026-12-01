@@ -22,6 +22,11 @@ export function RouteWhy({ decision }: { decision: RoutingDecision | undefined }
       <CollapsibleContent className="mt-1 flex min-w-0 flex-col gap-2 border-l border-border pl-3 text-sm text-fg-muted">
         <p>{facts.summary}{facts.took ? ` ${t('chat.why.took', { time: facts.took })}` : ''}</p>
         {facts.lean && <p>{facts.lean}</p>}
+        {facts.fallbacks.length > 0 && (
+          <ul aria-label={t('chat.route.fallback.label')} className="flex flex-col gap-1">
+            {facts.fallbacks.map((s, i) => <li key={i} className="break-words">{s}</li>)}
+          </ul>
+        )}
         {facts.options.length > 0 && (
           <ul aria-label={t('chat.why.scored')} className="flex flex-col gap-1">
             {facts.options.map((o) => (

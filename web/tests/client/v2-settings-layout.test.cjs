@@ -55,7 +55,10 @@ test('the Settings dialog offers every page in a labelled list for phones, match
     assert.ok(select, 'a labelled page list exists');
     const pages = [...select.options].map((o) => o.value);
     const wide = d.qa('nav[aria-label="Settings pages"] button').map((b) => b.textContent.trim());
-    assert.deepEqual(pages, wide, 'phone list and wide list offer the same pages');
+    // The option values are the page ids (so "Assistant" is still the id); what a person reads is the label ("Response style", #187).
+    const shown = [...select.options].map((o) => o.textContent.trim());
+    assert.deepEqual(shown, wide, 'phone list and wide list offer the same pages');
+    assert.deepEqual(pages.map((p) => (p === 'Assistant' ? 'Response style' : p)), wide, 'and the ids are the same pages (only the Assistant id reads differently on screen)');
     assert.ok(pages.includes('Members') && pages.includes('Your data') && pages.includes('Advanced'));
     // The phone list is hidden from wide screens, the wide list from phones; neither is an overflowing scroll strip.
     assert.match(select.closest('div').className, /md:hidden/);

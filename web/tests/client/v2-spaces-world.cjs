@@ -1,15 +1,15 @@
 'use strict';
-// A small in-memory server for the Spaces and Coworkers tests: the same rules as the QA stub (a page write carries the version it is based on, a stale one is
+// A small in-memory server for the Spaces and Assistants tests: the same rules as the QA stub (a page write carries the version it is based on, a stale one is
 // refused with 409; a list write carries the list's revision). Synthetic text only. `calls` records every request that reached it.
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-function makeWorld({ spaces = true, coworkers = true, workspace } = {}) {
+function makeWorld({ spaces = true, assistants = true, workspace } = {}) {
   const now = Date.now();
   const w = {
-    spacesOn: spaces, coworkersOn: coworkers, revision: 1, counter: 100, failNext: null, failList: null,
+    spacesOn: spaces, assistantsOn: assistants, revision: 1, counter: 100, failNext: null, failList: null,
     spaces: [{ id: 'sp1', name: 'Notes', createdAt: now, updatedAt: now - 3600000 }, { id: 'sp2', name: 'Recipes', createdAt: now, updatedAt: now - 86400000 }],
     pages: {
-      sp1: [{ id: 'pg1', title: 'Weekly sync', content: 'First line.', version: 'v1', savedBy: 'you', createdAt: now, updatedAt: now - 3600000 }, { id: 'pg2', title: 'Written by the writer', content: 'Hello.', version: 'v1', savedBy: 'coworker', createdAt: now, updatedAt: now - 7200000 }],
+      sp1: [{ id: 'pg1', title: 'Weekly sync', content: 'First line.', version: 'v1', savedBy: 'you', createdAt: now, updatedAt: now - 3600000 }, { id: 'pg2', title: 'Written by the writer', content: 'Hello.', version: 'v1', savedBy: 'assistant', createdAt: now, updatedAt: now - 7200000 }],
       sp2: [],
     },
     cwRevision: 1,
@@ -64,11 +64,11 @@ function makeWorld({ spaces = true, coworkers = true, workspace } = {}) {
       return json({ error: 'nf' }, 404);
     }
     if (p === '/api/specialists' || p.startsWith('/api/specialists/')) {
-      if (!w.coworkersOn) return json({ error: 'not found' }, 404);
+      if (!w.assistantsOn) return json({ error: 'not found' }, 404);
       if (w.failList === 'specialists' && p === '/api/specialists' && method === 'GET') return json({ error: 'boom' }, 500);
       if (p === '/api/specialists' && method === 'GET') return { revision: w.cwRevision, specialists: w.specialists };
       if (p === '/api/specialists' && method === 'POST') {
-        if (w.failNext === 'cw-create') { w.failNext = null; return json({ error: 'Request failed (500).', code: 'boom' }, 500); }
+        if (w.failNext === 'asst-create') { w.failNext = null; return json({ error: 'Request failed (500).', code: 'boom' }, 500); }
         w.cwRevision += 1; const c = { id: `cw${w.counter += 1}`, ...body, projectId: 'pj1', chatId: null, toolboxes: [], createdAt: now, updatedAt: now }; w.specialists.push(c); return json({ revision: w.cwRevision, specialist: c }, 201);
       }
       const m = /^\/api\/specialists\/([^/]+)$/.exec(p);
@@ -78,7 +78,7 @@ function makeWorld({ spaces = true, coworkers = true, workspace } = {}) {
         if (method === 'GET') return { revision: w.cwRevision, specialist: c };
         if (body.revision !== w.cwRevision) return json({ error: 'stale', code: 'stale_revision', revision: w.cwRevision }, 409);
         if (method === 'PATCH') { const { revision: _r, ...changes } = body; Object.assign(c, changes); w.cwRevision += 1; return { revision: w.cwRevision, specialist: c }; }
-        if (method === 'DELETE') { if (w.failNext === 'cw-delete') { w.failNext = null; return json({ error: 'boom' }, 500); } w.specialists = w.specialists.filter((x) => x !== c); w.cwRevision += 1; return { revision: w.cwRevision }; }
+        if (method === 'DELETE') { if (w.failNext === 'asst-delete') { w.failNext = null; return json({ error: 'boom' }, 500); } w.specialists = w.specialists.filter((x) => x !== c); w.cwRevision += 1; return { revision: w.cwRevision }; }
       }
     }
     return undefined;

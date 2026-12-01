@@ -15,7 +15,7 @@ import '../i18n/engine';
 
 /** A refusal keeps the server's stable codes so the screen can word it; `message` is never shown as it is. */
 export class ModelOpError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string, readonly errorId?: string, readonly canForce?: boolean) { super(message); }
+  constructor(message: string, readonly status: number, readonly code?: string, readonly errorId?: string, readonly canForce?: boolean, readonly forced?: boolean) { super(message); }
 }
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
@@ -39,7 +39,7 @@ export type VerbResult = { kind: 'done' } | { kind: 'in-use'; canForce: boolean 
 export async function loadOrUnload(verb: 'load' | 'unload', name: string, force = false): Promise<VerbResult> {
   const r = await send(`/api/models/${verb}`, 'POST', force ? { name, force: true } : { name });
   if (verb === 'unload' && !force && r.status === 409 && str(r.body.code) === 'model_in_use') return { kind: 'in-use', canForce: r.body.canForce === true };
-  if (!r.ok) throw refusal(r);
+  if (!r.ok) { const e = refusal(r); throw verb === 'unload' && force ? new ModelOpError(e.message, e.status, e.code, e.errorId, e.canForce, true) : e; }
   return { kind: 'done' };
 }
 

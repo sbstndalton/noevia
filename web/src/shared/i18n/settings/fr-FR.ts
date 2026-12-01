@@ -910,6 +910,10 @@ export const FR_FR_SETTINGS: SettingsCatalogue = {
   'security.devices.revokeError': "Impossible de révoquer l’app. Réessayez.",
   'features.item.routingModes.label': "Modes de routage",
   'features.item.routingModes.description': "Chaque compte choisit où Auto envoie ses chats : uniquement des modèles locaux, un fournisseur cloud qu’il désigne, ou hybride. En hybride, un message qui semble sensible (contenu du Journal, mots de passe, numéros de compte ou de carte, ou jugé privé par le routeur) n’est jamais envoyé au cloud sans demander : vous choisissez Envoyer au cloud ou Garder en local, et un chat peut être réglé sur Forcer le local. Un modèle choisi à la main est utilisé comme avant, et le texte du Journal et les images de projet ne vont toujours jamais vers un fournisseur cloud.",
+  'features.item.engineView.label': "Vue du moteur",
+  'features.item.engineView.description': "Ajoute une section En direct à la page Moteur qui montre l’état du moteur et de chaque machine à l’instant. Elle ne fait que lire et ne modifie rien. Désactivée tant que vous ne l’activez pas.",
+  'features.item.enginePlacementApply.label': "Déplacer les modèles (Vue du moteur)",
+  'features.item.enginePlacementApply.description': "Permet aux administrateurs de changer l’endroit où un modèle s’exécute, dans la Vue du moteur. Le changement est enregistré dans les réglages du modèle. Nécessite que la Vue du moteur soit activée. Désactivée tant que vous ne l’activez pas.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Machines d’inférence",
   "settings.keywords.machines": "machines machine pi raspberry rock lan tailscale distant hôte embedding reranker décision",

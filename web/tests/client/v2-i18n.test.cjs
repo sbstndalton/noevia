@@ -524,10 +524,10 @@ const CONVERTED = [
   { file: 'shell/SettingsDialog.tsx', allow: ['Agent workspace mode', 'How the Agents surface looks. Switch any time; it is also in the Agents header.'] },
   { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane', 'IntegrationsPane'] },
   // Phase B: Settings (Devices, Assistant, Memory, Your data, Members, Features, Backups, Web address, Integrations), setup and device approval.
-  { file: 'shell/lazy.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' },
+  { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' },
   { file: 'shell/BackupsPane.tsx' }, { file: 'shell/WebAddressPane.tsx' }, { file: 'shell/StorageSection.tsx' }, { file: 'shell/ProvidersSection.tsx' }, { file: 'shell/ChatGptSection.tsx' },
   { file: 'shell/ConnectorsSection.tsx', allow: ['Google Drive'] },
-  { file: 'lib/connections-model.ts' }, { file: 'lib/devices-model.ts' }, { file: 'data/account-data.ts' }, { file: 'components/RouteBadge.tsx' }, { file: 'shell/ErrorBoundary.tsx' }, { file: 'data/backup-api.ts' }, { file: 'data/use-source-sync.ts' }, { file: 'data/connections-api.ts' },
+  { file: 'lib/connections-model.ts' }, { file: 'lib/devices-model.ts' }, { file: 'data/account-data.ts' }, { file: 'components/RouteBadge.tsx' }, { file: 'components/RouteFallbackNote.tsx' }, { file: 'lib/route-fallback-note.ts' },{ file: 'shell/ErrorBoundary.tsx' }, { file: 'data/backup-api.ts' }, { file: 'data/use-source-sync.ts' }, { file: 'data/connections-api.ts' },
   { file: 'shell/SetupWizard.tsx' }, { file: 'shell/SetupSteps.tsx' }, { file: 'shell/DeviceApprovalPage.tsx' }, { file: 'lib/setup-model.ts' }, { file: 'lib/device-model.ts' },
   // Phase B, Projects: the list and page, the cards, files, skills and the Code, Research and Browser tabs, the task and pipeline cards and their rule files.
   // The Vault (sample notes behind "Show unfinished features") stays English.
@@ -536,7 +536,7 @@ const CONVERTED = [
   { file: 'surfaces/ProjectBrowser.tsx' }, { file: 'surfaces/ProjectTabs.tsx' }, { file: 'components/PipelineCards.tsx' }, { file: 'components/TaskCard.tsx' }, { file: 'components/TaskApproval.tsx' },
   { file: 'components/UploadList.tsx' }, { file: 'lib/upload-words.ts' }, { file: 'lib/task-start-failure.ts' }, { file: 'components/ActiveTasksBanner.tsx' }, { file: 'lib/projects-model.ts' }, { file: 'lib/code-tab-model.ts' }, { file: 'lib/research-model.ts' }, { file: 'lib/browser-model.ts' },
   { file: 'lib/skills-model.ts' }, { file: 'lib/pipeline-model.ts' }, { file: 'lib/task-model.ts' }, { file: 'data/project-uploads.ts' }, { file: 'data/active-tasks.tsx' },
-  // Phase C: the Diary (all tabs), Agents, Engine (and its administrator controls), Spaces and Coworkers, with their model, API and rule files.
+  // Phase C: the Diary (all tabs), Agents, Engine (and its administrator controls), Spaces and Assistants, with their model, API and rule files.
   { file: 'surfaces/Diary.tsx' }, { file: 'surfaces/DiaryEditor.tsx' }, { file: 'surfaces/DiaryExtras.tsx' }, { file: 'surfaces/DiaryFileEditor.tsx' }, { file: 'surfaces/DiaryFiles.tsx' },
   { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
   { file: 'lib/diary-model.ts' }, { file: 'lib/diary-files-model.ts' }, { file: 'lib/diary-storage-model.ts' }, { file: 'data/diary-api.ts' },
@@ -546,11 +546,11 @@ const CONVERTED = [
   { file: 'data/agents-parse.ts', registeredBy: 'surfaces/Agents.tsx' }, { file: 'data/agents-api.ts', registeredBy: 'surfaces/Agents.tsx' },
   // The Engine sample tabs (downloads, auto-tune, usage with sample numbers) are the same kind of preview.
   { file: 'surfaces/Engine.tsx', allow: ["Search Hugging Face or paste a GGUF link", "Search Hugging Face", "Start auto-tune", "Start an auto-tune run?", "Host MS02, both B50 GPUs. About 25 minutes. Chat on local models is paused while it runs.", "Start run", "Revert to last config", "Preview only: no run was started. Phase 2 wires this to the auto-tune script.", "Activity · last 20 weeks", "Usage over the last 20 weeks"] },
-  { file: 'surfaces/EngineAdmin.tsx' }, { file: 'data/engine-api.ts' }, { file: 'data/engine-admin.ts' },
+  { file: 'surfaces/EngineAdmin.tsx' }, { file: 'surfaces/EngineLive.tsx' }, { file: 'surfaces/EngineDevices.tsx' }, { file: 'data/poll.ts' }, { file: 'data/engine-api.ts' }, { file: 'data/engine-admin.ts' },
   // Models & connections (2026-12-01): Get a model (the paste field) and Connections (cloud accounts, services, machines).
   { file: 'surfaces/EngineGet.tsx' }, { file: 'surfaces/EngineConnections.tsx' },
   { file: 'surfaces/Spaces.tsx' }, { file: 'surfaces/SpacePageEditor.tsx' }, { file: 'surfaces/space-parts.tsx' }, { file: 'lib/spaces-model.ts' },
-  { file: 'surfaces/Coworkers.tsx' }, { file: 'surfaces/CoworkerForm.tsx' }, { file: 'lib/coworkers-model.ts' },
+  { file: 'surfaces/Assistants.tsx' }, { file: 'surfaces/AssistantForm.tsx' }, { file: 'lib/assistants-model.ts' },
   { file: 'data/open-approvals.ts' }, { file: 'genui/Renderer.tsx' },
 ];
 

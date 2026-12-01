@@ -21,7 +21,7 @@ The classic UI is deleted in one commit (subject "Remove the classic UI: v2 is t
 2. `/version.json` and `/api/ready` stay `no-store`; keep `/viewport.js`, `/layout-mode.js`, `/v2-boot.js` and the manifest served.
 3. `/device` only when native client sign-in is on.
 4. noevia's `build/web.Dockerfile` already runs `npm run build` and reads `dist/version.json`; nothing to change there. `tests/workflow/web-image-context.test.cjs` still needs the noevia-shaped workspace to pass (it did not pass in a bare checkout before this change either).
-5. The classic i18n catalogue segments under `src/shared/i18n/` (coworkers, customise, diary, models, projects, settings) are now loaded by no classic screen; trimming them is the separate catalogue clean-up (row I10), left out of this commit to keep it a pure deletion.
+5. The classic i18n catalogue segments under `src/shared/i18n/` (assistants, customise, diary, models, projects, settings) are now loaded by no classic screen; trimming them is the separate catalogue clean-up (row I10), left out of this commit to keep it a pure deletion.
 
 ## In plain words
 
@@ -39,7 +39,7 @@ Nothing is deleted until step 4, and the last release that still has classic sta
 **Decisions the owner must make (nothing is assumed):**
 
 1. Ten languages or English only for v2 (matrix A11). **Done on 2026-11-29 (G15a, G15b, G15c):** every v2 screen that shows text is in all ten languages, and the test `v2-i18n.test.cjs` fails if any file under `src/v2` gains an English sentence (outside the listed admin-only sample screens). What is left is not a language decision but the classic catalogue (row I10).
-2. Which of these does he use: Spaces, Coworkers, Customise (skills and tool servers), Code tasks, Research, the browser tool, chat organising (suggested projects and tags). Each "no" removes a large piece from the blocker list.
+2. Which of these does he use: Spaces, Assistants, Customise (skills and tool servers), Code tasks, Research, the browser tool, chat organising (suggested projects and tags). Each "no" removes a large piece from the blocker list.
 3. How long the "classic switch" stays after v2 becomes the default (proposed: one release, at least 14 days).
 4. The final yes to delete (stage 3). Agents must not infer it.
 
@@ -88,7 +88,7 @@ Proposed mechanism, no change to classic code at all:
 | `/settings`, `/settings/<section>` | `/#/settings/<page>` | a one-shot command: opens that Settings page (`appearance, keyboard, notifications, profile, security` go to Appearance or Account as listed in `entry-routes.ts` `SETTINGS`; `personalization` to Assistant; `memory`; `data` to Your data; `diary, connectors, providers` to Integrations; `users` to Members; `address` to Web address; `features, experimental`; `backups`), then the address becomes `/#/chat`. `usage` goes to `/#/engine/usage`, `machines` to `/#/engine/machines`, `models, status, capabilities` to `/#/engine`. Classic's own aliases (`general, language, shortcuts, instructions, account, archived`) apply first. A page an account is not offered (an administrator page for a member) opens the first page |
 | `/customise`, `/customise/<tab>`, `/customize`, `/plugins` | `/#/settings/integrations` | |
 | `/spaces`, `/spaces/<space>`, `/spaces/<space>/<page>` | `/#/spaces`, `/#/spaces/<space>`, `/#/spaces/<space>/<page>` | built 2026-11-29 (matrix H1, group G11); a server without the Spaces routes lands on chat home with a one-line notice |
-| `/coworkers`, `/coworkers/<id>` | `/#/coworkers`, `/#/coworkers/<id>` | built 2026-11-29 (matrix H2, G11); same notice where the server has no coworker routes |
+| classic's address under the old name (see `src/shared/legacy-assistant-names.ts`): the list and `<id>` | `/#/assistants`, `/#/assistants/<id>` | built 2026-11-29 (matrix H2, G11); the old segment is renamed in place and replaces the history entry, also when it is pasted into an open tab; same notice where the server has no assistant routes |
 | `/device?code=...` | stays a real page: v2 renders the approval page (matrix A6) | only while native sign-in is on |
 | `/ui-v2.html[#...]` | kept as it is today; `/` with the same hash once the server serves this page at `/` (`servedAtRoot`, off until stage 1b; keep one release) | the preview link testers use today |
 | any other path | `/` | classic reads any junk path as a new chat |
@@ -113,7 +113,7 @@ Method: I followed every relative import from `src/v2/main.tsx` through the whol
 | What | Files | Size | Notes |
 |---|---|---|---|
 | `src/App.tsx` (router and shell), `src/main.tsx` (entry), `index.html`, `vite.config.ts` | 4 | 140 KB, 2 282 lines for App | `main.tsx` also renders `/device`; `vite.config.ts` has the build stamp `__NOEVIA_BUILD__` v2 does not yet have (matrix A3). `tsconfig.json` lists `vite.config.ts` |
-| `src/components/**` classic-only | 167 of 179 files | 1.60 MB | Whole folders: `models/` (26 files, 349 KB), `code/` (11), `spaces/`, `coworkers/` (v2 now has its own Spaces and Coworkers screens, G11; the pure modules they share with classic must be moved to `src/shared` first: `spaces-api`, `specialists-api`, `spaces-limits`, `spaces-format`, `page-autosave`, `page-drafts`, `coworker-form`, `area-gate`, `space-page-search`, and `components/DiaryModal`'s `MarkdownPreview`), `plugins/`, `research/`, `browser/`, `connectors/`, `machines/` (except `api.ts`), `offsite-backup/`, `personalization/`, `features/`, `data/`, `shortcuts/`, `device/`, `web-address/`, `notifications/` (except `notify.ts`), `diary-graph/`, plus 76 top-level components (`ChatView`, `Sidebar`, `ProjectView`, `DiaryView`, `SetupWizard`, ...) |
+| `src/components/**` classic-only | 167 of 179 files | 1.60 MB | Whole folders: `models/` (26 files, 349 KB), `code/` (11), `spaces/`, `assistants/` (v2 now has its own Spaces and Assistants screens, G11; the pure modules they share with classic must be moved to `src/shared` first: `spaces-api`, `specialists-api`, `spaces-limits`, `spaces-format`, `page-autosave`, `page-drafts`, `assistant-form`, `area-gate`, `space-page-search`, and `components/DiaryModal`'s `MarkdownPreview`), `plugins/`, `research/`, `browser/`, `connectors/`, `machines/` (except `api.ts`), `offsite-backup/`, `personalization/`, `features/`, `data/`, `shortcuts/`, `device/`, `web-address/`, `notifications/` (except `notify.ts`), `diary-graph/`, plus 76 top-level components (`ChatView`, `Sidebar`, `ProjectView`, `DiaryView`, `SetupWizard`, ...) |
 | Top-level helper modules | 114 files | 475 KB | Named in the matrix, section I (`chat-frame`, `folder-import`, `diary-*`, `context-meter`, `open-approvals`, `sidebar-*`, `spaces-*`, ...) |
 | `src/styles/**` | 20 files | 891 KB, about 8 000 lines | v2 imports none of it (`src/v2/main.tsx`). **Keep** `src/styles/system/fonts/*.woff2` (3 files, 255 KB) and `fonts.css`: see B3 |
 | `src/motion/` | 2 files | 16 KB | Only user of the `motion` package |
@@ -174,7 +174,7 @@ Stage 5a is finished ahead of time. Every module under `src/` that v2 reaches no
 
 | From | To |
 |---|---|
-| `src/*.ts` and `src/*.tsx` that v2 reaches (82 files: `api`, `types`, `api-contract`, `request-cache`, `model-reads`, `settings-data`, `account-session`, `account-device-state`, `last-view`, `chat-drafts`, `page-drafts`, `user-preferences`, `chat-*`, `diary-*`, `spaces-*`, `specialists-api`, `coworker-form`, `area-gate`, `page-autosave`, `space-page-search`, `project-files`, `sources`, `folder-import`, `source-*`, `tool-*`, `transcript-*`, `response-style`, `memory-edit`, `stale-shell-guard`, `logo-calendar`, `hemisphere`, `passkey-later`, `code-panel-copy`, ...) | `src/shared/<same name>` |
+| `src/*.ts` and `src/*.tsx` that v2 reaches (82 files: `api`, `types`, `api-contract`, `request-cache`, `model-reads`, `settings-data`, `account-session`, `account-device-state`, `last-view`, `chat-drafts`, `page-drafts`, `user-preferences`, `chat-*`, `diary-*`, `spaces-*`, `specialists-api`, `assistant-form`, `area-gate`, `page-autosave`, `space-page-search`, `project-files`, `sources`, `folder-import`, `source-*`, `tool-*`, `transcript-*`, `response-style`, `memory-edit`, `stale-shell-guard`, `logo-calendar`, `hemisphere`, `passkey-later`, `code-panel-copy`, ...) | `src/shared/<same name>` |
 | `src/i18n/**` (88 files) | `src/shared/i18n/**` |
 | `components/DiaryModal.tsx` (`MarkdownPreview`, `splitUrlTail`, `tableEdges`) | `src/shared/markdown-preview.tsx` (the modal itself stays classic) |
 | `components/MathSpan.tsx`, `components/icons/**` | `src/shared/MathSpan.tsx`, `src/shared/icons/**` |
@@ -288,7 +288,7 @@ I could not read the server, so every line below is a check, not a finding. The 
 | build | `UI_PROXY_TARGET` (`vite.config.ts`, `vite.v2.config.ts`) | Dev server proxy to a deployed instance | Keep |
 | v2, per browser | `noevia.v2.showUnfinished` (localStorage; administrators only; `src/v2/lib/unfinished-model.ts`) | Shows the sample screens | Removed with the sample code (matrix section L) |
 | classic, per browser | the layout key (now `noevia-layout-mode`, moved from the old-brand key), `noevia:feature-flags`, the old palette key | Layout override, cached flags, palette | Die with classic |
-| server, feature switches | `nativeClientAuth`, `codeHarness`, `chatFraming`, `routingModes`, `previews`, and route presence for Spaces and Coworkers | Classic shows or hides pages by these | v2 must read the same flags (`GET /api/features`) where it builds the page; the live state is check 9 |
+| server, feature switches | `nativeClientAuth`, `codeHarness`, `chatFraming`, `routingModes`, `previews`, and route presence for Spaces and Assistants | Classic shows or hides pages by these | v2 must read the same flags (`GET /api/features`) where it builds the page; the live state is check 9 |
 | server, Agents | `NOEVIA_AGENTS_FEED` (noevia#3423, #3424) | v2-only Agents backend | Unchanged |
 | **new, server** | `UI_DEFAULT` = `classic` or `v2` | Which page `/` answers with | Added at stage 1b. Removed at stage 5 |
 | **new, browser** | cookie `noevia-ui` = `classic` or `v2`, set by `GET /ui/classic` and `GET /ui/v2` | Per-browser override of `UI_DEFAULT` | Added at stage 1a. Removed at stage 5 |

@@ -1,4 +1,4 @@
-// An area that depends on routes the server may not have yet (Spaces, Coworkers) is shown only
+// An area that depends on routes the server may not have yet (Spaces, Assistants) is shown only
 // when the server says it exists for this account (sbstndalton/noevia#2446). The probe is the list
 // route itself: 200 with the expected JSON shape means "there"; a 404 (server without the routes),
 // a 401/403/5xx, a network failure, or a 200 that is not the list (a host that answers every path

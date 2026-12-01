@@ -17,7 +17,7 @@ import '../i18n/projects';
 import '../i18n/shell';
 import { t as tNow, useT } from '../i18n';
 
-const BOX = 'min-h-24 max-h-72 overflow-y-auto rounded-md border border-border px-3 py-2 text-sm focus-visible:border-brand';
+const BOX = 'min-h-24 max-h-72 overflow-y-auto rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field';
 
 /** Saves one change to a project and re-reads the workspace so every screen shows what the server holds. */
 export function useProjectSave() {

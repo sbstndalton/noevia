@@ -81,7 +81,7 @@ export function StorageBanner({ storage }: { storage: StorageHealth }) {
   const n = storageNotice(storage.health);
   if (!n) return null;
   return (
-    <div role="alert" className={cn('flex flex-col gap-2 rounded-md border px-3 py-3 text-sm', n.tone === 'danger' ? 'border-danger text-fg' : 'border-border-strong bg-surface text-fg')}>
+    <div role="alert" className={cn('flex flex-col gap-2 rounded-md px-3 py-3 text-sm bg-field', n.tone === 'danger' ? 'text-fg bg-danger/10' : 'bg-surface text-fg')}>
       <p className="flex items-start gap-2 font-medium"><AlertTriangle className={cn('mt-0.5 size-4 shrink-0', n.tone === 'danger' ? 'text-danger' : 'text-fg-muted')} aria-hidden />{n.title}</p>
       <p className="text-fg-muted">{n.body}</p>
       <p className="text-fg-muted">{n.hint}</p>
@@ -99,7 +99,7 @@ export function ImportOfferNote({ storage, onOpen }: { storage: StorageHealth; o
   const status = storage.health.state === 'ok' || storage.health.state === 'slow' ? storage.health.status : null;
   if (!showsImportOffer(status?.mode, storage.kind)) return null;
   return (
-    <div role="note" className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface px-3 py-2 text-sm text-fg-muted">
+    <div role="note" className="flex flex-wrap items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted">
       <span className="flex-1">{t('diary.st.offerNote')}</span>
       <Button size="sm" variant="outline" onClick={onOpen}>{t('diary.st.lookCopy')}</Button>
     </div>
@@ -139,7 +139,7 @@ export function StorageCard({ storage, onCopied }: { storage: StorageHealth; onC
   };
 
   return (
-    <section aria-label={t('diary.st.whereKept')} className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-4 text-sm">
+    <section aria-label={t('diary.st.whereKept')} className="flex flex-col gap-3 rounded-lg bg-surface p-4 text-sm">
       <h2 className="text-sm font-medium text-fg">{t('diary.st.whereKept')}</h2>
       {storage.health.state === 'checking' && <p role="status" className="text-fg-subtle">{t('diary.st.checking')}</p>}
       {storage.health.state === 'down' && <p className="text-fg-muted">{t('diary.st.couldNotCheck')}</p>}

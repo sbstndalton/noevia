@@ -24,7 +24,7 @@ test('main.tsx fetches only the sign-in up front: the signed-in app, the setup s
 test('the shell keeps Chat in the first chunk and fetches every other surface and the Settings dialog when first opened', () => {
   const shell = read('shell', 'AppShell.tsx');
   assert.match(shell, /^import \{ ChatSurface \} from '\.\.\/surfaces\/Chat';$/m);
-  for (const [name, file] of [['AgentsSurface', 'Agents'], ['ProjectsSurface', 'Projects'], ['DiarySurface', 'Diary'], ['EngineSurface', 'Engine'], ['SpacesSurface', 'Spaces'], ['CoworkersSurface', 'Coworkers']]) {
+  for (const [name, file] of [['AgentsSurface', 'Agents'], ['ProjectsSurface', 'Projects'], ['DiarySurface', 'Diary'], ['EngineSurface', 'Engine'], ['SpacesSurface', 'Spaces'], ['AssistantsSurface', 'Assistants']]) {
     assert.match(shell, new RegExp(`const ${name} = lazyNamed\\(\\(\\) => import\\('\\.\\./surfaces/${file}'\\), '${name}'\\)`), name);
     assert.doesNotMatch(shell, new RegExp(`^import \\{[^}]*\\} from '\\.\\./surfaces/${file}';`, 'm'), `${file} is not imported statically`);
   }
@@ -95,6 +95,6 @@ test('the Drive, backup and setup waits use it, and no other timer in the Settin
     assert.match(src, /useVisibleInterval\(/, file.join('/'));
     assert.doesNotMatch(src, /setInterval/, `${file.join('/')} has no bare interval`);
   }
-  const engine = read('surfaces', 'Engine.tsx');
-  assert.match(engine, /document\.visibilityState === 'hidden' && started/, 'the Engine polls skip a hidden tab');
+  const poll = read('data', 'poll.ts');
+  assert.match(poll, /document\.visibilityState === 'hidden' && started/, 'the Engine polls skip a hidden tab');
 });

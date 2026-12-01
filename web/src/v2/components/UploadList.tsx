@@ -14,9 +14,9 @@ export function UploadList({ rows, onClear }: { rows: UploadRow[]; onClear?: () 
   return (
     <div className="flex flex-col gap-1.5" aria-label={t('uploads.adding')} role="group">
       {rows.map((r) => (
-        <div key={r.id} className="flex flex-col gap-1 rounded-md border border-border px-3 py-2 text-sm">
+        <div key={r.id} className="flex flex-col gap-1 rounded-md px-3 py-2 text-sm bg-field">
           <span className="flex items-center justify-between gap-2"><span className="truncate">{r.name}</span></span>
-          <span className={cn('text-xs', r.failed ? 'text-danger' : 'text-fg-subtle')} role={r.failed ? 'alert' : undefined}>{r.stage}</span>
+          <span className={cn('text-xs', r.failed ? 'text-danger' : 'text-fg-muted')} role={r.failed ? 'alert' : undefined}>{r.stage}</span>
           {!r.done && r.percent !== undefined && <Progress value={r.percent} aria-label={t('uploads.progress', { name: r.name })} />}
         </div>
       ))}

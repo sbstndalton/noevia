@@ -1,0 +1,9 @@
+{
+  "description": "A nested duplicate written with an escape (\"l\\u0061bel\" is \"label\") inside a field object. Given as raw JSON text.",
+  "spec_text": "{\"v\":1,\"root\":{\"type\":\"form\",\"id\":\"f\",\"fields\":[{\"id\":\"a\",\"kind\":\"text\",\"label\":\"A\",\"l\\u0061bel\":\"B\"}]}}",
+  "expect": {
+    "valid": false,
+    "code": "duplicate_key",
+    "path": "spec.root.fields[0]"
+  }
+}

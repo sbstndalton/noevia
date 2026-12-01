@@ -24,7 +24,7 @@ export function ProviderChoice({ providers, value, busy, onPick }: { providers: 
   return (
     <label className="flex flex-col gap-1 px-2 pb-2 text-xs text-fg-subtle">
       <span>{PICK_WORDS.provider}</span>
-      <select aria-label={PICK_WORDS.provider} value={value} disabled={busy} onChange={(e) => onPick(e.target.value)} className="min-h-touch w-full rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand">
+      <select aria-label={PICK_WORDS.provider} value={value} disabled={busy} onChange={(e) => onPick(e.target.value)} className="min-h-touch w-full rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">
         {providers.map((p) => <option key={p.id} value={p.id}>{providerName(p)}</option>)}
       </select>
       <span>{PICK_WORDS.providerHint}</span>
@@ -109,7 +109,7 @@ export function ContextChoice({ project, auto, busy, onPick }: { project: Projec
   return (
     <div className="flex flex-col gap-1.5 px-2 py-2">
       <span className="text-xs text-fg-subtle">{PICK_WORDS.context}</span>
-      <span role="radiogroup" aria-label={PICK_WORDS.context} className="inline-flex self-start rounded-md border border-border p-0.5 text-sm">
+      <span role="radiogroup" aria-label={PICK_WORDS.context} className="inline-flex self-start rounded-md p-0.5 text-sm bg-field">
         {([['low', PICK_WORDS.contextLow], ['high', PICK_WORDS.contextHigh]] as const).map(([id, label]) => (
           <button key={id} type="button" role="radio" aria-checked={value === id} disabled={busy} onClick={() => value !== id && onPick(id)}
             className={cn('h-7 rounded-sm px-3 disabled:opacity-50', value === id ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg')}>{label}</button>

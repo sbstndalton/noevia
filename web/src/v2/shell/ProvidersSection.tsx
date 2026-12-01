@@ -74,11 +74,11 @@ export function ProviderForm({ provider, allowShared, onSaved, onCancel }: { pro
     finally { setBusy(false); }
   };
   return (
-    <form className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-3" onSubmit={(e) => { e.preventDefault(); void submit(); }} aria-label={editing ? t('account.prov.change', { name: provider.label }) : t('account.prov.add')}>
+    <form className="flex flex-col gap-3 rounded-lg bg-surface p-3" onSubmit={(e) => { e.preventDefault(); void submit(); }} aria-label={editing ? t('account.prov.change', { name: provider.label }) : t('account.prov.add')}>
       {!editing && (
         <label className="flex flex-col gap-1.5 text-sm">
           <span className="text-xs text-fg-muted">{t('account.prov.kind')}</span>
-          <select aria-label={t('account.prov.kind')} value={preset} onChange={(e) => pick(e.target.value)} className="min-h-touch w-full rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand">
+          <select aria-label={t('account.prov.kind')} value={preset} onChange={(e) => pick(e.target.value)} className="min-h-touch w-full rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">
             {presets.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
           </select>
         </label>

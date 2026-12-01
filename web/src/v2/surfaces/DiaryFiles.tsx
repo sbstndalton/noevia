@@ -198,7 +198,7 @@ export function DiaryFiles({ userId, storage, active }: { userId: string; storag
             onBack={() => goTo(null)}
           /></Later>
         ) : (
-          <div className="hidden flex-col gap-2 rounded-lg border border-dashed border-border p-6 text-sm text-fg-subtle md:flex">
+          <div className="hidden flex-col gap-2 rounded-lg p-6 text-sm text-fg-subtle md:flex bg-surface">
             <p className="text-fg-muted">{t('diary.fi.pick')}</p>
             <p>{t('diary.fi.dailyEntries')}</p>
           </div>

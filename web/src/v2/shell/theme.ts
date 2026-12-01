@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { usePref } from '../lib/persist';
+import { segTones } from '../lib/seg-tones';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 
@@ -131,6 +132,26 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark'): Cust
   return CUSTOM_KEYS.every((k) => out[k]) ? (out as CustomColors) : null;
 }
 
+/**
+ * What a Theme Studio palette puts on :root: the page mode, whether true black applies, the dark/light text on the accent, and the inline custom
+ * properties (null = not set, so tokens.css decides). Besides the four picked colours it carries the Engine Live bar tones (src/v2/lib/seg-tones.ts):
+ * a mix of arbitrary picks cannot be promised 3:1 by CSS, so they are worked out here. Pure, so tests/client/v2-engine-seg-contrast.test.cjs applies a
+ * battery of palettes through the same path the shell uses.
+ */
+export function customRootState(custom: CustomColors, trueBlack: boolean) {
+  const mode: 'light' | 'dark' = luminance(custom.bg) > 0.4 ? 'light' : 'dark';
+  const oled = trueBlack && mode === 'dark';
+  const accentFg: 'dark' | 'light' = contrast(toHex([17, 17, 17]), custom.accent) >= contrast(toHex([255, 255, 255]), custom.accent) ? 'dark' : 'light';
+  const tones = segTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
+  const vars: Record<string, string | null> = {
+    // True black takes the page and surface colours from tokens.css, so the picked bg/surface are not set inline.
+    '--bg': oled ? null : custom.bg, '--surface': oled ? null : custom.surface, '--text': custom.text, '--accent': custom.accent,
+    '--seg-model': tones?.model ?? null, '--seg-kv': tones?.kv ?? null, '--seg-track': tones?.track ?? null,
+  };
+  return { mode, oled, accentFg, vars };
+}
+const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track'] as const;
+
 const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dark' =>
   choice === 'system' ? (prefersLight ? 'light' : 'dark') : choice;
 
@@ -151,22 +172,23 @@ export function useTheme(): {
     const mql = window.matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
       const ds = root.dataset;
-      const resolved = custom ? (luminance(custom.bg) > 0.4 ? 'light' : 'dark') : resolveMode(theme, mql.matches);
+      const state = custom ? customRootState(custom, appearance.trueBlack) : null;
+      const resolved = state ? state.mode : resolveMode(theme, mql.matches);
       const oled = appearance.trueBlack && resolved === 'dark';
       if (oled) ds.oled = 'on'; else delete ds.oled;
-      if (custom) {
-        ds.theme = luminance(custom.bg) > 0.4 ? 'light' : 'dark';
+      if (state) {
+        ds.theme = state.mode;
         ds.custom = 'on';
-        ds.accentFg = contrast(toHex([17, 17, 17]), custom.accent) >= contrast(toHex([255, 255, 255]), custom.accent) ? 'dark' : 'light';
+        ds.accentFg = state.accentFg;
         delete ds.preset;
-        // True black takes the page and surface colours from tokens.css, so the picked bg/surface are not set inline.
-        for (const k of CUSTOM_KEYS) if (oled && (k === 'bg' || k === 'surface')) root.style.removeProperty(`--${k}`); else root.style.setProperty(`--${k}`, custom[k]);
+        for (const [k, v] of Object.entries(state.vars)) if (v === null) root.style.removeProperty(k); else root.style.setProperty(k, v);
       } else {
         ds.theme = resolveMode(theme, mql.matches);
         delete ds.custom;
         delete ds.accentFg;
         if (appearance.preset === 'burgundy') delete ds.preset; else ds.preset = appearance.preset;
         for (const k of CUSTOM_KEYS) root.style.removeProperty(`--${k}`);
+        for (const k of SEG_KEYS) root.style.removeProperty(k);
       }
       ds.fontUi = appearance.fontUi;
       ds.fontDisplay = appearance.fontDisplay;

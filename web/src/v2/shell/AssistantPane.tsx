@@ -99,8 +99,8 @@ export function AssistantPane() {
               disabled={disabled}
               onClick={() => change({ style: id })}
               className={cn(
-                'flex flex-col gap-0.5 rounded-lg border p-3 text-left transition-colors duration-fast hover:bg-hover disabled:opacity-50',
-                draft.style === id ? 'border-brand' : 'border-border',
+                'flex flex-col gap-0.5 rounded-lg p-3 text-left transition-colors duration-fast hover:bg-hover disabled:opacity-50 bg-surface',
+                draft.style === id ? 'ring-2 ring-brand' : '',
               )}
             >
               <span className="text-sm font-medium text-fg">{t(`account.assistant.preset.${id}` as V2Key)}</span>
@@ -108,7 +108,7 @@ export function AssistantPane() {
             </button>
           ))}
         </div>
-        <details className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-3" open={advancedSet > 0 || undefined}>
+        <details className="flex flex-col gap-3 rounded-lg bg-surface p-3" open={advancedSet > 0 || undefined}>
           <summary className="cursor-pointer text-sm text-fg">{t('account.assistant.more')}{advancedSet ? ` · ${t('account.assistant.moreSet', { count: advancedSet })}` : ''}</summary>
           <div className="mt-3 flex flex-col gap-3">
             {ADVANCED_KEYS.map((k) => (
@@ -132,7 +132,7 @@ export function AssistantPane() {
         <label className="flex flex-col gap-1.5 text-sm">
           <span className="text-xs text-fg-muted">{t('account.assistant.custom')}</span>
           <Textarea
-            className="min-h-32 resize-y rounded-md border border-border p-3 text-sm focus-visible:border-brand"
+            className="min-h-32 resize-y rounded-md p-3 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field"
             value={draft.text}
             maxLength={max}
             rows={6}
@@ -145,7 +145,7 @@ export function AssistantPane() {
       </Section>
 
       <Section title={t('account.assistant.toldTitle')} hint={t('account.assistant.toldHint')}>
-        <div aria-live="polite" className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3">
+        <div aria-live="polite" className="flex flex-col gap-2 rounded-lg bg-surface p-3">
           {!saved
             ? <p className="text-xs text-fg-subtle">{t('account.assistant.notLoaded')}</p>
             : told.length

@@ -1,6 +1,9 @@
 import { isSystemModel } from './model-system';
 // Which models can answer a chat-generation prompt (#206). Mirrors
 // server/chat-model-kind.cjs, which rejects the same models server-side.
+// The two patterns below are DATA copied from the server's own rule, not a judgement about any named model: noevia-rs
+// `bins/noevia-server/src/model_kind.rs` `is_chat_generation_model` (the name contains "embed" or "rerank", or a label is one of the
+// embedding / reranking words, both folded to lower case in ASCII). `bins/noevia-server/src/auto_roles_routes.rs` `prepared` applies it to every role.
 const NON_CHAT_LABEL = /^(embedding|embeddings|rerank|reranking|reranker)$/i;
 const NON_CHAT_NAME = /embed|rerank/i;
 

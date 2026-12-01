@@ -87,7 +87,7 @@ export function ChatGptCard({ onChanged }: { onChanged?: () => void }) {
         {!login && (state === 'connected' || state === 'reconnect') && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmOff(true)}>{t('account.backups.disconnect')}</Button>}
       </Row>
       {login && (
-        <div role="status" aria-live="polite" className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3">
+        <div role="status" aria-live="polite" className="flex flex-col gap-2 rounded-lg bg-surface p-3">
           <p className="text-sm text-fg">{t('account.gpt.step1')} <a className="text-brand underline-offset-4 hover:underline" href={login.verificationUrl} target="_blank" rel="noopener noreferrer">{t('account.gpt.openPage')} <ExternalLink className="inline size-3" aria-hidden /></a></p>
           <p className="text-sm text-fg">{t('account.gpt.step2')} <output aria-label={t('account.gpt.codeLabel')} className="font-mono text-lg tracking-widest">{login.userCode}</output></p>
           <p className={note}>{t('account.gpt.waiting')}</p>

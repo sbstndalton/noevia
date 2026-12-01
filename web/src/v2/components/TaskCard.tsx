@@ -55,7 +55,7 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
   const full = task && !unreadable ? (task as CodeTask) : null;
   const output = full?.assistantOutput?.text?.trim() ?? '';
   return (
-    <section aria-label={t('projects.task.in', { repo: ref.repository })} aria-busy={!final} className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-elevated p-3 text-sm">
+    <section aria-label={t('projects.task.in', { repo: ref.repository })} aria-busy={!final} className="flex min-w-0 flex-col gap-2 rounded-lg bg-elevated p-3 text-sm">
       <header className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <span className="min-w-0 truncate font-medium">{t('projects.task.header', { repo: ref.repository })}</span>
         <span role="status" data-status={task?.status ?? 'loading'} className="shrink-0 text-xs text-fg-muted">{task ? taskStatus(task.status) : t('common.loading')}</span>

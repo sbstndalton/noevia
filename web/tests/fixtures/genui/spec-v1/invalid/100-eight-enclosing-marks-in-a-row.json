@@ -1,0 +1,30 @@
+{
+  "description": "Eight enclosing marks (category Me, U+20DD) in a row are stacked marks, like zalgo text.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "A\u20dd\u20dd\u20dd\u20dd\u20dd\u20dd\u20dd\u20dd",
+          "2"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "too_many_marks",
+    "path": "spec.root.rows[0][0]"
+  }
+}

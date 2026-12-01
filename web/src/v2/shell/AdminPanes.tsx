@@ -143,7 +143,7 @@ function Members({ selfId }: { selfId: string }) {
         {people && people.length === 0 && <p className="text-xs text-fg-subtle">{t('account.admin.nobody')}</p>}
         <ul aria-label={t('account.admin.peopleLabel')} className="flex flex-col gap-2">
           {(people ?? []).map((p) => (
-            <li key={p.id} className="flex min-h-touch flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-surface p-3">
+            <li key={p.id} className="flex min-h-touch flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-surface p-3">
               {/* The name keeps one line (the full name is in the tooltip); the badges and buttons sit beside it when
                   there is room and drop to their own line when there is not, so nothing overlaps at any width. */}
               <span className="flex min-w-0 flex-1 basis-32 flex-col">
@@ -160,7 +160,7 @@ function Members({ selfId }: { selfId: string }) {
                       {p.disabled
                         ? <Button size="sm" variant="secondary" disabled={busy} aria-label={t('account.admin.switchBackOn', { name: p.displayName || p.username })} onClick={() => void run(() => setUserDisabled(p.id, false), t('account.admin.canSignIn', { name: p.displayName || p.username }), t('common.didNotSave'))}>{t('account.admin.switchOn')}</Button>
                         : <Button size="sm" variant="secondary" disabled={busy} aria-label={t('account.admin.switchOffFor', { name: p.displayName || p.username })} onClick={() => setConfirm({ kind: 'disable', person: p })}>{t('account.admin.switchOff')}</Button>}
-                      <Button size="sm" variant="outline" className="border-danger text-danger hover:bg-hover" disabled={busy} aria-label={t('account.admin.removeFor', { name: p.displayName || p.username })} onClick={() => { setTyped(''); setConfirm({ kind: 'remove', person: p }); }}>{t('common.remove')}</Button>
+                      <Button size="sm" variant="outline" className="text-danger hover:bg-hover bg-danger/10" disabled={busy} aria-label={t('account.admin.removeFor', { name: p.displayName || p.username })} onClick={() => { setTyped(''); setConfirm({ kind: 'remove', person: p }); }}>{t('common.remove')}</Button>
                     </>
                   )}
               </span>
@@ -176,7 +176,7 @@ function Members({ selfId }: { selfId: string }) {
       </Section>
 
       {link && (
-        <section aria-label={link.title} className="flex flex-col gap-2 rounded-lg border border-brand p-3">
+        <section aria-label={link.title} className="flex flex-col gap-2 rounded-lg p-3 bg-brand/10">
           <h3 className="text-sm font-medium text-fg">{link.title}</h3>
           <p className="text-xs text-fg-muted">{link.hint}</p>
           <p className="text-xs text-warning">{t('account.admin.linkOnce')}</p>

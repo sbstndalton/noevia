@@ -1,0 +1,25 @@
+{
+  "description": "The version is required.",
+  "spec": {
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A"
+        },
+        {
+          "id": "b",
+          "label": "Option B"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "missing_key",
+    "path": "spec"
+  }
+}

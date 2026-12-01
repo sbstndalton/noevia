@@ -64,10 +64,10 @@ test('code tasks: running and waiting tasks are counted apart; a refused cancel 
 
 test('Settings > Layout lists only the surfaces this person can open', async () => {
   const { surfaceListHint } = await server.ssrLoadModule('/src/v2/lib/unfinished-model.ts');
-  const base = { unfinished: false, agentsAvailable: false, isAdmin: false, diaryEnabled: true, spacesAvailable: false, coworkersAvailable: false };
+  const base = { unfinished: false, agentsAvailable: false, isAdmin: false, diaryEnabled: true, spacesAvailable: false, assistantsAvailable: false };
   assert.equal(surfaceListHint(base), 'Chat, Projects, Diary, Engine', 'a member with no agent backend: no Agents');
   assert.equal(surfaceListHint({ ...base, isAdmin: true }), 'Chat, Agents, Projects, Diary, Engine');
-  assert.equal(surfaceListHint({ ...base, agentsAvailable: true, diaryEnabled: false, spacesAvailable: true, coworkersAvailable: true }), 'Chat, Agents, Projects, Spaces, Coworkers, Engine');
+  assert.equal(surfaceListHint({ ...base, agentsAvailable: true, diaryEnabled: false, spacesAvailable: true, assistantsAvailable: true }), 'Chat, Agents, Projects, Spaces, Assistants, Engine');
   const dialog = read('v2', 'shell', 'SettingsDialog.tsx');
   assert.match(dialog, /surfaceListHint\(facts/, 'the page uses it');
   assert.doesNotMatch(read('v2', 'shell', 'layout-model.ts'), /Chat, Agents, Projects, Diary, Engine/, 'no fixed list that names Agents for everyone');

@@ -25,13 +25,15 @@ export function readLayoutMode(): LayoutMode {
   return migrateLayoutKey();
 }
 
-/** The saved choice: the Noevia key first, then the one used before the rename, which is moved under the new key and removed. */
+/** The saved choice: the Noevia key first, then the one used before the rename, which is moved under the new key and removed.
+ *  The old key is removed only once the new key holds a choice: if the browser refuses the write (storage full or blocked), the old key stays
+ *  and keeps answering, so the choice is not lost on the next load. */
 export function migrateLayoutKey(): LayoutMode {
   const saved = safeLocal.get(LAYOUT_KEY);
   const old = safeLocal.get(LEGACY_LAYOUT_KEY);
   if (old !== null) {
-    if (!isLayoutMode(saved) && isLayoutMode(old)) safeLocal.set(LAYOUT_KEY, old);
-    safeLocal.remove(LEGACY_LAYOUT_KEY);
+    const kept = isLayoutMode(saved) || !isLayoutMode(old) || safeLocal.set(LAYOUT_KEY, old);
+    if (kept) safeLocal.remove(LEGACY_LAYOUT_KEY);
   }
   if (isLayoutMode(saved)) return saved;
   return isLayoutMode(old) ? old : 'auto';

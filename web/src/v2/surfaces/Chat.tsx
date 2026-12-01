@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown, ArrowUpRight, CalendarDays, Check, ChevronLeft, ChevronRight, Copy, Lightbulb, Pencil, PenLine, Play, RotateCcw, Server, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -11,6 +11,7 @@ import type { SkillPin } from '../../shared/api-contract';
 import { ChatLinks } from '../components/ChatLinks';
 import { RouteWhy } from '../components/RouteWhy';
 import { RouteBadge } from '../components/RouteBadge';
+import { RouteFallbackNote } from '../components/RouteFallbackNote';
 import { toolScopeText } from '../../shared/chat-labels';
 import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
 import { t as sharedT } from '../../shared/i18n';
@@ -38,7 +39,7 @@ import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useSubroute } from '../shell/routes';
-import { useShell } from '../shell/shell-context';
+import { ShellContext, useShell } from '../shell/shell-context';
 import { SUGGESTIONS } from '../data/mock';
 import { useSession } from '../data/session';
 import { fetchInstalledModels } from '../../shared/api';
@@ -197,6 +198,7 @@ const onUiEvent = (e: UiEvent) => { (window as unknown as { __uiEvents?: UiEvent
 
 function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?: Message; last: boolean; chat: ChatApi; project?: Project | null }) {
   const t = useT();
+  const openSettings = useContext(ShellContext)?.openSettings;
   const live = last && chat.streaming;
   const cutOff = !live && last && (m.interrupted || m.stopped);
   const answers = answerCount(prev);
@@ -239,7 +241,9 @@ function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?:
       )}
       {m.error && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-sm text-danger bg-danger/10">
-          <span className="flex-1">{m.failure || m.content || t('chat.replyFailed')}</span>
+          <span className={cn('flex-1', m.failureAction && 'basis-full')}>{m.failure || m.content || t('chat.replyFailed')}</span>
+          {/* #3505: every saved Automatic role names a model that is gone: the way out is Settings, where the roles are chosen. */}
+          {m.failureAction === 'auto-roles' && openSettings && <Button size="sm" variant="secondary" onClick={() => openSettings('Engine')}>{t('chat.route.fallback.choose')}</Button>}
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
@@ -250,6 +254,7 @@ function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?:
           {m.content && <Button size="sm" variant="secondary" onClick={chat.continueReply}><Play /> {t('chat.interrupted.continue')}</Button>}
         </div>
       )}
+      {!live && !m.error && <RouteFallbackNote reply={m} />}
       {m.routingDecision && !live && !m.error && <RouteWhy decision={m.routingDecision} />}
       {m.routeTarget && !m.error && <RouteBadge target={m.routeTarget} />}
       {(m.toolScope || m.skillScope) && !m.error && (
@@ -458,7 +463,7 @@ export function ChatSurface() {
     return () => { live = false; };
   }, [empty]);
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
-  const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : `Noevia${m.senderLabel ? ` (${m.senderLabel})` : ''}`}**\n\n${m.content}`).join('\n\n');
+  const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
   const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
@@ -548,7 +553,7 @@ export function ChatSurface() {
         </>
       )}
       {drop.over && (
-        <div aria-hidden className="pointer-events-none absolute inset-2 flex items-center justify-center rounded-xl border border-dashed border-brand bg-surface/80 text-sm text-fg">
+        <div aria-hidden className="pointer-events-none absolute inset-2 flex items-center justify-center rounded-xl bg-surface/90 text-sm text-fg ring-2 ring-brand">
           {t('chat.dropFiles')}
         </div>
       )}

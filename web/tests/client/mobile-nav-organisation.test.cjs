@@ -1,6 +1,6 @@
 'use strict';
 // Mobile navigation organisation: the bottom bar owns Chat, Agents, Diary and More; the mobile sidebar keeps
-// only quick actions and chats; More groups Projects (and Spaces, Coworkers, Engine) under Workspace and Settings
+// only quick actions and chats; More groups Projects (and Spaces, Assistants, Engine) under Workspace and Settings
 // under App; the Settings dialog has a search field, and on a phone its page chooser keeps clear of the close button.
 const test = require('node:test');
 const assert = require('node:assert/strict');

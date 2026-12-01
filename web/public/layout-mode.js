@@ -44,8 +44,10 @@
       const saved = localStorage.getItem(KEY);
       const old = localStorage.getItem(OLD_KEY);
       if (old !== null) {
-        if (!MODES.includes(saved) && MODES.includes(old)) localStorage.setItem(KEY, old);
-        localStorage.removeItem(OLD_KEY);
+        // The old key goes only once the new one holds a choice: a refused write (storage full) keeps it, so the choice survives the next load.
+        let kept = MODES.includes(saved) || !MODES.includes(old);
+        if (!kept) { try { localStorage.setItem(KEY, old); kept = true; } catch { /* refused: keep reading the old key */ } }
+        if (kept) localStorage.removeItem(OLD_KEY);
       }
       const now = MODES.includes(saved) ? saved : old;
       if (MODES.includes(now)) return now;

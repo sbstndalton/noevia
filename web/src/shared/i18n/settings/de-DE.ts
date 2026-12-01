@@ -910,6 +910,10 @@ export const DE_DE_SETTINGS: SettingsCatalogue = {
   'security.devices.revokeError': "Die App konnte nicht widerrufen werden. Versuche es erneut.",
   'features.item.routingModes.label': "Routing-Modi",
   'features.item.routingModes.description': "Jedes Konto wählt, wohin Auto seine Chats schickt: nur lokale Modelle, ein selbst benannter Cloud-Anbieter oder hybrid. Im Hybridmodus geht eine sensibel wirkende Nachricht (Tagebuchinhalt, Passwörter, Konto- oder Kartennummern, oder der Router hält sie für privat) nie ohne Nachfrage in die Cloud: Du wählst An die Cloud senden oder Lokal behalten, und ein Chat kann auf Nur lokal gestellt werden. Ein Modell, das du selbst auswählst, wird wie bisher verwendet, und Tagebuchtext und Projektbilder gehen weiterhin nie an einen Cloud-Anbieter.",
+  'features.item.engineView.label': "Engine-Ansicht",
+  'features.item.engineView.description': "Fügt der Engine-Seite einen Live-Bereich hinzu, der zeigt, wie es der Engine und jeder Maschine gerade geht. Er liest nur und ändert nichts. Aus, bis du ihn einschaltest.",
+  'features.item.enginePlacementApply.label': "Modelle verschieben (Engine-Ansicht)",
+  'features.item.enginePlacementApply.description': "Erlaubt Administratoren, in der Engine-Ansicht zu ändern, wo ein Modell läuft. Die Änderung wird in den Einstellungen des Modells gespeichert. Setzt voraus, dass die Engine-Ansicht eingeschaltet ist. Aus, bis du es einschaltest.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inferenz-Rechner",
   "settings.keywords.machines": "rechner maschine pi raspberry rock lan tailscale entfernt host embedding reranker entscheidung",

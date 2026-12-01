@@ -99,6 +99,8 @@ jobs:
           repository: sbstndalton/noevia
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: ws
+          # Full history: rs-pins/<ref>/ is git-archived from the noevia-rs commit the core lock pins.
+          fetch-depth: 0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
@@ -147,6 +149,21 @@ jobs:
           t="$RUNNER_TEMP/tree"; mkdir -p "$t/web" "$t/core" "$t/noevia/build" "$t/rs"
           # #1312: Node-only web acceptance context; native production assembly is tested separately.
           cp ws/build/web-supervisor.sh "$t/noevia/build/web-supervisor.sh"
+          # build/web.Dockerfile's dav-parse stage COPYs rs-pins/ and picks rs-pins/<NOEVIA_RS_REF>/ from
+          # core/server/dav-parse.lock. deploy/tools/assemble-release.sh (rs_pin) exports that ref with
+          # git archive from noevia's own history, after checking it is a noevia-rs commit that is an
+          # ancestor of the released commit; do the same here (#180). Without a lock (the synthetic
+          # sources of tests/workflow) the directory is just empty, as the COPY needs it to exist.
+          mkdir -p "$t/rs-pins"
+          if [ -f "$CORE/server/dav-parse.lock" ]; then
+            ref="$(sed -n 's/^NOEVIA_RS_REF=//p' "$CORE/server/dav-parse.lock" | tail -n 1)"
+            [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "core/server/dav-parse.lock pins '$ref', not a 40-char sha" >&2; exit 1; }
+            [ "$(git -C ws cat-file -t "$ref^{commit}" 2>/dev/null)" = commit ] || { echo "noevia has no commit $ref" >&2; exit 1; }
+            git -C ws merge-base --is-ancestor "$ref" HEAD || { echo "$ref is not in the history of noevia main" >&2; exit 1; }
+            [ "$(git -C ws cat-file -t "$ref:Cargo.toml" 2>/dev/null)" = blob ] || { echo "$ref is not a noevia-rs commit (no Cargo.toml at its root)" >&2; exit 1; }
+            mkdir -p "$t/rs-pins/$ref"
+            git -C ws archive --format=tar "$ref" | tar -x -C "$t/rs-pins/$ref"
+          fi
           git -C "$WEB" archive HEAD | tar -x -C "$t/web"
           git -C "$CORE" archive HEAD | tar -x -C "$t/core"
           printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\nNOEVIA_SERVICES_SHA=%s\n' "$(git -C ws rev-parse HEAD)" \

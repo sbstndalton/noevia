@@ -2,6 +2,7 @@ import { isDisplayableRoutingDecision } from '../../shared/current-routing';
 import type { RoutingDecision } from '../../shared/types';
 import '../i18n/chat';
 import { t, type V2Key } from '../i18n';
+import { fallbackNotes } from './route-fallback-note';
 
 // C8 Why Auto picked this model. Classic's RoutingDetails (ChatView.tsx) shows the same facts in the engine's words ("local logit", "decision service",
 // "uncalibrated preferences"); this says them for a person who has never heard of a router. The decision comes from the server on the reply
@@ -34,6 +35,8 @@ export interface RouteFacts {
   summary: string;
   /** Set when Noevia first leaned one way and used another. */
   lean: string | null;
+  /** #3505: one sentence for each role that answered with another model because its own is gone; [] for a reply with none (or a field that is not shaped right). */
+  fallbacks: string[];
   options: { id: string; name: string; for: string; score: string; chosen: boolean }[];
   /** How long the check took, when the server said. */
   took: string | null;
@@ -68,6 +71,7 @@ export function routeFacts(decision: unknown): RouteFacts | null {
     label: t('chat.why.label', { role: used }),
     summary,
     lean: leaned ? t('chat.why.leaned', { first: roleName(leaned), role: used }) : null,
+    fallbacks: fallbackNotes({ routingDecision: d }),
     options,
     took: Number.isFinite(d.latencyMs) && d.latencyMs !== null ? `${Math.max(1, Math.round(d.latencyMs))} ms` : null,
     note: t('chat.why.note'),

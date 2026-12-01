@@ -1,0 +1,50 @@
+// A generated "confirm" card is only a question in the chat. It must never look like a tool approval, never reach
+// the approval code, and the preview must send nothing anywhere (plan agents/plans/2026-12-01-web-generative-ui-in-chat.md §6).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const read = (...p) => fs.readFileSync(path.join(__dirname, '../..', ...p), 'utf8');
+const renderer = read('src/v2/genui/Renderer.tsx');
+const confirmSrc = (() => {
+  const from = renderer.indexOf('function Confirm(');
+  const to = renderer.indexOf('function Pairs(');
+  assert.ok(from > 0 && to > from, 'the Confirm component is in Renderer.tsx');
+  return renderer.slice(from, to);
+})();
+
+test('the confirm card is neutral: no brand button, no tool-call icons, no approve/allow/deny words, a fixed header and footer', () => {
+  assert.doesNotMatch(confirmSrc, /variant="(brand|default|destructive)"/);
+  assert.match(confirmSrc, /variant="secondary"/);
+  assert.doesNotMatch(confirmSrc, /\b(Check|X|Shield|Lock|Wrench|Terminal)\b/, 'no tool-call or status icons');
+  assert.doesNotMatch(confirmSrc, /approv|allow|deny|denied|grant|permission/i);
+  assert.doesNotMatch(confirmSrc, /ring-|border/, 'tone, not outlines');
+  assert.match(confirmSrc, /t\('chat\.genui\.confirmHeader'\)/);
+  assert.match(confirmSrc, /t\('chat\.genui\.confirmFooter'\)/);
+  assert.match(confirmSrc, /data-testid="genui-confirm"/);
+  assert.doesNotMatch(confirmSrc, /data-testid="[^"]*tool-approval/);
+});
+test('nothing in the genui folder reaches the approval code or the network', () => {
+  for (const f of ['Renderer.tsx', 'schema.ts']) {
+    const src = read('src/v2/genui', f).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, ''); // comments may talk about these words
+    assert.doesNotMatch(src, /tool-approvals|decideToolApproval|open-approvals|stop-approvals|settleReply/, f);
+    assert.doesNotMatch(src, /\bfetch\(|XMLHttpRequest|WebSocket|sendBeacon|streamChat|EventSource/, f);
+    assert.doesNotMatch(src, /dangerouslySetInnerHTML|innerHTML|\bhref=/, f);
+  }
+});
+test('the chat only logs card answers in the browser (a QA list); it sends none', () => {
+  const chat = read('src/v2/surfaces/Chat.tsx');
+  const line = /const onUiEvent = .*/.exec(chat);
+  assert.ok(line, 'onUiEvent exists');
+  assert.match(line[0], /__uiEvents/);
+  assert.doesNotMatch(line[0], /fetch|streamChat|decideToolApproval|api\./);
+  assert.match(chat, /m\.ui && !m\.error && !unfinished/, 'with Show unfinished off, the card is not drawn');
+});
+test('every locale has the new confirm words and none still has Approve/Reject words for cards', () => {
+  for (const loc of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+    const src = read('src/v2/i18n/chat', `${loc}.ts`);
+    for (const k of ['confirmHeader', 'confirmFooter', 'yes', 'no', 'answered']) assert.match(src, new RegExp(`"chat\\.genui\\.${k}":`), `${loc} lacks ${k}`);
+    for (const k of ['approve', 'approved', 'reject', 'rejected']) assert.doesNotMatch(src, new RegExp(`"chat\\.genui\\.${k}":`), `${loc} still has ${k}`);
+  }
+});

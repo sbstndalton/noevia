@@ -910,6 +910,10 @@ export const SV_SE_SETTINGS: SettingsCatalogue = {
   'security.devices.revokeError': "Appen kunde inte återkallas. Försök igen.",
   'features.item.routingModes.label': "Routningslägen",
   'features.item.routingModes.description': "Varje konto väljer vart Auto skickar sina chattar: bara lokala modeller, en molnleverantör det anger, eller hybrid. I hybrid skickas ett meddelande som ser känsligt ut (dagboksinnehåll, lösenord, konto- eller kortnummer, eller som routern bedömer som privat) aldrig till molnet utan att fråga: du väljer Skicka till molnet eller Behåll lokalt, och en chatt kan ställas in på Bara lokalt. En modell du väljer själv används som förut, och dagbokstext och projektbilder går fortfarande aldrig till en molnleverantör.",
+  'features.item.engineView.label': "Motorvy",
+  'features.item.engineView.description': "Lägger till en Live-del på Motor-sidan som visar hur motorn och varje maskin mår just nu. Den läser bara och ändrar ingenting. Av tills du slår på den.",
+  'features.item.enginePlacementApply.label': "Flytta modeller (Motorvy)",
+  'features.item.enginePlacementApply.description': "Låter administratörer ändra var en modell körs, i Motorvyn. Ändringen sparas i modellens inställningar. Kräver att Motorvyn är påslagen. Av tills du slår på den.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inferensmaskiner",
   "settings.keywords.machines": "maskiner maskin pi raspberry rock lan tailscale fjärr värd embedding reranker beslut",

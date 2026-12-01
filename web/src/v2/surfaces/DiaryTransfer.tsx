@@ -97,7 +97,7 @@ export function DiaryTransfer({ open, onOpenChange, managed, onImported }: { ope
                 {status && <p role="status" className="text-fg-muted">{status}</p>}
                 {error && <p role="alert" className="text-danger">{error}</p>}
                 {preview && (
-                  <div className="flex w-full flex-col gap-2 rounded-md border border-border p-3">
+                  <div className="flex w-full flex-col gap-2 rounded-md p-3 bg-field">
                     <p className="text-fg"><strong>{preview.destination}</strong><br />{t('diary.tf.counts', { files: filesText(preview.fileCount), folders: tPlural('diary.tf.folders', preview.directories.length), size: sizeText(preview.bytes) })}</p>
                     {preview.duplicates.length > 0 && <p className="text-fg-muted">{tPlural('diary.tf.dupes', preview.duplicates.length)}</p>}
                     {preview.conflicts.length > 0 && <p role="alert" className="text-danger">{t('diary.tf.taken')}</p>}

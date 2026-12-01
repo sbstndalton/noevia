@@ -248,13 +248,13 @@ export function DiaryFileEditor({ userId, path, known, listing, managed, onOpen,
       {ready && (
         <>
           {base.content === null && !dirty && <p role="note" className="text-sm text-fg-muted">{t('diary.fe.notExist')}</p>}
-          {restored && <p role="note" className="rounded-md border border-border bg-surface px-3 py-2 text-sm text-fg-muted">{t('diary.fe.restored')}</p>}
+          {restored && <p role="note" className="rounded-md bg-surface px-3 py-2 text-sm text-fg-muted">{t('diary.fe.restored')}</p>}
           {drafts.length > 0 && <p role="note" className="text-xs text-fg-subtle">{t('diary.fe.alsoUnsaved', { files: drafts.join(', ') })}</p>}
 
           <div role="group" aria-label={t('diary.fe.view')} className="flex gap-1.5">
             {(['edit', 'preview'] as const).map((m) => (
               <button key={m} type="button" aria-pressed={mode === m} onClick={() => setMode(m)}
-                className={cn('inline-flex h-7 items-center rounded-full border px-3 text-xs transition-colors duration-instant', mode === m ? 'border-transparent bg-selected font-medium text-fg' : 'border-border text-fg-muted hover:border-border-strong hover:text-fg')}>
+                className={cn('inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors duration-instant', mode === m ? 'bg-selected font-medium text-fg ring-2 ring-brand' : 'text-fg-muted hover:bg-field hover:text-fg')}>
                 {m === 'edit' ? t('diary.fe.write') : t('diary.fe.preview')}
               </button>
             ))}
@@ -286,7 +286,7 @@ export function DiaryFileEditor({ userId, path, known, listing, managed, onOpen,
                 className="min-h-72 font-mono text-sm"
               />
               {matches.length > 0 && (
-                <div id="diary-link-suggestions" className="mt-1 rounded-md border border-border bg-elevated p-1 shadow-raised">
+                <div id="diary-link-suggestions" className="mt-1 rounded-md bg-elevated p-1 shadow-raised">
                   <p role="status" className="px-2 py-1 text-xs text-fg-subtle">{t.plural('diary.fe.notesMatch', matches.length)}. {t('diary.fe.matchHint')}</p>
                   <ul role="listbox" aria-label={t('diary.fe.linkTo')}>
                     {matches.map((m, i) => (
@@ -303,7 +303,7 @@ export function DiaryFileEditor({ userId, path, known, listing, managed, onOpen,
               )}
             </div>
           ) : (
-            <div className="min-h-72 break-words rounded-md border border-border p-3 text-prose text-fg">
+            <div className="min-h-72 break-words rounded-md p-3 text-prose text-fg bg-field">
               <MarkdownPreview
                 text={text || t('diary.fe.empty')}
                 properties
@@ -320,7 +320,7 @@ export function DiaryFileEditor({ userId, path, known, listing, managed, onOpen,
             </div>
           )}
           {conflict && (
-            <div className="flex flex-col gap-2 rounded-md border border-border bg-surface p-3 text-sm">
+            <div className="flex flex-col gap-2 rounded-md bg-surface p-3 text-sm">
               {stored ? (
                 <>
                   <p className="font-medium text-fg">{t('diary.ed.savedNow')}</p>

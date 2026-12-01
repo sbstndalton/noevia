@@ -26,8 +26,8 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
-const BOX = 'min-h-20 max-h-60 overflow-y-auto rounded-md border border-border px-3 py-2 text-sm focus-visible:border-brand';
-const SELECT = 'h-control w-full min-w-0 rounded-md border border-border bg-bg px-2 text-sm focus-visible:border-brand disabled:opacity-50';
+const BOX = 'min-h-20 max-h-60 overflow-y-auto rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field';
+const SELECT = 'h-control w-full min-w-0 rounded-md bg-field px-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
 /** One task as a card: what it is doing, who must answer, the pipeline's evidence, and what it did. The same card the chat shows, in full. */
 function CodeTaskCard({ task, busy, onDecide, onStop }: { task: CodeTask | UnreadableTask; busy: string; onDecide: (task: CodeTask, d: 'approve' | 'approve_all' | 'deny', approvalId: string) => void; onStop: (task: CodeTask) => void }) {
@@ -174,9 +174,9 @@ export function CodeTab({ project, initial }: { project: Project; initial: CodeS
         <label className="flex flex-col gap-1 text-sm">{t('projects.code.whatShould')}
           <Textarea value={prompt} maxLength={8000} rows={3} disabled={noRepositories || running || !!busy} onChange={(e) => setPrompt(e.target.value)} aria-label={t('projects.code.whatAria')} className={BOX} placeholder={t('projects.code.whatPlaceholder')} />
         </label>
-        <fieldset className="flex flex-col gap-1.5 rounded-md border border-border p-3">
+        <fieldset className="flex flex-col gap-1.5 rounded-md p-3 bg-field">
           <legend className="px-1 text-sm font-medium">{t('projects.code.mayDo')}</legend>
-          <p className="text-xs text-fg-subtle">{t('projects.code.mayDoHint')}</p>
+          <p className="text-xs text-fg-muted">{t('projects.code.mayDoHint')}</p>
           <div className="grid gap-1 sm:grid-cols-2">
             {state.capabilities.map((a) => {
               const unavailable = !online && needsNetwork(a);

@@ -129,7 +129,7 @@ function PageEditor({ space, page, fresh, onBack }: { space: Space; page: Page; 
       {state.restored && <p role="status" className="text-sm text-fg-muted">{t('spaces.ed.restored')}</p>}
 
       {state.status === 'conflict' && (
-        <div role="alert" className="flex flex-col gap-3 rounded-lg border border-border-strong bg-surface p-4">
+        <div role="alert" className="flex flex-col gap-3 rounded-lg bg-surface p-4">
           <h2 className="text-base font-medium text-fg">{t('spaces.ed.conflictTitle')}</h2>
           <p className="text-sm text-fg-muted">{t('spaces.ed.conflictBody')}</p>
           {state.fault?.kind === 'load-failed' && <p id={faultId} className="text-sm text-danger">{t('spaces.fault.loadFailed')}</p>}
@@ -141,7 +141,7 @@ function PageEditor({ space, page, fresh, onBack }: { space: Space; page: Page; 
         </div>
       )}
       {state.status === 'error' && (
-        <div role="alert" className="flex flex-col gap-3 rounded-lg border border-border-strong bg-surface p-4">
+        <div role="alert" className="flex flex-col gap-3 rounded-lg bg-surface p-4">
           <p id={faultId} className="text-sm text-danger">{saveFaultText(state.fault, kept)}</p>
           {/* Editing the text saves again by itself; a retry button for a refused draft could only fail the same way. */}
           {state.fault?.kind === 'problem' ? null
@@ -158,8 +158,8 @@ function PageEditor({ space, page, fresh, onBack }: { space: Space; page: Page; 
       </div>
       {mode === 'write'
         ? <Textarea ref={textArea} aria-label={t('spaces.ed.contentAria')} spellCheck value={draft.content} aria-invalid={problemFault === 'too-large'} aria-describedby={faultShown ? faultId : undefined}
-            className="min-h-80 resize-y rounded-md border border-border p-3 text-prose focus-visible:border-brand" onChange={(e) => controller.edit({ content: e.target.value })} />
-        : <div role="region" aria-label={t('spaces.ed.preview')} className="min-h-80 break-words rounded-md border border-border p-3 text-prose text-fg"><MarkdownPreview text={draft.content || t('spaces.ed.nothingPreview')} /></div>}
+            className="min-h-80 resize-y rounded-md p-3 text-prose focus-visible:ring-2 focus-visible:ring-brand bg-field" onChange={(e) => controller.edit({ content: e.target.value })} />
+        : <div role="region" aria-label={t('spaces.ed.preview')} className="min-h-80 break-words rounded-md p-3 text-prose text-fg bg-field"><MarkdownPreview text={draft.content || t('spaces.ed.nothingPreview')} /></div>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         {nearLimit ? <span role="status" className="text-xs text-warning">{t('spaces.ed.bytesOf', { size: bytesText(bytes), max: bytesText(PAGE_BYTES_MAX) })}</span> : <span />}
         <Button variant="ghost" size="sm" onClick={() => setDeleting(true)}><Trash2 /> {t('spaces.ed.deletePage')}</Button>

@@ -15,7 +15,12 @@ export interface RoutingDecision {
   fallbackReason: string | null;
   /** #1070: the text-free cause behind a fallback (http-503, deadline, ...); absent on older records. */
   fallbackCause?: string | null;
+  /** #3505: the roles whose saved model was gone and which model answered instead. Read with parseFallbacks (route-fallbacks.ts), never trusted as typed. */
+  fallbacks?: unknown;
 }
+
+/** #3505: one Automatic role that answered with another model because its saved model is gone. `why` is the server's stable code ('model_gone'), '' when it sent none. */
+export interface RouteFallback { role: 'fast' | 'smart' | 'code' | 'creative' | 'vision'; was: string; now: string; why: string }
 
 /** #778: where a reply was sent and why (codes only). */
 export type RouteName = 'local' | 'cloud';
@@ -35,6 +40,8 @@ export interface Message {
   role: Role;
   senderLabel?: string;
   routingDecision?: RoutingDecision;
+  /** #3505: the roles that answered with another model on this reply; kept also when the turn has no routing decision. */
+  routeFallbacks?: RouteFallback[];
   /** #778: the local/cloud badge. */
   routeTarget?: RouteTarget;
   /** #778: a sensitive-looking turn waiting for Send to cloud / Keep local. Never persisted. */
@@ -58,6 +65,8 @@ export interface Message {
    *  text that had streamed in before the failure (shown as incomplete); absent on older error replies,
    *  where `content` is the sentence itself. */
   failure?: string;
+  /** #3505: a button the failure card offers beside Retry: 'auto-roles' opens Settings where the Automatic roles are chosen. */
+  failureAction?: 'auto-roles';
   warning?: string;
   /** Toolboxes the router picked for this reply, shown as "Using: …". */
   toolScope?: string;
@@ -114,6 +123,7 @@ export interface ReplyVariant {
   stats?: MessageStats;
   senderLabel?: string;
   routingDecision?: RoutingDecision;
+  routeFallbacks?: RouteFallback[];
   sources?: SourceRef[];
   /** #1784: this answer was stopped partway. */
   stopped?: true;
@@ -364,6 +374,8 @@ export interface HistoryEntry {
   content: string;
   model?: string;
   routingDecision?: RoutingDecision;
+  /** #3505: assistant turns: what fell back (see Message.routeFallbacks). Read back with parseFallbacks. */
+  routeFallbacks?: unknown;
   routeTarget?: RouteTarget;
   // Persisted so a reloaded chat still shows its thinking, tool activity and
   // cost. The server stores these opaquely and strips everything but
@@ -381,6 +393,8 @@ export interface HistoryEntry {
   /** #2116: assistant turns only: the reply failed. The sentence the person was shown, saved so a reload still shows
    *  the failure and Retry; `content` then holds only the text that had streamed in before it (usually none). */
   failure?: string;
+  /** #3505: assistant turns: the button the failure card offers beside Retry (see Message.failureAction). */
+  failureAction?: string;
   /** #1507: assistant turns only: the reply was saved partway and never finished (see interrupted-reply.ts). */
   interrupted?: true;
   /** #1784: assistant turns only: the person stopped the reply after part of its text had arrived. */

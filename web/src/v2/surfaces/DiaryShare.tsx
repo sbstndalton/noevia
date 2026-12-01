@@ -199,7 +199,7 @@ function ConnectorsSection() {
           {items.map((c) => (
             <li key={c.id} className="flex items-center gap-2 border-t border-border py-2 text-sm first:border-t-0">
               <span className="flex min-w-0 flex-1 flex-col"><span className="break-words text-fg">{c.name}</span><span className={note}>{t('diary.sh.added', { date: day(c.createdAt) })}</span></span>
-              <Button variant="outline" size="sm" className="shrink-0 border-danger text-danger hover:bg-hover" disabled={busy} aria-label={t('diary.sh.revokeName', { name: c.name })} onClick={() => setAsking(c)}>{t('diary.sh.revoke')}</Button>
+              <Button variant="outline" size="sm" className="shrink-0 text-danger hover:bg-hover bg-danger/10" disabled={busy} aria-label={t('diary.sh.revokeName', { name: c.name })} onClick={() => setAsking(c)}>{t('diary.sh.revoke')}</Button>
             </li>
           ))}
         </ul>
@@ -212,7 +212,7 @@ function ConnectorsSection() {
       </form>
 
       {made && (
-        <section aria-label={t('diary.sh.newAria')} className="flex flex-col gap-3 rounded-lg border border-brand p-3">
+        <section aria-label={t('diary.sh.newAria')} className="flex flex-col gap-3 rounded-lg p-3 bg-brand/10">
           <p role="status" className="text-sm text-warning">{t('diary.sh.copyNow')}</p>
           <SecretRow label={t('diary.sh.addressFor', { name: made.name })} value={made.url} />
           <SecretRow label={t('diary.sh.credentialFor', { name: made.name })} value={made.token} />

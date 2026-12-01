@@ -1,0 +1,62 @@
+{
+  "description": "A form holds at most 8 fields.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "form",
+      "id": "f",
+      "fields": [
+        {
+          "id": "f0",
+          "kind": "text",
+          "label": "Field 0"
+        },
+        {
+          "id": "f1",
+          "kind": "text",
+          "label": "Field 1"
+        },
+        {
+          "id": "f2",
+          "kind": "text",
+          "label": "Field 2"
+        },
+        {
+          "id": "f3",
+          "kind": "text",
+          "label": "Field 3"
+        },
+        {
+          "id": "f4",
+          "kind": "text",
+          "label": "Field 4"
+        },
+        {
+          "id": "f5",
+          "kind": "text",
+          "label": "Field 5"
+        },
+        {
+          "id": "f6",
+          "kind": "text",
+          "label": "Field 6"
+        },
+        {
+          "id": "f7",
+          "kind": "text",
+          "label": "Field 7"
+        },
+        {
+          "id": "f8",
+          "kind": "text",
+          "label": "Field 8"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "list_too_long",
+    "path": "spec.root.fields"
+  }
+}

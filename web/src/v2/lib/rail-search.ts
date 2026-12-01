@@ -1,11 +1,12 @@
 import type { Project } from '../../shared/types';
+import { LEGACY_ASSISTANTS_SEARCH_WORD } from '../../shared/legacy-assistant-names';
 import { SETTINGS_PAGES } from './entry-routes';
 import { searchSettings } from './settings-search';
 
 // C22 Search beyond chats. Classic's sidebar search also finds destinations and project files (Space pages come from the Spaces search in Rail.tsx). Typed text finds, besides chats:
-// the places Noevia has (Chat, Agents, Projects, Diary, Spaces, Coworkers, Engine), Settings pages by name or task word, and files in the person's projects. Pure, no React.
+// the places Noevia has (Chat, Agents, Projects, Diary, Spaces, Assistants, Engine), Settings pages by name or task word, and files in the person's projects. Pure, no React.
 
-export type Place = 'chat' | 'agents' | 'projects' | 'diary' | 'engine' | 'spaces' | 'coworkers';
+export type Place = 'chat' | 'agents' | 'projects' | 'diary' | 'engine' | 'spaces' | 'assistants';
 export type DestinationHit =
   | { kind: 'place'; id: Place; label: string }
   | { kind: 'settings'; id: string; label: string; slug: string; via: string | null };
@@ -18,7 +19,7 @@ const PLACES: { id: Place; label: string; words: string }[] = [
   { id: 'diary', label: 'Diary', words: 'journal notes entry' },
   { id: 'engine', label: 'Engine', words: 'models usage downloads machines' },
   { id: 'spaces', label: 'Spaces', words: 'pages notes folders documents' },
-  { id: 'coworkers', label: 'Coworkers', words: 'assistants teammates helpers' },
+  { id: 'assistants', label: 'Assistants', words: `helpers teammates ${LEGACY_ASSISTANTS_SEARCH_WORD}` },
 ];
 /** The most a search shows of each kind. */
 export const MAX_DESTINATIONS = 5;

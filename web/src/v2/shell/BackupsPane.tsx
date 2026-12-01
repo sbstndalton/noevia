@@ -61,7 +61,7 @@ function driveCopyText(g: GoogleState): { text: string; bad: boolean } {
 /** One fact: a label and its value. Wraps instead of overflowing at phone width. */
 function Fact({ label, children, bad }: { label: string; children: React.ReactNode; bad?: boolean }) {
   return (
-    <div className="flex flex-wrap gap-x-3 gap-y-0.5 rounded-lg border border-border bg-surface p-3">
+    <div className="flex flex-wrap gap-x-3 gap-y-0.5 rounded-lg bg-surface p-3">
       <dt className="w-40 shrink-0 text-xs text-fg-subtle">{label}</dt>
       <dd className={`min-w-0 flex-1 basis-48 break-words text-sm ${bad ? 'text-danger' : 'text-fg'}`}>{children}</dd>
     </div>
@@ -146,7 +146,7 @@ function Backups() {
 
       {status && (
         <>
-          {reason && <p role="status" className="rounded-lg border border-warning px-3 py-2 text-sm text-warning">{reason}</p>}
+          {reason && <p role="status" className="rounded-lg px-3 py-2 text-sm text-warning bg-warning/10">{reason}</p>}
           {lastBackup?.incomplete && <p role="status" className="text-xs text-warning">{skipped > 0 ? t.plural('account.backups.incomplete', skipped) : t('account.backups.incompleteSome')}</p>}
           {unreadable > 0 && <p role="status" className="text-xs text-warning">{t.plural('account.backups.unreadable', unreadable)}</p>}
           {status.waitingForQuietWindow && <p role="status" className="text-xs text-fg-muted">{t('account.backups.quiet')}</p>}
@@ -262,9 +262,9 @@ export function RecoveryKey() {
           <a className={buttonVariants({ variant: 'ghost' })} href={RECOVERY_KEY_URL} download>{t('account.backups.downloadKey')}</a>
         </div>
       ) : (
-        <section aria-label={t('account.backups.keyTitle')} className="flex flex-col gap-2 rounded-lg border border-brand p-3">
+        <section aria-label={t('account.backups.keyTitle')} className="flex flex-col gap-2 rounded-lg p-3 bg-brand/10">
           <p className="text-xs text-fg-muted">{t('account.backups.keyOnce')}</p>
-          <Textarea readOnly rows={3} value={secret} aria-label={t('account.backups.theKey')} onFocus={(e) => e.currentTarget.select()} className="field-sizing-fixed min-w-0 resize-none break-all rounded-md border border-border bg-surface p-2 font-mono text-xs" />
+          <Textarea readOnly rows={3} value={secret} aria-label={t('account.backups.theKey')} onFocus={(e) => e.currentTarget.select()} className="field-sizing-fixed min-w-0 resize-none break-all rounded-md bg-surface p-2 font-mono text-xs" />
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={() => void copyKey()}>{copy === 'done' ? <Check className="text-success" /> : <Copy />} {copy === 'done' ? t('common.copied') : t('account.backups.copyKey')}</Button>
             <Button variant="ghost" onClick={hide}><EyeOff />{t('account.backups.hideKey')}</Button>
@@ -298,7 +298,7 @@ export function DriveSection({ google: g, working, locked, reload, onConnect, on
           </dl>
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" disabled={locked} onClick={onCopy}>{working === 'copy' ? t('account.backups.copying') : t('account.backups.copyNow')}</Button>
-            <Button variant="outline" className="border-danger text-danger hover:bg-hover" disabled={locked} onClick={onDisconnect}>{t('account.backups.disconnectDrive')}</Button>
+            <Button variant="outline" className="text-danger hover:bg-hover bg-danger/10" disabled={locked} onClick={onDisconnect}>{t('account.backups.disconnectDrive')}</Button>
           </div>
         </>
       )}
@@ -307,7 +307,7 @@ export function DriveSection({ google: g, working, locked, reload, onConnect, on
         <div className="flex flex-col gap-2" aria-live="polite">
           <p className="text-sm text-fg-muted">{httpsUrl(g.verificationUrl) ? <>{t('account.backups.openGoogleAt')} <a className="break-all text-brand underline-offset-4 hover:underline" href={httpsUrl(g.verificationUrl)} target="_blank" rel="noreferrer">{(httpsUrl(g.verificationUrl) ?? '').replace(/^https?:\/\//, '')}</a>. </> : null}{t('account.backups.typeCode')}</p>
           <div className="flex flex-wrap items-center gap-2">
-            <output aria-label={t('account.backups.googleCode')} className="rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-base tracking-widest text-fg">{g.userCode}</output>
+            <output aria-label={t('account.backups.googleCode')} className="rounded-md bg-surface px-3 py-1.5 font-mono text-base tracking-widest text-fg">{g.userCode}</output>
             <Button variant="secondary" onClick={() => { void navigator.clipboard?.writeText(g.userCode ?? '').then(() => setCodeCopied(true), () => undefined); }}>{codeCopied ? t('common.copied') : t('account.backups.copyCode')}</Button>
           </div>
           <p className="text-xs text-fg-subtle">{t('account.backups.waitingAllow')}</p>

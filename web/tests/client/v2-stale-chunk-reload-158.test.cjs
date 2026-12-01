@@ -18,7 +18,7 @@ test('a failed chunk load reloads once, then lets the error through within the m
   const { reloadOnceForNewBuild } = await server.ssrLoadModule('/src/v2/shell/lazy.tsx');
   const store = memStore();
   let reloads = 0;
-  const err = new TypeError('Failed to fetch dynamically imported module: /v2-assets/Coworkers-old.js');
+  const err = new TypeError('Failed to fetch dynamically imported module: /v2-assets/Assistants-old.js');
   const first = reloadOnceForNewBuild(err, store, () => { reloads += 1; }, 1_000_000);
   assert.equal(reloads, 1, 'the first failure reloads the page');
   const settled = await Promise.race([first.then(() => 'resolved', () => 'rejected'), new Promise((r) => setTimeout(() => r('pending'), 20))]);
@@ -40,7 +40,7 @@ test('without storage the error shows (no reload loop possible)', async () => {
 test('offline: a failed chunk load does not reload (it would land on the offline page and lose unsent text)', async () => {
   const { reloadOnceForNewBuild } = await server.ssrLoadModule('/src/v2/shell/lazy.tsx');
   let reloads = 0;
-  const err = new TypeError('Failed to fetch dynamically imported module: /v2-assets/Coworkers-old.js');
+  const err = new TypeError('Failed to fetch dynamically imported module: /v2-assets/Assistants-old.js');
   await assert.rejects(reloadOnceForNewBuild(err, memStore(), () => { reloads += 1; }, 5_000_000, false), /dynamically imported/);
   assert.equal(reloads, 0);
 });

@@ -63,3 +63,9 @@ test('defect 9: the stopped-reply note is a translation key, not an English lite
   assert.match(chat, /t\('chat\.stoppedByYou'\)/);
   assert.match(en, /"chat\.stoppedByYou": "You stopped this reply\."/);
 });
+
+test('#173 review: Copy chat words the sender like the sender line, so a code-task reply (saved as "Task", or the old brand) reads in the interface language', () => {
+  const transcript = chat.slice(chat.indexOf('const transcript = () =>'), chat.indexOf('\n', chat.indexOf('const transcript = () =>')));
+  assert.match(transcript, /senderLabelText\(t, m\.senderLabel\)/);
+  assert.doesNotMatch(transcript, /\(\$\{m\.senderLabel\}\)/, 'the raw stored token is never copied');
+});

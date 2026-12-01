@@ -88,13 +88,13 @@ test('the classic client is gone: no classic entry, config or page is left, and 
   assert.deepEqual(fs.readdirSync(path.join(ROOT, 'src')).sort(), ['global.d.ts', 'shared', 'v2']);
 });
 
-test('the five core surfaces, the two the server may add (Spaces, Coworkers), and the mobile tab bar are fixed', () => {
+test('the five core surfaces, the two the server may add (Spaces, Assistants), and the mobile tab bar are fixed', () => {
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
-  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'coworkers'\]/);
+  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More; Projects sits under More with the other surfaces.
   assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);
-  assert.match(shell, /const MORE_SURFACES: Surface\[\] = \['projects', 'engine', 'spaces', 'coworkers'\]/);
+  assert.match(shell, /const MORE_SURFACES: Surface\[\] = \['projects', 'engine', 'spaces', 'assistants'\]/);
   assert.match(shell, /More/);
 });
 
@@ -143,7 +143,8 @@ test('Theme Studio derives roles from four picked colours and the controls map t
   assert.match(settings, /settings\.contrast\.low/);
   const themeTs = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8');
   assert.match(themeTs, /usePref<Appearance>\('appearance'/, 'appearance persists in localStorage');
-  assert.match(themeTs, /root\.style\.setProperty\(`--\$\{k\}`/, 'custom colours apply on :root');
+  assert.match(themeTs, /root\.style\.setProperty\(k, v\)/, 'custom colours apply on :root');
+  for (const k of ['bg', 'surface', 'text', 'accent']) assert.match(themeTs, new RegExp(`'--${k}': ${k === 'bg' || k === 'surface' ? 'oled \\? null : ' : ''}custom\\.${k}`), `--${k} is one of the inline properties`);
 });
 
 // Settings → Layout (2026-11-28). layout-model.ts is plain TypeScript with no imports, so Node's

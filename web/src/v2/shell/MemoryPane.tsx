@@ -142,7 +142,7 @@ export function MemoryPane() {
           </div>
         )}
         {memory && lines.length === 0 && (
-          <p className="rounded-lg border border-border bg-surface p-3 text-sm text-fg-muted">
+          <p className="rounded-lg bg-surface p-3 text-sm text-fg-muted">
             {t('account.memory.empty')}
           </p>
         )}
@@ -151,7 +151,7 @@ export function MemoryPane() {
             {lines.map((line, i) => (
               <li key={`${i}:${line}`}>
                 {editing?.index === i ? (
-                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-brand bg-surface p-3">
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg p-3 bg-brand/10">
                     <Input
                       aria-label={t('account.memory.editThis')}
                       className="min-w-0 flex-1"
@@ -172,7 +172,7 @@ export function MemoryPane() {
                   <Row label={line}>
                     <span className="flex shrink-0 gap-1.5">
                       <Button size="sm" variant="secondary" disabled={busy} aria-label={t('account.memory.editLine', { line })} onClick={() => setEditing({ index: i, text: line })}>{t('common.edit')}</Button>
-                      <Button size="sm" variant="outline" className="border-danger text-danger hover:bg-hover" disabled={busy} aria-label={t('account.memory.forgetLine', { line })} onClick={() => setConfirm({ kind: 'forget', index: i })}>{t('account.memory.forget')}</Button>
+                      <Button size="sm" variant="outline" className="text-danger hover:bg-hover bg-danger/10" disabled={busy} aria-label={t('account.memory.forgetLine', { line })} onClick={() => setConfirm({ kind: 'forget', index: i })}>{t('account.memory.forget')}</Button>
                     </span>
                   </Row>
                 )}
@@ -193,7 +193,7 @@ export function MemoryPane() {
           </form>
         )}
         {memory && lines.length > 0 && (
-          <Button variant="outline" className="self-start border-danger text-danger hover:bg-hover" disabled={busy} onClick={() => setConfirm({ kind: 'clear' })}>{t('account.memory.forgetAll')}</Button>
+          <Button variant="outline" className="self-start text-danger hover:bg-hover bg-danger/10" disabled={busy} onClick={() => setConfirm({ kind: 'clear' })}>{t('account.memory.forgetAll')}</Button>
         )}
         {message && <p role={message.ok ? 'status' : 'alert'} className={message.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{message.text}</p>}
       </Section>
@@ -212,18 +212,18 @@ export function MemoryPane() {
         )}
         {projects !== null && !projectsError && withProjects.length === 0 && <p className="text-xs text-fg-subtle">{t('account.memory.noProjectLines')}</p>}
         {withProjects.map((p) => (
-          <div key={p.id} role="group" aria-label={t('account.memory.projectRemembers', { name: p.name })} className="flex min-w-0 flex-col gap-2 rounded-lg border border-border p-3">
+          <div key={p.id} role="group" aria-label={t('account.memory.projectRemembers', { name: p.name })} className="flex min-w-0 flex-col gap-2 rounded-lg p-3 bg-surface">
             <h4 className="min-w-0 truncate text-sm font-medium text-fg">{p.name}{!useProject && <span className="text-xs font-normal text-fg-subtle"> · {t('account.memory.notBeingSent')}</span>}</h4>
             <ul aria-label={t('account.memory.projectLines', { name: p.name })} className="flex flex-col gap-2">
               {p.memories.map((line, i) => (
                 <li key={`${i}:${line}`}>
                   <Row label={line}>
-                    <Button size="sm" variant="outline" className="shrink-0 border-danger text-danger hover:bg-hover" disabled={busy} aria-label={t('account.memory.forgetInProject', { name: p.name, line })} onClick={() => setConfirm({ kind: 'project-forget', projectId: p.id, index: i })}>{t('account.memory.forget')}</Button>
+                    <Button size="sm" variant="outline" className="shrink-0 text-danger hover:bg-hover bg-danger/10" disabled={busy} aria-label={t('account.memory.forgetInProject', { name: p.name, line })} onClick={() => setConfirm({ kind: 'project-forget', projectId: p.id, index: i })}>{t('account.memory.forget')}</Button>
                   </Row>
                 </li>
               ))}
             </ul>
-            <Button size="sm" variant="outline" className="self-start border-danger text-danger hover:bg-hover" disabled={busy} onClick={() => setConfirm({ kind: 'project-clear', projectId: p.id })}>{t('account.memory.clearProject', { name: p.name })}</Button>
+            <Button size="sm" variant="outline" className="self-start text-danger hover:bg-hover bg-danger/10" disabled={busy} onClick={() => setConfirm({ kind: 'project-clear', projectId: p.id })}>{t('account.memory.clearProject', { name: p.name })}</Button>
           </div>
         ))}
       </Section>

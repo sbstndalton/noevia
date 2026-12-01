@@ -40,7 +40,7 @@ export function SecretRow({ label, value }: { label: string; value: string }) {
   const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle');
   const copy = async () => { try { await navigator.clipboard.writeText(value); setState('done'); } catch { setState('failed'); } };
   return (
-    <div className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-surface p-3">
+    <div className="flex min-w-0 flex-col gap-1.5 rounded-lg bg-surface p-3">
       <span className="text-xs text-fg-muted">{label}</span>
       <Textarea readOnly rows={1} value={value} aria-label={label} spellCheck={false} autoComplete="off" onFocus={(e) => e.currentTarget.select()} className="min-h-0 min-w-0 break-all font-mono text-sm" />
       <span className="flex flex-wrap items-center gap-2">
@@ -51,7 +51,7 @@ export function SecretRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-const Danger = ({ children, ...p }: ComponentProps<typeof Button>) => <Button variant="outline" size="sm" className="shrink-0 border-danger text-danger hover:bg-hover" {...p}>{children}</Button>;
+const Danger = ({ children, ...p }: ComponentProps<typeof Button>) => <Button variant="outline" size="sm" className="shrink-0 text-danger hover:bg-hover bg-danger/10" {...p}>{children}</Button>;
 
 /** A confirm that names the consequence. */
 export function Confirm({ open, title, body, action, onConfirm, onClose }: { open: boolean; title: string; body: ReactNode; action: string; onConfirm: () => void; onClose: () => void }) {
@@ -127,7 +127,7 @@ function ConnectDevice({ share, onMade }: { share: SharingState; onMade: () => v
   return (
     <Section title={t('account.devices.connectTitle')} hint={t('account.devices.connectHint')}>
       {made ? (
-        <section aria-label={t('account.devices.connectEnter')} className="flex flex-col gap-3 rounded-lg border border-brand p-3">
+        <section aria-label={t('account.devices.connectEnter')} className="flex flex-col gap-3 rounded-lg p-3 bg-brand/10">
           <p role="status" className="text-sm text-warning">{t('account.devices.shownOnce')}</p>
           <SecretRow label={t('account.devices.address')} value={made.url} />
           <SecretRow label={t('account.devices.username')} value={made.username} />
@@ -232,7 +232,7 @@ function AppPasswords({ reload, address }: { reload: number; address: string }) 
       {items?.length === 0 && <p className={note}>{t('account.devices.noPasswords')}</p>}
       <ul aria-label={t('account.devices.appPasswordsTitle')} className="flex flex-col gap-2">
         {(items ?? []).map((p) => (
-          <li key={p.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-surface p-3">
+          <li key={p.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-surface p-3">
             <span className="flex min-w-0 flex-1 basis-48 flex-col">
               <span className="truncate text-sm text-fg" title={p.name}>{p.name}</span>
               <span className={`${note} break-words`}>{passwordFacts(p, p.lastUsedAt ? when : day)}</span>
@@ -243,7 +243,7 @@ function AppPasswords({ reload, address }: { reload: number; address: string }) 
       </ul>
 
       {secret && (
-        <section aria-label={t('account.devices.newPassword')} className="flex flex-col gap-3 rounded-lg border border-brand p-3">
+        <section aria-label={t('account.devices.newPassword')} className="flex flex-col gap-3 rounded-lg p-3 bg-brand/10">
           <p role="status" className="text-sm text-warning">{t('account.devices.saveNow')}</p>
           <SecretRow label={t('account.devices.passwordFor', { name: secret.name })} value={secret.password} />
           {address && <SecretRow label={t('account.devices.address')} value={address} />}
@@ -252,7 +252,7 @@ function AppPasswords({ reload, address }: { reload: number; address: string }) 
         </section>
       )}
 
-      <form className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-3" onSubmit={(e) => { e.preventDefault(); void make(); }}>
+      <form className="flex flex-col gap-3 rounded-lg bg-surface p-3" onSubmit={(e) => { e.preventDefault(); void make(); }}>
         <h4 className="text-sm text-fg">{t('account.devices.makeTitle')}</h4>
         <label className="flex flex-col gap-1.5 text-sm">
           <span className="text-xs text-fg-muted">{t('account.devices.deviceName')}</span>
@@ -315,7 +315,7 @@ function NativeApps() {
       {devices?.length === 0 && <p className={note}>{t('account.devices.noApps')}</p>}
       <ul aria-label={t('account.devices.appsTitle')} className="flex flex-col gap-2">
         {(devices ?? []).map((d) => (
-          <li key={d.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-surface p-3">
+          <li key={d.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-surface p-3">
             <span className="flex min-w-0 flex-1 basis-48 flex-col">
               <span className="truncate text-sm text-fg" title={d.clientName}>{d.clientName}</span>
               <span className={`${note} break-words`}>{t('account.devices.appFacts', { used: when(d.lastUsedAt), since: when(d.createdAt) })}{d.ip ? ` · ${d.ip}` : ''}</span>

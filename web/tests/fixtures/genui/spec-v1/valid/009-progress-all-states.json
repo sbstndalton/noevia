@@ -1,0 +1,31 @@
+{
+  "description": "A progress list showing all four step states.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "progress",
+      "title": "Release steps",
+      "steps": [
+        {
+          "label": "Build",
+          "state": "done"
+        },
+        {
+          "label": "Test",
+          "state": "active"
+        },
+        {
+          "label": "Ship",
+          "state": "pending"
+        },
+        {
+          "label": "Smoke check",
+          "state": "failed"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

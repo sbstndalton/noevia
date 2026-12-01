@@ -68,7 +68,7 @@ export function ProviderStep({ onDone, onSkip }: { onDone: () => void; onSkip: (
       <p className="text-sm text-fg-muted">{t('setup.provider.intro')}</p>
       <label className="flex flex-col gap-1.5 text-sm">
         <span className="text-fg-muted">{t('account.prov.kind')}</span>
-        <select aria-label={t('account.prov.kind')} value={preset} onChange={(e) => pick(e.target.value)} className="min-h-touch w-full rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand">
+        <select aria-label={t('account.prov.kind')} value={preset} onChange={(e) => pick(e.target.value)} className="min-h-touch w-full rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">
           {presets.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
         </select>
       </label>
@@ -117,7 +117,7 @@ export function DiaryStep({ enabled, onEnabled, onDone, member }: { enabled: boo
         </span>
       </label>
       {enabled ? (
-        <div className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3">
+        <div className="flex flex-col gap-2 rounded-lg bg-surface p-3">
           <p className="text-sm text-fg">{t('setup.diary.where')}</p>
           {stored
             ? <p role="status" className="text-sm text-success">{t('setup.diary.stored')}</p>
@@ -193,7 +193,7 @@ export function PrefsStep({ theme, setTheme, member, onDone }: { theme: ThemeCho
       <div role="radiogroup" aria-label={t('setup.prefs.theme')} className="grid grid-cols-3 gap-2">
         {([['system', t('setup.prefs.system'), Monitor], ['light', t('setup.prefs.light'), Sun], ['dark', t('setup.prefs.dark'), Moon]] as const).map(([id, text, Icon]) => (
           <button key={id} type="button" role="radio" aria-checked={theme === id} onClick={() => setTheme(id)}
-            className={cn('flex min-w-0 flex-col items-center gap-1.5 rounded-lg border border-border p-3 text-center text-sm hover:bg-hover', theme === id && 'border-brand')}>
+            className={cn('flex min-w-0 flex-col items-center gap-1.5 rounded-lg p-3 text-center text-sm hover:bg-hover bg-surface', theme === id && 'ring-2 ring-brand')}>
             <Icon className="size-5 text-fg-muted" strokeWidth={1.75} />
             <span className="min-w-0 break-words">{text}</span>
           </button>

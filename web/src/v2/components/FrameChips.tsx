@@ -25,10 +25,10 @@ export function FrameChips({ draft, projects, onAction, onAccept }: {
   const chips = frameChips(draft.frame, projects);
   const openEditor = () => { setTagText(draft.frame.tags.map((tag) => `#${tag}`).join(' ')); setEditing(true); };
   const closeEditor = () => { onAction({ type: 'setTags', text: tagText }); setEditing(false); };
-  const chip = 'inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-border px-2.5 py-0.5 text-xs text-fg-muted';
+  const chip = 'inline-flex max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs text-fg-muted bg-field';
   const remove = 'flex size-5 shrink-0 items-center justify-center rounded-full text-fg-subtle hover:bg-hover hover:text-fg disabled:opacity-50';
   return (
-    <section aria-label={t('chat.frame.aria')} data-status={draft.status} className="flex flex-col gap-2 rounded-lg border border-dashed border-border-strong bg-surface px-3 py-2 text-sm">
+    <section aria-label={t('chat.frame.aria')} data-status={draft.status} className="flex flex-col gap-2 rounded-lg bg-surface px-3 py-2 text-sm">
       <p className="text-xs text-fg-subtle">{t('chat.frame.intro')}</p>
       <ul className="flex min-w-0 flex-wrap items-center gap-1.5">
         {chips.map((c) => (
@@ -59,7 +59,7 @@ export function FrameChips({ draft, projects, onAction, onAccept }: {
               value={draft.frame.projectId ?? ''}
               disabled={busy}
               onChange={(e) => onAction({ type: 'setProject', projectId: e.currentTarget.value || null })}
-              className={cn('h-9 w-full min-w-0 rounded-md border border-border bg-bg px-2 text-sm text-fg outline-none focus-visible:border-brand')}
+              className={cn('h-9 w-full min-w-0 rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand')}
             >
               <option value="">{t('chat.frame.noProject')}</option>
               {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}

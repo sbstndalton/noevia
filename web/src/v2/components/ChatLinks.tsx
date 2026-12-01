@@ -56,7 +56,7 @@ export function ChatLinks({ chat, chats, onOpen }: { chat: ChatRow; chats: reado
               <ul className="flex flex-wrap gap-1.5 px-2">
                 {tags.map((tag) => (
                   <li key={tag}>
-                    <button type="button" onClick={() => window.dispatchEvent(new CustomEvent(FILTER_TAG_EVENT, { detail: { tag } }))} className="rounded-full border border-border px-2.5 py-0.5 text-xs text-fg-muted hover:bg-hover hover:text-fg">#{tag}</button>
+                    <button type="button" onClick={() => window.dispatchEvent(new CustomEvent(FILTER_TAG_EVENT, { detail: { tag } }))} className="rounded-full px-2.5 py-0.5 text-xs text-fg-muted hover:bg-hover hover:text-fg bg-field">#{tag}</button>
                   </li>
                 ))}
               </ul>

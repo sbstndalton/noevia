@@ -209,12 +209,32 @@ test('a layout choice saved under the old key still loads, ends up under the Noe
   });
 });
 
+test('#173 review: when the browser refuses the move (storage full), the old key stays and the old choice still loads, now and on the next load', async () => {
+  await withDom(server, {}, async (d) => {
+    d.w.localStorage.setItem('cowork-layout-mode', 'desktop');
+    const proto = Object.getPrototypeOf(d.w.localStorage);
+    const realSet = proto.setItem;
+    proto.setItem = function setItem(k, v) { if (k === 'noevia-layout-mode') throw new d.w.DOMException('full', 'QuotaExceededError'); return realSet.call(this, k, v); };
+    try {
+      const m = await d.ssr('/src/v2/lib/layout-mode.ts');
+      assert.equal(m.readLayoutMode(), 'desktop', 'the old value still loads');
+      assert.equal(d.w.localStorage.getItem('cowork-layout-mode'), 'desktop', 'the old key is kept, since nothing replaced it');
+      assert.equal(d.w.localStorage.getItem('noevia-layout-mode'), null);
+      assert.equal(m.readLayoutMode(), 'desktop', 'and the next read (the next load) still finds it');
+    } finally { proto.setItem = realSet; }
+    const m = await d.ssr('/src/v2/lib/layout-mode.ts');
+    assert.equal(m.readLayoutMode(), 'desktop', 'once the write works, the move completes');
+    assert.equal(d.w.localStorage.getItem('noevia-layout-mode'), 'desktop');
+    assert.equal(d.w.localStorage.getItem('cowork-layout-mode'), null);
+  });
+});
+
 test('public/layout-mode.js moves a choice saved under the old key to the Noevia key before the first paint', () => {
   const vm = require('node:vm');
-  const run = (stored) => {
+  const run = (stored, { full = false } = {}) => {
     const store = new Map(Object.entries(stored));
     const attrs = {};
-    const localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+    const localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { if (full) throw new Error('QuotaExceededError'); store.set(k, String(v)); }, removeItem: (k) => store.delete(k) };
     const window = { dispatchEvent() {}, matchMedia: () => ({ matches: false }) };
     const document = { documentElement: { setAttribute: (k, v) => { attrs[k] = v; }, getAttribute: (k) => attrs[k] ?? null }, querySelector: () => null };
     vm.runInNewContext(read('public', 'layout-mode.js'), { window, document, localStorage, navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', maxTouchPoints: 0 }, screen: { width: 1920, height: 1080 }, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } } });
@@ -233,6 +253,12 @@ test('public/layout-mode.js moves a choice saved under the old key to the Noevia
   fresh.api.set('desktop');
   assert.equal(fresh.store.get('noevia-layout-mode'), 'desktop', 'a new choice is written under the Noevia key');
   assert.equal(fresh.store.has('cowork-layout-mode'), false);
+  // #173 review: a refused write keeps the old key and still loads its value.
+  const full = run({ 'cowork-layout-mode': 'mobile' }, { full: true });
+  assert.equal(full.api.get(), 'mobile', 'the old value still loads');
+  assert.equal(full.attrs['data-layout-mode'], 'mobile');
+  assert.equal(full.store.get('cowork-layout-mode'), 'mobile', 'the old key is kept');
+  assert.equal(full.store.has('noevia-layout-mode'), false);
 });
 
 test('a computer showing the phone layout counts as a phone for the shell, and switches back live', async () => {
