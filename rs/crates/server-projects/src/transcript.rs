@@ -15,7 +15,9 @@
 //!   written back, however late its writer comes.
 //! - The user's directory is never created ([`StoreError::Gone`]: the account was removed).
 //! - What is written is bounded as the client cannot be trusted to ([`crate::history_sanitize`],
-//!   the last [`HISTORY_CAP`] entries), as `JSON.stringify({ history }, null, 2)`.
+//!   the last [`HISTORY_CAP`] entries, then [`crate::history_bounds`]: 16 KiB per unknown field, 16 per
+//!   entry, 1 MiB per chat, never a known field), as `JSON.stringify({ history }, null, 2)`. A read is
+//!   never bounded.
 //! - The revision is the one the history GET answers ([`crate::history::revision_of`]): sha256 hex
 //!   of `JSON.stringify(history)`, `history` read as `.history || []`.
 //!
@@ -29,6 +31,7 @@
 
 use crate::chats::TOMBSTONES_FILE;
 use crate::history::{history_file, revision_of, safe_chat_id};
+use crate::history_bounds;
 use crate::history_sanitize::{sanitize_history, Thrown};
 use crate::journal;
 pub use crate::journal::Origin;
@@ -309,10 +312,39 @@ fn sweep_stale_temps(file: &Path) {
     }
 }
 
-/// What a save of `history` stores: the newest [`HISTORY_CAP`] entries, sanitised.
-pub fn bounded(history: &[JValue]) -> Result<Vec<JValue>, Thrown> {
+/// The newest [`HISTORY_CAP`] entries, sanitised: the first half of what a save stores.
+fn sanitized(history: &[JValue]) -> Result<Vec<JValue>, Thrown> {
     let from = history.len().saturating_sub(HISTORY_CAP);
     sanitize_history(history.get(from..).unwrap_or(&[]))
+}
+
+/// What a save of `history` stores when the transcript holds nothing: the newest [`HISTORY_CAP`]
+/// entries, sanitised, then bounded ([`history_bounds`]).
+pub fn bounded(history: &[JValue]) -> Result<Vec<JValue>, Thrown> {
+    let mut next = sanitized(history)?;
+    history_bounds::bound(&mut next, None);
+    Ok(next)
+}
+
+/// [`bounded`] over a sanitised `next`, for a transcript that holds `stored` now: a field over a bound
+/// that the transcript already holds, byte for byte, stays ([`history_bounds`], "grandfathered"), so a
+/// chat saved before the bounds existed never loses what it has stored. Logs counts only.
+fn bound_against(next: &mut [JValue], existing: Option<&[JValue]>) {
+    let report = history_bounds::bound(next, existing);
+    if report.changed() {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!(
+                "[transcript] bounded a save: dropped {} unknown fields ({} bytes), kept {} stored ones over a bound, {} cards stored as text, {} cards dropped, {} answers dropped",
+                report.dropped_fields,
+                report.dropped_bytes,
+                report.grandfathered,
+                report.cards_rewritten,
+                report.cards_dropped,
+                report.answers_dropped
+            );
+        }
+    }
 }
 
 fn store_text(next: &[JValue]) -> Result<String, StoreError> {
@@ -424,14 +456,21 @@ pub(crate) fn write_as_held(
     origin: Origin,
 ) -> Result<Saved, TranscriptError> {
     let (dir, safe) = locate(data_dir, user, chat)?;
-    let next = bounded(history)?;
-    let proposed = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
-    let text = store_text(&next)?;
+    let mut next = sanitized(history)?;
     let file = history_file(&dir, &safe);
     if tombstoned(&dir, &safe)? {
         return Ok(Saved::Deleted);
     }
     let now = current(&file)?;
+    bound_against(
+        &mut next,
+        match &now.history {
+            JValue::Arr(items) => Some(items.as_slice()),
+            _ => None,
+        },
+    );
+    let proposed = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
+    let text = store_text(&next)?;
     let holds = match base {
         Base::Any => true,
         Base::Revision(r) => *r == now.revision,
@@ -496,7 +535,8 @@ pub fn append_if_last_as(
     }
     let mut all = history.clone();
     all.push(entry.clone());
-    let next = bounded(&all)?;
+    let mut next = sanitized(&all)?;
+    bound_against(&mut next, Some(history.as_slice()));
     let revision = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
     sweep_stale_temps(&file);
     write_atomic(&file, &store_text(&next)?)?;
@@ -1310,5 +1350,46 @@ mod tests {
             (theirs.len(), theirs[0].1.as_str(), theirs[0].0),
             (1, "qa-theirs", 1)
         );
+    }
+
+    #[test]
+    fn a_reply_the_server_saves_itself_is_bounded_and_the_stored_chat_keeps_what_it_holds() {
+        let (root, dir) = setup();
+        // A transcript written before the bounds existed: a 40 KiB unknown field.
+        let old = "o".repeat(40 * 1024);
+        std::fs::write(
+            history_file(&dir, "c1"),
+            format!(r#"{{"history":[{{"role":"user","content":"hi","legacy":"{old}"}}]}}"#),
+        )
+        .unwrap();
+        let result = "t".repeat(200 * 1024);
+        let entry = wtf16::parse(&format!(
+            r#"{{"role":"assistant","content":"yo","toolCalls":[{{"result":"{result}"}}],"extra":"{}","ui":{{"v":1,"uiId":"ui_a","spec":{{"v":1}},"fallback":"f"}}}}"#,
+            "e".repeat(20 * 1024)
+        ))
+        .unwrap();
+        let outcome = append_if_last(root.path(), USER, "c1", "hi", &entry).unwrap();
+        assert!(matches!(outcome, Appended::Saved { .. }));
+        let JValue::Arr(h) = read(root.path(), USER, "c1").unwrap().history else {
+            panic!("not a list")
+        };
+        assert_eq!(h[0].get("legacy").as_str().map(str::len), Some(40 * 1024));
+        assert_eq!(h[1].get("content").as_str(), Some("yo"));
+        // A known field is stored whole however large; the new oversize unknown key is not.
+        let JValue::Arr(calls) = h[1].get("toolCalls") else {
+            panic!("no tool calls")
+        };
+        assert_eq!(
+            calls[0].get("result").as_str().map(str::len),
+            Some(200 * 1024)
+        );
+        assert_eq!(h[1].get("extra"), &JValue::Undefined);
+        assert_eq!(
+            wtf16::stringify(h[1].get("ui")).unwrap(),
+            r#"{"v":1,"uiId":"ui_a","fallback":"f"}"#
+        );
+        // A read of a stored chat never bounds it: the same revision before and after reading.
+        let again = read(root.path(), USER, "c1").unwrap();
+        assert_eq!(again.revision, revision_of(&again.history).unwrap());
     }
 }

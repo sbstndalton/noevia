@@ -28,6 +28,10 @@
 //! - **A meta route that `String()` cannot convert** (an object with its own `toString` key):
 //!   Node's `observe` throws out of the stream writer; here the event is ignored, which leaves the
 //!   record exactly as Node's throw does (the throw comes before any field is set).
+//! - **`routeFallbacks`** (noevia-rs#762, web#216): a reply whose route meta event named a role that
+//!   fell back keeps that note on its entry, as the web client saves it. Node's recorder never wrote
+//!   it. A failed reply keeps no `failureAction`: the Automatic-roles refusal (409 `auto_roles_stale`)
+//!   comes before any stream, so no turn exists to record, and the client saves that one itself.
 //! - **Sparse tool indexes cost nothing.** Node's tool list is a JS array: an `index` near 2^32
 //!   makes its `filter`/`findIndex` walk billions of holes (the turn hangs; the recording keeps
 //!   indexes small for that reason). Here the slots are a map; indexes past the last array index
@@ -54,6 +58,8 @@ pub const TOOL_RESULT_LIMIT: usize = 4000;
 pub const PARTIAL_CAP_UNITS: usize = 64 * 1024;
 /// The last index a JS array element can have; a larger index is a plain property.
 const MAX_ARRAY_INDEX: f64 = 4_294_967_294.0;
+/// How many role fallbacks a record keeps (there are five roles).
+const FALLBACKS_CAP: usize = 8;
 /// How many declined tool names a declined pause keeps.
 const DECLINED_CAP: usize = 8;
 const COUNTS: [&str; 4] = [
@@ -173,6 +179,9 @@ pub struct TurnRecord {
     /// What the last routed meta event carried (`Undefined` when it had none).
     routing_decision: JValue,
     route_target: Option<JValue>,
+    /// What the route's meta event said fell back (`fallbacks`, the `[{role, was, now, why}]` note),
+    /// kept only when something did.
+    route_fallbacks: Option<Vec<JValue>>,
     sources: Option<Vec<JValue>>,
     stats: Option<JValue>,
     paused: Option<Paused>,
@@ -196,6 +205,7 @@ impl TurnRecord {
             model: None,
             routing_decision: JValue::Undefined,
             route_target: None,
+            route_fallbacks: None,
             sources: None,
             stats: None,
             paused: None,
@@ -269,6 +279,18 @@ impl TurnRecord {
     }
 
     fn meta(&mut self, ev: &JValue) {
+        // Beside the decision, so a turn without one still says a role fell back (noevia-rs#762).
+        if let JValue::Arr(items) = ev.get("fallbacks") {
+            let kept: Vec<JValue> = items
+                .iter()
+                .filter(|f| f.is_object())
+                .take(FALLBACKS_CAP)
+                .cloned()
+                .collect();
+            if !kept.is_empty() {
+                self.route_fallbacks = Some(kept);
+            }
+        }
         let route = ev.get("route");
         if route.truthy() {
             // Node's template literal throws here (an own `toString`); nothing is set then.
@@ -445,6 +467,9 @@ impl TurnRecord {
         }
         if let Some(target) = &self.route_target {
             entry.push(("routeTarget".into(), target.clone()));
+        }
+        if let Some(list) = self.route_fallbacks.as_ref().filter(|_| !stopped) {
+            entry.push(("routeFallbacks".into(), JValue::Arr(list.clone())));
         }
         if !self.reasoning.is_empty() && !stopped {
             entry.push(("reasoning".into(), str_value(&self.reasoning)));
@@ -756,6 +781,88 @@ mod tests {
             wtf16::lone_char(0xde00).unwrap().to_string()
         );
         assert_eq!(tail("x😀", 2), "😀");
+    }
+
+    const FALLBACKS: &str =
+        r#"[{"role":"fast","was":"qa-gone","now":"qa-here","why":"model_gone"}]"#;
+
+    fn routed(fallbacks: Option<&str>) -> TurnRecord {
+        let extra = fallbacks.map_or(String::new(), |f| format!(r#","fallbacks":{f}"#));
+        let mut r = TurnRecord::at(0);
+        r.observe(&ev(&format!(
+            r#"{{"type":"meta","model":"qa","route":"fast","routingDecision":{{"target":"local","fallbacks":{FALLBACKS}}}{extra}}}"#
+        )));
+        r.observe(&ev(r#"{"type":"delta","text":"answer"}"#));
+        r
+    }
+
+    #[test]
+    fn a_role_that_fell_back_is_kept_on_the_entry_and_in_the_decision() {
+        let entry = routed(Some(FALLBACKS)).assistant_entry().unwrap();
+        assert_eq!(entry.get("routeFallbacks"), &ev(FALLBACKS));
+        assert_eq!(
+            entry.get("routingDecision").get("fallbacks"),
+            &ev(FALLBACKS)
+        );
+        // A partial (the client left) keeps it too.
+        let partial = routed(Some(FALLBACKS)).partial_entry().unwrap();
+        assert_eq!(partial.get("routeFallbacks"), &ev(FALLBACKS));
+    }
+
+    #[test]
+    fn no_fallback_leaves_no_field() {
+        for note in [None, Some("[]"), Some("\"x\""), Some("[1,null]")] {
+            let entry = routed(note).assistant_entry().unwrap();
+            assert_eq!(entry.get("routeFallbacks"), &JValue::Undefined, "{note:?}");
+        }
+    }
+
+    #[test]
+    fn a_turn_without_a_decision_still_says_it_fell_back() {
+        let mut r = TurnRecord::at(0);
+        r.observe(&ev(&format!(
+            r#"{{"type":"meta","model":"qa","fallbacks":{FALLBACKS}}}"#
+        )));
+        r.observe(&ev(r#"{"type":"delta","text":"answer"}"#));
+        let entry = r.assistant_entry().unwrap();
+        assert_eq!(entry.get("routeFallbacks"), &ev(FALLBACKS));
+        assert_eq!(entry.get("routingDecision"), &JValue::Undefined);
+    }
+
+    #[test]
+    fn the_note_is_bounded_and_the_stopped_placeholder_has_none() {
+        let many = format!("[{}]", vec![r#"{"role":"fast"}"#; 20].join(","));
+        let entry = routed(Some(&many)).assistant_entry().unwrap();
+        assert!(matches!(entry.get("routeFallbacks"), JValue::Arr(a) if a.len() == FALLBACKS_CAP));
+        let mut r = TurnRecord::at(0);
+        r.observe(&ev(&format!(
+            r#"{{"type":"meta","model":"qa","route":"fast","fallbacks":{FALLBACKS}}}"#
+        )));
+        r.observe(&ev(r#"{"type":"tool","index":0,"name":"qa_tool"}"#));
+        let stopped = r.assistant_entry().unwrap();
+        assert_eq!(stopped.get("model").as_str(), Some(STOPPED_SENDER));
+        assert_eq!(stopped.get("routeFallbacks"), &JValue::Undefined);
+    }
+
+    #[test]
+    fn a_failed_reply_is_never_recorded_with_a_failure_action() {
+        let mut r = routed(Some(FALLBACKS));
+        r.observe(&ev(r#"{"type":"tool","index":0,"name":"qa_write"}"#));
+        r.observe(&ev(
+            r#"{"type":"tool_result","index":0,"name":"qa_write","applied":true,"result":"ok"}"#,
+        ));
+        r.observe(&ev(r#"{"type":"error","message":"qa"}"#));
+        let entry = r.assistant_entry();
+        if let Some(e) = entry {
+            assert_eq!(e.get("failureAction"), &JValue::Undefined);
+        }
+        assert!(
+            routed(Some(FALLBACKS))
+                .partial_entry()
+                .unwrap()
+                .get("failureAction")
+                == &JValue::Undefined
+        );
     }
 
     #[test]

@@ -2074,7 +2074,12 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                         // model that is gone (a gone Creative is left gone, never filled). What
                         // fell back joins the route's notes.
                         let sub = substitute_gone_roles(app, &fresh, &cat_jvalue).await;
-                        let (fresh, effective) = tool_move_roles(fresh, sub, &mut fallbacks);
+                        // A substitution that cannot be computed (or no served chat model) never
+                        // lets the raw roles reach the move: the turn goes to core instead.
+                        let (fresh, effective) = match tool_move_roles(sub, &mut fallbacks) {
+                            Ok(r) => r,
+                            Err(reason) => return Outcome::Defer(reason),
+                        };
                         if effective.is_some() {
                             frame_roles = effective;
                         }
@@ -2795,19 +2800,20 @@ pub(crate) async fn substitute_gone_roles(
 /// [`substitute_gone_roles`] made of it: a gone model is replaced by a served one and the
 /// replacement joins the route's `fallbacks` (a role already noted is replaced), a gone Creative is
 /// left out (never filled). The second value is what the model decider must see instead of the
-/// file's roles; `None` when nothing differs.
+/// file's roles; `None` when nothing differs. `Err` is the defer reason: when the substitution
+/// could not be computed, or no served chat model exists (the 409's case), the file's raw roles
+/// are never used, since a gone model would be moved to.
 fn tool_move_roles(
-    fresh: JValue,
     sub: Result<Substitution, &'static str>,
     fallbacks: &mut Vec<Fallback>,
-) -> (JValue, Option<JValue>) {
-    let Ok(Substitution::Roles {
+) -> Result<(JValue, Option<JValue>), &'static str> {
+    let Substitution::Roles {
         roles,
         fallbacks: done,
         creative_gone,
-    }) = sub
+    } = sub?
     else {
-        return (fresh, None);
+        return Err("tool-move-roles-stale");
     };
     let changed = !done.is_empty() || creative_gone;
     for f in done {
@@ -2820,7 +2826,7 @@ fn tool_move_roles(
         roles
     };
     let effective = changed.then(|| roles.clone());
-    (roles, effective)
+    Ok((roles, effective))
 }
 
 /// `roles` without the Creative role.
@@ -3017,7 +3023,7 @@ mod fallback_3505_tests {
             fallbacks: done,
             creative_gone,
         });
-        let (out, effective) = tool_move_roles(fresh.clone(), sub, &mut notes);
+        let (out, effective) = tool_move_roles(sub, &mut notes).unwrap();
         assert_eq!(out.get("fast").as_str(), Some("good"));
         assert!(
             !out.get("creative").truthy(),
@@ -3037,13 +3043,30 @@ mod fallback_3505_tests {
             creative_gone: false,
         });
         let mut none = Vec::new();
-        let (out, effective) = tool_move_roles(ok.clone(), sub, &mut none);
+        let (out, effective) = tool_move_roles(sub, &mut none).unwrap();
         assert_eq!(out, ok);
         assert!(effective.is_none() && none.is_empty());
-        // A failed check leaves the file's roles as they are.
-        let (out, effective) = tool_move_roles(ok.clone(), Err("roles-check"), &mut none);
-        assert_eq!(out, ok);
-        assert!(effective.is_none());
+    }
+
+    /// #3505 follow-up: when the substitution cannot be computed, or no served chat model exists,
+    /// the tool move defers (core answers); the file's raw roles never reach the move.
+    #[test]
+    fn the_tool_move_defers_when_the_substitution_cannot_be_computed() {
+        let mut notes = vec![fb(Role::Smart, "gone-s", "good")];
+        assert_eq!(
+            tool_move_roles(Err("roles-check"), &mut notes).unwrap_err(),
+            "roles-check"
+        );
+        let stale = Ok(Substitution::Stale(vec![(
+            Role::Fast,
+            JValue::from("gone-f"),
+        )]));
+        assert_eq!(
+            tool_move_roles(stale, &mut notes).unwrap_err(),
+            "tool-move-roles-stale"
+        );
+        // The notes are untouched by a refusal.
+        assert_eq!(notes, vec![fb(Role::Smart, "gone-s", "good")]);
     }
 
     #[test]

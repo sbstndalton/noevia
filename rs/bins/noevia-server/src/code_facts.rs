@@ -75,19 +75,42 @@ fn checked(target: serde_json::Value) -> Result<JValue, ()> {
     wtf16::parse(&target.to_string()).map_err(|_| ())
 }
 
-/// The account's roles file, `Some(Null)` when it does not read (core's `readJson(file, null)`),
-/// or `None` when the shared `bounded_read` pool is full or timed out (a 503).
+/// The account's roles file, `Some(Null)` when it does not read (core's `readJson(file, null)`), with a
+/// gone Code or Smart model replaced by the served chat model a chat turn would use (#3505), or `None`
+/// when the shared `bounded_read` pool is full or timed out (a 503).
 async fn roles(app: &Arc<App>, user: &str) -> Option<JValue> {
     let Some(data_dir) = app.config.data_dir.clone() else {
         return Some(JValue::Null);
     };
     let user = user.to_string();
-    crate::task_routes::bounded_read(move || {
+    let saved = crate::task_routes::bounded_read(move || {
         server_projects::store::user_dir(&data_dir, &user)
             .map(|dir| auto_roles_routes::read_roles(&dir))
             .unwrap_or(JValue::Null)
     })
-    .await
+    .await?;
+    Some(served_roles(app, saved).await)
+}
+
+/// #3505: the roles file's Code or Smart model, as the Code engine's target is computed from them
+/// (`code || smart || lastLoaded`), must be one the local engine serves: a gone one is replaced the
+/// same way the Automatic chat does it (chat_prepare::roles::fall_back_stale_roles, with the served
+/// catalogue), so a gone model never reaches the Code pipeline. The roles file is not touched. The
+/// saved roles stand when neither role is set (nothing to replace, and the engine is not asked),
+/// when the engine's catalogue is not known, or when no served chat model can stand in.
+async fn served_roles(app: &Arc<App>, saved: JValue) -> JValue {
+    if !saved.get("code").truthy() && !saved.get("smart").truthy() {
+        return saved;
+    }
+    let Some(catalogue) = crate::chat_prepare_native::served_catalogue_and_loaded(app).await else {
+        return saved;
+    };
+    match crate::chat_prepare_native::substitute_gone_roles(app, &saved, &catalogue.as_jvalue())
+        .await
+    {
+        Ok(crate::chat_prepare_native::Substitution::Roles { roles, .. }) => roles,
+        _ => saved,
+    }
 }
 
 /// `codeTargetFrom(chatMachines, autoRoles)` for `user` now: the Code role's machine target, else the
