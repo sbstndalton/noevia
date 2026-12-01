@@ -1926,7 +1926,7 @@ function createChatHandler({
       if (egressToolRefusal(chatUser?.id || userId, tool, JSON.stringify(args))) return null;
       // #3494: the gate builds a search query from the whole message; it goes through the same cleaner as a search
       // the model makes itself (search-query.cjs), so "... Cite your sources." never reaches the search engine.
-      const call = { id: `gate-${crypto.randomUUID()}`, name: tool, args: require('./search-query.cjs').cleanSearchArgs(tool, JSON.stringify(args)) };
+      const call = { id: `gate-${crypto.randomUUID()}`, name: tool, args: require('./search-query.cjs').cleanSearchArgs(tool, JSON.stringify(args), { anyTool: true }) };
       const index = toolOffset;
       send({ type: 'tool', index, name: call.name, args: call.args });
       const outcome = { failed: false };
@@ -2495,7 +2495,7 @@ function createChatHandler({
               reply = `More tools are now available: ${full.map((t) => t.function.name).join(', ')}. Continue with the task.`;
               send({ type: 'tools_scope', text: 'all tools' });
             }
-            send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: reply.slice(0, 300) });
+            send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: clientToolText(reply) });
             roundMessages.push({ role: 'tool', tool_call_id: tc.id, content: reply });
             continue;
           }
