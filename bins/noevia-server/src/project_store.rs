@@ -1256,6 +1256,9 @@ async fn approvals_op(
             if text("protocol").ok().flatten().as_deref()
                 != Some(crate::approval_registry::PROTOCOL)
             {
+                if op == "redeem" {
+                    crate::chat_grants::log_redeem("store", "refused", "protocol_mismatch");
+                }
                 return reply(
                     StatusCode::OK,
                     &json!({"granted": false, "redeemed": false, "code": "APPROVAL_PROTOCOL"}),
@@ -1264,6 +1267,7 @@ async fn approvals_op(
             let binding = body.get("binding").filter(|b| !b.is_null()).cloned();
             let ticket = text("ticket").ok().flatten();
             if op == "redeem" && ticket.as_deref().is_none_or(str::is_empty) {
+                crate::chat_grants::log_redeem("store", "refused", "ticket_missing");
                 return error(StatusCode::BAD_REQUEST, "ticket required");
             }
             let scope = scope.unwrap_or_default();
@@ -1288,6 +1292,13 @@ async fn approvals_op(
             .await;
             match answer {
                 Ok((None, _)) => {
+                    if op == "redeem" {
+                        crate::chat_grants::log_redeem(
+                            "store",
+                            "unavailable",
+                            "registry_unavailable",
+                        );
+                    }
                     app.drain_approval_invalidations();
                     revocation_pending(&app)
                 }
@@ -1297,12 +1308,40 @@ async fn approvals_op(
                         .await
                         .is_err()
                     {
+                        if op == "redeem" {
+                            crate::chat_grants::log_redeem(
+                                "store",
+                                "unavailable",
+                                "invalidation_failed",
+                            );
+                        }
                         return revocation_pending(&app);
+                    }
+                    if op == "redeem" {
+                        if body.get("redeemed").and_then(Value::as_bool) == Some(true) {
+                            crate::chat_grants::log_redeem("store", "redeemed", "ok");
+                        } else {
+                            crate::chat_grants::log_redeem("store", "refused", "registry_refused");
+                        }
                     }
                     reply(StatusCode::OK, &body)
                 }
-                Ok((_, Err(_))) => revocation_pending(&app),
-                Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
+                Ok((_, Err(_))) => {
+                    if op == "redeem" {
+                        crate::chat_grants::log_redeem(
+                            "store",
+                            "unavailable",
+                            "invalidation_unavailable",
+                        );
+                    }
+                    revocation_pending(&app)
+                }
+                Err(_) => {
+                    if op == "redeem" {
+                        crate::chat_grants::log_redeem("store", "unavailable", "task_failed");
+                    }
+                    error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+                }
             }
         }
         _ => error(StatusCode::NOT_FOUND, "not found"),
