@@ -1,4 +1,7 @@
 'use strict';
+// noevia#3059: these fakes stand in for the current front, which enforces the writeFence lease (rust-write-fence-v1)
+// and is confirmed so by the web supervisor; tool-write-fence.test (frontUnfenced) covers an older front.
+process.env.NOEVIA_FRONT_WRITE_FENCE = '1';
 // Track R5: with NOEVIA_RUST_MCP_CALLS on, a routed MCP tool call is the Rust front's (POST /v1/mcp/call,
 // noevia-rs mcp_call.rs). This process sends the scope's facts, keeps the routing and the reducer, and falls
 // back to its own transport only when the front says it runs no calls (404). Fakes only; no network.

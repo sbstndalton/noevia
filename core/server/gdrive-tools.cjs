@@ -157,7 +157,8 @@ function createDriveTools({ accounts, cap = 8000, now = Date.now, native = null,
       // The call's write fence (tool-write-fence.cjs) is checked as the call is sent to the front, and its lease
       // travels with it: the front checks it again before each request to Drive, each retry included.
       const writeFence = require('./tool-write-fence.cjs');
-      const r = await writeFence.send((lease) => askNative('tool', { ...who(user), name, arguments: args ?? {}, chatKey, exchangeKey, cap, ...writeFence.field(lease) }));
+      // noevia#3059: a write goes only to a front that enforces the lease (a Drive read is sent either way).
+      const r = await writeFence.delegate((lease) => askNative('tool', { ...who(user), name, arguments: args ?? {}, chatKey, exchangeKey, cap, ...writeFence.field(lease) }), { write: !READS.includes(name) });
       if (r?.fenced) throw writeFence.closed();
       if (r !== NOT_NATIVE) {
         if (r.failed) return r.failed;

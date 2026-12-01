@@ -20,6 +20,14 @@ const closed = () => Object.assign(Error('The permission changed before the writ
 // request to the front carries `writeFence` (the front refuses a write-class request without one) and a late retry
 // the front makes after core stopped waiting is refused.
 const OUTSTANDING = Object.freeze({ open: () => true });
+// noevia#3059: an older front ignores `writeFence` and runs the write without asking about the lease, so a
+// write is delegated to the front only once the front has proven it enforces the lease: its --features lists
+// FRONT_CAPABILITY and the web supervisor confirms that to this process (FRONT_ENV=1, as NOEVIA_FRONT_CLIENT_IP).
+// Unconfirmed, a delegated write is refused here, before anything is sent: not run (CODE, `frontUnfenced`).
+const FRONT_CAPABILITY = 'rust-write-fence-v1';
+const FRONT_ENV = 'NOEVIA_FRONT_WRITE_FENCE';
+const frontEnforces = (env = process.env) => env?.[FRONT_ENV] === '1';
+const unfenced = () => Object.assign(Error('This server\'s front cannot enforce the write permission (it predates rust-write-fence-v1); tool was not run. Update the image.'), { code: CODE, frontUnfenced: true });
 function send(outbound) {
   const fence = scope.getStore() || OUTSTANDING;
   if (!fence.open()) throw closed();
@@ -28,6 +36,12 @@ function send(outbound) {
   let out;
   try { out = outbound(id); } catch (error) { leases.delete(id); throw error; }
   return Promise.resolve(out).finally(() => { leases.delete(id); });
+}
+/** `send` for a call delegated to the front: a write (`write`) goes out only to a front confirmed to enforce the
+ *  lease (frontEnforces), else it is refused before `outbound` runs. A read is sent either way. */
+function delegate(outbound, { write = true, env = process.env } = {}) {
+  if (write && !frontEnforces(env)) throw unfenced();
+  return send(outbound);
 }
 /** Whether lease `id` names a send still outstanding whose fence is open now (unknown, ended or throwing: closed). */
 function leaseOpen(id) {
@@ -49,5 +63,5 @@ async function leaseRenew(id) {
 const refusedByFront = (res) => !!res && res.status === FENCED_STATUS && res.body?.fenced === true;
 /** `writeFence` for the request to the front: only when a lease was taken. */
 const field = (id) => (id ? { writeFence: id } : {});
-module.exports = { CODE, FENCE_PATH, FENCED_STATUS, LEASE, send, leaseOpen, leaseRenew, refusedByFront, closed, field,
+module.exports = { CODE, FENCE_PATH, FENCED_STATUS, LEASE, FRONT_CAPABILITY, FRONT_ENV, frontEnforces, send, delegate, leaseOpen, leaseRenew, refusedByFront, closed, field,
   run: (fence, execute) => scope.run(fence || null, execute), leases: () => leases.size };

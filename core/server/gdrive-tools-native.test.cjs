@@ -1,4 +1,7 @@
 'use strict';
+// noevia#3059: these fakes stand in for the current front, which enforces the writeFence lease (rust-write-fence-v1)
+// and is confirmed so by the web supervisor; tool-write-fence.test (frontUnfenced) covers an older front.
+process.env.NOEVIA_FRONT_WRITE_FENCE = '1';
 // Track R5: with NOEVIA_RUST_DRIVE_TOOLS on, the chat's Drive tools and the approval card's target are the Rust
 // front's (POST /v1/gdrive/tool and /target, noevia-rs gdrive_tools.rs). This process sends the account and the
 // call, keeps nothing (the read records are the front's), and falls back to its own path only when the front
