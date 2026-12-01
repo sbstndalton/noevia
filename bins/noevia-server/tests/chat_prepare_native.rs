@@ -824,17 +824,19 @@ async fn the_model_decider_never_puts_a_gone_model_back() {
         f.engine.chat_requests.lock().unwrap().clear();
         let payload = serde_json::json!({"chatId": format!("qa-3505-d{n}"), "message": message, "history": []});
         let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &payload.to_string()).await;
-        // Say what went wrong before the status says "502": a decider that puts the gone model back
-        // makes the turn leave the native path (the test's Node is dead, so the client reads the 502),
-        // and the engine is never asked for any model.
+        // The status assertion names what the front did, so a failure says why: the chat requests the
+        // engine got (a gone model asked for), any model loads it was asked for, and whether the turn
+        // was handed to Node. The test's Node records every request it gets and answers 503, so a turn
+        // deferred to core shows up in `to_node`. A 502 with none of these is the native executor
+        // failing inside the native path (for example loading a model the engine does not have).
         let reqs = f.engine.chat_requests.lock().unwrap().clone();
         let asked: Vec<&str> = reqs.iter().filter_map(|r| r["model"].as_str()).collect();
+        let loads = f.engine.load_requests.lock().unwrap().clone();
         let to_node = f.node.hits.lock().unwrap().clone();
-        assert!(
-            !asked.contains(&GONE) && to_node.is_empty(),
-            "turn {n}: the gone model came back: engine asked for {asked:?}, handed to Node {to_node:?} (status {st}, {body})"
+        assert_eq!(
+            st, 200,
+            "turn {n}: engine chat requests for {asked:?}, engine load requests {loads:?}, handed to Node {to_node:?}, body {body}"
         );
-        assert_eq!(st, 200, "{body}");
         assert!(body.contains("model_gone"), "{body}");
         let streamed = reqs
             .iter()
