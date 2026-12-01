@@ -41,6 +41,16 @@ test('the front\'s choice header is read with the relay and removed before anyth
   assert.equal(turn.relayedChoice({ headers: { 'x-noevia-chat-choice': '1' } }), false, 'never on a request that is not a relayed turn');
 });
 
+test('a relayed Cowork start with the header never takes the choice path, and the header is still removed', () => {
+  const cowork = { method: 'POST', url: require('./rust-chat-edge.cjs').COWORK_PATH, socket: { remoteAddress: '127.0.0.1' },
+    headers: { 'x-noevia-store-token': SECRET, [turn.USER_HEADER]: 'synthetic-user', 'x-noevia-chat-choice': '1' } };
+  assert.equal(turn.createTurnBridge({ secret: SECRET, json: () => {} }).accept(cowork, {}), 'turn');
+  assert.equal(cowork.headers['x-noevia-chat-choice'], undefined);
+  assert.equal(turn.relayedChoice(cowork), false);
+  const choice = require('./chat-model-choice.cjs');
+  assert.deepEqual(choice.fromTurn({ routing: 'manual', model: 'synthetic-chat-model' }, turn.relayedChoice(cowork)), choice.INHERIT);
+});
+
 async function send(t, { project, body, req = relayed(), roles = null, ledger = false, catalogue = CATALOGUE }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-chat-choice-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   if (ledger) {

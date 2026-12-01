@@ -91,7 +91,8 @@ function createTurnBridge({ secret, json }) {
     const forwarded = req.headers[RELAY_FORWARDED_HEADER];
     // Chat port S7 (rust-chat-wire.cjs): the wire the front reads this turn's events on.
     const kind = wire.wireOf(req.headers[wire.WIRE_HEADER]);
-    const choice = req.headers[CHOICE_HEADER] === '1';
+    // A chat's model choice belongs to a turn only: a relayed Cowork start never honours it (the header is still removed).
+    const choice = pathname === TURN_PATH && req.headers[CHOICE_HEADER] === '1';
     for (const name of [TOKEN_HEADER, USER_HEADER, RELAY_CLIENT_HEADER, RELAY_FORWARDED_HEADER, wire.WIRE_HEADER, CHOICE_HEADER]) delete req.headers[name];
     if (typeof client === 'string' && client) req.headers['x-noevia-client-ip'] = client;
     if (typeof forwarded === 'string' && forwarded) req.headers['x-forwarded-for'] = forwarded;
