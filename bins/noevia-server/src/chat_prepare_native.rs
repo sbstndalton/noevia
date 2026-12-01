@@ -36,7 +36,7 @@ use chat_prepare::offer::{self, OfferInput, ToolTurn};
 use chat_prepare::retrieval::{self, Answer as RetrievalAnswer, Loaded};
 use chat_prepare::roles::{
     creative_move_is_free, fall_back_stale_roles, fallbacks_note, is_chat_generation_model,
-    missing_roles, stale_roles_error, Role,
+    missing_roles, model_text, stale_roles_error, Fallback, Role,
 };
 use chat_prepare::shadow::{ShadowRetrieval, CODE_ROUTE_NOTE};
 use chat_prepare::toolboxes::{Toolbox, Writes};
@@ -171,6 +171,8 @@ pub struct CatalogueRow {
     pub name: String,
     pub labels: Vec<String>,
     pub loaded: bool,
+    /// The router reports the model failed to load (#3505: never a stand-in for a gone role).
+    pub failed: bool,
     pub long_variant: Option<String>,
     pub long_loaded: bool,
 }
@@ -196,6 +198,9 @@ impl EngineCatalogue {
                         ),
                         ("loaded".to_string(), JValue::Bool(r.loaded)),
                     ];
+                    if r.failed && !r.loaded {
+                        fields.push(("failed".to_string(), JValue::Bool(true)));
+                    }
                     if let Some(lv) = &r.long_variant {
                         fields.push(("longVariant".to_string(), JValue::Str(lv.clone())));
                         fields.push(("longLoaded".to_string(), JValue::Bool(r.long_loaded)));
@@ -270,6 +275,7 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
                 .as_deref()
                 .is_some_and(|lv| router_loaded.contains(lv));
             out.push(CatalogueRow {
+                failed: crate::model_state_routes::router_failed(row),
                 name: id,
                 labels,
                 loaded,
@@ -1618,7 +1624,10 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let mut pending_lines: Vec<String> = Vec::new();
 
     // #3505: the roles that fell back to a served model this turn (the stored roles stay as saved).
-    let mut fallbacks: Vec<chat_prepare::roles::Fallback> = Vec::new();
+    let mut fallbacks: Vec<Fallback> = Vec::new();
+    // The roles the turn really routes with when some fell back, handed to the model decider in the
+    // frame (`autoRoles`) so it never picks a role whose saved model is gone.
+    let mut frame_roles: Option<JValue> = None;
     if wants_auto {
         if !roles.truthy() {
             return Outcome::Response(json_error(
@@ -1626,35 +1635,31 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                 "Auto routing is not configured yet — pick Fast and Smart models in the model popup first.",
             ));
         }
-        let missing = match missing_roles(&roles, &cat_jvalue) {
-            Ok(m) => m,
-            Err(_) => return Outcome::Defer("roles-check"),
-        };
-        let creative_gone = missing.iter().any(|(r, _)| *r == Role::Creative);
-        let non_creative_missing: Vec<_> = missing
-            .into_iter()
-            .filter(|(r, _)| *r != Role::Creative)
-            .collect();
         // #3505: a role whose model is gone answers with a served chat model (the stored roles stay
-        // as they are); only when nothing served can answer does the 409 stand.
-        let roles = if non_creative_missing.is_empty() {
-            roles.clone()
-        } else {
-            let sys_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
-            match fall_back_stale_roles(&roles, &non_creative_missing, &cat_jvalue, &sys_roles) {
-                Some((r, done)) => {
-                    fallbacks = done;
-                    r
+        // as they are); only when no served chat model exists does the 409 stand.
+        let (creative_gone, roles) = match substitute_gone_roles(app, &roles, &cat_jvalue).await {
+            Err(reason) => return Outcome::Defer(reason),
+            Ok(Substitution::Stale(gone)) => {
+                if let Ok(Some(err_msg)) = stale_roles_error(&gone) {
+                    return Outcome::Response(stale_roles_response(&err_msg, &gone));
                 }
-                None => {
-                    if let Ok(Some(err_msg)) = stale_roles_error(&non_creative_missing) {
-                        return Outcome::Response(stale_roles_response(
-                            &err_msg,
-                            &non_creative_missing,
-                        ));
+                (false, roles.clone())
+            }
+            Ok(Substitution::Roles {
+                roles: r,
+                fallbacks: done,
+                creative_gone,
+            }) => {
+                // The model decider chooses among these, never among a model that is gone.
+                if !done.is_empty() || creative_gone {
+                    let mut effective = r.clone();
+                    if creative_gone {
+                        effective = without_creative(effective);
                     }
-                    roles.clone()
+                    frame_roles = Some(effective);
                 }
+                fallbacks = done;
+                (creative_gone, r)
             }
         };
         // System One (system-one-router.cjs classifyWithDetails, features.systemOneRouting): with a
@@ -1821,11 +1826,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         if let Some(entry) = classifier_log {
             decision_logs.push(("route", entry));
         }
-        if !fallbacks.is_empty() {
-            if let Some(JValue::Obj(items)) = routing_decision.as_mut() {
-                wtf16::set(items, "fallbacks", fallbacks_note(&fallbacks));
-            }
-        }
+        set_fallbacks(&mut routing_decision, &fallbacks);
         // core main chat.cjs (969e51d): each Automatic turn logs who chose the route and the decision
         // call's milliseconds, nothing else (no content), so the live proof can measure its p95.
         println!("{}", route_line(route_source, routing_decision.as_ref()));
@@ -2070,17 +2071,13 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                             return Outcome::Defer("tool-move-roles");
                         };
                         // #3505: the same substitutes as the pick, so the move never lands on a
-                        // model that is gone.
-                        let fresh = match missing_roles(&fresh, &cat_jvalue) {
-                            Ok(m) if !m.is_empty() => {
-                                let sys = crate::model_kind::roles_beside(
-                                    app.config.sizing.presets_path(),
-                                );
-                                fall_back_stale_roles(&fresh, &m, &cat_jvalue, &sys)
-                                    .map_or(fresh, |(r, _)| r)
-                            }
-                            _ => fresh,
-                        };
+                        // model that is gone (a gone Creative is left gone, never filled). What
+                        // fell back joins the route's notes.
+                        let sub = substitute_gone_roles(app, &fresh, &cat_jvalue).await;
+                        let (fresh, effective) = tool_move_roles(fresh, sub, &mut fallbacks);
+                        if effective.is_some() {
+                            frame_roles = effective;
+                        }
                         let moved = match crate::chat_tool_move_native::route(
                             crate::chat_tool_move_native::gate(),
                             app.config.maint.router.as_ref(),
@@ -2103,6 +2100,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                             model = to.to_owned();
                             routed_role = Some(moved.role);
                             routing_decision = routing_decision.map(|d| moved.decision(&d));
+                            set_fallbacks(&mut routing_decision, &fallbacks);
                             route_source = source_after_move(inputs, moved.role);
                             (offered, route_note_none, route_note_some, write_turn) =
                                 match offer_for(&model) {
@@ -2452,6 +2450,9 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         frame_fields.push(("supervise".to_string(), JValue::Bool(true)));
     }
     // preparedTurn: `gate: {tool, prefetch?}` right after `supervise`, only when the gate decided.
+    if let Some(r) = frame_roles.filter(|_| wants_auto) {
+        frame_fields.push(("autoRoles".to_string(), r));
+    }
     if let Some(g) = gate_frame {
         frame_fields.push(("gate".to_string(), g));
     }
@@ -2713,26 +2714,135 @@ fn with_effective_role(decision: JValue, role: Role) -> JValue {
     }
 }
 
-/// core main chat.cjs's per-Automatic-turn line: `[route] source=<source> decisionMs=<n|none>`,
-/// `n` being `Math.round(routingDecision.latencyMs)` when that is a finite number.
-/// The 409 for Automatic roles that name models no longer installed when nothing served can stand
-/// in: the error text plus a fixed code and the gone roles, so a client needs no sentence parsing.
+/// The 409 for Automatic roles that name models no longer installed when no served chat model can
+/// stand in: the error text plus a fixed code and the gone roles (`model` always text), so a client
+/// needs no sentence parsing.
 fn stale_roles_response(error: &str, missing: &[(Role, JValue)]) -> Response<Body> {
+    reply::json_text(StatusCode::CONFLICT, stale_roles_body(error, missing), true)
+}
+
+/// The body of [`stale_roles_response`]: `{error, code: "auto_roles_stale", missing: [{role, model}]}`.
+fn stale_roles_body(error: &str, missing: &[(Role, JValue)]) -> String {
     let gone = JValue::Arr(
         missing
             .iter()
-            .map(|(r, m)| JValue::obj([("role", JValue::from(r.as_str())), ("model", m.clone())]))
+            .map(|(r, m)| {
+                JValue::obj([
+                    ("role", JValue::from(r.as_str())),
+                    ("model", JValue::Str(model_text(m))),
+                ])
+            })
             .collect(),
     );
-    let body = wtf16::stringify(&JValue::obj([
+    wtf16::stringify(&JValue::obj([
         ("error", JValue::Str(error.to_owned())),
         ("code", JValue::from("auto_roles_stale")),
         ("missing", gone),
     ]))
-    .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned());
-    reply::json_text(StatusCode::CONFLICT, body, true)
+    .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned())
 }
 
+/// What [`substitute_gone_roles`] found.
+pub(crate) enum Substitution {
+    /// The roles to route with (a gone model replaced by a served one; the stored roles are not
+    /// touched), what was replaced, and whether the Creative role's model is gone (it is never
+    /// filled in: Creative is a taste, not a need).
+    Roles {
+        roles: JValue,
+        fallbacks: Vec<Fallback>,
+        creative_gone: bool,
+    },
+    /// No served chat model exists: the roles that name a gone model (Creative left out), the 409.
+    Stale(Vec<(Role, JValue)>),
+}
+
+/// #3505: the roles with a served chat model in place of each gone model. The roles file beside the
+/// presets is read on a blocking thread, and only when some role is gone. `Err` is the defer reason.
+pub(crate) async fn substitute_gone_roles(
+    app: &App,
+    roles: &JValue,
+    catalogue: &JValue,
+) -> Result<Substitution, &'static str> {
+    let missing = missing_roles(roles, catalogue).map_err(|_| "roles-check")?;
+    let creative_gone = missing.iter().any(|(r, _)| *r == Role::Creative);
+    let gone: Vec<_> = missing
+        .into_iter()
+        .filter(|(r, _)| *r != Role::Creative)
+        .collect();
+    if gone.is_empty() {
+        return Ok(Substitution::Roles {
+            roles: roles.clone(),
+            fallbacks: Vec::new(),
+            creative_gone,
+        });
+    }
+    let presets = app.config.sizing.presets_path().map(Path::to_path_buf);
+    let sys =
+        tokio::task::spawn_blocking(move || crate::model_kind::roles_beside(presets.as_deref()))
+            .await
+            .map_err(|_| "roles-check")?;
+    Ok(match fall_back_stale_roles(roles, &gone, catalogue, &sys) {
+        Some((roles, fallbacks)) => Substitution::Roles {
+            roles,
+            fallbacks,
+            creative_gone,
+        },
+        None => Substitution::Stale(gone),
+    })
+}
+
+/// The roles the #1550 tool move chooses among, from the freshly read file and what
+/// [`substitute_gone_roles`] made of it: a gone model is replaced by a served one and the
+/// replacement joins the route's `fallbacks` (a role already noted is replaced), a gone Creative is
+/// left out (never filled). The second value is what the model decider must see instead of the
+/// file's roles; `None` when nothing differs.
+fn tool_move_roles(
+    fresh: JValue,
+    sub: Result<Substitution, &'static str>,
+    fallbacks: &mut Vec<Fallback>,
+) -> (JValue, Option<JValue>) {
+    let Ok(Substitution::Roles {
+        roles,
+        fallbacks: done,
+        creative_gone,
+    }) = sub
+    else {
+        return (fresh, None);
+    };
+    let changed = !done.is_empty() || creative_gone;
+    for f in done {
+        fallbacks.retain(|old| old.role != f.role);
+        fallbacks.push(f);
+    }
+    let roles = if creative_gone {
+        without_creative(roles)
+    } else {
+        roles
+    };
+    let effective = changed.then(|| roles.clone());
+    (roles, effective)
+}
+
+/// `roles` without the Creative role.
+fn without_creative(mut roles: JValue) -> JValue {
+    if let JValue::Obj(items) = &mut roles {
+        wtf16::set(items, "creative", JValue::Null);
+    }
+    roles
+}
+
+/// The decision's `fallbacks` (what fell back and why); nothing when nothing did.
+fn set_fallbacks(decision: &mut Option<JValue>, fallbacks: &[Fallback]) {
+    if fallbacks.is_empty() {
+        return;
+    }
+    if let Some(JValue::Obj(items)) = decision.as_mut() {
+        wtf16::set(items, "fallbacks", fallbacks_note(fallbacks));
+    }
+}
+
+/// core main chat.cjs's per-Automatic-turn line: `[route] source=<source> decisionMs=<n|none>`,
+/// `n` being `Math.round(routingDecision.latencyMs)` when that is a finite number.
 fn route_line(source: &str, decision: Option<&JValue>) -> String {
     match decision.map(|d| d.get("latencyMs")) {
         Some(JValue::Num(n)) if n.is_finite() => {
@@ -2837,6 +2947,115 @@ mod log_line_tests {
         assert_eq!(
             deferred_line(NOT_EXECUTOR),
             "chat_prepare: deferred reason=not-executor-account"
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod fallback_3505_tests {
+    use super::*;
+
+    fn fb(role: Role, was: &str, now: &str) -> Fallback {
+        Fallback {
+            role,
+            was: was.into(),
+            now: now.into(),
+        }
+    }
+
+    /// The 409's body: the fixed code, the gone roles with their model as text, the error line.
+    #[test]
+    fn the_409_body_carries_the_code_and_the_gone_roles_as_text() {
+        let gone = vec![
+            (Role::Fast, JValue::from("old-a")),
+            (Role::Vision, JValue::Num(7.0)),
+        ];
+        let err = stale_roles_error(&gone).unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&stale_roles_body(&err, &gone)).unwrap();
+        assert_eq!(v["code"], "auto_roles_stale");
+        assert_eq!(v["error"], err.as_str());
+        assert_eq!(
+            v["missing"],
+            serde_json::json!([
+                {"role": "fast", "model": "old-a"},
+                {"role": "vision", "model": "7"}
+            ])
+        );
+        let res = stale_roles_response(&err, &gone);
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+    }
+
+    /// The tool move's fresh roles: a gone model is replaced, the replacement joins the notes
+    /// (replacing an older note of the same role), and a gone Creative stays gone.
+    #[test]
+    fn the_tool_move_keeps_its_notes_and_never_fills_a_gone_creative() {
+        let cat = JValue::Arr(vec![JValue::obj([
+            ("name", JValue::from("good")),
+            ("loaded", JValue::Bool(true)),
+            ("labels", JValue::Arr(Vec::new())),
+        ])]);
+        let fresh = JValue::obj([
+            ("fast", JValue::from("gone-f")),
+            ("smart", JValue::from("good")),
+            ("creative", JValue::from("gone-c")),
+        ]);
+        let missing = missing_roles(&fresh, &cat).unwrap();
+        let creative_gone = missing.iter().any(|(r, _)| *r == Role::Creative);
+        assert!(creative_gone);
+        let gone: Vec<_> = missing
+            .into_iter()
+            .filter(|(r, _)| *r != Role::Creative)
+            .collect();
+        let (roles, done) = fall_back_stale_roles(&fresh, &gone, &cat, &HashMap::new()).unwrap();
+        let mut notes = vec![
+            fb(Role::Fast, "gone-f", "stale-older"),
+            fb(Role::Smart, "gone-s", "good"),
+        ];
+        let sub = Ok(Substitution::Roles {
+            roles,
+            fallbacks: done,
+            creative_gone,
+        });
+        let (out, effective) = tool_move_roles(fresh.clone(), sub, &mut notes);
+        assert_eq!(out.get("fast").as_str(), Some("good"));
+        assert!(
+            !out.get("creative").truthy(),
+            "a gone Creative is not filled"
+        );
+        // The decider sees the same roles.
+        assert_eq!(effective.unwrap().get("fast").as_str(), Some("good"));
+        // The older Smart note is kept, the Fast note is the new one.
+        assert_eq!(notes.len(), 2);
+        assert!(notes.contains(&fb(Role::Smart, "gone-s", "good")));
+        assert!(notes.contains(&fb(Role::Fast, "gone-f", "good")));
+        // Nothing gone: the fresh roles go through untouched, and the decider reads its own.
+        let ok = JValue::obj([("fast", JValue::from("good"))]);
+        let sub = Ok(Substitution::Roles {
+            roles: ok.clone(),
+            fallbacks: Vec::new(),
+            creative_gone: false,
+        });
+        let mut none = Vec::new();
+        let (out, effective) = tool_move_roles(ok.clone(), sub, &mut none);
+        assert_eq!(out, ok);
+        assert!(effective.is_none() && none.is_empty());
+        // A failed check leaves the file's roles as they are.
+        let (out, effective) = tool_move_roles(ok.clone(), Err("roles-check"), &mut none);
+        assert_eq!(out, ok);
+        assert!(effective.is_none());
+    }
+
+    #[test]
+    fn the_decision_names_the_fallbacks_only_when_there_are_some() {
+        let mut d = Some(JValue::obj([("source", JValue::from("x"))]));
+        set_fallbacks(&mut d, &[]);
+        assert!(!d.as_ref().unwrap().get("fallbacks").truthy());
+        set_fallbacks(&mut d, &[fb(Role::Fast, "a", "b")]);
+        let note = d.unwrap().get("fallbacks").clone();
+        assert_eq!(
+            wtf16::stringify(&note).unwrap(),
+            r#"[{"role":"fast","was":"a","now":"b","why":"model_gone"}]"#
         );
     }
 }

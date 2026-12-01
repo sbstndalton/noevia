@@ -554,9 +554,32 @@ impl Account {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        // #3505: a Smart model that is gone is replaced by the model a chat turn would use.
+        let smart = match smart {
+            Some(saved) => Some(self.served_smart(&roles, saved).await),
+            None => None,
+        };
         smart
             .or_else(|| project_model.map(str::to_owned))
             .or_else(|| last_loaded.map(str::to_owned))
+    }
+
+    /// The Smart role's model when the local engine serves it, else the served chat model the Automatic
+    /// roles fall back to (#3505); `saved` when the engine's catalogue is not known or nothing can stand in.
+    async fn served_smart(&self, roles: &JValue, saved: String) -> String {
+        let Some(cat) = crate::chat_prepare_native::served_catalogue_and_loaded(&self.app).await
+        else {
+            return saved;
+        };
+        let cat = cat.as_jvalue();
+        match crate::chat_prepare_native::substitute_gone_roles(&self.app, roles, &cat).await {
+            Ok(crate::chat_prepare_native::Substitution::Roles { roles, .. }) => roles
+                .get("smart")
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map_or(saved, str::to_owned),
+            _ => saved,
+        }
     }
 
     /// core inference-machines.cjs `chatTarget('smart')`, from the row Node owns. Unreadable: this machine.
