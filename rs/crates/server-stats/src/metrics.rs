@@ -80,6 +80,9 @@ pub struct Summary {
     pub tokens_per_second: Option<f64>,
     pub input_tokens_total: Option<f64>,
     pub output_tokens_total: Option<f64>,
+    /// `tokens_predicted_seconds_total` summed like the counters above: the time the loaded
+    /// processes spent generating (sbstndalton/noevia#3496), for the lifetime generation rate.
+    pub generation_seconds_total: Option<f64>,
     pub mtp: Vec<MtpRow>,
 }
 
@@ -120,6 +123,7 @@ pub fn summarize(rows: &[Row]) -> Summary {
         tokens_per_second: sum("predicted_tokens_seconds"),
         input_tokens_total: sum("prompt_tokens_total"),
         output_tokens_total: sum("tokens_predicted_total"),
+        generation_seconds_total: sum("tokens_predicted_seconds_total"),
         mtp,
     }
 }

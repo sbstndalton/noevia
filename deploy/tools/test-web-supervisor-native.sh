@@ -228,6 +228,11 @@ reset; start NOEVIA_RUST_SUPERVISOR=1 NOEVIA_FRONT=node; finish; rc=$?
 check "native: NOEVIA_FRONT=node refuses (2)" '[ $rc -eq 2 ] && [ ! -e "$work/starts" ]'
 reset; start NOEVIA_RUST_SUPERVISOR=1 UI_PORT=65000; finish; rc=$?
 check "native: a UI_PORT with no room for the legacy port refuses (2)" '[ $rc -eq 2 ] && [ ! -e "$work/starts" ]'
+# #3512: more than 5 digits is refused before the range test reads it (no shell error), nothing started.
+for p in 18446744073709559637 000000000000000008021; do
+  reset; start NOEVIA_RUST_SUPERVISOR=1 UI_PORT="$p"; finish; rc=$?
+  check "native: UI_PORT=$p (more than 5 digits) refuses (2) with no shell error" '[ $rc -eq 2 ] && [ ! -e "$work/starts" ] && grep -q "leaves no room for the legacy port" "$work/err" && ! grep -qiE "integer|expected|base|syntax" "$work/err"'
+done
 # The pair lock: a pair (or another front) holding the data directory's lock blocks the start.
 reset; exec 8>"$work/data/embedding-pair.lock"; flock -n 8
 start NOEVIA_RUST_SUPERVISOR=1; finish; rc=$?

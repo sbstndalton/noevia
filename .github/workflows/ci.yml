@@ -555,6 +555,17 @@ jobs:
           [ "$(docker inspect -f '{{.State.Running}}' noevia-web-rust)" = true ]
           docker logs noevia-web-rust || true
           docker rm -f noevia-web-rust
+      # #3509: build the code-sandbox image from the assembled tree (its rs-pins are staged, no token) and check
+      # the interpreters a code task may run (node, bash, git, python3 without pip) under the production
+      # container restrictions. Only when core/code-sandbox (or CI) changed: the build compiles Rust.
+      - name: Code-sandbox image interpreters (check-image-interpreters.sh)
+        if: env.RUN_JOB == 'true' && needs.changes.outputs.sandbox == 'true'
+        env:
+          TREE: ${{ steps.assemble.outputs.tree }}
+        run: |
+          set -euo pipefail
+          docker build -t noevia-code-sandbox:ci "$TREE/core/code-sandbox"
+          bash "$TREE/core/code-sandbox/tests/check-image-interpreters.sh" noevia-code-sandbox:ci
 
   # #2707/#2782: the code-sandbox entrypoint selector (CODE_SANDBOX_SUPERVISOR_IMPL, fail closed, no fallback)
   # and the Dockerfile lines it pins. Source-only: no Docker, network or installed harness.
@@ -571,6 +582,9 @@ jobs:
       - uses: actions/checkout@v4
         if: env.RUN_JOB == 'true'
       - run: node --test core/code-sandbox/native-supervisor-entrypoint.test.cjs
+        if: env.RUN_JOB == 'true'
+      # #3486: the native verifier's descendant (#2914) and guard (#2834) tests, source-only like the selector.
+      - run: node --test core/code-sandbox/tests/native-verifier-descendant.test.cjs core/code-sandbox/tests/native-verifier-guard.test.cjs
         if: env.RUN_JOB == 'true'
 
   # #952: tools/repo-split (the Rust extraction tool). It stays for a rollback-and-retry of the

@@ -110,5 +110,65 @@ set_c cowork-code-verify-1 www 2026-09-24T13:30:00Z 1
 NOEVIA_ONESHOT_SERVICES= run
 check "disabled allowlist alerts again" '[ "$(count)" -ge $((base+4)) ]'
 
+
+runq() { run --prefix qa- "$@"; }  # #2915 tests: a neutral prefix
+# #2915 item 1: --oneshot-max and the counters are decimal (a leading zero is not octal, 08/09 are no error).
+printf 'qa-code-verify-1\n' > "$fix/names"
+rm -f "$state"
+set_c qa-code-verify-1 xxx 2026-09-25T01:00:00Z 0
+runq --ack; base=$(count)
+set_c qa-code-verify-1 xxx 2026-09-25T01:05:00Z 10
+runq --oneshot-max 010 2>"$work/err"
+check "--oneshot-max 010 allows 10 restarts (decimal, not 8)" '[ "$(count)" -eq "$base" ] && [ ! -s "$work/err" ]'
+set_c qa-code-verify-1 xxx 2026-09-25T01:10:00Z 15
+runq --oneshot-max 08 2>"$work/err"
+check "--oneshot-max 08 is 8: a clean burst of 5 stays silent, no shell error" '[ "$(count)" -eq "$base" ] && [ ! -s "$work/err" ]'
+set_c qa-code-verify-1 xxx 2026-09-25T01:15:00Z 24
+runq --oneshot-max 08 2>"$work/err"
+check "--oneshot-max 08: a burst of 9 alerts" '[ "$(count)" -eq $((base+1)) ] && [ ! -s "$work/err" ]'
+runq --oneshot-max 0x8 >/dev/null 2>&1; rc=$?
+check "--oneshot-max 0x8 is a usage error" '[ $rc -eq 64 ]'
+base=$(count)
+awk -v FS='\t' -v OFS='\t' '{$4="08"; print}' "$state" > "$state.e" && mv "$state.e" "$state"
+set_c qa-code-verify-1 xxx 2026-09-25T01:20:00Z 9
+runq 2>"$work/err"
+check "a hand-edited RestartCount 08 in the state is 8: one clean restart is silent, no shell error" '[ "$(count)" -eq "$base" ] && [ ! -s "$work/err" ]'
+
+# #2915 item 1: the remote fail counter in <state>.remote is decimal too.
+cat > "$work/remote-stub.sh" <<'STUB'
+remote_load_env() { :; }
+remote_services() { printf 'decision\n'; }
+remote_probe() { echo 'unreachable|no answer within 3s'; }
+remote_machine() { echo qa-machine; }
+remote_legacy_name() { :; }
+STUB
+printf 'decision\tunreachable\t08\t0\n' > "$state.remote"
+base=$(count)
+REMOTE_SERVICES_SCRIPT="$work/remote-stub.sh" NOEVIA_REMOTE_SERVICES=decision runq 2>"$work/err"
+check "remote fail counter 08 reads as 8: the 9th failure alerts once, no shell error" '[ "$(count)" -eq $((base+1)) ] && tail -1 "$sent" | grep -q "decision down on qa-machine" && grep -q "after 9 consecutive" "$sent" && [ ! -s "$work/err" ] && grep -q "^decision${t}unreachable${t}9${t}1$" "$state.remote"'
+rm -f "$state.remote"
+
+# #2915 item 2: an empty inspect field (here Config.Image) does not move the later fields.
+printf 'qa-blank-1\n' > "$fix/names"
+rm -f "$state"
+printf '/qa-blank-1\tbbb1\t2026-09-25T02:00:00Z\t0\t\t0\trunning' > "$fix/qa-blank-1"
+runq --ack; base=$(count)
+printf '/qa-blank-1\tbbb1\t2026-09-25T02:00:00Z\t0\t\t137\texited' > "$fix/qa-blank-1"
+runq
+check "empty Config.Image: running -> exited still alerts as stopped with its exit code" '[ "$(count)" -eq $((base+1)) ] && tail -1 "$sent" | grep -q "qa-blank-1 stopped" && tail -1 "$sent" | grep -q "exit code 137"'
+printf '/qa-blank-1\tbbb1\t2026-09-25T02:30:00Z\t0\t\t0\trunning' > "$fix/qa-blank-1"
+runq
+check "empty Config.Image: a graceful restart (exit 0) is a warning, not an alert" '[ "$(count)" -eq $((base+2)) ] && tail -1 "$sent" | grep -q "|-i|warning|" && tail -1 "$sent" | grep -q "exit code 0; status running"'
+
+# #2915 item 3: changing --prefix does not report the old prefix's containers as gone.
+printf 'qa-old-web-1\nqa-new-web-1\n' > "$fix/names"
+set_c qa-old-web-1 aaa 2026-09-25T03:00:00Z 0
+set_c qa-new-web-1 nnn 2026-09-25T03:00:00Z 0
+rm -f "$state"; run --prefix qa-old-; base=$(count)
+run --prefix qa-new- 2>/dev/null
+check "after a --prefix change no old-prefix container is reported gone" '[ "$(count)" -eq "$base" ] && ! grep -q "qa-old-web-1 gone" "$sent"'
+run --prefix qa-new-
+check "the new prefix's state holds only its own containers" '[ "$(count)" -eq "$base" ] && ! grep -q "^qa-old-web-1" "$state" && grep -q "^qa-new-web-1" "$state"'
+
 echo "$passes passed, $fails failed"
 [ "$fails" -eq 0 ]

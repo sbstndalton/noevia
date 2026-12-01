@@ -62,10 +62,12 @@ remote_load_env() { # reads NOEVIA_REMOTE_* lines from $NOEVIA_REMOTE_ENV_FILE; 
 }
 
 remote_services() { # prints the role of each valid configured service once; unknown names go to stderr
-  local raw="${NOEVIA_REMOTE_SERVICES-}" item role seen=" "
+  local raw="${NOEVIA_REMOTE_SERVICES-}" item role seen=" " items=()
   [ -n "$raw" ] || return 0
-  local IFS=','
-  for item in $raw; do
+  # #2893: split on commas without pathname expansion (an unquoted $raw would match '*' or 'e?bed' against the files
+  # in the caller's working directory). -d '': the whole value, newlines included, as before.
+  IFS=',' read -r -d '' -a items <<< "$raw" || true
+  for item in ${items[@]+"${items[@]}"}; do
     item="$(printf '%s' "$item" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
     [ -n "$item" ] || continue
     role="$(remote_role_of "$item")"
@@ -237,7 +239,9 @@ _remote_probe_body() {
   if ! remote_host_allowed "$host"; then echo "refused|health URL host is not a LAN or Tailscale address"; return 0; fi
   if ! remote_auth_load "$svc"; then echo "unhealthy|$(remote_var_name "$svc" AUTH_FILE) unusable"; return 0; fi
   timeout="${NOEVIA_REMOTE_PROBE_TIMEOUT:-3}"
-  if [[ ! "$timeout" =~ ^[0-9]+$ ]] || [ "$timeout" -lt 1 ] || [ "$timeout" -gt 30 ]; then timeout=3; fi
+  # #2893: one or two digits before any numeric test (a long number made the test itself fail, so it reached curl).
+  if [[ ! "$timeout" =~ ^[0-9]{1,2}$ ]] || [ "$((10#$timeout))" -lt 1 ] || [ "$((10#$timeout))" -gt 30 ]; then timeout=3; fi
+  timeout=$((10#$timeout))
   command -v curl >/dev/null 2>&1 || { echo "unreachable|curl is not installed on this host"; return 0; }
   if [ -n "$remote_auth_header" ]; then
     # The validated lines reach curl on a pipe; printf is a builtin, so no process carries them in argv.

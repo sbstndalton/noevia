@@ -5099,6 +5099,11 @@ sed "s/storage-latch.db/other.db/" "$work/sw-latch-rs" > "$rz/crates/server-proj
 sw_try source-work-latch-name
 check "a front that keeps its latch in another file than Core is refused" 'refused "project source work ownership pairing: Core and Rust must name the same storage latch file"'
 cp "$work/sw-latch-rs" "$rz/crates/server-projects/src/storage_latch.rs"
+# #2880: a front without the latch source file is refused with the message, not a silent sed exit 2.
+rm -f "$rz/crates/server-projects/src/storage_latch.rs"
+sw_try source-work-latch-file-missing
+check "a front without storage_latch.rs is refused with the latch message (#2880)" 'refused "project source work ownership pairing: Core and Rust must name the same storage latch file (Core .storage-latch.db., Rust ..)"'
+cp "$work/sw-latch-rs" "$rz/crates/server-projects/src/storage_latch.rs"
 # The latch file named only in a comment of Core's index, or not at all, is not a pairing (and the script says
 # so instead of ending without a word).
 sed "s|^const storageLatch = .*|// storage-latch.db|" "$work/sw-index-saved" > "$w/server/index.cjs"
@@ -5124,6 +5129,11 @@ cp "$work/sw-latch-core" "$w/server/storage-latch.cjs"
 printf '%s\n' 'pub const FILE: &str = "other-ops.json";' > "$rz/crates/server-projects/src/source_ops.rs"
 sw_try source-work-ops-name
 check "a front that lists its operations in another file than Core reads is refused" 'refused "project source work ownership pairing: Core and Rust must name the same file-operation list"'
+printf '%s\n' 'pub const FILE: &str = "source-file-ops.json";' > "$rz/crates/server-projects/src/source_ops.rs"
+# #2880: a front without source_ops.rs is refused with the message, not a silent sed exit 2.
+rm -f "$rz/crates/server-projects/src/source_ops.rs"
+sw_try source-work-ops-file-missing
+check "a front without source_ops.rs is refused with the file-operation message (#2880)" 'refused "project source work ownership pairing: Core and Rust must name the same file-operation list (Core .source-file-ops.json., Rust ..)"'
 printf '%s\n' 'pub const FILE: &str = "source-file-ops.json";' > "$rz/crates/server-projects/src/source_ops.rs"
 rm -f "$w/server/rust-source-ops.cjs"
 sw_try source-work-no-ops-reader
@@ -5201,6 +5211,11 @@ cp "$work/file-lock.saved" "$w/server/large-document-file-lock.cjs"
 sed "s/large-document.lock/other.lock/" "$work/extract-lock.saved" > "$rz/crates/server-projects/src/extract.rs"
 move_try large-lock-rust-name
 check "a front that locks another file than Core is refused" 'refused "large-document lock pairing: Core and Rust must name the same lock file (Core .large-document.lock., Rust .other.lock.)"'
+cp "$work/extract-lock.saved" "$rz/crates/server-projects/src/extract.rs"
+# #2880: a front without extract.rs is refused with the message (and no sed error), not a silent sed exit 2.
+rm -f "$rz/crates/server-projects/src/extract.rs"
+move_try large-lock-rust-file-missing
+check "a front without extract.rs is refused with the lock-file message (#2880)" 'refused "large-document lock pairing: Core and Rust must name the same lock file (Core .large-document.lock., Rust ..)" && ! grep -q "No such file" "$work/err"'
 cp "$work/extract-lock.saved" "$rz/crates/server-projects/src/extract.rs"
 sed "s/BEGIN IMMEDIATE/BEGIN DEFERRED/" "$work/file-lock.saved" > "$w/server/large-document-file-lock.cjs"
 move_try large-lock-core-statement
@@ -6105,6 +6120,13 @@ check "auto-roles write: a native front refuses the old writer" 'refused "auto-r
 cp "$work/feature-lib.saved" "$rz/bins/noevia-server/src/lib.rs"
 close_try roles-write-old-old
 check "auto-roles write: historic old/old still assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+# #2428: with no write marker on either side (and no read capability), a routes.toml that gives PUT /api/auto-roles
+# to Rust against a Node-owned Core is still refused: Core would keep writing roles that the front answers.
+for roles_methods in 'methods = ["GET", "PUT"]' 'methods = ["PUT"]' ''; do
+  close_methods="$roles_methods"
+  close_try roles-write-old-old-put
+  check "auto-roles write: old/old with a routes.toml that gives PUT to Rust is refused (${roles_methods:-all methods})" 'refused "auto-roles write ownership pairing"'
+done
 close_methods='methods = ["GET", "PUT"]'
 for malformed in absent unknown duplicate comment template invalid; do
   for front in old new; do

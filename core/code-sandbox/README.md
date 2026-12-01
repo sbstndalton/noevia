@@ -84,7 +84,10 @@ is uncertainty; payload-marker absence is not zero-admission proof. This adds no
 public helper mode, selector, worker permission or unbounded log.
 
 Tests that write must use `$TMPDIR` (the copy is read-only). With no network, the repository must
-run without installing dependencies. git inside the tests sees a repository owned by another uid.
+run without installing dependencies. The image has `node`, `bash`, `git` and Debian's `python3`
+(standard library only: no pip, no ensurepip, so `python3 -m venv` cannot install pip either);
+`tests/check-image-interpreters.sh <image>` checks them under the production restrictions. CI runs it on
+the image built from the assembled release tree ("Assembled release", when `core/code-sandbox/` changes). git inside the tests sees a repository owned by another uid.
 
 **Shipping it** needs a code-sandbox image release (native verifier binary, socket and tmpfs
 directories) **and** the new `code-verify` container. See `docs/deployment.md` under Code mode.
