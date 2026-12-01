@@ -12,5 +12,9 @@ workspace = true
 
 [dependencies]
 
+[target.'cfg(unix)'.dependencies]
+# Constants only (O_NOFOLLOW, O_NONBLOCK, ELOOP); already in the workspace lock file.
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3"

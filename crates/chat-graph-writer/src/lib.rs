@@ -8,7 +8,8 @@
 //!
 //! - `pages/<chat>.md`: page properties `title::`, `type:: chat`, `noevia-chat::` (a hash of the
 //!   chat id, never the id), `project:: [[...]]`, `tags:: [[topic]], ...`, `created::`,
-//!   `updated::`, then one block per message.
+//!   `updated::`, then one block per message, keyed by the caller's stable message id
+//!   ([`ChatMessage::id`]).
 //! - `pages/<project>.md`: `title::`, `type:: project`, `noevia-project::`, `created::`,
 //!   `updated::`, then a `- [[chat]]` block per chat.
 //! - `journals/YYYY_MM_DD.md`: a `- [[chat]]` block per chat created that UTC day.
@@ -19,9 +20,38 @@
 //! replaces only those blocks (matched by key, in place) and keeps every other block, and its
 //! order, byte for byte. Child blocks the user nests under a Noevia block are kept under its
 //! replacement. A Noevia block that is no longer wanted is removed, unless the user nested blocks
-//! under it: then it stays, without its mark, as theirs. Deleting the `noevia-owned::` line makes
-//! a block the user's. Of the page properties, Noevia owns only the keys above; every other
-//! preamble line is kept.
+//! under it: then it stays, without its mark, as theirs. Of the page properties, Noevia owns only
+//! the keys above; every other preamble line is kept.
+//!
+//! **Edits inside a marked block are overwritten.** A block that still carries
+//! `noevia-owned::` is Noevia's: on the next update its text is replaced with Noevia's text, and
+//! anything the user changed in that text is lost. Only these survive inside a marked block:
+//! its child blocks, its block properties other than the mark (the outliner's `id::` for block
+//! references, `collapsed::`, ...) and non-empty column-0 text lines. To keep an edit, delete the
+//! `noevia-owned::` line: the block is then the user's and is never touched again (Noevia writes
+//! a fresh block for that message next to it).
+//!
+//! Message blocks are keyed by [`ChatMessage::id`], so deleting or regenerating a message never
+//! moves the user's children to another message: a deleted message's block goes (or, with user
+//! children, stays as the user's); a regenerated message (new id) gets a new block and the old
+//! one is handled like a deleted one.
+//!
+//! # Concurrency
+//!
+//! Every write takes a per-graph advisory lock (`.noevia-graph.lock` in the root, `flock`), so
+//! Noevia's writers (threads or processes) never interleave a read-merge-write. Other programs do
+//! not take that lock: right before each rename the file on disk is compared with what was read,
+//! and on a difference the file is re-read, re-merged and written again (up to
+//! [`MAX_ATTEMPTS`] times, then [`GraphError::Conflict`]). New files are created exclusively.
+//!
+//! # Finding a page
+//!
+//! A page is Noevia's object's page when its `noevia-chat::` / `noevia-project::` property holds
+//! the object's id hash; only the head of the file is read for that, so a page of any size is
+//! recognised (one too large to update is refused, never duplicated). Names are compared
+//! case-insensitively, as the outliner does (`Foo` and `foo` are one page). When the page is not
+//! under any name the current title gives, it is looked up by that property (the previous title
+//! first, then every page) and renamed.
 //!
 //! # Safety and bounds
 //!
@@ -30,8 +60,10 @@
 //!   are refused ([`GraphError::PathEscape`]).
 //! - Names: see [`names`]; a name held by another page gets a stable hash suffix.
 //! - Atomic writes: temp file in the same folder, fsync, rename, folder fsync. A failed write
-//!   leaves the previous file intact and removes its temp file. An unchanged page is not
-//!   rewritten.
+//!   leaves the previous file intact and removes its temp file; temp files left by a crash are
+//!   removed on [`GraphWriter::open`] once older than [`fs::STALE_TEMP_AGE`]. An unchanged page
+//!   is not rewritten; a rewritten one keeps its permission bits, line endings (CRLF) and
+//!   byte-order mark. Files are opened without following symlinks (see [`fs`]).
 //! - Size: a message is cut at [`MAX_MESSAGE_BYTES`]; Noevia's blocks on a page stop at
 //!   [`MAX_PAGE_BYTES`] (the rest replaced by one marker block); an existing file over
 //!   [`MAX_EXISTING_BYTES`] or not UTF-8 is left untouched ([`GraphError`]). User content is
@@ -47,6 +79,7 @@ pub mod fs;
 pub mod names;
 mod text;
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub use date::journal_stem;
@@ -61,6 +94,10 @@ pub const SWITCH_ENV: &str = "NOEVIA_RUST_CHAT_GRAPH";
 pub const MAX_PAGE_BYTES: usize = 256 * 1024;
 pub const MAX_TOPICS: usize = 16;
 pub const MAX_TOPIC_CHARS: usize = 64;
+/// Attempts at one file when another program keeps changing it.
+pub const MAX_ATTEMPTS: usize = 3;
+/// Bytes read from the head of a page to recognise its owner.
+const HEAD_BYTES: usize = 16 * 1024;
 /// Room kept for the omission marker block.
 const OMIT_RESERVE: usize = 128;
 const OMITTED_KEY: &str = "omitted";
@@ -89,6 +126,9 @@ pub enum GraphError {
     NotUtf8,
     /// Every name for the page is held by other pages.
     NameTaken,
+    /// The file kept changing under the writer (another program edited it between read and
+    /// write); nothing was written.
+    Conflict,
     Io(std::io::ErrorKind),
 }
 
@@ -102,6 +142,7 @@ impl std::fmt::Display for GraphError {
             GraphError::PageTooLarge => f.write_str("existing page is too large to update"),
             GraphError::NotUtf8 => f.write_str("existing page is not UTF-8"),
             GraphError::NameTaken => f.write_str("no free page name"),
+            GraphError::Conflict => f.write_str("page changed during the write"),
             GraphError::Io(k) => write!(f, "graph write failed: {k}"),
         }
     }
@@ -111,8 +152,20 @@ impl std::error::Error for GraphError {}
 
 #[derive(Debug, Clone)]
 pub struct ChatMessage {
+    /// The message's stable id (slice 3: the stored message id). It must not change when the
+    /// message is edited or other messages are deleted, and must be unique within the chat (a
+    /// repeated id gets a `-2`, `-3`, ... suffix in file order). A regenerated answer should get
+    /// a new id. Never written to the page: only its hash is (see [`message_key`]). An empty id
+    /// falls back to the message's position, which re-attaches the user's notes to the wrong
+    /// message when earlier messages are deleted.
+    pub id: String,
     pub role: String,
     pub text: String,
+}
+
+/// The block key of the message with this id: `m-<hash>`.
+pub fn message_key(id: &str) -> String {
+    format!("m-{}", names::hash_hex(id))
 }
 
 #[derive(Debug, Clone)]
@@ -125,14 +178,15 @@ pub struct ProjectRef {
 pub struct Chat {
     pub id: String,
     pub title: String,
-    /// The title the page was last written under, when it changed (the page is renamed).
+    /// The title the page was last written under, when it changed: a hint only (the old page is
+    /// also found without it, by its `noevia-chat::` property), and the page is renamed.
     pub previous_title: Option<String>,
     pub project: Option<ProjectRef>,
     /// Topic tags already chosen upstream (no inference here).
     pub topics: Vec<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
-    /// The whole transcript, in order (message `i` is block `m-i`).
+    /// The whole transcript, in order (each message is the block [`message_key`] of its id).
     pub messages: Vec<ChatMessage>,
 }
 
@@ -200,12 +254,47 @@ fn prop_value(s: &str) -> String {
     names::clean(s)
 }
 
-impl GraphWriter {
-    /// Open the graph rooted at `user_root` (the caller's per-user folder; it must exist).
-    pub fn open(user_root: &Path) -> Result<GraphWriter, GraphError> {
-        Ok(GraphWriter {
-            root: fs::Root::open(user_root)?,
+/// Unique block keys for the messages, in order.
+fn message_keys(messages: &[ChatMessage]) -> Vec<String> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let base = if m.id.is_empty() {
+                format!("m-{i}")
+            } else {
+                message_key(&m.id)
+            };
+            let n = seen.entry(base.clone()).or_insert(0);
+            *n += 1;
+            if *n == 1 {
+                base
+            } else {
+                format!("{base}-{n}")
+            }
         })
+        .collect()
+}
+
+/// Where an object's page is, or will be.
+#[derive(Debug)]
+struct Located {
+    /// The page name under the current title.
+    name: String,
+    /// The file stem to write.
+    stem: String,
+    /// The stem of the object's existing page, when it must first be renamed to `stem`.
+    rename_from: Option<String>,
+}
+
+impl GraphWriter {
+    /// Open the graph rooted at `user_root` (the caller's per-user folder; it must exist), and
+    /// remove temp files that crashed writes left behind.
+    pub fn open(user_root: &Path) -> Result<GraphWriter, GraphError> {
+        let root = fs::Root::open(user_root)?;
+        root.clean_stale_temps();
+        Ok(GraphWriter { root })
     }
 
     /// The canonical root every write stays under.
@@ -219,69 +308,115 @@ impl GraphWriter {
         self.root.resolve(rel)
     }
 
-    /// `(name, stem, exists)` of the page that is (or will be) the page of `id`.
+    /// Whether `pages/<stem>.md` is the page of the object with id hash `hash`, judged by its
+    /// head only (any size). A file Noevia may not touch is not.
+    fn is_ours(&self, kind: Kind, stem: &str, hash: &str) -> Result<bool, GraphError> {
+        let head = match self.root.read_head(&format!("pages/{stem}.md"), HEAD_BYTES) {
+            Ok(Some(h)) => h,
+            Ok(None) | Err(GraphError::PathEscape | GraphError::NotAFile) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        if !head.contains(hash) {
+            return Ok(false);
+        }
+        Ok(doc::page_prop(&doc::parse(&head), kind.id_prop()) == Some(hash))
+    }
+
+    /// The page of `id`: the first name `raw` gives that is free or already its page (names
+    /// compared case-insensitively); when none is its page, its page elsewhere (looked up by
+    /// the `hint` title first, then by scanning every page) is to be renamed.
     fn locate(
         &self,
         kind: Kind,
         id: &str,
         raw: &str,
-    ) -> Result<(String, String, bool), GraphError> {
+        hint: Option<&str>,
+    ) -> Result<Located, GraphError> {
         let hash = names::hash_hex(id);
+        let listing = self.root.stems(fs::Folder::Pages)?;
+        let mut checked: HashSet<String> = HashSet::new();
         let mut first_free: Option<(String, String)> = None;
-        self.root.folder(fs::Folder::Pages)?;
         for (name, stem) in names::candidates(raw, kind.fallback(), &hash) {
-            let found = match self.root.read(&format!("pages/{stem}.md")) {
-                Ok(f) => f,
-                // A file Noevia may not or will not touch holds this name: try the next one.
-                Err(
-                    GraphError::PathEscape
-                    | GraphError::NotAFile
-                    | GraphError::PageTooLarge
-                    | GraphError::NotUtf8,
-                ) => continue,
-                Err(e) => return Err(e),
-            };
-            match found {
-                Some(text) => {
-                    let d = doc::parse(&text);
-                    if doc::page_prop(&d, kind.id_prop()) == Some(hash.as_str()) {
-                        return Ok((name, stem, true));
-                    }
-                }
+            match listing.get(&stem.to_lowercase()) {
                 None => {
                     if first_free.is_none() {
                         first_free = Some((name, stem));
                     }
                 }
+                Some(holders) => {
+                    for h in holders {
+                        if checked.insert(h.clone()) && self.is_ours(kind, h, &hash)? {
+                            return Ok(Located {
+                                name,
+                                stem: h.clone(),
+                                rename_from: None,
+                            });
+                        }
+                    }
+                }
             }
         }
-        first_free
-            .map(|(n, s)| (n, s, false))
-            .ok_or(GraphError::NameTaken)
+        let (name, stem) = first_free.ok_or(GraphError::NameTaken)?;
+        let hinted: Vec<&String> = hint
+            .map(|prev| names::candidates(prev, kind.fallback(), &hash))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|(_, s)| listing.get(&s.to_lowercase()))
+            .flatten()
+            .collect();
+        for h in hinted.into_iter().chain(listing.values().flatten()) {
+            if checked.insert(h.clone()) && self.is_ours(kind, h, &hash)? {
+                return Ok(Located {
+                    name,
+                    stem,
+                    rename_from: Some(h.clone()),
+                });
+            }
+        }
+        Ok(Located {
+            name,
+            stem,
+            rename_from: None,
+        })
+    }
+
+    /// Locate the page and move an existing page of the object to its current name.
+    fn place(
+        &self,
+        kind: Kind,
+        id: &str,
+        raw: &str,
+        hint: Option<&str>,
+    ) -> Result<Located, GraphError> {
+        let loc = self.locate(kind, id, raw, hint)?;
+        if let Some(from) = &loc.rename_from {
+            self.root.rename_new(
+                &format!("pages/{from}.md"),
+                &format!("pages/{}.md", loc.stem),
+            )?;
+        }
+        Ok(loc)
     }
 
     /// The page name the chat's page has, or will get, under `title`.
     pub fn chat_page_name(&self, id: &str, title: &str) -> Result<String, GraphError> {
-        Ok(self.locate(Kind::Chat, id, title)?.0)
+        Ok(self.locate(Kind::Chat, id, title, None)?.name)
     }
 
     /// The page name the project's page has, or will get, under `name`.
     pub fn project_page_name(&self, id: &str, name: &str) -> Result<String, GraphError> {
-        Ok(self.locate(Kind::Project, id, name)?.0)
+        Ok(self.locate(Kind::Project, id, name, None)?.name)
     }
 
     /// Write or update the chat's page, and list it in the journal of the day it was created.
     pub fn write_chat(&self, chat: &Chat) -> Result<ChatOutcome, GraphError> {
-        let (name, stem, exists) = self.locate(Kind::Chat, &chat.id, &chat.title)?;
-        if !exists {
-            if let Some(prev) = &chat.previous_title {
-                let (_, old_stem, old_exists) = self.locate(Kind::Chat, &chat.id, prev)?;
-                if old_exists && old_stem != stem {
-                    self.root
-                        .rename_new(&format!("pages/{old_stem}.md"), &format!("pages/{stem}.md"))?;
-                }
-            }
-        }
+        let _lock = self.root.lock()?;
+        let Located { name, stem, .. } = self.place(
+            Kind::Chat,
+            &chat.id,
+            &chat.title,
+            chat.previous_title.as_deref(),
+        )?;
 
         let project = match &chat.project {
             Some(p) => format!("[[{}]]", self.project_page_name(&p.id, &p.name)?),
@@ -294,7 +429,7 @@ impl GraphWriter {
             }
             let t: String = names::clean(t).chars().take(MAX_TOPIC_CHARS).collect();
             let (n, _) = names::page_name(&t, "");
-            if !n.is_empty() && !topics.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
+            if !n.is_empty() && !topics.iter().any(|x| x.to_lowercase() == n.to_lowercase()) {
                 topics.push(n);
             }
         }
@@ -312,20 +447,16 @@ impl GraphWriter {
             ("created", date::iso(chat.created_ms)),
             ("updated", date::iso(chat.updated_ms)),
         ];
-        let items = chat.messages.iter().enumerate().map(|(i, m)| {
-            let key = format!("m-{i}");
-            let block = text::message_block(&key, &m.role, &m.text);
-            (key, block)
-        });
-        let page = self.update_page(&format!("pages/{stem}.md"), &props, items)?;
-        let journal = self.add_to_journal(
-            chat.created_ms,
-            &ChatRef {
-                id: chat.id.clone(),
-                title: name.clone(),
-            },
-            Some(&name),
-        )?;
+        let items: Vec<(String, String)> = message_keys(&chat.messages)
+            .into_iter()
+            .zip(&chat.messages)
+            .map(|(key, m)| {
+                let block = text::message_block(&key, &m.role, &m.text);
+                (key, block)
+            })
+            .collect();
+        let page = self.update_page(&format!("pages/{stem}.md"), &props, &items)?;
+        let journal = self.journal_locked(chat.created_ms, &chat.id, &name)?;
         Ok(ChatOutcome {
             page_name: name,
             page,
@@ -335,7 +466,9 @@ impl GraphWriter {
 
     /// Write or update the project's page: its properties and one `[[chat]]` block per chat.
     pub fn write_project(&self, project: &Project) -> Result<Written, GraphError> {
-        let (name, stem, _) = self.locate(Kind::Project, &project.id, &project.name)?;
+        let _lock = self.root.lock()?;
+        let Located { name, stem, .. } =
+            self.place(Kind::Project, &project.id, &project.name, None)?;
         let props = [
             ("title", prop_value(&name)),
             ("type", "project".to_string()),
@@ -350,7 +483,7 @@ impl GraphWriter {
             let block = text::link_block(&key, &chat_name);
             items.push((key, block));
         }
-        self.update_page(&format!("pages/{stem}.md"), &props, items.into_iter())
+        self.update_page(&format!("pages/{stem}.md"), &props, &items)
     }
 
     /// List the chat in the journal of the UTC day of `day_ms` (idempotent: one block per chat,
@@ -361,77 +494,94 @@ impl GraphWriter {
         chat: &ChatRef,
         page_name: Option<&str>,
     ) -> Result<Written, GraphError> {
+        let _lock = self.root.lock()?;
         let name = match page_name {
             Some(n) => n.to_string(),
             None => self.chat_page_name(&chat.id, &chat.title)?,
         };
+        self.journal_locked(day_ms, &chat.id, &name)
+    }
+
+    /// [`GraphWriter::add_to_journal`] with the graph lock already held.
+    fn journal_locked(
+        &self,
+        day_ms: i64,
+        chat_id: &str,
+        name: &str,
+    ) -> Result<Written, GraphError> {
         let rel = format!("journals/{}.md", date::journal_stem(day_ms));
-        let key = chat_key(&chat.id);
-        let old = self.root.read(&rel)?;
-        let d = doc::parse(old.as_deref().unwrap_or(""));
-        let mut items: Vec<(String, String)> = doc::owned_items(&d)
-            .into_iter()
-            .filter(|(k, _)| k != OMITTED_KEY)
-            .collect();
-        let block = text::link_block(&key, &name);
-        match items.iter_mut().find(|(k, _)| *k == key) {
-            Some(it) => it.1 = block,
-            None => items.push((key, block)),
-        }
-        self.finish(&rel, old, d, items.into_iter())
+        let key = chat_key(chat_id);
+        let block = text::link_block(&key, name);
+        self.update(&rel, &|d| {
+            let mut items: Vec<(String, String)> = doc::owned_items(&d)
+                .into_iter()
+                .filter(|(k, _)| k != OMITTED_KEY)
+                .collect();
+            match items.iter_mut().find(|(k, _)| *k == key) {
+                Some(it) => it.1 = block.clone(),
+                None => items.push((key.clone(), block.clone())),
+            }
+            (d, items)
+        })
     }
 
     fn update_page(
         &self,
         rel: &str,
         props: &[(&str, String)],
-        items: impl Iterator<Item = (String, String)>,
+        items: &[(String, String)],
     ) -> Result<Written, GraphError> {
-        let old = self.root.read(rel)?;
-        let mut d = doc::parse(old.as_deref().unwrap_or(""));
-        d.pre = doc::set_props(&d.pre, props);
-        self.finish(rel, old, d, items)
+        self.update(rel, &|mut d| {
+            d.pre = doc::set_props(&d.pre, props);
+            (d, items.to_vec())
+        })
     }
 
-    /// Bound Noevia's blocks to the page budget, merge them into `d`, and write when changed.
-    fn finish(
+    /// Read, merge (`build` gives the document and Noevia's items) and write the file when it
+    /// changed; on a concurrent change by another program, start over (see [`MAX_ATTEMPTS`]).
+    fn update(
         &self,
         rel: &str,
-        old: Option<String>,
-        d: doc::Doc,
-        items: impl Iterator<Item = (String, String)>,
+        build: &dyn Fn(doc::Doc) -> (doc::Doc, Vec<(String, String)>),
     ) -> Result<Written, GraphError> {
-        let used = doc::user_bytes(&d);
-        let budget = MAX_PAGE_BYTES.saturating_sub(used + OMIT_RESERVE);
-        let mut kept: Vec<(String, String)> = Vec::new();
-        let mut size = 0usize;
-        let mut omitted = 0usize;
-        for (k, block) in items {
-            if omitted == 0 && size + block.len() <= budget {
-                size += block.len();
-                kept.push((k, block));
-            } else {
-                omitted += 1;
+        for _ in 0..MAX_ATTEMPTS {
+            let old = self.root.read(rel)?;
+            let (d, items) = build(doc::parse(old.as_deref().unwrap_or("")));
+            let new = bounded_merge(&d, items);
+            if old.as_deref() == Some(new.as_str()) {
+                return Ok(Written::Unchanged);
+            }
+            match self.root.replace(rel, old.as_deref(), new.as_bytes()) {
+                Ok(()) if old.is_some() => return Ok(Written::Updated),
+                Ok(()) => return Ok(Written::Created),
+                Err(GraphError::Conflict) => continue,
+                Err(e) => return Err(e),
             }
         }
-        if omitted > 0 {
-            kept.push((
-                OMITTED_KEY.to_string(),
-                text::omitted_block(OMITTED_KEY, omitted),
-            ));
-        }
-        let merged = doc::merge(&d, &kept);
-        let new = doc::render(&merged);
-        match old {
-            Some(o) if o == new => Ok(Written::Unchanged),
-            Some(_) => {
-                self.root.write(rel, new.as_bytes())?;
-                Ok(Written::Updated)
-            }
-            None => {
-                self.root.write(rel, new.as_bytes())?;
-                Ok(Written::Created)
-            }
+        Err(GraphError::Conflict)
+    }
+}
+
+/// Bound Noevia's blocks to the page budget, merge them into `d`, and render.
+fn bounded_merge(d: &doc::Doc, items: Vec<(String, String)>) -> String {
+    let used = doc::user_bytes(d);
+    let budget = MAX_PAGE_BYTES.saturating_sub(used + OMIT_RESERVE);
+    let mut kept: Vec<(String, String)> = Vec::new();
+    let mut size = 0usize;
+    let mut omitted = 0usize;
+    for (k, block) in items {
+        if omitted == 0 && size + block.len() <= budget {
+            size += block.len();
+            kept.push((k, block));
+        } else {
+            omitted += 1;
         }
     }
+    if omitted > 0 {
+        kept.push((
+            OMITTED_KEY.to_string(),
+            text::omitted_block(OMITTED_KEY, omitted),
+        ));
+    }
+    doc::render(&doc::merge(d, &kept))
 }

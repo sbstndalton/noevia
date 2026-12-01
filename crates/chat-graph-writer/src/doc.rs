@@ -5,6 +5,14 @@
 //! A block is Noevia-owned when one of its own lines (after the first, before any child block)
 //! is the block property `noevia-owned:: <key>`. Child blocks (indented `- ` lines) under an
 //! owned block are the user's: they are carried over to the replacement block.
+//!
+//! Inside an owned block's own text, two kinds of line are not Noevia's and survive a
+//! replacement: block properties other than the ownership mark (`id::` that the outliner adds
+//! for block references, `collapsed::`, ...), and non-empty column-0 text lines (Noevia indents
+//! every continuation line, so such a line was typed by the user). Every other edit inside an
+//! owned block is overwritten on the next update.
+//!
+//! A file's line ending (CRLF when its first line ends in CRLF) and byte-order mark are kept.
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,6 +30,10 @@ pub(crate) struct Doc {
     /// Lines before the first top-level block (page properties, blank lines, anything else).
     pub pre: Vec<String>,
     pub blocks: Vec<Block>,
+    /// The file used CRLF line endings.
+    pub crlf: bool,
+    /// The file started with a byte-order mark.
+    pub bom: bool,
 }
 
 fn is_top_block_start(line: &str) -> bool {
@@ -60,8 +72,17 @@ pub(crate) fn property(line: &str) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn parse(text: &str) -> Doc {
-    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let mut doc = Doc::default();
+    let text = match text.strip_prefix('\u{FEFF}') {
+        Some(t) => {
+            doc.bom = true;
+            t
+        }
+        None => text,
+    };
+    doc.crlf = text
+        .split_once('\n')
+        .is_some_and(|(first, _)| first.ends_with('\r'));
     let body = text.strip_suffix('\n').unwrap_or(text);
     if body.is_empty() && text.is_empty() {
         return doc;
@@ -81,13 +102,17 @@ pub(crate) fn parse(text: &str) -> Doc {
 
 pub(crate) fn render(doc: &Doc) -> String {
     let mut out = String::new();
+    if doc.bom {
+        out.push('\u{FEFF}');
+    }
+    let eol = if doc.crlf { "\r\n" } else { "\n" };
     for l in doc
         .pre
         .iter()
         .chain(doc.blocks.iter().flat_map(|b| b.lines.iter()))
     {
         out.push_str(l);
-        out.push('\n');
+        out.push_str(eol);
     }
     out
 }
@@ -122,6 +147,52 @@ impl Block {
         self.lines.get(..self.child_start()).unwrap_or(&[])
     }
 
+    /// Whether own line `i` (not the first) is not Noevia's: a block property other than the
+    /// ownership mark, or non-empty column-0 text.
+    fn is_kept_line(&self, i: usize) -> bool {
+        let Some(l) = self.lines.get(i) else {
+            return false;
+        };
+        if i == 0 || l.is_empty() {
+            return false;
+        }
+        if !l.starts_with([' ', '\t']) {
+            return true;
+        }
+        matches!(property(l.trim()), Some((k, _)) if k != OWNED_PROP)
+    }
+
+    /// The lines of an owned block's own text that survive a replacement, as
+    /// `(block properties, column-0 text)`.
+    fn kept_lines(&self) -> (Vec<&String>, Vec<&String>) {
+        let mut props = Vec::new();
+        let mut text = Vec::new();
+        for i in 1..self.child_start() {
+            if self.is_kept_line(i) {
+                if let Some(l) = self.lines.get(i) {
+                    if l.starts_with([' ', '\t']) {
+                        props.push(l);
+                    } else {
+                        text.push(l);
+                    }
+                }
+            }
+        }
+        (props, text)
+    }
+
+    /// The owned block's own text as Noevia wrote it (kept lines left out).
+    fn noevia_text(&self) -> String {
+        let mut text = String::new();
+        for (i, l) in self.own_lines().iter().enumerate() {
+            if !self.is_kept_line(i) {
+                text.push_str(l);
+                text.push('\n');
+            }
+        }
+        text
+    }
+
     /// Child-block lines (always user-written).
     fn children(&self) -> &[String] {
         self.lines.get(self.child_start()..).unwrap_or(&[])
@@ -154,9 +225,7 @@ pub(crate) fn owned_items(doc: &Doc) -> Vec<(String, String)> {
     for b in &doc.blocks {
         if let Some(k) = b.owner() {
             if seen.insert(k.to_string()) {
-                let mut text = b.own_lines().join("\n");
-                text.push('\n');
-                out.push((k.to_string(), text));
+                out.push((k.to_string(), b.noevia_text()));
             }
         }
     }
@@ -188,11 +257,40 @@ fn text_block(text: &str) -> Block {
     }
 }
 
+/// `new` (Noevia's fresh text for an owned block) with the kept lines of `old` carried over:
+/// its extra block properties right after the ownership mark (properties must follow the
+/// first line to stay properties), its column-0 text after the block text, then its children.
+fn replacement(old: &Block, new: &str) -> Block {
+    let mut nb = text_block(new);
+    let (props, text) = old.kept_lines();
+    let have: HashSet<String> = nb
+        .lines
+        .iter()
+        .skip(1)
+        .filter_map(|l| property(l.trim()).map(|(k, _)| k.to_string()))
+        .collect();
+    let at = nb
+        .lines
+        .iter()
+        .position(|l| matches!(property(l.trim()), Some((OWNED_PROP, _))))
+        .map_or(1, |i| i + 1)
+        .min(nb.lines.len());
+    let props: Vec<String> = props
+        .into_iter()
+        .filter(|l| property(l.trim()).is_some_and(|(k, _)| !have.contains(k)))
+        .cloned()
+        .collect();
+    nb.lines.splice(at..at, props);
+    nb.lines.extend(text.into_iter().cloned());
+    nb.lines.extend(old.children().iter().cloned());
+    nb
+}
+
 /// Replace the owned blocks of `doc` with `items` (`(key, block text)`, in order).
 ///
 /// - A user block (no ownership mark) stays, in its place and order.
-/// - An owned block whose key is in `items` is replaced in place; its user children are kept
-///   under the new text.
+/// - An owned block whose key is in `items` is replaced in place; its user children, extra
+///   block properties and column-0 text are kept (see the module docs).
 /// - An owned block whose key is gone is dropped, unless it has user children: then it is kept
 ///   with its mark removed, so the user's children keep their parent.
 /// - A new key goes right after the nearest earlier item that is already in the file; with none,
@@ -216,6 +314,8 @@ pub(crate) fn merge(doc: &Doc, items: &[(String, String)]) -> Doc {
     let mut out = Doc {
         pre: doc.pre.clone(),
         blocks: Vec::with_capacity(items.len() + doc.blocks.len()),
+        crlf: doc.crlf,
+        bom: doc.bom,
     };
     let emit = |keys: Option<Vec<&str>>, out: &mut Doc| {
         for k in keys.unwrap_or_default() {
@@ -235,9 +335,7 @@ pub(crate) fn merge(doc: &Doc, items: &[(String, String)]) -> Doc {
                         emit(after.remove(&None), &mut out);
                         head_done = true;
                     }
-                    let mut nb = text_block(t);
-                    nb.lines.extend(b.children().iter().cloned());
-                    out.blocks.push(nb);
+                    out.blocks.push(replacement(b, t));
                     emit(after.remove(&Some(k)), &mut out);
                 }
                 _ => {
@@ -321,8 +419,10 @@ mod tests {
         ] {
             assert_eq!(render(&parse(text)), text);
         }
-        // CRLF and a missing final newline normalise to LF + final newline.
-        assert_eq!(render(&parse("a:: b\r\n- x")), "a:: b\n- x\n");
+        // CRLF and a byte-order mark are kept; a missing final newline gets one.
+        assert_eq!(render(&parse("a:: b\r\n- x")), "a:: b\r\n- x\r\n");
+        assert_eq!(render(&parse("\u{FEFF}- x\n")), "\u{FEFF}- x\n");
+        assert_eq!(render(&parse("- x")), "- x\n");
     }
 
     #[test]
@@ -357,6 +457,24 @@ mod tests {
         let d = parse("- A\n  noevia-owned:: a\n  - mine\n- B\n  noevia-owned:: b\n");
         let m = merge(&d, &[]);
         assert_eq!(render(&m), "- A\n  - mine\n");
+    }
+
+    #[test]
+    fn replacement_keeps_block_properties_and_user_text_but_not_edits() {
+        let d = parse(
+            "- A old\n  noevia-owned:: a\n  id:: 6571f0aa-1111-4222-8333-944445555666\n  collapsed:: true\n  old body\nmy own line\n  - child\n",
+        );
+        let m = merge(&d, &[item("a", "A new")]);
+        let want = "- A new\n  noevia-owned:: a\n  id:: 6571f0aa-1111-4222-8333-944445555666\n  collapsed:: true\nmy own line\n  - child\n";
+        assert_eq!(render(&m), want);
+        // Idempotent: the kept lines are not duplicated, also not via owned_items.
+        assert_eq!(render(&merge(&m, &[item("a", "A new")])), want);
+        let again = owned_items(&m);
+        assert_eq!(
+            again,
+            vec![("a".to_string(), "- A new\n  noevia-owned:: a\n".to_string())]
+        );
+        assert_eq!(render(&merge(&m, &again)), want);
     }
 
     #[test]
