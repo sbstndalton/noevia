@@ -303,6 +303,14 @@ pub(crate) fn available(row: &Value) -> bool {
     matches!(status_value(row).as_deref(), Some("loaded" | "sleeping"))
 }
 
+/// The router says this model failed to load (`status.failed`).
+pub(crate) fn router_failed(row: &Value) -> bool {
+    matches!(
+        row.get("status").and_then(|s| s.get("failed")),
+        Some(Value::Bool(true))
+    )
+}
+
 pub(crate) fn args_of(row: &Value) -> Vec<String> {
     match row.get("status").and_then(|s| s.get("args")) {
         Some(Value::Arr(items)) => items

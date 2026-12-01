@@ -209,6 +209,141 @@ pub fn stale_roles_error(missing: &[(Role, JValue)]) -> Result<Option<String>, T
     )))
 }
 
+/// A role whose saved model is no longer served, and the served chat model that answers for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fallback {
+    pub role: Role,
+    /// The saved model as text (the roles file keeps it as the user left it).
+    pub was: String,
+    pub now: String,
+}
+
+/// A saved model as the text the notes and the 409 carry: a string as it is, any other value as
+/// JS's `String(value)` reads it, so the wire fields are strings only.
+pub fn model_text(model: &JValue) -> String {
+    match model.as_str() {
+        Some(s) => s.to_owned(),
+        None => js_json::to_js_string(model).unwrap_or_default(),
+    }
+}
+
+/// The roles a role borrows from first when its own model is gone, nearest first.
+fn nearest(role: Role) -> [Role; 4] {
+    match role {
+        Role::Fast => [Role::Smart, Role::Code, Role::Creative, Role::Vision],
+        Role::Smart => [Role::Code, Role::Creative, Role::Fast, Role::Vision],
+        Role::Vision => [Role::Smart, Role::Code, Role::Creative, Role::Fast],
+        Role::Code => [Role::Smart, Role::Creative, Role::Fast, Role::Vision],
+        Role::Creative => [Role::Smart, Role::Fast, Role::Code, Role::Vision],
+    }
+}
+
+/// #3505: a role whose model is gone answers with a served chat model instead of failing every
+/// Automatic turn with the 409. Order, the same every time: the model of the nearest other role
+/// that is still served (see [`nearest`]); else a served chat model that is loaded, else the first
+/// by name. A model the roles file marks as the system one, an embedding, a reranker, one the
+/// catalogue says is missing its file, served elsewhere, protected for a sidecar or failed to
+/// load is never chosen. Vision is the exception: it is only ever a served model labelled
+/// `vision`; with none, the Vision role is left unset (the chat model looks at images itself)
+/// and no note is made for it. Returns the roles with the substitutes (the stored roles are not
+/// touched) and what was replaced, or `None` when no served chat model exists at all (the 409
+/// then stands, and only then).
+pub fn fall_back_stale_roles(
+    roles: &JValue,
+    missing: &[(Role, JValue)],
+    catalogue: &JValue,
+    system_roles: &HashMap<String, String>,
+) -> Option<(JValue, Vec<Fallback>)> {
+    let JValue::Arr(rows) = catalogue else {
+        return None;
+    };
+    // Served chat models: (name, loaded, vision).
+    let mut served: Vec<(&str, bool, bool)> = Vec::new();
+    for m in rows {
+        let name = m.get("name");
+        let Some(text) = name.as_str().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        if [
+            "missingFile",
+            "failed",
+            "system",
+            "servedElsewhere",
+            "sidecarProtected",
+        ]
+        .iter()
+        .any(|k| m.get(k).truthy())
+            || !is_chat_generation_model(name, m.get("labels"), system_roles).unwrap_or(false)
+        {
+            continue;
+        }
+        let vision = matches!(m.get("labels"), JValue::Arr(ls) if ls.iter().any(|l| l.as_str() == Some("vision")));
+        served.push((text, m.get("loaded").truthy(), vision));
+    }
+    if served.is_empty() {
+        return None;
+    }
+    served.sort_by(|a, b| a.0.cmp(b.0));
+    let is_served = |v: &JValue, vision: bool| {
+        v.as_str().is_some_and(|s| {
+            served
+                .iter()
+                .any(|(n, _, vis)| *n == s && (*vis || !vision))
+        })
+    };
+    let pick = |vision: bool| {
+        served
+            .iter()
+            .filter(|(_, _, v)| *v || !vision)
+            .find(|(_, l, _)| *l)
+            .or_else(|| served.iter().find(|(_, _, v)| *v || !vision))
+            .map(|(n, _, _)| (*n).to_owned())
+    };
+    let mut out = roles.clone();
+    let mut done = Vec::new();
+    for (role, was) in missing {
+        let vision = *role == Role::Vision;
+        let now = nearest(*role)
+            .into_iter()
+            .map(|r| roles.get(r.as_str()))
+            .find(|m| is_served(m, vision))
+            .and_then(|m| m.as_str().map(str::to_owned))
+            .or_else(|| pick(vision));
+        let JValue::Obj(items) = &mut out else {
+            continue;
+        };
+        match now {
+            Some(now) => {
+                wtf16::set(items, role.as_str(), JValue::from(now.as_str()));
+                done.push(Fallback {
+                    role: *role,
+                    was: model_text(was),
+                    now,
+                });
+            }
+            // Vision with no served vision model: unset, never a text-only stand-in.
+            None => wtf16::set(items, role.as_str(), JValue::Null),
+        }
+    }
+    Some((out, done))
+}
+
+/// The route's "why": what fell back, for the decision (`fallbacks`), so the UI can show it.
+pub fn fallbacks_note(done: &[Fallback]) -> JValue {
+    JValue::Arr(
+        done.iter()
+            .map(|f| {
+                JValue::obj([
+                    ("role", JValue::from(f.role.as_str())),
+                    ("was", JValue::from(f.was.as_str())),
+                    ("now", JValue::from(f.now.as_str())),
+                    ("why", JValue::from("model_gone")),
+                ])
+            })
+            .collect(),
+    )
+}
+
 /// `/^(embedding|embeddings|rerank|reranking|reranker)$/i.test(label)` (`NOT_CHAT`, `NON_CHAT_LABEL`):
 /// ASCII case folding only (a non-Unicode JS regex).
 fn not_chat_label(label: &JValue) -> Result<bool, Thrown> {
@@ -734,4 +869,165 @@ pub fn is_system_model(id: &str, system_roles: &HashMap<String, String>) -> bool
         && key
             .get(4..)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['_', '.', '-']))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod fallback_tests {
+    use super::*;
+
+    fn row(name: &str, loaded: bool, labels: &[&str]) -> JValue {
+        JValue::obj([
+            ("name", JValue::from(name)),
+            ("loaded", JValue::Bool(loaded)),
+            (
+                "labels",
+                JValue::Arr(labels.iter().map(|l| JValue::from(*l)).collect()),
+            ),
+        ])
+    }
+
+    fn roles(pairs: &[(&str, &str)]) -> JValue {
+        JValue::obj(pairs.iter().map(|(k, v)| (*k, JValue::from(*v))))
+    }
+
+    fn gone(r: &JValue) -> Vec<(Role, JValue)> {
+        let installed = JValue::Arr(vec![row("big", true, &[]), row("quick", false, &[])]);
+        missing_roles(r, &installed).unwrap()
+    }
+
+    #[test]
+    fn a_gone_role_borrows_the_nearest_served_one_first() {
+        let cat = JValue::Arr(vec![row("big", true, &[]), row("quick", false, &[])]);
+        let r = roles(&[("fast", "old-fast"), ("smart", "big"), ("code", "quick")]);
+        let (out, done) = fall_back_stale_roles(&r, &gone(&r), &cat, &HashMap::new()).unwrap();
+        assert_eq!(out.get("fast").as_str(), Some("big"));
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].role, Role::Fast);
+        assert_eq!(done[0].was, "old-fast");
+        // The stored roles are not touched.
+        assert_eq!(r.get("fast").as_str(), Some("old-fast"));
+    }
+
+    #[test]
+    fn with_every_role_gone_the_loaded_chat_model_answers_and_the_order_is_fixed() {
+        let cat = JValue::Arr(vec![
+            row("zeta", false, &[]),
+            row("alpha", false, &[]),
+            row("mid", true, &[]),
+            row("nomic-embed", true, &["embeddings"]),
+        ]);
+        let r = roles(&[("fast", "a"), ("smart", "b")]);
+        let (out, _) = fall_back_stale_roles(&r, &gone(&r), &cat, &HashMap::new()).unwrap();
+        assert_eq!(out.get("fast").as_str(), Some("mid"));
+        assert_eq!(out.get("smart").as_str(), Some("mid"));
+        // Nothing loaded: the first by name, whatever the catalogue order.
+        let cat = JValue::Arr(vec![row("zeta", false, &[]), row("alpha", false, &[])]);
+        let (out, _) = fall_back_stale_roles(&r, &gone(&r), &cat, &HashMap::new()).unwrap();
+        assert_eq!(out.get("smart").as_str(), Some("alpha"));
+    }
+
+    #[test]
+    fn vision_prefers_a_vision_model_and_nothing_served_leaves_the_409() {
+        let cat = JValue::Arr(vec![
+            row("alpha", true, &[]),
+            row("see", false, &["vision"]),
+        ]);
+        let r = roles(&[("smart", "alpha"), ("vision", "old-eyes")]);
+        let (out, _) = fall_back_stale_roles(&r, &gone(&r), &cat, &HashMap::new()).unwrap();
+        assert_eq!(out.get("vision").as_str(), Some("see"));
+        let only_embeddings = JValue::Arr(vec![row("nomic-embed", true, &["embeddings"])]);
+        assert!(fall_back_stale_roles(&r, &gone(&r), &only_embeddings, &HashMap::new()).is_none());
+    }
+
+    #[test]
+    fn vision_with_no_vision_model_is_left_unset_and_the_other_roles_still_fall_back() {
+        let cat = JValue::Arr(vec![row("alpha", true, &[]), row("beta", false, &[])]);
+        let r = roles(&[
+            ("fast", "gone-f"),
+            ("smart", "alpha"),
+            ("vision", "old-eyes"),
+        ]);
+        let missing = missing_roles(&r, &cat).unwrap();
+        assert_eq!(missing.len(), 2);
+        let (out, done) = fall_back_stale_roles(&r, &missing, &cat, &HashMap::new()).unwrap();
+        // A text-only model never stands in for Vision, even the one Smart uses.
+        assert!(!out.get("vision").truthy(), "{out:?}");
+        assert_eq!(out.get("fast").as_str(), Some("alpha"));
+        // No note for the unset role: the notes name substitutes only.
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].role, Role::Fast);
+        // The stored roles are not touched.
+        assert_eq!(r.get("vision").as_str(), Some("old-eyes"));
+    }
+
+    #[test]
+    fn a_borrowed_vision_model_must_itself_be_a_served_vision_model() {
+        let cat = JValue::Arr(vec![
+            row("alpha", true, &[]),
+            row("see", false, &["vision"]),
+        ]);
+        let r = roles(&[("smart", "see"), ("vision", "old-eyes")]);
+        let (out, _) = fall_back_stale_roles(&r, &gone(&r), &cat, &HashMap::new()).unwrap();
+        assert_eq!(out.get("vision").as_str(), Some("see"));
+    }
+
+    #[test]
+    fn a_failed_or_flagged_model_is_never_chosen_and_one_role_never_blocks_the_rest() {
+        let mut bad = row("broken", true, &[]);
+        let mut elsewhere = row("away", true, &[]);
+        let mut sidecar = row("side", true, &[]);
+        if let (JValue::Obj(b), JValue::Obj(e), JValue::Obj(s)) =
+            (&mut bad, &mut elsewhere, &mut sidecar)
+        {
+            b.push(("failed".into(), JValue::Bool(true)));
+            e.push(("servedElsewhere".into(), JValue::Bool(true)));
+            s.push(("sidecarProtected".into(), JValue::Bool(true)));
+        }
+        let cat = JValue::Arr(vec![bad, elsewhere, sidecar, row("fine", false, &[])]);
+        let r = roles(&[("fast", "a"), ("smart", "b"), ("code", "broken")]);
+        let (out, done) = fall_back_stale_roles(&r, &gone(&r), &cat, &HashMap::new()).unwrap();
+        for role in ["fast", "smart", "code"] {
+            assert_eq!(out.get(role).as_str(), Some("fine"), "{role}");
+        }
+        assert_eq!(done.len(), 3);
+    }
+
+    #[test]
+    fn the_system_model_of_the_roles_file_is_never_chosen() {
+        let cat = JValue::Arr(vec![row("sysmodel", true, &[]), row("zed", false, &[])]);
+        let sys = HashMap::from([("sysmodel".to_owned(), "system-routing".to_owned())]);
+        let r = roles(&[("fast", "a")]);
+        let (out, _) = fall_back_stale_roles(&r, &gone(&r), &cat, &sys).unwrap();
+        assert_eq!(out.get("fast").as_str(), Some("zed"));
+    }
+
+    #[test]
+    fn a_saved_model_that_is_not_a_string_is_noted_as_text() {
+        let cat = JValue::Arr(vec![row("only", true, &[])]);
+        let r = JValue::obj([("fast", JValue::Num(7.0)), ("smart", JValue::from("only"))]);
+        let m = vec![(Role::Fast, JValue::Num(7.0))];
+        let (out, done) = fall_back_stale_roles(&r, &m, &cat, &HashMap::new()).unwrap();
+        assert_eq!(out.get("fast").as_str(), Some("only"));
+        assert_eq!(done[0].was, "7");
+        assert_eq!(model_text(&JValue::from("x")), "x");
+        assert_eq!(model_text(&JValue::Null), "null");
+    }
+
+    #[test]
+    fn the_note_says_what_fell_back_and_why() {
+        let note = fallbacks_note(&[Fallback {
+            role: Role::Smart,
+            was: "old".into(),
+            now: "big".into(),
+        }]);
+        let first = match &note {
+            JValue::Arr(a) => a.first().unwrap().clone(),
+            _ => panic!("not a list"),
+        };
+        assert_eq!(first.get("role").as_str(), Some("smart"));
+        assert_eq!(first.get("was").as_str(), Some("old"));
+        assert_eq!(first.get("now").as_str(), Some("big"));
+        assert_eq!(first.get("why").as_str(), Some("model_gone"));
+    }
 }
