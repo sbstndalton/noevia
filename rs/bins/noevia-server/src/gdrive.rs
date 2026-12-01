@@ -1428,20 +1428,36 @@ impl Drive {
         }
     }
 
-    /// [`Drive::token`] for a request made on an account's behalf (chat tools, the internal session
-    /// operation). The backup slot holds the saved connection of its recorded owner while another
-    /// administrator's sign-in is pending (`owns_backup` gives the pending administrator the slot), so
-    /// a pending slot gives no token here (#3420). The off-site backup itself calls [`Drive::token`]
-    /// and keeps using the saved connection meanwhile.
+    /// [`Drive::token`] for a request made on `user`'s behalf (chat tools, the internal session
+    /// operation). The check lives here, not in the callers' choice of slot (#3420): the backup
+    /// slot gives a token only to the administrator recorded as the owner of the saved connection
+    /// (the saved file's `owner`; a connection saved before owners were gives nobody a token), and
+    /// not while a sign-in is pending, because `owns_backup` hands a pending slot to the
+    /// administrator who started that sign-in while the saved connection is still another's. The
+    /// off-site backup itself calls [`Drive::token`] and keeps using the saved connection.
     pub async fn token_for_user(
         self: &Arc<Self>,
         slot: &Slot,
+        user: &str,
         rejected: Option<&str>,
     ) -> Result<(Zeroizing<String>, i64, String), Fail> {
-        if *slot == Slot::Backup && self.state(slot).state == "pending" {
+        if *slot == Slot::Backup
+            && (self.state(slot).state == "pending" || !self.saved_owner_is(slot, user))
+        {
             return Err(Fail::new(NOT_CONNECTED, 409).coded("disconnected"));
         }
         self.token(slot, rejected).await
+    }
+
+    /// Whether the connection saved in `slot` records `user` as its owner.
+    fn saved_owner_is(&self, slot: &Slot, user: &str) -> bool {
+        match self.read_saved(slot).saved {
+            Saved::Record(r) => r
+                .get("owner")
+                .as_str()
+                .is_some_and(|o| !o.is_empty() && o == user),
+            _ => false,
+        }
     }
 
     fn sign_in_of(&self, slot: &Slot) -> Result<(String, String), Fail> {

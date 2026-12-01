@@ -93,6 +93,79 @@ fn tool(name: &str, args: &str, exchange: &str) -> String {
     )
 }
 
+/// noevia#3420, the chat-tool path: while another administrator's backup sign-in is pending, the
+/// saved connection belongs to its recorded owner alone. The pending administrator's tool call
+/// must reach Drive with no token (nothing is sent), and the owner's own call still does.
+#[tokio::test]
+async fn a_pending_backup_sign_in_gets_no_drive_token_for_a_chat_tool() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let backups = root.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let key = root.path().join("backup.key");
+    std::fs::write(&key, format!("{BACKUP_KEY_HEX}\n")).unwrap();
+    let up = upstream().await;
+    let g = install_oauth(&up, "admin@example.test", Duration::ZERO);
+    let env = [
+        ("OFFSITE_BACKUP_DIR", backups.display().to_string()),
+        ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
+        ("NOEVIA_FEATURE_OFFSITE_BACKUP", "1".to_string()),
+        ("NOEVIA_RUST_DRIVE_TOOLS", "1".to_string()),
+    ];
+    let f = front(d.path(), &up.base(), &env).await;
+    // Administrator A connects the backup slot; the connection is saved with A as owner.
+    let v = send(f.addr, "POST", "/api/connectors/gdrive/connect", ADMIN, "")
+        .await
+        .json();
+    assert_eq!(v["state"], "pending", "{v}");
+    g.granted.store(1, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    while read_backup_file(d.path()).is_none() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no backup slot file"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let drive_calls = |up: &Upstream| {
+        up.seen()
+            .iter()
+            .filter(|r| r.path.starts_with("/drive/v3/"))
+            .count()
+    };
+    let as_user = |user: &str| {
+        format!(
+            r#"{{"user":"{user}","admin":true,"name":"drive_search_files","arguments":{{"query":"qa"}},"exchangeKey":"ex-{user}","cap":8000}}"#
+        )
+    };
+    // The owner's own call reaches Drive with the saved connection's token.
+    let (st, body) = store(f.store, "gdrive/tool", STORE_TOKEN, &as_user(A)).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(drive_calls(&up), 1, "the owner's call reaches Drive");
+    // Administrator C starts a backup sign-in from the off-site settings while A's is saved.
+    g.granted.store(0, Ordering::SeqCst);
+    let r = send(
+        f.addr,
+        "POST",
+        "/api/admin/offsite-backup/google/connect",
+        ADMIN2,
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.json()["state"], "pending", "{}", r.text);
+    // C's tool call gets no token: nothing more is sent to Drive, and A's connection is untouched.
+    let (st, body) = store(f.store, "gdrive/tool", STORE_TOKEN, &as_user(C)).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        drive_calls(&up),
+        1,
+        "no Drive request for the pending administrator: {body}"
+    );
+    assert_eq!(read_backup_file(d.path()).unwrap()["owner"], A);
+}
+
 #[tokio::test]
 async fn both_operations_are_404s_while_the_switch_is_off() {
     let (_d, up, f) = connected_front(false).await;
