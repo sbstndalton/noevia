@@ -33,6 +33,8 @@ const CLIENT_ROUTES = [
   // /coworkers/<id>), the web client's pages for the specialists and spaces API.
   new RegExp(`^/spaces(/${ID}(/${ID})?)?/?$`),
   new RegExp(`^/coworkers(/${ID})?/?$`),
+  // 2026-12-01 rename: the web client calls Coworkers "Assistants"; both addresses open the same page.
+  new RegExp(`^/assistants(/${ID})?/?$`),
   // #555: the native-app approval page. routes/device-auth.cjs answers 404 first while the
   // nativeClientAuth feature is off.
   /^\/device\/?$/,

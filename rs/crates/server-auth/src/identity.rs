@@ -203,7 +203,7 @@ impl Authenticator {
         now_ms: i64,
     ) -> Result<Option<Identity>, StoreError> {
         let now = now_ms as f64;
-        if let Some(raw) = creds.cookie("cowork_session").filter(|v| !v.is_empty()) {
+        if let Some(raw) = creds.session_cookie() {
             let sql = format!(
                 "SELECT s.id_hash AS id_hash, s.csrf_hash AS csrf_hash, s.expires_at AS expires_at, s.last_seen_at AS last_seen_at, u.credential_epoch AS credential_epoch, {USER_COLS}
                  FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=?1"
@@ -274,7 +274,10 @@ impl Authenticator {
             Credential::Device { .. } => !request::has_session_cookie(creds),
             Credential::Session { csrf_hash, .. } => {
                 let value = creds.csrf.as_deref().unwrap_or("");
-                let cookie = creds.cookie("cowork_csrf").unwrap_or_default();
+                // None (no cookie, or the new and old cookies differ) never matches a token.
+                let Some(cookie) = creds.csrf_cookie() else {
+                    return false;
+                };
                 // value && value === cookie && digest(value) === csrf_hash, with both
                 // comparisons constant-time and both always evaluated.
                 let same = js::ct_eq(value, &cookie);

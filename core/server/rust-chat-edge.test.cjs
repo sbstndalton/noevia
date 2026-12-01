@@ -71,3 +71,20 @@ test('index.cjs: a call the front\'s admission lease covers enters no gate; no l
     assert.equal(/rateLimited|429/.test(fs.readFileSync(path.join(__dirname, route), 'utf8')), false, route);
   }
 });
+
+test('2026-12-01 rename: the task start is accepted under /internal/chat/task as under the old path', () => {
+  assert.equal(edge.TASK_PATH, '/internal/chat/task');
+  for (const url of [edge.COWORK_PATH, edge.TASK_PATH]) {
+    const { sent, json } = sink();
+    const bridge = turn.createTurnBridge({ secret: SECRET, json });
+    const req = request({ url });
+    assert.equal(bridge.accept(req, {}), 'turn', url);
+    assert.equal(req.url, '/api/chat');
+    assert.equal(turn.relayedUser(req), USER_ID);
+    assert.deepEqual(sent, []);
+    const outsider = request({ url, headers: { 'x-noevia-store-token': 'wrong' } });
+    assert.equal(bridge.accept(outsider, {}), 'done', url);
+    assert.equal(sent[0].status, 404);
+  }
+  assert.equal(turn.createTurnBridge({ secret: SECRET, json: () => {} }).accept(request({ url: `${edge.TASK_PATH}/x` }), {}), null);
+});

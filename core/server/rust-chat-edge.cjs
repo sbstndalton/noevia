@@ -26,6 +26,9 @@
 // The front capability this module pairs with, for the launch supervisor and assemble-release.
 const FRONT_CAPABILITY = 'rust-chat-edge';
 const COWORK_PATH = '/internal/chat/cowork';
+// 2026-12-01 rename, phase 1: the same relayed task start under its Noevia path; the front still sends COWORK_PATH
+// for one release, so a front of either age pairs with this core.
+const TASK_PATH = '/internal/chat/task';
 const LOCAL_EXCHANGE = '/api/diary/local-exchange';
 
-module.exports = { FRONT_CAPABILITY, COWORK_PATH, LOCAL_EXCHANGE };
+module.exports = { FRONT_CAPABILITY, COWORK_PATH, TASK_PATH, LOCAL_EXCHANGE };

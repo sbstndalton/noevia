@@ -69,7 +69,7 @@ impl Authenticator {
                 }
                 return device_upkeep(tx, bearer, now_ms);
             }
-            let Some(raw) = creds.cookie("cowork_session").filter(|v| !v.is_empty()) else {
+            let Some(raw) = creds.session_cookie() else {
                 return Ok((Upkept::Nothing, None));
             };
             let id_hash = js::digest(&raw);

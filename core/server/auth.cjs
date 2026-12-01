@@ -352,8 +352,20 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
       disabled: !!row.disabled_at, diaryEnabled: !!feature?.diary_enabled, onboarded: !!(feature?.onboarded ?? 1) };
   }
 
+  // 2026-12-01 rename, phase 1: the front sets noevia_session/noevia_csrf beside cowork_session/cowork_csrf, always
+  // together and with the same values. The session is the non-empty new cookie, else the old one; the CSRF cookie is
+  // noevia_csrf when present, else cowork_csrf, and both present with different values never validates (no mixing).
+  function sessionCookie(cookies) {
+    return cookies.noevia_session || cookies.cowork_session;
+  }
+  function csrfCookie(cookies) {
+    const fresh = cookies.noevia_csrf, old = cookies.cowork_csrf;
+    if (fresh !== undefined && old !== undefined && fresh !== old) return '';
+    return (fresh !== undefined ? fresh : old) || '';
+  }
+
   function authenticate(req) {
-    const raw = parseCookies(req).cowork_session;
+    const raw = sessionCookie(parseCookies(req));
     const now = Date.now();
     if (raw) {
       const row = db.prepare(`SELECT s.*,u.id AS id,u.username,u.display_name,u.role,u.disabled_at,u.credential_epoch
@@ -378,7 +390,7 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
   function csrfValid(req, authn) {
     if (!authn || authn.legacy) return !!authn;
     const value = String(req.headers['x-csrf-token'] || '');
-    const cookie = parseCookies(req).cowork_csrf || '';
+    const cookie = csrfCookie(parseCookies(req));
     return value && value === cookie && digest(value) === authn.session.csrf_hash;
   }
 

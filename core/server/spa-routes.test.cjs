@@ -43,7 +43,7 @@ test('client places get index.html, uncached', async () => {
     // routing (routes.ts) reads these as a new chat, same as any other unrecognised /c or /p id.
     '/c', '/c/', '/p', '/p/',
     // #2446: the Spaces and Coworkers pages.
-    '/spaces', '/spaces/', '/spaces/sp-1', '/spaces/sp-1/', '/spaces/sp-1/pg_2', '/coworkers', '/coworkers/cw-1', '/coworkers/cw-1/']) {
+    '/spaces', '/spaces/', '/spaces/sp-1', '/spaces/sp-1/', '/spaces/sp-1/pg_2', '/coworkers', '/coworkers/cw-1', '/coworkers/cw-1/', '/assistants', '/assistants/as-1', '/assistants/as-1/']) {
     const res = await call(serve, p);
     assert.equal(res.status, 200, p);
     assert.equal(res.body, INDEX, p);
@@ -61,7 +61,7 @@ test('assets, API paths, DAV-looking and unknown paths are untouched', async () 
   assert.equal((await call(serve, '/theme.js')).body, '/* synthetic */');
   for (const p of ['/assets/missing-999.js', '/api/nope', '/api/chats/c-1/history', '/api', '/remote.php/dav/files/x',
     '/dav/files/x', '/.well-known/caldav', '/nope', '/c/a/b', '/c/<x>', '/p/proj-1/unknown', '/settings/a/b', '/favicon.ico',
-    '/spaces/a/b/c', '/coworkers/a/b']) {
+    '/spaces/a/b/c', '/coworkers/a/b', '/assistants/a/b']) {
     const res = await call(serve, p);
     assert.equal(res.status, 404, p);
     assert.match(res.headers['Content-Type'], /application\/json/, p);
@@ -82,13 +82,13 @@ test('isClientRoute: narrow on purpose', () => {
     // with an empty id, not an arbitrary unknown route.
     '/c', '/c/', '/p', '/p/',
     // #2446: Spaces and Coworkers pages.
-    '/spaces', '/spaces/sp-1', '/spaces/sp-1/pg_2/', '/coworkers', '/coworkers/cw-1']) {
+    '/spaces', '/spaces/sp-1', '/spaces/sp-1/pg_2/', '/coworkers', '/coworkers/cw-1', '/assistants', '/assistants/as-1']) {
     assert.equal(isClientRoute(p), true, p);
   }
   for (const p of ['/api/', '/api/workspace', '/assets/x.js', '//evil.example', '/\\evil', '/c/' + 'a'.repeat(121), '/models/a/b',
     '/settings/UPPER', null, undefined, 42, '/' + 'x'.repeat(800), '/c/a/b', '/c/<x>', '/p/proj-1/unknown', '/p/proj-1/new/x',
     // #2446: an id is [A-Za-z0-9_-], and a space has at most two segments, a coworker one.
-    '/spaces/a.b', '/spaces/a b', '/spaces/a/b/c', '/spaces//a', '/coworkers/a/b', '/coworkers/<x>', '/coworkers/' + 'a'.repeat(121)]) {
+    '/spaces/a.b', '/spaces/a b', '/spaces/a/b/c', '/spaces//a', '/coworkers/a/b', '/coworkers/<x>', '/coworkers/' + 'a'.repeat(121), '/assistants/a/b', '/assistants/<x>']) {
     assert.equal(isClientRoute(p), false, String(p));
   }
 });

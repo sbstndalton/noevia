@@ -73,7 +73,8 @@ function relayedWire(req) {
 function createTurnBridge({ secret, json }) {
   function accept(req, res) {
     const [pathname] = String(req.url || '').split('?');
-    if (pathname !== TURN_PATH && pathname !== edge.COWORK_PATH) return null;
+    const taskStart = pathname === edge.COWORK_PATH || pathname === edge.TASK_PATH;
+    if (pathname !== TURN_PATH && !taskStart) return null;
     if (!trustedFront(req, secret) || req.method !== 'POST') { json(res, 404, { error: 'Not found' }); return 'done'; }
     // Chat port S6 (rust-chat-edge.cjs): a Cowork start the front's checks passed is a relayed turn too.
     const user = req.headers[USER_HEADER];
@@ -86,7 +87,7 @@ function createTurnBridge({ secret, json }) {
     if (typeof client === 'string' && client) req.headers['x-noevia-client-ip'] = client;
     if (typeof forwarded === 'string' && forwarded) req.headers['x-forwarded-for'] = forwarded;
     req.url = PATH;
-    req[RELAYED] = { user, cowork: pathname === edge.COWORK_PATH, wire: kind };
+    req[RELAYED] = { user, cowork: taskStart, wire: kind };
     return 'turn';
   }
   return { accept };
