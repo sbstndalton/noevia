@@ -37,6 +37,7 @@ F=${CONF_FLIPS_DIR:-$A/release-prep/flips}; DF=${CONF_DIARY_FLIPS_DIR:-$F/diary}
 DI=${CONF_DIARY:-cowork-diary-1}; WEB=${CONF_WEB:-cowork-web-1}; URL=${CONF_WEB_URL:-http://127.0.0.1:8021}
 V=${CONF_DIARY_VERSION:-}; CAND_ID=${CONF_DIARY_IMAGE:-}; HEALTH=${CONF_DIARY_HEALTH_URL:-http://diary:8010/api/health}
 [[ "$V" =~ ^[0-9a-f]{7,40}$ && "$CAND_ID" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo switch_error=conf_diary_binding; exit 64; }
+WS=${CONF_WEB_STATE:-$A/state/web}; DS=${CONF_DIARY_STATE:-$A/state/diary}
 ENV=$A/config/.env; UP=$A/tools/preflight/up.sh; BASE=$C/docker-compose.yml; OVR=$C/docker-compose.override.yml
 # #3255: a .env that cannot be read is said to be so (never read as "not set"); nothing is printed from it.
 kit_env_readable "$ENV" || { echo "switch_error=env_unreadable (the live .env cannot be read; nothing changed)"; exit 64; }
@@ -120,7 +121,12 @@ if [ "$R" != 1 ]; then
       [ "$(env_get "$ENV" DIARY_RUST_WRITES)" != - ] || die recovery_needs_writes ;;
     DIARY_RUST_EXCHANGE:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] && [ "$(env_get "$ENV" DIARY_RUST_RECOVERY)" = on ] || die exchange_needs_main_and_recovery ;;
     DIARY_RUST_INDEX_SUPPORT:1 | DIARY_RUST_WORKSPACE_OPS:1 | DIARY_RUST_LEGACY_STORAGE:1) env_rust || die native_switch_needs_rust_process ;;
-    DIARY_RUST_STANDALONE:1) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die standalone_needs_main_rust ;;
+    DIARY_RUST_STANDALONE:1) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die standalone_needs_main_rust
+      # #3483: the standalone Diary answers a legacy (WebDAV) owner's every request with 503; refuse while one exists, and
+      # when the web users directory cannot be read (never "no legacy owner" by default).
+      lo=$(diary_legacy_owners "$WS/users" "$DS/users" "$(env_get "$ENV" DIARY_LEGACY_USER_ID)") \
+        || die "standalone_legacy_owner_unknown (the web users directory $WS/users cannot be read; set WEB_STATE in kit.conf)"
+      [ "$lo" = 0 ] || die "standalone_legacy_owner_present:$lo (legacy WebDAV Diary owners are not served in standalone mode; move them to app-managed storage first)" ;;
   esac
   # #3251: a forward flip refuses a .env whose Diary switch values are not the ones their rows allow (as switch.sh for web): key names only.
   bad=$(kit_env_bad_values "$ENV" "$HERE/diary-switches.txt" "$BASE" "$OVR") || die diary_switch_table_unreadable

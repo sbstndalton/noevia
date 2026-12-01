@@ -79,7 +79,7 @@ kit_bound_stop() {
 }
 
 # Every key a kit.conf may hold (one kit.conf serves every script of a release kit; README.md describes each).
-KIT_CONF_KEYS="APPDATA FW_HOOK FW_LIST_FILE COMPOSE_DIR PROJECT FLIPS_DIR GATE MIN_AVAILABLE_MEM_KIB WEB EGRESS WEB_URL WEB_ANCHOR_KEY WEB_VERSION WEB_IMAGE RELEASE_ID RELEASE_VERSION ROLLBACK_VERSION ROLLBACK_IMAGE RELEASE_KEYS PREFLIGHT_FILES TARGET_TREE DIARY DIARY_VERSION DIARY_IMAGE DIARY_OLD_TAG DIARY_OLD_IMAGE DIARY_STATE DIARY_FLIPS_DIR BACKUP_ROOT DIARY_BACKUP_PREFIX DIARY_HEALTH_URL"
+KIT_CONF_KEYS="APPDATA FW_HOOK FW_LIST_FILE COMPOSE_DIR PROJECT FLIPS_DIR GATE MIN_AVAILABLE_MEM_KIB WEB EGRESS WEB_URL WEB_ANCHOR_KEY WEB_VERSION WEB_IMAGE RELEASE_ID RELEASE_VERSION ROLLBACK_VERSION ROLLBACK_IMAGE RELEASE_KEYS PREFLIGHT_FILES TARGET_TREE DIARY DIARY_VERSION DIARY_IMAGE DIARY_OLD_TAG DIARY_OLD_IMAGE DIARY_STATE DIARY_FLIPS_DIR BACKUP_ROOT DIARY_BACKUP_PREFIX DIARY_HEALTH_URL WEB_STATE"
 # kit_conf <file>: reads KEY=VALUE lines of a kit.conf (never sourced: no shell runs from it) into
 # CONF_<KEY> variables. Blank lines and # comments are skipped; an unknown key, a repeated key or a value with a
 # character outside [A-Za-z0-9_./:@+,-] is refused, so a path or id can never carry a command.
@@ -399,6 +399,27 @@ diary_leaves() { echo DIARY_CORPUS_WRITE_IMPL DIARY_CORPUS_PARSE_IMPL DIARY_CORP
 # Diary S3-S6 (noevia-diary index_support / workspace_ops / legacy_storage / standalone): strict ^1$, read by the Rust process (S6: by entrypoint.sh).
 diary_native_keys() { echo DIARY_RUST_INDEX_SUPPORT DIARY_RUST_WORKSPACE_OPS DIARY_RUST_LEGACY_STORAGE DIARY_RUST_STANDALONE; }
 diary_switch_keys() { echo DIARY_MAIN DIARY_RUST_CONFIG DIARY_RUST_EMBEDDING DIARY_RUST_RECOVERY DIARY_RUST_EXCHANGE DIARY_RUST_ANSWER DIARY_RUST_INDEX DIARY_RUST_ROUTES DIARY_RUST_WRITES "$(diary_native_keys)" "$(diary_leaves)"; }
+# diary_legacy_owners <web users dir> <Diary users dir> <DIARY_LEGACY_USER_ID value or ->: how many legacy Diary owners there are
+# (#3483): accounts whose web workspace has migration.json (the front then sends X-Cowork-Legacy-Owner) or the DIARY_LEGACY_USER_ID
+# account, whose Diary tenant directory has no managed-diary.active marker (not on app-managed storage). The standalone Diary
+# (DIARY_RUST_STANDALONE=1) answers every request of such an owner with a fixed 503. Prints the count, never an id; returns 1
+# (and prints nothing) when the web users directory cannot be listed, so a wrong path is never read as "no legacy owner".
+diary_legacy_owners() {
+  local web=$1 diary=$2 legacy=${3:-} d u n=0 seen=" "
+  [ -d "$web" ] && [ -r "$web" ] && [ -x "$web" ] || return 1
+  legacy=$(printf '%s' "$legacy" | tr 'A-F' 'a-f')
+  for d in "$web"/*/; do
+    [ -d "$d" ] || continue
+    u=$(basename -- "$d"); u=$(printf '%s' "$u" | tr 'A-F' 'a-f')
+    [[ "$u" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || continue
+    [ -e "$d/migration.json" ] || continue
+    [ -e "$diary/$u/managed-diary.active" ] && continue
+    [[ "$seen" == *" $u "* ]] || { seen="$seen$u "; n=$((n + 1)); }
+  done
+  if [[ "$legacy" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && [ ! -e "$diary/$legacy/managed-diary.active" ] \
+    && [[ "$seen" != *" $legacy "* ]]; then n=$((n + 1)); fi
+  echo "$n"
+}
 # kit_env_readable <env-file>: 0 when the file exists and can be read (#3255: an unreadable .env is never read as "not set").
 kit_env_readable() { [ -f "$1" ] && [ -r "$1" ]; }
 # Diary switch dependencies (#3252, #3254): the forward checks of diary-switch.sh as a table. One row per pair:
