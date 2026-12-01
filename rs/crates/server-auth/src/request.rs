@@ -96,7 +96,6 @@ impl Creds {
             .filter_map(|n| self.cookie(n))
             .collect()
     }
-
 }
 
 /// The session and CSRF cookie names (2026-12-01 rename, phase 1): the Noevia names, and the old
@@ -241,14 +240,29 @@ mod tests {
         // CSRF: the cookies the header may match (it must also hash to the session's own hash).
         assert_eq!(c("cowork_csrf=t1").csrf_cookies(), ["t1"]);
         assert_eq!(c("noevia_csrf=t1").csrf_cookies(), ["t1"]);
-        assert_eq!(c("cowork_csrf=t1; noevia_csrf=t1").csrf_cookies(), ["t1", "t1"]);
-        assert_eq!(c("noevia_csrf=t2; cowork_csrf=t1").csrf_cookies(), ["t2", "t1"]);
+        assert_eq!(
+            c("cowork_csrf=t1; noevia_csrf=t1").csrf_cookies(),
+            ["t1", "t1"]
+        );
+        assert_eq!(
+            c("noevia_csrf=t2; cowork_csrf=t1").csrf_cookies(),
+            ["t2", "t1"]
+        );
         assert!(c("theme=dark").csrf_cookies().is_empty());
         assert!(Creds::default().csrf_cookies().is_empty());
         // Sessions in the order tried: new first, empty skipped, no repeats.
-        assert_eq!(c("cowork_session=s1; noevia_session=s2").session_cookies(), ["s2", "s1"]);
-        assert_eq!(c("cowork_session=s1; noevia_session=s1").session_cookies(), ["s1"]);
-        assert_eq!(c("cowork_session=s1; noevia_session=").session_cookies(), ["s1"]);
+        assert_eq!(
+            c("cowork_session=s1; noevia_session=s2").session_cookies(),
+            ["s2", "s1"]
+        );
+        assert_eq!(
+            c("cowork_session=s1; noevia_session=s1").session_cookies(),
+            ["s1"]
+        );
+        assert_eq!(
+            c("cowork_session=s1; noevia_session=").session_cookies(),
+            ["s1"]
+        );
         assert!(c("noevia_session=").session_cookies().is_empty());
         // Session: the non-empty new cookie, else the old one.
         assert_eq!(

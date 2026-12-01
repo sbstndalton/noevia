@@ -43,13 +43,13 @@ pub fn account(
         // `noevia_csrf`, `cowork_csrf` whose value hashes to the session's CSRF hash, else the
         // first present. A stale new cookie (after a rollback) never hides the live old one.
         let own = match &authn.credential {
-            Credential::Session { csrf_hash, .. } => [CSRF_COOKIE, LEGACY_CSRF_COOKIE]
-                .into_iter()
-                .find(|n| {
+            Credential::Session { csrf_hash, .. } => {
+                [CSRF_COOKIE, LEGACY_CSRF_COOKIE].into_iter().find(|n| {
                     req.creds
                         .cookie(n)
                         .is_some_and(|v| server_auth::js::digest(&v) == *csrf_hash)
-                }),
+                })
+            }
             _ => None,
         };
         let name = own.unwrap_or(if req.creds.cookie(CSRF_COOKIE).is_some() {
