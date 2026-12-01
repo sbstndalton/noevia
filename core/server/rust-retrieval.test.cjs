@@ -297,6 +297,25 @@ test('the files context request: plain records with their content read, the acce
   }
 });
 
+test('the files context request: a project over the cap loads no content (#2994)', () => {
+  const ref = 'b'.repeat(64);
+  let reads = 0;
+  const external = (name, chars) => {
+    const f = { name, textRef: ref, chars };
+    Object.defineProperty(f, 'content', { enumerable: true, configurable: true, get: () => { reads += 1; return 'x'; } });
+    return f;
+  };
+  const half = retrieval.FILES_CONTEXT_MAX_BYTES / 2 + 1;
+  assert.equal(retrieval.filesContextRequest({ projectId: 'p', files: [external('qa-a.md', half), external('qa-b.md', half)], query: 'q' }), null);
+  assert.equal(reads, 0, 'no external text was read to find out the request is too big');
+  const big = small('qa-plain.md', 'y'.repeat(retrieval.FILES_CONTEXT_MAX_BYTES + 1));
+  assert.equal(retrieval.filesContextRequest({ projectId: 'p', files: [big, external('qa-c.md', 5)], query: 'q' }), null);
+  assert.equal(reads, 0, 'a plain file past the cap refuses before the external file is read');
+  // Under the cap the external text is still read and sent.
+  assert.ok(retrieval.filesContextRequest({ projectId: 'p', files: [external('qa-d.md', 5)], query: 'q' }));
+  assert.equal(reads, 1);
+});
+
 test('the files context shadow line names what differs, with counts and no text', () => {
   const e = { file: 'qa-a.md', body: 'x', kind: 'file' };
   assert.equal(retrieval.compareFilesContext({ text: 'T', placed: [], injected: [e] }, { text: 'T', placed: [], injected: [e] }), 'match (1 injected, 0 placed)');
