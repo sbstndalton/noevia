@@ -320,13 +320,16 @@ async fn installed_models_native_serves_without_node_and_respects_sidecars_and_s
     assert_eq!(chat_a["shape"], "Q4_K_M");
     assert_eq!(chat_a["missingFile"], false);
     assert_eq!(chat_a["status"], "unloaded");
+    assert_eq!((chat_a["chatCapable"].clone(), chat_a["servable"].clone()), (json!(true), json!(true)));
 
     let ghost = list.iter().find(|m| m["name"] == "ghost-model").unwrap();
     assert_eq!(ghost["missingFile"], true);
     assert_eq!(ghost["status"], "missing");
+    assert_eq!((ghost["chatCapable"].clone(), ghost["servable"].clone()), (json!(true), json!(false)));
 
     let embed = list.iter().find(|m| m["name"] == "embed-sidecar").unwrap();
     assert_eq!(embed["sidecarProtected"], true);
+    assert_eq!((embed["chatCapable"].clone(), embed["servable"].clone()), (json!(false), json!(false)));
     assert_eq!(embed["loaded"], true);
     assert_eq!(embed["status"], "loaded");
     assert_eq!(embed["missingFile"], false);

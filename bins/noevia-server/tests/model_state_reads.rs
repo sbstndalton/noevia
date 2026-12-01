@@ -441,7 +441,7 @@ async fn the_installed_list_is_nodes_row_for_row() {
     assert!(head.contains("cache-control: no-store"));
     let mtp = json!({"supported":false,"enabled":false,"reason":MTP_REASON});
     let row = |extra: Value| {
-        let mut base = json!({"sizeGB":null,"shape":null,"loaded":false,"labels":[],"system":false,"mtp":mtp,"maxContext":null,"suggested":false,"status":"unloaded","failed":false,"missingFile":false,"servedElsewhere":false,"canDelete":false,"sidecarProtected":false,"source":"preset"});
+        let mut base = json!({"sizeGB":null,"shape":null,"loaded":false,"labels":[],"system":false,"mtp":mtp,"maxContext":null,"suggested":false,"status":"unloaded","failed":false,"missingFile":false,"servedElsewhere":false,"canDelete":false,"sidecarProtected":false,"source":"preset","chatCapable":true,"servable":true});
         for (k, v) in extra.as_object().unwrap() {
             base[k] = v.clone();
         }
@@ -453,16 +453,18 @@ async fn the_installed_list_is_nodes_row_for_row() {
             row(
                 json!({"longVariant":"good-long","longLoaded":false,"name":"good","sizeGB":4.8,"shape":{"arch":"llama"},"loaded":true,"labels":["vision"],"maxContext":32768,"status":"loaded","canDelete":true})
             ),
-            row(json!({"name":"gone","status":"missing","failed":true,"missingFile":true})),
             row(
-                json!({"name":"laya_multilingual_f16","system":true,"status":"served-elsewhere","servedElsewhere":true})
+                json!({"name":"gone","status":"missing","failed":true,"missingFile":true,"servable":false})
+            ),
+            row(
+                json!({"name":"laya_multilingual_f16","system":true,"status":"served-elsewhere","servedElsewhere":true,"chatCapable":false,"servable":false})
             ),
             // #2267: a Laya row named only by its model path is the system model Node's list shows.
             row(
-                json!({"name":"syn-path-only-laya","system":true,"status":"served-elsewhere","servedElsewhere":true})
+                json!({"name":"syn-path-only-laya","system":true,"status":"served-elsewhere","servedElsewhere":true,"chatCapable":false,"servable":false})
             ),
             row(
-                json!({"name":"syn-embed","loaded":true,"labels":["embeddings"],"status":"loaded","sidecarProtected":true})
+                json!({"name":"syn-embed","loaded":true,"labels":["embeddings"],"status":"loaded","sidecarProtected":true,"chatCapable":false,"servable":false})
             ),
             row(
                 json!({"name":"syn-sleeper","sizeGB":3.4,"loaded":true,"status":"sleeping","canDelete":true,"source":"cache"})
@@ -499,6 +501,72 @@ async fn the_installed_list_is_nodes_row_for_row() {
         (status, parse(&body)),
         (405, json!({"error":"Method not allowed"}))
     );
+}
+
+/// noevia-web#228: `chatCapable` and `servable` come from architecture, labels and flags, never
+/// from a name. Every name below is misleading on purpose.
+#[tokio::test]
+async fn rows_say_whether_they_can_chat_and_be_served_by_architecture_and_flags_not_names() {
+    let d = tempfile::tempdir().unwrap();
+    lay(d.path());
+    let _db = seed(d.path(), None);
+    let scan = |id: &str, arch: &str| json!({"modelId":id,"sections":[id],"bytes":1000000000u64,"shape":{"arch":arch}});
+    let facts = json!({
+        "sidecarNames":["reserved-chat-llama"],
+        "sidecarLoaded":[],
+        "scan":[
+            scan("my-best-chat-model","dflash"),
+            scan("chat-assistant-pro","controlvector"),
+            scan("chat-pro-embedder","nomic-bert"),
+            scan("plain-llm","llama"),
+            scan("reranker-chat-lover","llama"),
+            scan("embedder-lover-chat","qwen3"),
+            scan("dflash-fan-chat","llama"),
+            scan("looks-fine-chat","llama"),
+            scan("reserved-chat-llama","llama"),
+            scan("laya_multilingual_f16","llama"),
+        ],
+    });
+    let listing = json!({"data":[
+        {"id":"my-best-chat-model","source":"preset","status":{"value":"unloaded"}},
+        {"id":"chat-assistant-pro","source":"preset","status":{"value":"unloaded"}},
+        {"id":"chat-pro-embedder","source":"preset","status":{"value":"unloaded"}},
+        {"id":"plain-llm","source":"preset","status":{"value":"unloaded","args":["--embedding"]}},
+        {"id":"reranker-chat-lover","source":"preset","status":{"value":"unloaded","args":["--rerank"]}},
+        {"id":"embedder-lover-chat","source":"preset","status":{"value":"unloaded"}},
+        {"id":"dflash-fan-chat","source":"preset","status":{"value":"unloaded"}},
+        {"id":"vanished-chat-model","source":"preset","status":{"value":"unloaded"}},
+        {"id":"looks-fine-chat","source":"preset","status":{"value":"unloaded","failed":true}},
+        {"id":"reserved-chat-llama","source":"preset","status":{"value":"unloaded"}},
+        {"id":"laya_multilingual_f16","source":"preset","status":{"value":"unloaded"}},
+    ]});
+    let (np, _n) = node(facts).await;
+    let (ep, _e) = router(listing).await;
+    let addr = front(d.path(), np, Some(ep)).await;
+    let (status, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
+    assert_eq!(status, 200, "{body}");
+    let v = parse(&body);
+    let flags = |n: &str| {
+        let r = v.as_array().unwrap().iter().find(|r| r["name"] == n).unwrap();
+        (r["chatCapable"].clone(), r["servable"].clone())
+    };
+    let (yes, no) = (json!(true), json!(false));
+    // Draft, control-vector and encoder architectures cannot chat; their files are present.
+    assert_eq!(flags("my-best-chat-model"), (no.clone(), yes.clone()));
+    assert_eq!(flags("chat-assistant-pro"), (no.clone(), yes.clone()));
+    assert_eq!(flags("chat-pro-embedder"), (no.clone(), yes.clone()));
+    // Embedding and reranking by their labels, whatever the name or architecture.
+    assert_eq!(flags("plain-llm"), (no.clone(), yes.clone()));
+    assert_eq!(flags("reranker-chat-lover"), (no.clone(), yes.clone()));
+    // Names that contain embed or dflash but a chat architecture are ordinary chat models.
+    assert_eq!(flags("embedder-lover-chat"), (yes.clone(), yes.clone()));
+    assert_eq!(flags("dflash-fan-chat"), (yes.clone(), yes.clone()));
+    // Chat architecture but no file, a failed load, or reserved by a service: not servable.
+    assert_eq!(flags("vanished-chat-model"), (yes.clone(), no.clone()));
+    assert_eq!(flags("looks-fine-chat"), (yes.clone(), no.clone()));
+    assert_eq!(flags("reserved-chat-llama"), (yes, no.clone()));
+    // The decision/system model is neither.
+    assert_eq!(flags("laya_multilingual_f16"), (no.clone(), no));
 }
 
 #[tokio::test]
