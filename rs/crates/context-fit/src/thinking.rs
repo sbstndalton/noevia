@@ -4,7 +4,7 @@
 /// core `THINKING_CAP_TOKENS`.
 pub const LOW: u64 = 512;
 pub const DEFAULT: u64 = 2048;
-pub const HIGH: u64 = 8192;
+pub const HIGH: u64 = 4096;
 /// core `MIN_ANSWER_TOKENS`.
 pub const MIN_ANSWER_TOKENS: u64 = 1024;
 /// core `OUTPUT_CAP_MAX`.
