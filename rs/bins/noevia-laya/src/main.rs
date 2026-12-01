@@ -15,7 +15,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     // The 2026-12-01 rename: each setting is read under its NOEVIA_SYSTEM_ONE_* name first.
     if let Some(line) = env_compat::startup_line(
         "system-one",
-        &env_compat::still_old(|k| std::env::var_os(k).is_some()),
+        &env_compat::still_old(|k| env_compat::has_value(std::env::var_os(k).as_deref())),
     ) {
         eprintln!("{line}");
     }

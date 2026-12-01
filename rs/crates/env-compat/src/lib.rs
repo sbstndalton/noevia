@@ -45,10 +45,19 @@ pub fn new_name(old: &str) -> Option<&'static str> {
     RENAMED.iter().find(|(o, _)| *o == old).map(|(_, n)| *n)
 }
 
-/// An old setting read through its new name first: the new value when the new name is set (even
-/// empty), else the old one.
-pub fn lookup<T>(old: &str, get: impl Fn(&str) -> Option<T>) -> Option<T> {
-    new_name(old).and_then(&get).or_else(|| get(old))
+/// Whether a value counts as set: present and not blank. A blank new name counts as unset, so it
+/// never hides a real old value (review of noevia#3525, the same rule as the system-one key).
+pub fn has_value(v: Option<&std::ffi::OsStr>) -> bool {
+    v.is_some_and(|v| v.to_str().is_none_or(|s| !s.trim().is_empty()))
+}
+
+/// An old setting read through its new name first: the new value when the new name is set and not
+/// blank, else the old one.
+pub fn lookup<T: AsRef<std::ffi::OsStr>>(old: &str, get: impl Fn(&str) -> Option<T>) -> Option<T> {
+    new_name(old)
+        .and_then(&get)
+        .filter(|v| has_value(Some(v.as_ref())))
+        .or_else(|| get(old))
 }
 
 /// [`lookup`] on the process environment.
@@ -61,7 +70,8 @@ pub fn var(old: &str) -> Option<String> {
     var_os(old).and_then(|v| v.into_string().ok())
 }
 
-/// The old names set without their new name, in table order.
+/// The old names set without their new name, in table order (`is_set`: [`has_value`] on the
+/// name's value).
 pub fn still_old(is_set: impl Fn(&str) -> bool) -> Vec<&'static str> {
     RENAMED
         .iter()
@@ -123,7 +133,11 @@ mod tests {
         assert_eq!(get(&old, "COWORK_DAV_PORT").as_deref(), Some("8040"));
         assert_eq!(get(&new, "COWORK_DAV_PORT").as_deref(), Some("8041"));
         assert_eq!(get(&both, "COWORK_DAV_PORT").as_deref(), Some("8041"));
-        assert_eq!(get(&empty_new, "LAYA_API_KEY").as_deref(), Some(""));
+        assert_eq!(get(&empty_new, "LAYA_API_KEY").as_deref(), Some("syn-old"), "a blank new name is unset");
+        let blank_new = env(&[("COWORK_DAV_PORT", "8040"), ("NOEVIA_DAV_PORT", "  ")]);
+        assert_eq!(get(&blank_new, "COWORK_DAV_PORT").as_deref(), Some("8040"));
+        assert!(!has_value(None) && !has_value(Some("".as_ref())) && !has_value(Some(" \t".as_ref())));
+        assert!(has_value(Some("0".as_ref())));
         assert_eq!(get(&old, "UNRELATED").as_deref(), None);
     }
 

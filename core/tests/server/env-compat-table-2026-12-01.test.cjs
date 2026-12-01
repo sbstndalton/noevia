@@ -22,17 +22,17 @@ test('the table: sorted, unique, every new name a NOEVIA_ name without an old wo
   }
 });
 
-test('old only, new only, both (the new one wins, even empty), and unrelated names untouched', () => {
+test('old only, new only, both (the new one wins unless blank), and unrelated names untouched', () => {
   const env = { COWORK_DAV_PORT: '8040', NOEVIA_DAV_PORT: '8041', NOEVIA_DECISION_URL: 'http://10.0.0.5:8040',
     LAYA_API_KEY: 'syn-old', NOEVIA_SYSTEM_ONE_ALLOWED_HOSTS: '', LAYA_ALLOWED_HOSTS: 'syn-host', OTHER: 'x' };
   const line = apply(env);
   assert.equal(env.COWORK_DAV_PORT, '8041');
   assert.equal(env.COWORK_DECISION_URL, 'http://10.0.0.5:8040');
   assert.equal(env.LAYA_API_KEY, 'syn-old');
-  assert.equal(env.LAYA_ALLOWED_HOSTS, '');
+  assert.equal(env.LAYA_ALLOWED_HOSTS, 'syn-host', 'a blank new name never hides the old value');
   assert.equal(env.NOEVIA_SYSTEM_ONE_API_KEY, undefined);
   assert.equal(env.OTHER, 'x');
-  assert.equal(line, startupLine('noevia', ['LAYA_API_KEY']));
+  assert.equal(line, startupLine('noevia', ['LAYA_ALLOWED_HOSTS', 'LAYA_API_KEY']));
   assert.match(line, /LAYA_API_KEY \(new name NOEVIA_SYSTEM_ONE_API_KEY\)/);
   assert.doesNotMatch(line, /syn-old|8040|COWORK_DAV_PORT/);
   assert.equal(apply({ OTHER: 'x' }), null);
@@ -58,6 +58,19 @@ test('the shell supervisor applies it the same way (new wins, old alone works, n
   assert.equal(r.stdout.trim(), '8041|http://10.0.0.5:8040|syn-old|unset');
   assert.match(r.stderr, /LAYA_API_KEY \(new name NOEVIA_SYSTEM_ONE_API_KEY\)/);
   assert.doesNotMatch(r.stderr, /syn-old|8040|COWORK_DAV_PORT/);
+});
+
+test('the shell supervisor treats a blank new name as unset (review of #3525)', () => {
+  const sh = fs.readFileSync(shell, 'utf8');
+  const block = sh.slice(sh.indexOf('NOEVIA_RENAMED="'), sh.indexOf('\napply_env_renames\n') + '\napply_env_renames\n'.length);
+  const r = spawnSync('bash', ['-c', `set -uo pipefail\n${block}\necho "$LAYA_API_KEY|$COWORK_DAV_PORT"`], {
+    env: { PATH: process.env.PATH, LAYA_API_KEY: 'syn-old', NOEVIA_SYSTEM_ONE_API_KEY: '  ', COWORK_DAV_PORT: '8040', NOEVIA_DAV_PORT: '' },
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'syn-old|8040');
+  assert.match(r.stderr, /LAYA_API_KEY \(new name NOEVIA_SYSTEM_ONE_API_KEY\)/);
+  assert.doesNotMatch(r.stderr, /syn-old/);
 });
 
 test('the system-one service reads its keep-warm setting under the table name', () => {

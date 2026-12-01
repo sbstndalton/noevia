@@ -103,9 +103,12 @@ impl Env {
     /// every process started from here still reads (the new name wins). Returns the one line naming
     /// the settings still set only under their old name (names only), if any.
     pub fn apply_renames(&mut self) -> Option<String> {
-        let still_old = env_compat::still_old(|k| self.is_set(k));
+        let has = |k: &str| env_compat::has_value(self.vars.get(OsStr::new(k)).map(|v| v.as_os_str()));
+        let still_old = env_compat::still_old(has);
         for (old, new) in env_compat::RENAMED {
-            if let Some(value) = self.vars.get(OsStr::new(new)).cloned() {
+            // A blank new name counts as unset: it never hides a real old value.
+            let value = self.vars.get(OsStr::new(new)).cloned();
+            if let Some(value) = value.filter(|v| env_compat::has_value(Some(v.as_os_str()))) {
                 self.vars.insert(OsString::from(*old), value);
             }
         }
@@ -162,6 +165,10 @@ mod tests {
         assert!(line.contains("LAYA_API_KEY (new name NOEVIA_SYSTEM_ONE_API_KEY)"));
         assert!(!line.contains("COWORK_DAV_PORT") && !line.contains("syn-old-key"));
         assert_eq!(Env::from_pairs([("KEEP", "1")]).apply_renames(), None);
+        let mut blank = Env::from_pairs([("LAYA_API_KEY", "syn-old-key"), ("NOEVIA_SYSTEM_ONE_API_KEY", " ")]);
+        let line = blank.apply_renames().unwrap();
+        assert_eq!(blank.get("LAYA_API_KEY"), "syn-old-key", "a blank new name never hides the old value");
+        assert!(line.contains("LAYA_API_KEY (new name NOEVIA_SYSTEM_ONE_API_KEY)"));
     }
 
     #[test]

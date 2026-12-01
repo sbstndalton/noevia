@@ -40,7 +40,8 @@ const RENAMED = Object.freeze([
   ['NOEVIA_LAYA_IMPL', 'NOEVIA_SYSTEM_ONE_IMPL'],
 ].map((pair) => Object.freeze(pair)));
 
-const has = (env, k) => Object.prototype.hasOwnProperty.call(env, k) && env[k] !== undefined;
+// Set and not blank: a blank new name counts as unset, so it never hides a real old value (review of #3525).
+const has = (env, k) => Object.prototype.hasOwnProperty.call(env, k) && typeof env[k] === 'string' && env[k].trim() !== '';
 
 /** The old names set without their new name, in table order. */
 function stillOld(env) {
@@ -55,7 +56,7 @@ function startupLine(who, names) {
     + names.map((o) => `${o} (new name ${byOld.get(o)})`).join(', ');
 }
 
-/** Copy each new name that is set (even empty) onto its old name, in `env` itself; returns the startup line or null. */
+/** Copy each new name that is set and not blank onto its old name, in `env` itself; returns the startup line or null. */
 function apply(env) {
   const old = stillOld(env);
   for (const [o, n] of RENAMED) if (has(env, n)) env[o] = env[n];

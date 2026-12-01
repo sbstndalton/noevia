@@ -214,6 +214,7 @@ class KeepWarmTests(unittest.TestCase):
         self.assertEqual(keep_warm_from_env({'LAYA_KEEP_WARM_S': '7'}, logs.append), 7.0)
         both = {'NOEVIA_SYSTEM_ONE_KEEP_WARM_S': '5', 'LAYA_KEEP_WARM_S': '7'}
         self.assertEqual(keep_warm_from_env(both, logs.append), 5.0)
+        self.assertEqual(keep_warm_from_env({'NOEVIA_SYSTEM_ONE_KEEP_WARM_S': ' ', 'LAYA_KEEP_WARM_S': '7'}, logs.append), 7.0)
         self.assertEqual(keep_warm_from_env({'NOEVIA_SYSTEM_ONE_KEEP_WARM_S': 'x'}, logs.append), 30.0)
         self.assertIn('NOEVIA_SYSTEM_ONE_KEEP_WARM_S', logs[-1])
 

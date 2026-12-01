@@ -51,12 +51,14 @@ NOEVIA_RENAMED="
   NOEVIA_LAYA_IMPL=NOEVIA_SYSTEM_ONE_IMPL
 "
 apply_env_renames() {
-  local pair old new still=""
+  local pair old new nv ov still=""
   for pair in $NOEVIA_RENAMED; do
     old=${pair%%=*}; new=${pair#*=}
-    if [ -n "${!new+set}" ]; then
-      export "$old=${!new}"
-    elif [ -n "${!old+set}" ]; then
+    # A blank new name counts as unset: it never hides a real old value (review of noevia#3525).
+    nv=${!new-}; ov=${!old-}
+    if [ -n "${nv//[[:space:]]/}" ]; then
+      export "$old=$nv"
+    elif [ -n "${ov//[[:space:]]/}" ]; then
       still="$still${still:+, }$old (new name $new)"
     fi
   done
