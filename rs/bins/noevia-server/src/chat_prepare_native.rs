@@ -548,6 +548,46 @@ pub struct FullCatalogue {
     pub boxes: Vec<Toolbox>,
     pub writes: HashSet<String>,
     pub oauth_ids: Vec<String>,
+    /// `MCP_NEXTCLOUD_ORIGINS` as the operator declared them: a Nextcloud credential goes only to one of them (#3492).
+    pub nextcloud_origins: Vec<String>,
+}
+
+/// chat.cjs `automaticToolsReady(chatUser)(box)` (tools-mode.cjs `createAutomaticToolsReady`) and the sign-in rule
+/// for a box on an OAuth server: whether a turn may be offered this box. A box on the Nextcloud MCP server needs the
+/// account's own Nextcloud connection to be usable (`nextcloud_usable`, #3492); the box's tools could only fail
+/// otherwise, whichever way the box was chosen.
+fn toolbox_ready(b: &Toolbox, oauth_ids: &[String], nextcloud_usable: bool) -> bool {
+    let server = b.server.as_deref();
+    (b.source == "builtin" || server.is_none_or(|s| !oauth_ids.iter().any(|o| o == s)))
+        && (server != Some("nextcloud") || nextcloud_usable)
+}
+
+/// Whether the account's Nextcloud connection is usable now, read only when a Nextcloud box is in the catalogue (it
+/// opens the account's stored credential, a blocking read).
+#[cfg(feature = "rust-storage-reads")]
+async fn nextcloud_usable_for(app: &Arc<App>, authn: &Identity, cat: &FullCatalogue) -> bool {
+    if !cat
+        .boxes
+        .iter()
+        .any(|b| b.server.as_deref() == Some("nextcloud"))
+    {
+        return false;
+    }
+    let (app, identity, origins) = (
+        Arc::clone(app),
+        authn.clone(),
+        cat.nextcloud_origins.clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        crate::nextcloud_routes::nextcloud_usable(&app, &identity, &origins)
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[cfg(not(feature = "rust-storage-reads"))]
+async fn nextcloud_usable_for(_app: &Arc<App>, _authn: &Identity, _cat: &FullCatalogue) -> bool {
+    false
 }
 
 #[cfg(feature = "rust-storage-reads")]
@@ -652,6 +692,7 @@ async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
         boxes,
         writes,
         oauth_ids,
+        nextcloud_origins: handle.map(|h| h.nextcloud_origins.clone()).unwrap_or_default(),
     })
 }
 
@@ -1875,6 +1916,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         return Outcome::Defer("catalogue");
     };
     let connected = connected_boxes(app, authn).await;
+    let nextcloud_usable = nextcloud_usable_for(app, authn, &cat).await;
     let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
     let known_tool =
         |name: &str| PRIVATE_CORE_TOOLS.contains(&name) || cat.boxes.iter().any(|b| b.offers(name));
@@ -1890,12 +1932,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let offer_for = |model: &str| {
         let writes_ctx = Writes::new(&cat.boxes, &is_write);
         let account_ready = |_id: &str| false;
-        let automatic_ready = |b: &Toolbox| {
-            b.source == "builtin"
-                || b.server
-                    .as_deref()
-                    .is_none_or(|s| !cat.oauth_ids.iter().any(|o| o == s))
-        };
+        let automatic_ready = |b: &Toolbox| toolbox_ready(b, &cat.oauth_ids, nextcloud_usable);
         let tool_turn = ToolTurn {
             project: project_for_prep.unwrap_or(&JValue::Null),
             diary_extras_id: Some(retrieval::DIARY_EXTRAS_PROJECT),
@@ -2922,5 +2959,45 @@ mod tests {
         assert!(template_allows_tools(&name));
         mark_tools_unsupported(&name);
         assert!(!template_allows_tools(&name));
+    }
+}
+
+#[cfg(test)]
+mod toolbox_ready_tests {
+    use super::*;
+
+    fn tb(source: &str, server: Option<&str>) -> Toolbox {
+        Toolbox {
+            id: "qa-box".into(),
+            label: "qa-box".into(),
+            source: source.into(),
+            in_app: false,
+            server: server.map(Into::into),
+            tools: Vec::new(),
+            reads: Vec::new(),
+        }
+    }
+
+    /// #3492: the rule the native prepare's `automatic_ready` applies (core's `automaticToolsReady` + the sign-in rule).
+    #[test]
+    fn a_nextcloud_box_needs_a_usable_nextcloud_connection() {
+        let nc = tb("mcp", Some("nextcloud"));
+        assert!(!toolbox_ready(&nc, &[], false));
+        assert!(toolbox_ready(&nc, &[], true));
+    }
+
+    #[test]
+    fn other_boxes_do_not_depend_on_the_nextcloud_connection() {
+        for usable in [false, true] {
+            assert!(toolbox_ready(&tb("builtin", None), &[], usable));
+            assert!(toolbox_ready(&tb("mcp", Some("web")), &[], usable));
+        }
+    }
+
+    #[test]
+    fn a_box_on_an_oauth_server_is_not_ready_without_a_sign_in_rule_pass() {
+        let oauth = vec!["files-oauth".to_string()];
+        assert!(!toolbox_ready(&tb("mcp", Some("files-oauth")), &oauth, true));
+        assert!(toolbox_ready(&tb("builtin", None), &oauth, false));
     }
 }
