@@ -353,6 +353,8 @@ async fn rig(check: Option<&str>, machine: Machine, held: bool) -> Rig {
             format!("http://127.0.0.1:{loader_port}"),
         ),
         ("MODEL_LOADER_TOKEN", LOADER_TOKEN.to_owned()),
+        // The sidecar names the route checks first are then the front's own (Core is off here).
+        ("EMBEDDING_MODEL", "syn-embed".to_owned()),
     ];
     if let Some(v) = check {
         extra.push(("INFERENCE_RAM_CHECK", v.to_owned()));
@@ -387,6 +389,20 @@ impl Rig {
         }
         let _ = self.task.await;
     }
+}
+
+/// The request got to the load decision: the route's own earlier refusals (system model, sidecar,
+/// a missing file) did not answer it, and the machine was read.
+fn reached_decision(r: &Rig, st: u16, body: &Value) {
+    let text = body.to_string();
+    assert!(
+        !text.contains("sidecar") && !text.contains("not in the models folder"),
+        "{st} {text}"
+    );
+    assert!(
+        r.host_reads.load(Ordering::SeqCst) > 0,
+        "the machine was never read: {st} {text}"
+    );
 }
 
 fn refused_for_memory(body: &Value) -> bool {
@@ -429,8 +445,10 @@ async fn shadow_the_default_and_off_refuse_nothing() {
         let (st, body) = r.load().await;
         // Whatever comes after the decision (the gate's lease, the router), it is not a memory refusal.
         assert!(!refused_for_memory(&body), "{check:?}: {st} {body}");
-        // Off never reads the machine for a load.
+        // Off never reads the machine for a load; shadow does (and refuses nothing).
         assert_eq!(r.host_reads.load(Ordering::SeqCst) > 0, reads, "{check:?}");
+        let text = body.to_string();
+        assert!(!text.contains("sidecar"), "{check:?}: {st} {text}");
         r.stop().await;
     }
 }
@@ -440,6 +458,7 @@ async fn a_model_the_engine_already_holds_is_not_refused_for_its_own_memory() {
     let r = rig(Some("on"), tight(), true).await;
     let (st, body) = r.load().await;
     assert!(!refused_for_memory(&body), "{st} {body}");
+    reached_decision(&r, st, &body);
     r.stop().await;
 }
 
@@ -453,6 +472,7 @@ async fn a_stale_sample_and_a_model_that_fits_the_cards_are_not_refused() {
     let r = rig(Some("on"), stale, false).await;
     let (st, body) = r.load().await;
     assert!(!refused_for_memory(&body), "{st} {body}");
+    reached_decision(&r, st, &body);
     r.stop().await;
     // 64 GiB of VRAM: `good` fits the cards and needs no RAM, however little is free.
     let roomy = Machine {
@@ -462,6 +482,7 @@ async fn a_stale_sample_and_a_model_that_fits_the_cards_are_not_refused() {
     let r = rig(Some("on"), roomy, false).await;
     let (st, body) = r.load().await;
     assert!(!refused_for_memory(&body), "{st} {body}");
+    reached_decision(&r, st, &body);
     r.stop().await;
 }
 
