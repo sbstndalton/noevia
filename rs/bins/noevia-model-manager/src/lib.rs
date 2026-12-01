@@ -28,6 +28,7 @@ pub mod downloads;
 #[cfg(feature = "native-draft-heads")]
 pub mod draft_heads;
 pub mod embedding;
+pub mod engine_facts;
 pub mod healthcheck;
 pub mod host;
 #[cfg(feature = "native-check-updates")]

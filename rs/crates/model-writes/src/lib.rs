@@ -19,6 +19,7 @@
 
 pub mod body;
 pub mod budget;
+pub mod budget_auto;
 pub mod idle;
 
 /// JavaScript's `Math.round(n * 10) / 10` (`round1`): halves round towards +∞.
