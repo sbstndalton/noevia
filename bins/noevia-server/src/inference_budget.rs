@@ -228,9 +228,7 @@ impl Reader {
     /// Auto switch says): the model manager's answer, at most 5 s old and bounded by 2 s, a failed
     /// read kept for the same 5 s. `None` when the machine cannot be read or does not report its
     /// free memory or its GPUs (then the check does not apply).
-    pub async fn machine_ram(
-        &self,
-    ) -> Option<crate::model_maint::load_refusal::MachineRam> {
+    pub async fn machine_ram(&self) -> Option<crate::model_maint::load_refusal::MachineRam> {
         let host = self.host.as_ref()?;
         let cached = self
             .machine

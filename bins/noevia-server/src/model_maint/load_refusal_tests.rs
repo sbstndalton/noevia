@@ -1362,7 +1362,10 @@ fn a_load_past_the_real_free_memory_is_refused_whatever_the_budget() {
     assert_eq!(body.get("machine").get("freeGib").as_num(), Some(30.0));
     assert_eq!(body.get("machine").get("floorGib").as_num(), Some(4.0));
     let text = body.get("error").as_str().unwrap();
-    assert!(text.starts_with("m was not loaded: it needs about 48.2 GiB of system memory"), "{text}");
+    assert!(
+        text.starts_with("m was not loaded: it needs about 48.2 GiB of system memory"),
+        "{text}"
+    );
     // Just inside the room (26 GiB) it proceeds; just over refuses.
     h.estimate = Ok(est(31.8 + 25.95, 8192.0));
     assert_eq!(decide(&mut h), Decision::Proceed);
