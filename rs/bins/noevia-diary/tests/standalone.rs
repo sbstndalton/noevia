@@ -1924,9 +1924,10 @@ async fn healthcheck_reads_yaml_port_and_token_like_standalone() {
     );
 }
 
-/// sbstndalton/noevia#3483, the real binary on loopback: with DIARY_LEGACY_USER_ID naming a tenant
-/// that is not app-managed, standalone startup logs the WARNING; that owner's requests are 503 and
-/// only the first is logged; nothing in the log names the account. Synthetic data only.
+/// sbstndalton/noevia#3483, the real binary on loopback: a legacy owner signalled per request
+/// (the legacy-owner request header: the web's migration.json owners; DIARY_LEGACY_USER_ID naming an unmanaged
+/// tenant refuses startup since #3515) is answered 503 and only the first is logged; nothing in the
+/// log names the account. Synthetic data only.
 #[tokio::test]
 async fn standalone_binary_logs_the_legacy_owner_at_startup_and_its_first_503() {
     use std::io::{Read, Write};
@@ -1952,7 +1953,7 @@ async fn standalone_binary_logs_the_legacy_owner_at_startup_and_its_first_503() 
         .env("DIARY_RUST_STANDALONE", "1")
         .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
         .env("DIARY_DATA_ROOT", &data_root)
-        .env("DIARY_LEGACY_USER_ID", UID_OWNER_LEGACY)
+        .env_remove("DIARY_LEGACY_USER_ID")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(std::fs::File::create(&log).unwrap())
@@ -1987,7 +1988,7 @@ async fn standalone_binary_logs_the_legacy_owner_at_startup_and_its_first_503() 
     assert_eq!(child.wait().unwrap().code(), Some(0));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
-        text.contains("WARNING standalone mode: DIARY_LEGACY_USER_ID names a legacy Diary owner"),
+        text.contains("legacy Diary owners (WebDAV storage, no app-managed marker) are not served"),
         "{text}"
     );
     assert_eq!(
@@ -1999,4 +2000,126 @@ async fn standalone_binary_logs_the_legacy_owner_at_startup_and_its_first_503() 
     assert!(!user_root(&data_root, UID_OWNER_LEGACY)
         .join("index.db")
         .exists());
+}
+
+/// sbstndalton/noevia#3515, the real binary on loopback: the standalone Diary image starts
+/// `noevia-diary --standalone` whatever the release kit's switch says, so the binary itself refuses
+/// to start (exit 2, one log line, no account id, nothing listening, nothing written) while
+/// DIARY_LEGACY_USER_ID names a tenant that is not on app-managed storage. A failed start is what the
+/// release kit's health wait sees, so the release rolls back instead of serving that owner 503s.
+/// Once the tenant is app-managed the same binary starts and serves. Synthetic data only.
+#[tokio::test]
+async fn standalone_binary_refuses_to_start_while_the_legacy_owner_is_not_app_managed() {
+    let tmp = TempDir::new().unwrap();
+    let data_root = tmp.path().join("data");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&data_root).unwrap();
+    let llm_url = start_mock_llm().await;
+    write_test_config_dir(&config_dir, &llm_url, &data_root);
+    let start = |port: u16, log: &std::path::Path, legacy: &str| {
+        Command::new(bin())
+            .args([
+                "--standalone",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ])
+            .current_dir(tmp.path())
+            .env("DIARY_RUST_STANDALONE", "1")
+            .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
+            .env("DIARY_DATA_ROOT", &data_root)
+            .env("DIARY_LEGACY_USER_ID", legacy)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(log).unwrap())
+            .spawn()
+            .unwrap()
+    };
+    let free_port = || {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+
+    // 1. Unmanaged legacy owner (any case; no tenant directory at all, then a WebDAV-era one
+    //    with an index but no app-managed marker): refused, exit 2, never listening.
+    for (i, with_dir) in [false, true].into_iter().enumerate() {
+        if with_dir {
+            let root = user_root(&data_root, UID_OWNER_LEGACY);
+            std::fs::create_dir_all(root.join("corpus")).unwrap();
+            std::fs::write(root.join("corpus").join("2026-01.md"), "qa synthetic\n").unwrap();
+        }
+        let port = free_port();
+        let log = tmp.path().join(format!("refused-{i}.log"));
+        let mut child = start(port, &log, &UID_OWNER_LEGACY.to_ascii_uppercase());
+        // Generous: under a loaded parallel test run the binary can take seconds to load its config.
+        let mut code = None;
+        for _ in 0..1200 {
+            if let Some(st) = child.try_wait().unwrap() {
+                code = Some(st.code());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if code.is_none() {
+            let listening = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+            let _ = child.kill();
+            let _ = child.wait();
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(
+                code.is_some(),
+                "standalone binary kept running with an unmanaged legacy owner (listening: {listening}); log: {text}"
+            );
+        }
+        assert_eq!(code, Some(Some(2)), "exit code");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            text.matches(standalone::LEGACY_OWNER_STARTUP_REFUSED)
+                .count(),
+            1,
+            "{text}"
+        );
+        assert!(
+            !text.to_ascii_lowercase().contains(UID_OWNER_LEGACY),
+            "{text}"
+        );
+        assert!(!text.contains("standalone listening"), "{text}");
+        assert!(!user_root(&data_root, UID_OWNER_LEGACY)
+            .join("index.db")
+            .exists());
+        assert!(!active(&data_root, UID_OWNER_LEGACY));
+    }
+
+    // 2. The same owner once app-managed: the binary starts, answers its health check and exits
+    //    cleanly on SIGTERM.
+    std::fs::write(
+        user_root(&data_root, UID_OWNER_LEGACY).join("managed-diary.active"),
+        UID_OWNER_LEGACY,
+    )
+    .unwrap();
+    let port = free_port();
+    let log = tmp.path().join("managed.log");
+    let mut child = start(port, &log, UID_OWNER_LEGACY);
+    let mut ready = false;
+    for _ in 0..1200 {
+        let hc = Command::new(bin())
+            .arg("--healthcheck")
+            .env("DIARY_PORT", port.to_string())
+            .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
+            .output()
+            .unwrap();
+        if hc.status.code() == Some(0) {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pid = nix::unistd::Pid::from_raw(child.id() as i32);
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+    let status = child.wait().unwrap();
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(ready, "managed legacy owner: did not start; log: {text}");
+    assert_eq!(status.code(), Some(0));
+    assert!(!text.contains("refusing to start"), "{text}");
 }

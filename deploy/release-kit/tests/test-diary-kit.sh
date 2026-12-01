@@ -335,6 +335,31 @@ mv "$A/state/web/users.qa-moved" "$A/state/web/users"
 flip DIARY_RUST_STANDALONE 1 -
 check "#3483: once every legacy owner is app-managed the switch goes through" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_STANDALONE)" = 1 ]'
 
+# ---- #3515: the same legacy-owner check as a release/preflight step (check-diary-legacy.sh) ----
+U3=0f0f0f0f-0000-4000-8000-000000000a03
+setup s6legacycheck
+run bash "$K/check-diary-legacy.sh" --conf "$K/kit.conf"
+check "#3515: check-diary-legacy.sh passes with no legacy owner" '[ $rc = 0 ] && grep -qx "diary_legacy_owners=0" <<<"$out"'
+mkdir -p "$A/state/web/users/$U3"; printf '{"qa":"synthetic"}\n' >"$A/state/web/users/$U3/migration.json"
+run bash "$K/check-diary-legacy.sh" --conf "$K/kit.conf"
+check "#3515: a migration.json owner without managed-diary.active fails the check (exit 2, count only)" \
+  '[ $rc = 2 ] && grep -qx "diary_legacy_owners=1" <<<"$out" && ! grep -q "$U3" <<<"$out"'
+mkdir -p "$A/state/diary/users/$U3"; printf '%s' "$U3" >"$A/state/diary/users/$U3/managed-diary.active"
+printf 'DIARY_LEGACY_USER_ID=%s\n' "$(tr a-f A-F <<<"$U2")" >>"$A/config/.env"
+run bash "$K/check-diary-legacy.sh" --conf "$K/kit.conf"
+check "#3515: DIARY_LEGACY_USER_ID naming an unmanaged tenant fails the check (any case)" \
+  '[ $rc = 2 ] && grep -qx "diary_legacy_owners=1" <<<"$out" && ! grep -qi "$U2" <<<"$out"'
+sed -i '/^DIARY_LEGACY_USER_ID=/d' "$A/config/.env"; mv "$A/state/web/users" "$A/state/web/users.qa-moved"
+run bash "$K/check-diary-legacy.sh" --conf "$K/kit.conf"
+check "#3515: an unreadable web users directory is unknown, never none (exit 3)" '[ $rc = 3 ] && grep -q "diary_legacy_owners=unknown" <<<"$out"'
+mv "$A/state/web/users.qa-moved" "$A/state/web/users"
+run bash "$K/check-diary-legacy.sh" --conf "$K/kit.conf" --env "$S/no-such.env"
+check "#3515: an unreadable .env is unknown (exit 3)" '[ $rc = 3 ] && grep -q "diary_legacy_owners=unknown" <<<"$out"'
+run bash "$K/check-diary-legacy.sh" --bogus
+check "#3515: an unknown option is a usage error (exit 64)" '[ $rc = 64 ]'
+printf 'COMPOSE_DIR=%s\n' "$C" >"$S/no-appdata.conf"; run bash "$K/check-diary-legacy.sh" --conf "$S/no-appdata.conf"
+check "#3515: a kit.conf without APPDATA is refused, never a built-in path (exit 64)" '[ $rc = 64 ] && grep -q conf_appdata_missing <<<"$out"'
+
 # ---- PB25 SIGPIPE regression: rollback-diary.sh:47 with production-size (>128 KB) override ----
 setup rbd_sigpipe
 flip DIARY_RUST_ANSWER shadow -
