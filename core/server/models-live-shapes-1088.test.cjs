@@ -80,3 +80,21 @@ test('#1088: a scan that fails once is retried by the next list instead of leavi
   const second = byName(await service.modelsInstalled());
   assert.equal(second['Qwen3.5-9B-UD-Q4_K_XL'].sizeGB, 6.1);
 });
+
+// Owner order 2026-12-01 (system one by role): the installed list's `system` flag (what the pickers, Load/Unload and
+// auto-tune read) comes from the role in models.roles.json alone: the role name and the persisted legacy value both mark
+// the row; the same row without a role is an ordinary model, whatever its name.
+test('the installed list marks system rows by role: role name, legacy role value; no role, no system row', async () => {
+  for (const [label, roles, want] of [
+    ['role name', { 'Qwen3.5-4B-UD-Q8_K_XL': 'system-routing' }, true],
+    ['legacy role value', { 'Qwen3.5-4B-UD-Q8_K_XL': 'laya' }, true],
+    ['no role', {}, false],
+  ]) {
+    modelSystem.rememberSectionRoles(JSON.stringify(roles));
+    const { service } = build();
+    const by = byName(await service.modelsInstalled());
+    assert.equal(by['Qwen3.5-4B-UD-Q8_K_XL'].system, want, label);
+    assert.equal(by['Qwen3.5-9B-UD-Q4_K_XL'].system, false, `${label}: other rows stay ordinary`);
+    assert.equal(by['laya_multilingual_f16'].system, false, `${label}: a name alone marks nothing`);
+  }
+});
