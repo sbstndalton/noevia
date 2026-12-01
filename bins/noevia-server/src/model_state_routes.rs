@@ -369,9 +369,15 @@ pub(crate) fn chat_capable(system: bool, labels: &[&str], arch: Option<&str>) ->
 }
 
 /// `servable` of an installed row: its file is present, it is not marked failed and no service
-/// reserves it (a sidecar's model, or one served elsewhere such as the decision model).
-pub(crate) fn servable(failed: bool, missing: bool, elsewhere: bool, sidecar: bool) -> bool {
-    !failed && !missing && !elsewhere && !sidecar
+/// reserves it (a sidecar's model, the system/decision model, or one served elsewhere).
+pub(crate) fn servable(
+    failed: bool,
+    missing: bool,
+    elsewhere: bool,
+    sidecar: bool,
+    system: bool,
+) -> bool {
+    !failed && !missing && !elsewhere && !sidecar && !system
 }
 
 pub(crate) fn labels_json(labels: &[&str]) -> JValue {
@@ -763,7 +769,7 @@ async fn installed_list_with(
             );
             put(
                 "servable",
-                JValue::Bool(servable(failed, missing, elsewhere, sidecar)),
+                JValue::Bool(servable(failed, missing, elsewhere, sidecar, system)),
             );
             Some(JValue::Obj(out))
         })
