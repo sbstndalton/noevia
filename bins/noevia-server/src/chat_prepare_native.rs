@@ -35,7 +35,7 @@ use axum::http::{Response, StatusCode};
 use chat_prepare::offer::{self, OfferInput, ToolTurn};
 use chat_prepare::retrieval::{self, Answer as RetrievalAnswer, Loaded};
 use chat_prepare::roles::{
-    chat_model_gone, creative_move_is_free, fall_back_stale_roles, fallbacks_note,
+    chat_model_fallback_why, creative_move_is_free, fall_back_stale_roles, fallbacks_note,
     fallbacks_note_with_chat, is_chat_generation_model, missing_roles, model_text,
     stale_roles_error, Fallback, Role,
 };
@@ -178,8 +178,47 @@ pub struct CatalogueRow {
     /// The folder scan holds no file for this preset (core `missingFile`): it serves nothing, so a
     /// chat that named it falls back to Auto like one that named an unserved model.
     pub missing_file: bool,
+    /// The row is a preset (its file is the model manager's to scan).
+    pub preset: bool,
+    /// The model path the row's args name (a system model is told apart by it).
+    pub model_path: Option<String>,
     pub long_variant: Option<String>,
     pub long_loaded: bool,
+}
+
+/// Marks `missing_file` on the row of `model` when it is an unloaded preset the cached folder scan
+/// holds no file for (core `missingFile`, the same rule as auto-roles). Never waits: no cached scan (a
+/// cold cache fills in the background) means nothing is missing, as before. `true` when a row changed.
+fn mark_missing_file(app: &App, cat: Option<&mut EngineCatalogue>, model: &str) -> bool {
+    let Some(cat) = cat else {
+        return false;
+    };
+    let Some(row) = cat
+        .rows
+        .iter_mut()
+        .find(|r| r.name == model && r.preset && !r.loaded)
+    else {
+        return false;
+    };
+    let Some(scan) = crate::model_manager_scan::cached_models(app) else {
+        return false;
+    };
+    let Some(dir) = app.config.data_dir.as_deref() else {
+        return false;
+    };
+    let Ok(sidecars) = crate::auto_roles_routes::sidecar_names_native(app, dir) else {
+        return false;
+    };
+    let section_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
+    row.missing_file = crate::model_state_routes::row_missing_file(
+        true,
+        row.model_path.as_deref(),
+        model,
+        Some(&scan),
+        &section_roles,
+        &sidecars,
+    );
+    row.missing_file
 }
 
 /// Native served catalogue snapshot plus the first loaded chat model (for `last_loaded` adoption).
@@ -239,16 +278,7 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
         return None;
     }
     let listing = sizing.listing().await;
-    let raw_rows = crate::model_state_routes::data_rows(&listing)?;
-    // `missingFile` needs the model manager's folder scan and the sidecar model names. Without a
-    // loader, a scan, a data dir or readable sidecar settings nothing is reported missing (as before).
-    let scan = crate::model_state_routes::native_folder_scan(app, raw_rows).await;
-    let sidecars = match (&scan, app.config.data_dir.as_deref()) {
-        (Some(_), Some(dir)) => crate::auto_roles_routes::sidecar_names_native(app, dir).ok(),
-        _ => None,
-    };
-    let scan = scan.filter(|_| sidecars.is_some());
-    let sidecars = sidecars.unwrap_or_default();
+    crate::model_state_routes::data_rows(&listing)?;
     let cat = tokio::task::spawn_blocking(move || {
         let raw = crate::model_state_routes::data_rows(&listing)?;
         let rows: Vec<_> = raw
@@ -258,7 +288,6 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
         let presets = sizing
             .presets_path()
             .and_then(|p| crate::model_sizing::read_presets(p).ok());
-        let section_roles = crate::model_kind::roles_beside(sizing.presets_path());
         let pairs = crate::model_state_routes::long_pairs(raw, presets.as_ref());
         let long_of: HashSet<&str> = pairs.iter().map(|(l, _)| l.as_str()).collect();
         let long_for: HashMap<&str, &str> = pairs
@@ -292,16 +321,18 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             let long_loaded = long_variant
                 .as_deref()
                 .is_some_and(|lv| router_loaded.contains(lv));
-            let missing_file = crate::model_state_routes::row_missing_file(
-                row,
-                &id,
-                scan.as_deref(),
-                &section_roles,
-                &sidecars,
-            );
+            let preset =
+                crate::model_state_routes::string_at(row, "source").as_deref() == Some("preset");
+            let model_path =
+                crate::model_state_routes::model_path(&crate::model_state_routes::args_of(row))
+                    .map(str::to_owned);
             out.push(CatalogueRow {
                 failed: crate::model_state_routes::router_failed(row),
-                missing_file,
+                // Set by `mark_missing_file`, and only for a model a turn names: the scan is never
+                // on the hot path of a turn.
+                missing_file: false,
+                preset,
+                model_path,
                 name: id,
                 labels,
                 loaded,
@@ -1613,15 +1644,15 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     }
 
     // 3. Model & role selection (Automatic vs Manual).
-    let catalogue = served_catalogue_and_loaded(app).await;
-    let cat_jvalue = catalogue
+    let mut catalogue = served_catalogue_and_loaded(app).await;
+    let mut cat_jvalue = catalogue
         .as_ref()
         .map_or(JValue::Null, EngineCatalogue::as_jvalue);
     // Precedence: the chat's own choice, then the project's, then the account default (Auto for a
     // free chat). `chat_manual` is the model the chat chose and the catalogue serves; `chat_gone` one
     // it chose that is no longer served: Auto answers for it, with a visible note, never a 409.
     let mut chat_manual: Option<String> = None;
-    let mut chat_gone: Option<String> = None;
+    let mut chat_gone: Option<(String, &'static str)> = None;
     let wants_auto = match &choice {
         Choice::Inherit => {
             project_for_prep.is_none_or(|p| p.get("routing").as_str() == Some("auto"))
@@ -1636,8 +1667,15 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             if let Some(refusal) = non_chat_model_refusal(app, catalogue.as_ref(), m) {
                 return Outcome::Response(refusal);
             }
-            if chat_model_gone(&cat_jvalue, m) {
-                chat_gone = Some(m.clone());
+            // Only a chat that names an unloaded preset asks whether its file is there, and only the
+            // cached scan answers (never a wait on the model manager).
+            if mark_missing_file(app, catalogue.as_mut(), m) {
+                cat_jvalue = catalogue
+                    .as_ref()
+                    .map_or(JValue::Null, EngineCatalogue::as_jvalue);
+            }
+            if let Some(why) = chat_model_fallback_why(&cat_jvalue, m) {
+                chat_gone = Some((m.clone(), why));
                 // With Auto not set up, the manual default below answers instead.
                 roles.truthy()
             } else {
@@ -2372,7 +2410,9 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     // 7. Build pre-handoff NDJSON events (exact Core `chat.cjs` order & fields).
     let mut pre_events: Vec<JValue> = Vec::with_capacity(6);
     {
-        let chat_fallback = chat_gone.as_deref().map(|was| (was, model.as_str()));
+        let chat_fallback = chat_gone
+            .as_ref()
+            .map(|(was, why)| (was.as_str(), model.as_str(), *why));
         let fallbacks_out = fallbacks_note_with_chat(&fallbacks, chat_fallback);
         if let (Some(note), Some(_), Some(JValue::Obj(items))) =
             (&fallbacks_out, chat_fallback, routing_decision.as_mut())

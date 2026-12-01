@@ -499,39 +499,18 @@ pub(crate) fn long_pairs(rows: &[Value], presets: Option<&Presets>) -> Vec<(Stri
         .collect()
 }
 
-/// The model manager's folder scan for a native catalogue, as core `folderScanFiles` takes it: only
-/// when some row is a preset and a loader is configured, bounded by [`NATIVE_SCAN_TIMEOUT`], and an
-/// empty or failed scan counts as no scan (nothing is then reported missing).
-pub(crate) async fn native_folder_scan(app: &crate::App, rows: &[Value]) -> Option<Vec<JValue>> {
-    let has_preset = rows
-        .iter()
-        .any(|r| string_at(r, "source").as_deref() == Some("preset"));
-    if !has_preset || !app.config.model_manager_scan.configured() {
-        return None;
-    }
-    tokio::time::timeout(
-        NATIVE_SCAN_TIMEOUT,
-        app.config.model_manager_scan.fresh_scan(),
-    )
-    .await
-    .ok()
-    .flatten()
-    .filter(|files| !files.is_empty())
-}
-
 /// models.cjs `missingFile` for one catalogue row: a preset whose model file the scan does not hold,
 /// unless it is a system model or a sidecar model served elsewhere. No scan means nothing is missing.
 pub(crate) fn row_missing_file(
-    row: &Value,
+    preset: bool,
+    model_path: Option<&str>,
     id: &str,
     scan: Option<&[JValue]>,
     section_roles: &HashMap<String, String>,
     sidecars: &HashSet<String>,
 ) -> bool {
-    let preset = string_at(row, "source").as_deref() == Some("preset");
     let no_file = scan.is_some() && preset && file_for(scan, id).is_none();
-    let system =
-        crate::model_kind::is_system_model_at(section_roles, id, model_path(&args_of(row)));
+    let system = crate::model_kind::is_system_model_at(section_roles, id, model_path);
     let elsewhere = preset
         && ((system && (scan.is_none() || no_file)) || (no_file && sidecars.contains(id.trim())));
     no_file && !elsewhere

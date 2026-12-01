@@ -3147,7 +3147,11 @@ async fn plain_turns_never_touch_the_model_scan() {
     )
     .await;
     on.engine.extra.lock().unwrap().push("alt".to_owned());
-    on.engine.presets.lock().unwrap().push("has-file".to_owned());
+    on.engine
+        .presets
+        .lock()
+        .unwrap()
+        .push("has-file".to_owned());
     std::fs::write(
         on.user_dir.join("auto-roles.json"),
         r#"{"fast":"good","smart":"good"}"#,
@@ -3162,8 +3166,15 @@ async fn plain_turns_never_touch_the_model_scan() {
     let manual_ms = t.elapsed().as_millis();
     assert_eq!(st, 200, "{sse}");
     eprintln!("TIMING auto_turn_ms={auto_ms} manual_served_turn_ms={manual_ms} (model manager scan takes 2000 ms)");
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "a plain turn asked the model manager for a scan");
-    assert!(auto_ms < 1500 && manual_ms < 1500, "auto {auto_ms} ms, manual {manual_ms} ms");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "a plain turn asked the model manager for a scan"
+    );
+    assert!(
+        auto_ms < 1500 && manual_ms < 1500,
+        "auto {auto_ms} ms, manual {manual_ms} ms"
+    );
 }
 
 /// A cold scan cache never holds a turn up either: the turn that names an unloaded preset goes on as
@@ -3200,7 +3211,10 @@ async fn a_cold_scan_cache_fills_in_the_background_and_is_never_waited_on() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert!(on.app.model_scan_cache.snapshot().hit.is_some(), "the cache never filled");
+    assert!(
+        on.app.model_scan_cache.snapshot().hit.is_some(),
+        "the cache never filled"
+    );
     assert!(hits.load(Ordering::SeqCst) >= 1);
     let (st, sse) = per_chat_turn(&on, None, r#"{"model":"no-file"}"#).await;
     assert_eq!(st, 200, "{sse}");
