@@ -1,0 +1,726 @@
+//! What a saved transcript may carry beyond the fields the app knows (the generative-UI plan's B5a, a
+//! safety fix that stands on its own).
+//!
+//! Before this, a history save wrote every key of every entry as given: [`crate::history_sanitize`]
+//! touches only `sources`, `skill` and `failure`, and the save body may be 32 MiB. Any other key, a
+//! junk one or one a later feature adds, was stored unchecked. It now passes these bounds, after the
+//! sanitiser, on every write (the client's save, a reply the server saves itself, an import):
+//!
+//! | what | bound | past it |
+//! |---|---|---|
+//! | one unknown key (name plus its serialised value) | [`FIELD_MAX_BYTES`] (16 KiB) | that key is dropped |
+//! | unknown keys kept per entry | [`FIELDS_PER_ENTRY`] (16) | keys past the 16th, in stored order, are dropped |
+//! | unknown bytes kept per chat | [`CHAT_BUDGET_BYTES`] (1 MiB) | entries are walked newest first, so the recent turns keep their extras and the oldest lose theirs |
+//!
+//! The rules apply at every depth: to an entry, to each of its stored `answers`, to each `branches`
+//! version and to every `tail` entry inside one.
+//!
+//! **A legitimate chat loses nothing.** A key is *unknown* only when it is not in [`KNOWN`], which
+//! lists every field the web client saves (`entryOf`, `answerOf`), every field the server writes
+//! itself (`TurnRecord`, the partial reply) and the attachment names a client may add. Known fields
+//! are never bounded here, however large (a long tool-call log, the reasoning, the stats), so a chat
+//! with hundreds of turns, many tool calls and attachments is stored exactly as before. Content that
+//! is already within the bounds comes out byte-identical.
+//!
+//! **A chat saved before this existed is grandfathered.** A key that is over a bound but is
+//! byte-identical, name and value, to an unknown key the same transcript already holds on disk is
+//! kept, uncounted: it was stored before and cannot grow, so a save that sends the chat back never
+//! loses it. Nothing is truncated on a read, and a read never fails on size: the bounds apply on
+//! writes only, and only to what a writer newly sends.
+//!
+//! **Cards.** `ui` (an assistant card) and `uiAnswer` (the person's answer, a user turn) are
+//! reserved keys with their own rules, not unknown keys:
+//!
+//! - `ui` is kept only on an assistant entry, an `answers` variant or an assistant `tail` entry, and
+//!   only in its plain-text form `{v: 1, uiId, fallback}`: the spec is dropped and the fallback has
+//!   its control characters removed and is cut to [`FALLBACK_MAX`] UTF-16 units. A `ui` without a
+//!   valid `uiId`, or on any other role, is dropped. (With the `generativeUi` switch off a card is
+//!   stored as text, and no switch exists yet: the validator and the switch land with B2 and B1,
+//!   and the PR that revalidates a spec on save, B5b, keeps it when the switch is on.)
+//! - `uiAnswer` is kept only on a user entry, as `{uiId, nodeId, event, value?}` within
+//!   [`UI_ANSWER_MAX_BYTES`]; anything else is dropped as a whole.
+//!
+//! Privacy: a [`Report`] holds counts only. The caller logs the numbers, never a key name or value.
+//!
+//! A named difference from Node: Node no longer writes transcripts (sbstndalton/noevia#1071 slice 4).
+
+use js_json::wtf16;
+use js_json::JValue;
+use sha2::{Digest, Sha256};
+use std::cell::OnceCell;
+use std::collections::HashSet;
+
+/// One unknown key, its name and its serialised value together.
+pub const FIELD_MAX_BYTES: usize = 16 * 1024;
+/// Unknown keys kept on one entry (or one stored alternative).
+pub const FIELDS_PER_ENTRY: usize = 16;
+/// Unknown bytes kept in one chat.
+pub const CHAT_BUDGET_BYTES: usize = 1024 * 1024;
+/// A card's stored fallback text, in UTF-16 units.
+pub const FALLBACK_MAX: usize = 4000;
+/// A stored `uiAnswer`, serialised.
+pub const UI_ANSWER_MAX_BYTES: usize = 20 * 1024;
+/// The longest string inside a `uiAnswer` value, in UTF-16 units.
+const ANSWER_STRING_MAX: usize = 2000;
+/// The most keys a `uiAnswer` value holds.
+const ANSWER_VALUE_KEYS: usize = 8;
+/// Nesting guard: [`crate::history_sanitize::MAX_DEPTH`] already stops stored alternatives at 16
+/// levels, so this only meets a body built to nest further, which loses its nested alternatives.
+const MAX_NEST: usize = 64;
+
+/// The fields the app stores, never bounded here.
+///
+/// Web `entryOf` / `answerOf` / `messageFromEntry` (src/shared/transcript-variants.ts) and
+/// `HistoryEntry` (src/shared/types.ts): `role content model routingDecision routeTarget reasoning
+/// reasoningMs toolCalls stats coworkTask sources skill paused failure interrupted stopped answers
+/// answer branches branch`, a version's `tail`, an answer's `senderLabel`. The server writes the
+/// same plus `savedAt`, `truncated` and `running` on a partial reply (chat-turn `record.rs`). The
+/// rest are names a client may add to a turn that are not size-bounded by any rule of ours:
+/// attachment and image metadata, ids and times, and the message flags the web `Message` type has.
+const KNOWN: &[&str] = &[
+    "role",
+    "content",
+    "model",
+    "senderLabel",
+    "routingDecision",
+    "routeTarget",
+    "reasoning",
+    "reasoningMs",
+    "reasoningMode",
+    "reasoningEffort",
+    "toolCalls",
+    "stats",
+    "coworkTask",
+    "coworkRepository",
+    "sources",
+    "skill",
+    "paused",
+    "failure",
+    "interrupted",
+    "stopped",
+    "error",
+    "warning",
+    "edited",
+    "answers",
+    "answer",
+    "branches",
+    "branch",
+    "tail",
+    "savedAt",
+    "truncated",
+    "running",
+    "id",
+    "createdAt",
+    "timestamp",
+    "files",
+    "attachments",
+    "attachment",
+    "images",
+    "imageIds",
+    "turnImageIds",
+    "toolScope",
+    "toolScopeBoxes",
+    "skillScope",
+];
+
+const CARD: &str = "ui";
+const CARD_ANSWER: &str = "uiAnswer";
+
+/// What a bounding pass did. Counts only, so it can be logged.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Report {
+    /// Unknown keys dropped (over a per-key, per-entry or per-chat bound).
+    pub dropped_fields: usize,
+    /// Their size, name plus serialised value.
+    pub dropped_bytes: usize,
+    /// Over-bound unknown keys kept because the transcript already held them (see the module).
+    pub grandfathered: usize,
+    /// Cards stored as text (a spec removed, or a fallback cleaned).
+    pub cards_rewritten: usize,
+    /// Cards dropped (wrong role, no valid id).
+    pub cards_dropped: usize,
+    /// `uiAnswer` keys dropped.
+    pub answers_dropped: usize,
+}
+
+impl Report {
+    /// Whether the pass changed anything.
+    pub fn changed(&self) -> bool {
+        self.dropped_fields > 0
+            || self.cards_rewritten > 0
+            || self.cards_dropped > 0
+            || self.answers_dropped > 0
+    }
+}
+
+/// The unknown keys the transcript holds now, found only when a key is over a bound.
+struct Existing<'a> {
+    history: Option<&'a [JValue]>,
+    hashes: OnceCell<HashSet<Vec<u8>>>,
+}
+
+impl Existing<'_> {
+    fn holds(&self, key: &str, text: &str) -> bool {
+        let Some(history) = self.history else {
+            return false;
+        };
+        self.hashes
+            .get_or_init(|| {
+                let mut out = HashSet::new();
+                for entry in history {
+                    collect(entry, 0, &mut out);
+                }
+                out
+            })
+            .contains(&digest(key, text))
+    }
+}
+
+fn digest(key: &str, text: &str) -> Vec<u8> {
+    let mut h = Sha256::new();
+    h.update(key.as_bytes());
+    h.update([0u8]);
+    h.update(text.as_bytes());
+    h.finalize().to_vec()
+}
+
+fn is_unknown(key: &str) -> bool {
+    key != CARD && key != CARD_ANSWER && !KNOWN.contains(&key)
+}
+
+/// Every unknown key of `v` and of the alternatives inside it, hashed.
+fn collect(v: &JValue, depth: usize, out: &mut HashSet<Vec<u8>>) {
+    let JValue::Obj(fields) = v else { return };
+    for (key, value) in fields {
+        if is_unknown(key) {
+            out.insert(digest(key, &wtf16::stringify(value).unwrap_or_default()));
+        }
+    }
+    if depth >= MAX_NEST {
+        return;
+    }
+    for list in ["answers", "branches", "tail"] {
+        if let JValue::Arr(items) = v.get(list) {
+            for item in items {
+                collect(item, depth + 1, out);
+            }
+        }
+    }
+}
+
+struct Walk<'a> {
+    used: usize,
+    report: Report,
+    existing: Existing<'a>,
+}
+
+/// Bounds `history` in place (see the module). `existing` is the transcript as it is on disk now,
+/// the grandfather list; `None` for a chat with nothing stored.
+pub fn bound(history: &mut [JValue], existing: Option<&[JValue]>) -> Report {
+    let mut walk = Walk {
+        used: 0,
+        report: Report::default(),
+        existing: Existing {
+            history: existing,
+            hashes: OnceCell::new(),
+        },
+    };
+    for entry in history.iter_mut().rev() {
+        walk.item(entry, None, 0);
+    }
+    walk.report
+}
+
+/// The characters a card's text may not carry: C0 and C1 controls except newline and tab.
+fn control(c: char) -> bool {
+    matches!(c, '\u{0}'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{7f}'..='\u{9f}')
+}
+
+/// `^[A-Za-z0-9_.:-]{1,64}$`
+fn valid_id(v: &JValue) -> Option<&str> {
+    let s = v.as_str()?;
+    let ok = !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'));
+    ok.then_some(s)
+}
+
+/// A card as it is stored while no spec is kept: `{v: 1, uiId, fallback}`; `None` when it may not
+/// be stored at all.
+fn card_text_form(card: &JValue, role: Option<&str>) -> Option<JValue> {
+    if role != Some("assistant") || !matches!(card, JValue::Obj(_)) {
+        return None;
+    }
+    let id = valid_id(card.get("uiId"))?;
+    let fallback = match card.get("fallback") {
+        JValue::Str(s) => {
+            let clean: String = s.chars().filter(|c| !control(*c)).collect();
+            wtf16::slice(&clean, FALLBACK_MAX)
+        }
+        _ => String::new(),
+    };
+    Some(JValue::obj([
+        ("v", JValue::Num(1.0)),
+        ("uiId", JValue::Str(id.to_string())),
+        ("fallback", JValue::Str(fallback)),
+    ]))
+}
+
+/// Whether every string in `v` (to a shallow depth) is within [`ANSWER_STRING_MAX`] and no object
+/// holds more than [`ANSWER_VALUE_KEYS`] keys.
+fn answer_value_ok(v: &JValue, depth: usize) -> bool {
+    if depth > 3 {
+        return false;
+    }
+    match v {
+        JValue::Str(s) => wtf16::len(s) <= ANSWER_STRING_MAX,
+        JValue::Obj(fields) => {
+            fields.len() <= ANSWER_VALUE_KEYS
+                && fields.iter().all(|(_, x)| answer_value_ok(x, depth + 1))
+        }
+        JValue::Arr(items) => {
+            items.len() <= ANSWER_VALUE_KEYS && items.iter().all(|x| answer_value_ok(x, depth + 1))
+        }
+        JValue::Undefined => false,
+        _ => true,
+    }
+}
+
+/// A `uiAnswer` as it may be stored (kept as given), or `None`.
+fn answer_ok(answer: &JValue, role: Option<&str>) -> bool {
+    let JValue::Obj(fields) = answer else {
+        return false;
+    };
+    role == Some("user")
+        && fields
+            .iter()
+            .all(|(k, _)| matches!(k.as_str(), "uiId" | "nodeId" | "event" | "value"))
+        && valid_id(answer.get("uiId")).is_some()
+        && valid_id(answer.get("nodeId")).is_some()
+        && matches!(
+            answer.get("event").as_str(),
+            Some("choice" | "submit" | "yes" | "no")
+        )
+        && match answer.get("value") {
+            JValue::Undefined => true,
+            v @ JValue::Obj(_) => answer_value_ok(v, 0),
+            _ => false,
+        }
+        && wtf16::stringify(answer).is_some_and(|text| text.len() <= UI_ANSWER_MAX_BYTES)
+}
+
+impl Walk<'_> {
+    /// One unknown key: kept (and charged) when within every bound, or when the transcript already
+    /// held it; else dropped.
+    fn admit(&mut self, key: &str, value: &JValue, kept_here: &mut usize) -> bool {
+        let text = wtf16::stringify(value).unwrap_or_default();
+        let size = key.len().saturating_add(text.len());
+        if size <= FIELD_MAX_BYTES
+            && *kept_here < FIELDS_PER_ENTRY
+            && self.used.saturating_add(size) <= CHAT_BUDGET_BYTES
+        {
+            *kept_here += 1;
+            self.used += size;
+            return true;
+        }
+        if self.existing.holds(key, &text) {
+            self.report.grandfathered += 1;
+            return true;
+        }
+        self.report.dropped_fields += 1;
+        self.report.dropped_bytes = self.report.dropped_bytes.saturating_add(size);
+        false
+    }
+
+    /// An entry, a stored answer, a version or a tail entry; `inherited` is the role of what holds
+    /// it when it has none of its own.
+    fn item(&mut self, v: &mut JValue, inherited: Option<&str>, depth: usize) {
+        let JValue::Obj(fields) = v else { return };
+        let own = fields.iter().find_map(|(k, x)| match (k.as_str(), x) {
+            ("role", JValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        });
+        let role: Option<String> = own.or_else(|| inherited.map(str::to_owned));
+        let role = role.as_deref();
+
+        let mut kept_here = 0usize;
+        let old = std::mem::take(fields);
+        let mut next = Vec::with_capacity(old.len());
+        for (key, value) in old {
+            match key.as_str() {
+                CARD => match card_text_form(&value, role) {
+                    Some(card) => {
+                        if card != value {
+                            self.report.cards_rewritten += 1;
+                        }
+                        next.push((key, card));
+                    }
+                    None => self.report.cards_dropped += 1,
+                },
+                CARD_ANSWER => {
+                    if answer_ok(&value, role) {
+                        next.push((key, value));
+                    } else {
+                        self.report.answers_dropped += 1;
+                    }
+                }
+                name if KNOWN.contains(&name) => next.push((key, value)),
+                _ => {
+                    if self.admit(&key, &value, &mut kept_here) {
+                        next.push((key, value));
+                    }
+                }
+            }
+        }
+        *fields = next;
+
+        if depth >= MAX_NEST {
+            fields.retain(|(k, _)| !matches!(k.as_str(), "answers" | "branches" | "tail"));
+            return;
+        }
+        // Newest first: the last stored alternative and the last tail entry are the most recent.
+        for (name, child_role) in [
+            ("answers", Some("assistant")),
+            ("branches", role),
+            ("tail", None),
+        ] {
+            if let Some((_, JValue::Arr(list))) = fields.iter_mut().find(|(k, _)| k == name) {
+                for child in list.iter_mut().rev() {
+                    self.item(child, child_role, depth + 1);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Vec<JValue> {
+        match wtf16::parse(text).unwrap() {
+            JValue::Arr(items) => items,
+            _ => panic!("not a list"),
+        }
+    }
+
+    fn text(items: &[JValue]) -> String {
+        wtf16::stringify(&JValue::Arr(items.to_vec())).unwrap()
+    }
+
+    fn run(input: &str) -> (String, Report) {
+        let mut h = parse(input);
+        let r = bound(&mut h, None);
+        (text(&h), r)
+    }
+
+    /// A key `name` whose key-plus-value size is exactly `size` bytes: a string of `size - len(name) - 2`.
+    fn field(name: &str, size: usize) -> String {
+        let body = "x".repeat(size - name.len() - 2);
+        format!("\"{name}\":\"{body}\"")
+    }
+
+    #[test]
+    fn content_within_the_bounds_is_byte_identical() {
+        let input = r#"[{"role":"user","content":"hi","skill":"s","extra":"a","other":{"n":[1,2,3]}},{"role":"assistant","content":"yo","toolCalls":[{"name":"x"}],"stats":{"a":1},"note":true}]"#;
+        let (out, report) = run(input);
+        assert_eq!(out, input);
+        assert!(!report.changed());
+    }
+
+    #[test]
+    fn one_key_at_16_kib_stays_and_one_byte_over_goes() {
+        let at = format!(
+            r#"[{{"role":"user","content":"a",{}}}]"#,
+            field("big", FIELD_MAX_BYTES)
+        );
+        let (out, report) = run(&at);
+        assert_eq!(out, at);
+        assert_eq!(report.dropped_fields, 0);
+        let over = format!(
+            r#"[{{"role":"user","content":"a",{}}}]"#,
+            field("big", FIELD_MAX_BYTES + 1)
+        );
+        let (out, report) = run(&over);
+        assert_eq!(out, r#"[{"role":"user","content":"a"}]"#);
+        assert_eq!(report.dropped_fields, 1);
+        assert_eq!(report.dropped_bytes, FIELD_MAX_BYTES + 1);
+    }
+
+    #[test]
+    fn sixteen_unknown_keys_per_entry_stay_and_the_seventeenth_goes() {
+        let keys = |n: usize| {
+            (0..n)
+                .map(|i| format!(r#""k{i:02}":{i}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let at = format!(r#"[{{"role":"user","content":"a",{}}}]"#, keys(16));
+        assert_eq!(run(&at).0, at);
+        let over = format!(r#"[{{"role":"user","content":"a",{}}}]"#, keys(17));
+        let want = format!(r#"[{{"role":"user","content":"a",{}}}]"#, keys(16));
+        let (out, report) = run(&over);
+        assert_eq!(out, want);
+        assert_eq!(report.dropped_fields, 1);
+        // Known keys are never counted against the 16.
+        let known = format!(
+            r#"[{{"role":"user","content":"a","files":["a"],"toolCalls":[],{}}}]"#,
+            keys(16)
+        );
+        assert_eq!(run(&known).0, known);
+    }
+
+    #[test]
+    fn the_chat_budget_is_spent_newest_first() {
+        // 100 entries with one 12 KiB extra each: 12 KiB * 85 = 1020 KiB fits, the 86th does not.
+        let entries: Vec<String> = (0..100)
+            .map(|i| {
+                format!(
+                    r#"{{"role":"user","content":"m{i}",{}}}"#,
+                    field("blob", 12 * 1024)
+                )
+            })
+            .collect();
+        let mut h = parse(&format!("[{}]", entries.join(",")));
+        let report = bound(&mut h, None);
+        let kept: Vec<usize> = (0..100)
+            .filter(|i| h[*i].get("blob").as_str().is_some())
+            .collect();
+        assert_eq!(kept.len(), CHAT_BUDGET_BYTES / (12 * 1024));
+        assert_eq!(kept.first().copied(), Some(100 - kept.len()));
+        assert_eq!(kept.last().copied(), Some(99));
+        assert_eq!(report.dropped_fields, 100 - kept.len());
+        // The content of every turn is intact.
+        for (i, entry) in h.iter().enumerate() {
+            assert_eq!(
+                entry.get("content").as_str(),
+                Some(format!("m{i}").as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn a_32_mib_save_of_unknown_junk_stores_at_most_one_mib_of_extras() {
+        // 2,048 entries, each with 16 keys of ~1 KiB: 32 MiB of junk.
+        let entry = (0..16)
+            .map(|k| field(&format!("j{k:02}"), 1024))
+            .collect::<Vec<_>>()
+            .join(",");
+        let one = format!(r#"{{"role":"user","content":"a",{entry}}}"#);
+        let mut h = parse(&format!("[{}]", vec![one; 2048].join(",")));
+        let report = bound(&mut h, None);
+        let stored: usize = h
+            .iter()
+            .map(|e| match e {
+                JValue::Obj(f) => f
+                    .iter()
+                    .filter(|(k, _)| is_unknown(k))
+                    .map(|(k, v)| k.len() + wtf16::stringify(v).unwrap().len())
+                    .sum::<usize>(),
+                _ => 0,
+            })
+            .sum();
+        assert!(stored <= CHAT_BUDGET_BYTES, "{stored}");
+        assert!(stored > CHAT_BUDGET_BYTES - 2048, "{stored}");
+        assert_eq!(
+            report.dropped_fields,
+            2048 * 16
+                - h.iter()
+                    .map(|e| match e {
+                        JValue::Obj(f) => f.iter().filter(|(k, _)| is_unknown(k)).count(),
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+        );
+        // The newest turn kept all 16; the oldest kept none.
+        assert_eq!(h[2047].get("j00").as_str().map(str::len), Some(1024 - 5));
+        assert_eq!(h[0].get("j00"), &JValue::Undefined);
+    }
+
+    #[test]
+    fn known_fields_are_never_bounded() {
+        let huge = "y".repeat(2 * 1024 * 1024);
+        let input = format!(
+            r#"[{{"role":"assistant","content":"{huge}","reasoning":"{huge}","toolCalls":[{{"result":"{huge}"}}],"attachments":[{{"name":"{huge}"}}]}}]"#
+        );
+        let (out, report) = run(&input);
+        assert_eq!(out, input);
+        assert!(!report.changed());
+    }
+
+    #[test]
+    fn the_rules_apply_inside_answers_branches_and_tail() {
+        let big = field("blob", FIELD_MAX_BYTES + 1);
+        let input = format!(
+            r#"[{{"role":"user","content":"q","answers":[{{"content":"a",{big}}}],"answer":0,"branches":[{{"content":"v",{big},"tail":[{{"role":"assistant","content":"t",{big},"answers":[{{"content":"ta",{big}}}]}}]}}],"branch":0,{big}}}]"#
+        );
+        let (out, report) = run(&input);
+        assert_eq!(
+            out,
+            r#"[{"role":"user","content":"q","answers":[{"content":"a"}],"answer":0,"branches":[{"content":"v","tail":[{"role":"assistant","content":"t","answers":[{"content":"ta"}]}]}],"branch":0}]"#
+        );
+        assert_eq!(report.dropped_fields, 5);
+    }
+
+    #[test]
+    fn a_nesting_bomb_is_cut_not_followed() {
+        // Built directly (the parser itself refuses this depth): 200 levels of `tail`.
+        let mut v = JValue::obj([
+            ("role", JValue::Str("user".into())),
+            ("content", JValue::Str("deep".into())),
+        ]);
+        for _ in 0..200 {
+            v = JValue::obj([
+                ("role", JValue::Str("user".into())),
+                ("content", JValue::Str("x".into())),
+                ("tail", JValue::Arr(vec![v])),
+            ]);
+        }
+        let mut h = vec![v];
+        bound(&mut h, None);
+        // Counting the levels that remain: no more than MAX_NEST + 1.
+        let mut levels = 0;
+        let mut cur = &h[0];
+        while let JValue::Arr(t) = cur.get("tail") {
+            levels += 1;
+            cur = &t[0];
+        }
+        assert!(levels <= MAX_NEST + 1, "{levels}");
+        assert!(levels >= 1);
+    }
+
+    #[test]
+    fn a_card_is_kept_as_text_on_assistant_turns_only() {
+        let (out, report) = run(
+            r#"[{"role":"user","content":"q","ui":{"v":1,"uiId":"ui_a","fallback":"1. A"}},{"role":"assistant","content":"r","ui":{"v":1,"uiId":"ui_a","spec":{"v":1,"nodes":[]},"fallback":"1. A\u0007\u0085\n2. B"}}]"#,
+        );
+        assert_eq!(
+            out,
+            r#"[{"role":"user","content":"q"},{"role":"assistant","content":"r","ui":{"v":1,"uiId":"ui_a","fallback":"1. A\n2. B"}}]"#
+        );
+        assert_eq!(report.cards_dropped, 1);
+        assert_eq!(report.cards_rewritten, 1);
+    }
+
+    #[test]
+    fn a_card_needs_a_valid_id_and_a_fallback_is_cut_to_4000_units() {
+        let (out, _) = run(
+            r#"[{"role":"assistant","content":"r","ui":{"v":1,"uiId":"bad id","fallback":"x"}}]"#,
+        );
+        assert_eq!(out, r#"[{"role":"assistant","content":"r"}]"#);
+        let long = "z".repeat(5000);
+        let (out, _) = run(&format!(
+            r#"[{{"role":"assistant","content":"r","ui":{{"uiId":"ui_a","fallback":"{long}"}}}}]"#
+        ));
+        let kept = &parse(&out)[0];
+        assert_eq!(
+            kept.get("ui").get("fallback").as_str().map(wtf16::len),
+            Some(FALLBACK_MAX)
+        );
+        assert_eq!(kept.get("ui").get("v"), &JValue::Num(1.0));
+        // A card on a stored answer (no role of its own) and on an assistant tail entry.
+        let (out, _) = run(
+            r#"[{"role":"user","content":"q","answers":[{"content":"a","ui":{"uiId":"u1","fallback":"f"}}],"branches":[{"content":"v","tail":[{"role":"assistant","content":"t","ui":{"uiId":"u2","fallback":"g"}},{"role":"user","content":"w","ui":{"uiId":"u3","fallback":"h"}}]}]}]"#,
+        );
+        assert_eq!(
+            out,
+            r#"[{"role":"user","content":"q","answers":[{"content":"a","ui":{"v":1,"uiId":"u1","fallback":"f"}}],"branches":[{"content":"v","tail":[{"role":"assistant","content":"t","ui":{"v":1,"uiId":"u2","fallback":"g"}},{"role":"user","content":"w"}]}]}]"#
+        );
+    }
+
+    #[test]
+    fn a_ui_answer_is_kept_on_user_turns_only_and_within_its_shape() {
+        let ok = r#"{"uiId":"ui_a","nodeId":"n1","event":"choice","value":{"picked":"b"}}"#;
+        let (out, _) = run(&format!(
+            r#"[{{"role":"user","content":"b","uiAnswer":{ok}}},{{"role":"assistant","content":"r","uiAnswer":{ok}}}]"#
+        ));
+        assert_eq!(
+            out,
+            format!(
+                r#"[{{"role":"user","content":"b","uiAnswer":{ok}}},{{"role":"assistant","content":"r"}}]"#
+            )
+        );
+        for bad in [
+            r#"{"uiId":"ui_a","nodeId":"n1","event":"sneaky"}"#,
+            r#"{"uiId":"ui_a","nodeId":"n1","event":"yes","extra":1}"#,
+            r#"{"uiId":"bad id","nodeId":"n1","event":"yes"}"#,
+            r#"{"uiId":"ui_a","nodeId":"n1","event":"submit","value":{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9}}"#,
+            r#""text""#,
+        ] {
+            let (out, report) = run(&format!(
+                r#"[{{"role":"user","content":"b","uiAnswer":{bad}}}]"#
+            ));
+            assert_eq!(out, r#"[{"role":"user","content":"b"}]"#, "{bad}");
+            assert_eq!(report.answers_dropped, 1);
+        }
+        let long = "q".repeat(2001);
+        let (out, _) = run(&format!(
+            r#"[{{"role":"user","content":"b","uiAnswer":{{"uiId":"u","nodeId":"n","event":"submit","value":{{"t":"{long}"}}}}}}]"#
+        ));
+        assert_eq!(out, r#"[{"role":"user","content":"b"}]"#);
+        // Three keys, each an object of eight 1,000-unit strings: every string and object is within its own
+        // bound, the whole is 24 KB, over the 20 KiB a stored answer may take.
+        let fat = "q".repeat(1000);
+        let inner = (0..8)
+            .map(|i| format!(r#""s{i}":"{fat}""#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let value = (0..3)
+            .map(|i| format!(r#""k{i}":{{{inner}}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let (out, _) = run(&format!(
+            r#"[{{"role":"user","content":"b","uiAnswer":{{"uiId":"u","nodeId":"n","event":"submit","value":{{{value}}}}}}}]"#
+        ));
+        assert_eq!(out, r#"[{"role":"user","content":"b"}]"#, "over 20 KiB");
+    }
+
+    #[test]
+    fn bounding_twice_changes_nothing() {
+        let big = field("blob", FIELD_MAX_BYTES + 1);
+        let input = format!(
+            r#"[{{"role":"user","content":"q","ui":{{"uiId":"x"}},{big},"keep":1}},{{"role":"assistant","content":"r","ui":{{"uiId":"u","spec":{{}},"fallback":"f\u0001"}}}}]"#
+        );
+        let mut once = parse(&input);
+        bound(&mut once, None);
+        let mut twice = once.clone();
+        let report = bound(&mut twice, None);
+        assert_eq!(text(&once), text(&twice));
+        assert!(!report.changed());
+    }
+
+    #[test]
+    fn a_key_the_transcript_already_holds_is_grandfathered_but_a_new_one_is_not() {
+        let old = field("legacy", 40 * 1024);
+        let stored = parse(&format!(r#"[{{"role":"user","content":"a",{old}}}]"#));
+        // The chat sent back, with a new turn that carries a new oversize key and the same old one.
+        let fresh = field("fresh", 40 * 1024);
+        let mut next = parse(&format!(
+            r#"[{{"role":"user","content":"a",{old}}},{{"role":"user","content":"b",{old},{fresh}}}]"#
+        ));
+        let report = bound(&mut next, Some(&stored));
+        assert!(next[0].get("legacy").as_str().is_some());
+        assert!(next[1].get("legacy").as_str().is_some());
+        assert_eq!(next[1].get("fresh"), &JValue::Undefined);
+        assert_eq!(report.grandfathered, 2);
+        assert_eq!(report.dropped_fields, 1);
+        // Without the stored copy the old key is no better than a new one.
+        let mut alone = parse(&format!(r#"[{{"role":"user","content":"a",{old}}}]"#));
+        assert_eq!(bound(&mut alone, None).dropped_fields, 1);
+        // A changed value is a new key.
+        let changed = field("legacy", 40 * 1024 + 1);
+        let mut other = parse(&format!(r#"[{{"role":"user","content":"a",{changed}}}]"#));
+        assert_eq!(bound(&mut other, Some(&stored)).dropped_fields, 1);
+    }
+
+    #[test]
+    fn grandfathering_follows_the_value_when_older_turns_are_cut() {
+        // The stored chat's first entry is later cut by the 5,000-entry cap; the key it held still matches.
+        let old = field("legacy", 20 * 1024);
+        let stored = parse(&format!(r#"[{{"role":"user","content":"a",{old}}}]"#));
+        let mut next = parse(&format!(r#"[{{"role":"user","content":"z",{old}}}]"#));
+        assert_eq!(bound(&mut next, Some(&stored)).dropped_fields, 0);
+    }
+}

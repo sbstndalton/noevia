@@ -244,7 +244,7 @@ pub fn post(ctx: Ctx<'_>, raw_chat: &str, body: &[u8], over: bool, start_id: &st
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -725,5 +725,208 @@ mod tests {
         assert!(!std::fs::read_to_string(history_file(&dir, "c1"))
             .unwrap()
             .contains("skill_x"));
+    }
+    // ---- B5a: what the save route stores beyond the fields the app knows (history_bounds) ----
+
+    /// A chat as the app really saves one: `pairs` question/answer turns, each answer with its reasoning,
+    /// `calls` tool calls carrying `result_bytes` of output, stats and sources; each question with
+    /// attachment metadata; every tenth turn with a regenerated answer and an edited version. Nothing in it
+    /// is an unknown field.
+    fn legit_chat(pairs: usize, calls: usize, result_bytes: usize) -> String {
+        let result = "r".repeat(result_bytes);
+        let mut entries = Vec::new();
+        for i in 0..pairs {
+            let extra = if i % 10 == 0 {
+                format!(
+                    r#","answers":[{{"content":"first try {i}","reasoning":"{r}","toolCalls":[{{"id":"c0","name":"web_search","status":"done","result":"{result}"}}],"stats":{{"outputTokens":9}}}},{{"content":"second try {i}"}}],"answer":1,"branches":[{{"content":"older wording {i}","tail":[{{"role":"assistant","content":"older reply {i}","toolCalls":[{{"id":"c1","name":"read_project_file","status":"done","result":"{result}"}}]}}]}}],"branch":1"#,
+                    r = "t".repeat(3000)
+                )
+            } else {
+                String::new()
+            };
+            entries.push(format!(
+                r#"{{"role":"user","content":"question {i} {pad}","files":[{{"name":"report-{i}.pdf","size":{size},"type":"application/pdf","id":"f_{i}"}},{{"name":"chart-{i}.png","size":2048,"type":"image/png","id":"g_{i}"}}],"attachments":[{{"name":"notes-{i}.md","bytes":4096}}]{extra}}}"#,
+                pad = "q".repeat(400),
+                size = 100_000 + i
+            ));
+            let tool_calls = (0..calls)
+                .map(|c| {
+                    format!(
+                        r#"{{"id":"call_{i}_{c}","name":"read_project_file","args":"{{\"file\":\"doc-{c}.md\"}}","status":"done","result":"{result}"}}"#
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            entries.push(format!(
+                r#"{{"role":"assistant","content":"answer {i} {pad}","model":"qa-model","routingDecision":{{"target":"local","reason":"qa"}},"reasoning":"{r}","reasoningMs":1234,"toolCalls":[{tool_calls}],"stats":{{"inputTokens":1200,"outputTokens":400,"elapsedMs":8000}},"sources":[{{"id":"s{i}","file":"doc-{i}.md","snippet":"a short excerpt","kind":"excerpt","score":0.5}}]}}"#,
+                pad = "a".repeat(1500),
+                r = "t".repeat(3000)
+            ));
+        }
+        format!("[{}]", entries.join(","))
+    }
+
+    fn stored_text(dir: &Path, id: &str) -> String {
+        std::fs::read_to_string(history_file(dir, id)).unwrap()
+    }
+
+    /// The history a GET serves for `id`, as parsed values.
+    fn got(root: &Path, id: &str) -> Vec<JValue> {
+        let Reply { body, .. } = call(root, id);
+        let text = match body {
+            crate::Body::Json(text) => text,
+            crate::Body::Bytes { bytes, .. } => String::from_utf8(bytes).unwrap(),
+        };
+        match wtf16::parse(&text).unwrap().get("history") {
+            JValue::Arr(items) => items.clone(),
+            _ => panic!("no history"),
+        }
+    }
+
+    #[test]
+    fn a_long_chat_with_many_tool_calls_and_attachments_saves_and_reads_back_whole() {
+        let (root, dir) = setup();
+        // 600 entries, 25 tool calls of 1.5 KiB each per answer: about 11 MiB of known fields.
+        let h = legit_chat(300, 25, 1500);
+        assert!(h.len() > 10 * 1024 * 1024, "{}", h.len());
+        let input = match wtf16::parse(&h).unwrap() {
+            JValue::Arr(items) => items,
+            _ => panic!("not a list"),
+        };
+        let sanitised = crate::history_sanitize::sanitize_history(&input).unwrap();
+        // What the sanitiser (which ran before the bounds existed) stores is exactly what is stored now.
+        let want = revision_of(&JValue::Arr(sanitised.clone())).unwrap();
+        let reply = save(root.path(), "long", &format!(r#"{{"history":{h}}}"#));
+        assert_eq!(
+            reply,
+            Reply::json(200, format!("{{\"ok\":true,\"revision\":\"{want}\"}}"))
+        );
+        let back = got(root.path(), "long");
+        assert_eq!(back.len(), 600);
+        assert_eq!(back, sanitised);
+        // The fields the app owns come back value for value, whatever their size.
+        for (a, b) in input.iter().zip(back.iter()) {
+            for key in [
+                "role",
+                "content",
+                "model",
+                "routingDecision",
+                "reasoning",
+                "reasoningMs",
+                "toolCalls",
+                "stats",
+                "files",
+                "attachments",
+                "answers",
+                "answer",
+                "branches",
+                "branch",
+            ] {
+                assert_eq!(a.get(key), b.get(key), "{key}");
+            }
+        }
+        // And nothing was cut on disk: the file holds every tool result.
+        assert!(stored_text(&dir, "long").len() > h.len());
+        // Saving it again (the client's next save) changes nothing.
+        let again = save(root.path(), "long", &format!(r#"{{"history":{h}}}"#));
+        assert_eq!(
+            again,
+            Reply::json(200, format!("{{\"ok\":true,\"revision\":\"{want}\"}}"))
+        );
+    }
+
+    #[test]
+    fn a_save_of_unknown_junk_stores_at_most_a_mib_of_extras() {
+        let (root, dir) = setup();
+        // 1,000 entries each with 16 unknown 1 KiB keys: 16 MiB of junk in a save under the 32 MiB limit.
+        let keys = (0..16)
+            .map(|k| format!(r#""j{k:02}":"{}""#, "x".repeat(1024)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let entry = format!(r#"{{"role":"user","content":"hi",{keys}}}"#);
+        let h = format!("[{}]", vec![entry; 1000].join(","));
+        let reply = save(root.path(), "junk", &format!(r#"{{"history":{h}}}"#));
+        assert_eq!(reply.status, 200);
+        let stored = stored_text(&dir, "junk");
+        assert!(stored.len() < 2 * 1024 * 1024, "{}", stored.len());
+        let back = got(root.path(), "junk");
+        assert_eq!(back.len(), 1000);
+        assert!(back.iter().all(|e| e.get("content").as_str() == Some("hi")));
+        // The newest turns kept their extras, the oldest none.
+        assert!(back[999].get("j00").as_str().is_some());
+        assert_eq!(back[0].get("j00"), &JValue::Undefined);
+    }
+
+    #[test]
+    fn a_chat_saved_before_the_bounds_stays_readable_and_is_never_cut_by_a_save_that_sends_it_back()
+    {
+        let (root, dir) = setup();
+        // Written the way the old server wrote it: a 3 MiB unknown field, and 40 unknown keys on one entry.
+        let big = "z".repeat(3 * 1024 * 1024);
+        let many = (0..40)
+            .map(|k| format!(r#""old{k:02}":{k}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let old = format!(
+            r#"[{{"role":"user","content":"first","legacy":"{big}",{many}}},{{"role":"assistant","content":"reply","note":"{big}"}}]"#
+        );
+        std::fs::write(
+            history_file(&dir, "old"),
+            format!("{{\n  \"history\": {old}\n}}"),
+        )
+        .unwrap();
+        // A read serves all of it and never fails on size.
+        let want = revision_of(&wtf16::parse(&old).unwrap()).unwrap();
+        let first = call(root.path(), "old");
+        assert_eq!(first.status, 200);
+        let before = got(root.path(), "old");
+        assert_eq!(
+            before[0].get("legacy").as_str().map(str::len),
+            Some(big.len())
+        );
+        assert_eq!(before[0].get("old39"), &JValue::Num(39.0));
+        // The client sends the chat back with a new turn that carries a new oversize key of its own.
+        let fresh = "n".repeat(100 * 1024);
+        let next = format!(
+            r#"{},{{"role":"user","content":"second","fresh":"{fresh}"}}]"#,
+            old.trim_end_matches(']')
+        );
+        let reply = save(
+            root.path(),
+            "old",
+            &format!(r#"{{"history":{next},"baseRevision":"{want}"}}"#),
+        );
+        assert_eq!(reply.status, 200);
+        let after = got(root.path(), "old");
+        assert_eq!(after.len(), 3);
+        // Everything the chat already stored is still there, byte for byte.
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1], before[1]);
+        // The new turn's text is kept; the new oversize key is not.
+        assert_eq!(after[2].get("content").as_str(), Some("second"));
+        assert_eq!(after[2].get("fresh"), &JValue::Undefined);
+        // Sending the stored chat back unchanged is a no-op: the same revision.
+        let current = revision_of(&JValue::Arr(after.clone())).unwrap();
+        let stored = format!(
+            r#"{{"history":{},"baseRevision":"{current}"}}"#,
+            wtf16::stringify(&JValue::Arr(after)).unwrap()
+        );
+        assert_eq!(
+            save(root.path(), "old", &stored),
+            Reply::json(200, format!("{{\"ok\":true,\"revision\":\"{current}\"}}"))
+        );
+    }
+
+    #[test]
+    fn a_card_is_stored_as_text_and_only_on_assistant_turns() {
+        let (root, _dir) = setup();
+        let h = r#"[{"role":"user","content":"q","ui":{"v":1,"uiId":"ui_a","fallback":"x"}},{"role":"assistant","content":"r","ui":{"v":1,"uiId":"ui_a","spec":{"v":1,"nodes":[]},"fallback":"1. A\n2. B"}}]"#;
+        save(root.path(), "card", &format!(r#"{{"history":{h}}}"#));
+        let back = got(root.path(), "card");
+        assert_eq!(back[0].get("ui"), &JValue::Undefined);
+        assert_eq!(
+            wtf16::stringify(back[1].get("ui")).unwrap(),
+            r#"{"v":1,"uiId":"ui_a","fallback":"1. A\n2. B"}"#
+        );
     }
 }
