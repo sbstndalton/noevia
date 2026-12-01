@@ -1050,6 +1050,31 @@ test('#3547 review: every user-authored part of the system text counts toward co
   assert.equal(rm.routerInput({ message: 'Summarise this article.', ...appOnly }).complete, true);
 });
 
+test('#3547 G1: the chat-frame block carries the user chat tags, so chat.cjs does not pass it as app text; long history plus chat tags is complete:false', () => {
+  const steering = require('./chat-frame-steering.cjs');
+  const frame = { confirmed: true, kind: 'search', inProject: false, tags: ['synthetic-tag-one', 'synthetic-tag-two'] };
+  const block = steering.frameBlock(frame);
+  assert.ok(block.includes('synthetic-tag-one'), 'the frame block carries the user chat tags');
+  // The production call in chat.cjs: its `app` list must not name frameBlock (fails before the fix, which listed it).
+  const src = fs.readFileSync(path.join(__dirname, 'chat.cjs'), 'utf8');
+  const call = src.slice(src.indexOf('rm.splitSystemByAuthor(sysParts'));
+  const appList = /app:\s*\[([^\]]*)\]/.exec(call.slice(0, call.indexOf('});')));
+  assert.ok(appList, 'chat.cjs passes an app allow-list to splitSystemByAuthor');
+  assert.ok(!/frameBlock/.test(appList[1]), 'frameBlock is not an app-text part');
+  // Behaviour with the production allow-list (no frame block in `app`): a long history plus the frame's chat tags is partial.
+  const timePart = 'TIME-BLOCK today is a synthetic day';
+  const s = rm.splitSystemByAuthor([timePart, block], { skip: [timePart], app: [] });
+  assert.ok(s.system.includes('synthetic-tag-one') && s.appSystem === '', 'the chat tags are user text');
+  const history = Array.from({ length: 6 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: padding(900) }));
+  const input = rm.routerInput({ message: 'Summarise this article.', system: s.system, appSystem: s.appSystem, history });
+  assert.equal(input.complete, false, 'long history plus chat tags: the cut makes the input partial');
+  // The same history with an app-text frame (the old, wrong wiring) would have been exempt for the tags: the tags alone are small, so the
+  // history is what is cut; the point is the tags are now read as the user's. A short history with the tags is complete and read.
+  const short = rm.routerInput({ message: 'Summarise this article.', system: s.system, appSystem: s.appSystem, history: [{ role: 'user', content: 'hello' }] });
+  assert.equal(short.complete, true);
+  assert.ok(short.chunks.join('').includes('synthetic-tag-one'), 'the router reads the chat tags');
+});
+
 test('#3547: an app-text-only overflow reaches the not-qualified cause; user overflow, including long memory, stays partial', async () => {
   let asked = 0;
   const decide = async () => { asked += 1; return { selected: 'not_sensitive', scores: { sensitive: 0.1, not_sensitive: 0.9 }, confidence: 0.9 }; };
