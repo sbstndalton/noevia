@@ -504,6 +504,7 @@ async fn on_never_goes_infinite_when_the_machine_is_unreadable() {
 async fn a_bad_switch_refuses_startup_without_echoing_it() {
     let dir = tempfile::tempdir().unwrap();
     let env: HashMap<String, String> = [
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_owned()),
         ("UI_DATA_DIR", dir.path().display().to_string()),
         ("NOEVIA_RUST_INFERENCE_BUDGET", "1".to_owned()),
         ("NOEVIA_RUST_BUDGET_AUTO", "secret-val".to_owned()),
@@ -512,7 +513,7 @@ async fn a_bad_switch_refuses_startup_without_echoing_it() {
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
     let err = Config::from_lookup(|k| env.get(k).cloned()).err().unwrap();
-    let text = format!("{err}");
+    let text = err.to_string();
     assert!(text.contains("NOEVIA_RUST_BUDGET_AUTO"), "{text}");
     assert!(!text.contains("secret-val"), "{text}");
 }
