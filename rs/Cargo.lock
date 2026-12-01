@@ -2652,6 +2652,7 @@ dependencies = [
  "browser-task",
  "bytes",
  "chat-egress",
+ "chat-graph-writer",
  "chat-mirror-sched",
  "chat-prepare",
  "chat-template-caps",
