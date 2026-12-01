@@ -211,7 +211,8 @@ fn every_tool_chip_gets_its_result_unless_the_client_left() {
             .collect();
         assert_eq!(shown, answered, "{}", c["name"]);
         for e in events.iter().filter(|e| e["type"] == "tool_result") {
-            assert!(js_len(e["text"].as_str().unwrap()) <= 300, "{}", c["name"]);
+            // #3494: up to 4000 units of a result reach the client (client_result::PER_RESULT), no longer 300.
+            assert!(js_len(e["text"].as_str().unwrap()) <= 4000, "{}", c["name"]);
         }
     }
 }

@@ -81,6 +81,20 @@ fn origin_allowed(origins: &[String], base_url: &str) -> bool {
         .is_ok_and(|origin| origins.contains(&origin))
 }
 
+/// #3492: whether the Nextcloud MCP tools can use this account's connection right now (a Nextcloud or WebDAV
+/// connection with a credential, at an origin the operator declared): what `nextcloud_view` shows as `connected`.
+/// `GET /api/toolboxes/permitted` marks the Nextcloud boxes unavailable without it. Blocking.
+pub(crate) fn nextcloud_usable(
+    app: &App,
+    identity: &server_auth::Identity,
+    origins: &[String],
+) -> bool {
+    match storage_of(app, identity) {
+        Storage::Connected { base_url, .. } => origin_allowed(origins, &base_url),
+        Storage::None => false,
+    }
+}
+
 /// The Nextcloud connector object for one account (core's `nextcloudView`).
 fn nextcloud_view(
     app: &Arc<App>,

@@ -169,6 +169,16 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
         selected.retain(|id| id != "diary");
     }
     selected.retain(|id| !t.oauth_ids.contains(id) || (t.account_ready)(id));
+    // #3492: a box on the Nextcloud MCP server reaches only an account whose own Nextcloud connection is usable
+    // (`automaticToolsReady`, the check its tool call makes before forwarding the credential), however it was
+    // chosen: the project's hand-picked list, the composer's per-turn pick, or Automatic. A box the catalogue does
+    // not know stays (the later step drops what is not offered). `allToolboxes()` keyed by id: the last one wins.
+    selected.retain(|id| {
+        t.boxes
+            .iter()
+            .rfind(|b| b.id == *id)
+            .is_none_or(|b| (t.automatic_ready)(b))
+    });
     selected
 }
 
