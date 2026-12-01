@@ -16,7 +16,7 @@
 # restart policy brings both back together.
 set -uo pipefail
 # The 2026-12-01 rename (env-compat; the same table as rs/crates/env-compat and core/server/env-compat.cjs, kept
-# equal by core/tests/server/env-compat-table-2026-12-01.test.cjs): each NOEVIA_* name that is set (even empty) is
+# equal by core/tests/server/env-compat-table-2026-12-01.test.cjs): each NOEVIA_* name that is set and not blank is
 # copied onto the old COWORK_*/LAYA_* name every process below still reads, so the new name wins and the old one
 # keeps working. One line names the settings still set only under their old name (never a value).
 NOEVIA_RENAMED="
