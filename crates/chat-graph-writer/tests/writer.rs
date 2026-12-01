@@ -283,7 +283,7 @@ fn safe_names_follow_the_file_name_format() {
         ("what: why?", "what: why?", "what%3A why%3F"),
         ("100% <done> | \"x\" *", "100% <done> | \"x\" *", "100%25 %3Cdone%3E %7C %22x%22 %2A"),
         ("[[link]] here", "((link)) here", "((link)) here"),
-        ("../../etc/passwd", "./etc/passwd", ".___etc___passwd"),
+        ("../../etc/passwd", "etc/passwd", "etc___passwd"),
         ("  ..hidden.  ", "hidden", "hidden"),
         ("tab\there\u{202E}\0", "tab here", "tab here"),
         ("con", "con_", "con_"),

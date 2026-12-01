@@ -259,7 +259,7 @@ mod tests {
             assert_eq!(entries(&pages), vec!["A.md".to_string()], "{stage:?}");
         }
         // A failed first write leaves no file at all.
-        let fail = |_: Stage| Err(io::Error::other("injected"));
+        let fail = |_: Stage| -> io::Result<()> { Err(io::Error::other("injected")) };
         assert!(root.write_with("pages/B.md", b"new\n", &fail).is_err());
         assert_eq!(entries(&pages), vec!["A.md".to_string()]);
     }
