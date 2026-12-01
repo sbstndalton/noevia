@@ -349,6 +349,7 @@ fn front_cowork(target: &str, harness: Option<bool>) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod front_cowork_tests {
     use super::*;
 
