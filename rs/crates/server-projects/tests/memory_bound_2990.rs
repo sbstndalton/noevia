@@ -37,6 +37,15 @@ const BIG: usize = 24 * 1024 * 1024;
 
 #[test]
 fn a_very_large_input_is_not_copied_whole_to_show_its_first_page() {
+    // The peak counter can only be reset where /proc/self/clear_refs is writable; some containers and
+    // sandboxes mount /proc read-only. There the measurement is impossible, so say so and skip.
+    if std::fs::write("/proc/self/clear_refs", "5").is_err() {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!("SKIPPED: /proc/self/clear_refs is not writable here, so the peak cannot be measured");
+        }
+        return;
+    }
     // The file read: one 24 MiB text file; the first page and a later page.
     let text = "x".repeat(BIG);
     let project = wtf16::parse(&format!(
