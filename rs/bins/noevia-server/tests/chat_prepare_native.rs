@@ -105,6 +105,8 @@ struct MockEngine {
     loaded: AtomicBool,
     sleeping: AtomicBool,
     already_running_on_load: AtomicBool,
+    /// The one chat model `/models` lists (the model decider's table must know a name to pick it).
+    served: Mutex<String>,
     chat_requests: Mutex<Vec<serde_json::Value>>,
     load_requests: Mutex<Vec<String>>,
 }
@@ -116,6 +118,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         loaded: AtomicBool::new(loaded),
         sleeping: AtomicBool::new(false),
         already_running_on_load: AtomicBool::new(false),
+        served: Mutex::new("good".to_owned()),
         chat_requests: Mutex::new(Vec::new()),
         load_requests: Mutex::new(Vec::new()),
     });
@@ -144,14 +147,14 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                             } else {
                                 "unloaded"
                             };
-                            let body = serde_json::json!({
-                                "object": "list",
-                                "data": [
-                                    { "id": "good", "status": { "value": state, "args": [] } },
-                                    { "id": "nomic-embed-text", "status": { "value": "unloaded", "args": ["--embeddings"] } }
-                                ]
-                            })
-                            .to_string();
+                            let served = e.served.lock().unwrap().clone();
+                            let mut data = Vec::new();
+                            if !served.is_empty() {
+                                data.push(serde_json::json!({ "id": served, "status": { "value": state, "args": [] } }));
+                            }
+                            data.push(serde_json::json!({ "id": "nomic-embed-text", "status": { "value": "unloaded", "args": ["--embeddings"] } }));
+                            let body =
+                                serde_json::json!({ "object": "list", "data": data }).to_string();
                             return Ok(json_res(200, body));
                         }
                         if path == "/props" {
@@ -673,8 +676,15 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
         r#"{"chatId":"qa-stale","message":"hi","history":[]}"#,
     )
     .await;
-    assert_eq!(st, 409, "{body}");
+    // #3505: a role whose model is gone answers with a served chat model instead of the 409, the
+    // saved roles stay as they are, and the route says it fell back.
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("\"fallbacks\""), "{body}");
     assert!(body.contains("gone-model"), "{body}");
+    assert_eq!(
+        std::fs::read_to_string(f.user_dir.join("auto-roles.json")).unwrap(),
+        r#"{"fast":"gone-model","smart":"good"}"#
+    );
     assert!(f.node.hits.lock().unwrap().is_empty());
 
     // 8. Fail-closed deferral of uncovered turns (assets, compactOnly, skillId -> hits DeadNode 503).
@@ -788,6 +798,144 @@ async fn supervision_and_tool_gate_are_native() {
             .any(|h| h == "POST /internal/chat/turn"),
         "a gated turn is native"
     );
+}
+
+/// #3505 with the model decider ON (it is, unless NOEVIA_RUST_MODEL_DECIDER=0): the decider's table has
+/// measured both saved models; the engine serves only the Fast one. Smart's model is gone, the turn's Smart
+/// role is the served model, and the decider's pick (on this hard ask it would have chosen Smart) never puts
+/// the gone model back: the request the engine gets, and the route the client reads, name the served one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_model_decider_never_puts_a_gone_model_back() {
+    const SERVED: &str = "gemma-4-E4B-it-qat-UD-Q4_K_XL";
+    const GONE: &str = "Qwen3.8-27B-V3.1-UD-Q4_K_XL";
+    let roles = format!(r#"{{"fast":"{SERVED}","smart":"{GONE}"}}"#);
+    let f = spawn_front(true, true, false, &[]).await;
+    *f.engine.served.lock().unwrap() = SERVED.to_owned();
+    std::fs::write(f.user_dir.join("auto-roles.json"), &roles).unwrap();
+    for (n, message) in [
+        "Prove that zebracanary sums are even and derive the general rule step by step.",
+        "Hi, how are you?",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        f.engine.chat_requests.lock().unwrap().clear();
+        let payload = serde_json::json!({"chatId": format!("qa-3505-d{n}"), "message": message, "history": []});
+        let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &payload.to_string()).await;
+        assert_eq!(st, 200, "{body}");
+        assert!(body.contains("model_gone"), "{body}");
+        let reqs = f.engine.chat_requests.lock().unwrap().clone();
+        let streamed = reqs
+            .iter()
+            .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
+            .expect("a streamed request");
+        assert_eq!(streamed["model"], SERVED, "turn {n}: {streamed}");
+        assert!(!body.contains(&format!(r#""model":"{GONE}""#)), "{body}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(f.user_dir.join("auto-roles.json")).unwrap(),
+        roles
+    );
+}
+
+/// #3505: no served chat model at all (only an embedding): the 409 stands, with the fixed code and
+/// the gone roles in the body so a client reads no sentence. A Vision role whose model is gone, with
+/// no vision model served, is left unset: the Fast model answers and no note names Vision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_409_body_and_vision_with_no_vision_model() {
+    let f = spawn_front(true, true, false, &[]).await;
+    // Only an embedding is served: no chat model can stand in.
+    f.engine.served.lock().unwrap().clear();
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"gone-a","smart":"gone-b"}"#,
+    )
+    .unwrap();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-3505-409","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 409, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "auto_roles_stale", "{body}");
+    assert!(v["error"].as_str().unwrap().contains("gone-a"), "{body}");
+    assert_eq!(
+        v["missing"],
+        serde_json::json!([
+            {"role": "fast", "model": "gone-a"},
+            {"role": "smart", "model": "gone-b"}
+        ]),
+        "{body}"
+    );
+
+    let f = spawn_front(true, true, false, &[]).await;
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good","vision":"gone-eyes"}"#,
+    )
+    .unwrap();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-3505-vis","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(!body.contains("model_gone"), "{body}");
+    assert!(!body.contains("gone-eyes"), "{body}");
+}
+
+/// #3505: every saved role names a model that is no longer installed (the production case after
+/// the llama-1 switch): the Automatic chat still answers, on the one served chat model, and the
+/// roles file is left alone. With the switch OFF the turn is Node's, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_auto_roles_fall_back_to_a_served_model() {
+    const ROLES: &str = r#"{"fast":"gone-a","smart":"gone-b","vision":"gone-c"}"#;
+    let f = spawn_front(true, true, false, &[]).await;
+    std::fs::write(f.user_dir.join("auto-roles.json"), ROLES).unwrap();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-3505","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("model_gone"), "{body}");
+    let reqs = f.engine.chat_requests.lock().unwrap().clone();
+    let streamed = reqs
+        .iter()
+        .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
+        .expect("a streamed request");
+    assert_eq!(streamed["model"], "good", "{streamed}");
+    assert_eq!(
+        std::fs::read_to_string(f.user_dir.join("auto-roles.json")).unwrap(),
+        ROLES
+    );
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // Switch OFF: Node answers the turn (the test's Node is dead), nothing is decided here.
+    let off = spawn_front(false, true, false, &[]).await;
+    std::fs::write(off.user_dir.join("auto-roles.json"), ROLES).unwrap();
+    let (st, body) = post_chat(
+        off.addr,
+        Some(&off.jar),
+        Some(&off.csrf),
+        r#"{"chatId":"qa-3505-off","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(off
+        .node
+        .hits
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|h| h == "POST /internal/chat/turn"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
