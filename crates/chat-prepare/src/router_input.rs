@@ -1,8 +1,12 @@
 //! What the router role reads of a turn (#779 F1, #1640, slice P5d, part 3): noevia-core
-//! `server/routing-modes.cjs` `routerInput({ message, system, history, attachments }, { chunkChars,
+//! `server/routing-modes.cjs` `routerInput({ message, system, appSystem, files, history, attachments }, { chunkChars,
 //! maxChunks })`, with `fairShares` and `chunkCharsFor`. The hybrid route's sensitivity check
 //! (`routingModes.sensitivity`, a decision seam) reads these chunks; `complete` is false when
-//! anything a cloud route would send was dropped or cut, and then the check may not clear the turn.
+//! any USER-authored content a cloud route would send (the message, the history, the attached-file text, the
+//! user-written system text `system` (custom instructions, memory, project name/goal/instructions, shared Code
+//! tasks, notices that quote file names, skills) and the attachment names) was dropped or cut, and then the
+//! check may not clear the turn. Only the app-written system text (`appSystem`: the style lines, the frame
+//! block) takes the room user content leaves and never makes the input incomplete (#3547).
 //!
 //! Lengths, cuts and chunks are in UTF-16 code units (a cut may split a surrogate pair: the halves
 //! are lone surrogates, held as `wtf16` text). Recorded in `tests/fixtures/node-prerules.v1.json`
@@ -90,13 +94,19 @@ pub fn fair_shares(needs: &[usize], budget: i64) -> Vec<usize> {
     shares
 }
 
-/// `routerInput(...)`. `history` is `mappedHistory` (anything but an array reads as none);
+/// `routerInput(...)`. `system` is the user-written system text, `app_system` the app-written one (exempt), `files` the
+/// user's attached-file text
+/// (a project's excerpts, a free chat's files). `history` is `mappedHistory` (anything but an array reads as none);
 /// `attachments` the attachment names (the non-text ones are left out, as Node's filter does);
 /// `chunk_chars` and `max_chunks` the options (`None`: `undefined`). `Err` where Node throws:
 /// a history entry whose `role` `String()` refuses.
+// One argument per field of routerInput({...}, {...}), as Node takes them.
+#[allow(clippy::too_many_arguments)]
 pub fn router_input(
     message: &str,
     system: &str,
+    app_system: &str,
+    files: &str,
     history: &JValue,
     attachments: &[JValue],
     chunk_chars: Option<f64>,
@@ -148,14 +158,17 @@ pub fn router_input(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let sections: Vec<(&str, String)> = [
-        ("Message", message.to_string()),
-        ("Recent history (most recent first)", hist),
-        ("Context", system.to_string()),
-        ("Attachments", names),
+    // (label, text, is user content), in output order.
+    let sections: Vec<(&str, String, bool)> = [
+        ("Message", message.to_string(), true),
+        ("Recent history (most recent first)", hist, true),
+        ("Attached files", files.to_string(), true),
+        ("Context", system.to_string(), true),
+        ("Attachments", names, true),
+        ("App context", app_system.to_string(), false),
     ]
     .into_iter()
-    .filter(|(_, text)| !js::trim(text).is_empty())
+    .filter(|(_, text, _)| !js::trim(text).is_empty())
     .collect();
     if sections.is_empty() {
         return Ok(RouterInput {
@@ -166,18 +179,37 @@ pub fn router_input(
     // Labels, the separators between sections and a little slack are paid for before the shares.
     let overhead: usize = sections
         .iter()
-        .map(|(label, _)| label.len() + 2)
+        .map(|(label, _, _)| label.len() + 2)
         .sum::<usize>()
         + SEP.len() * (sections.len() - 1);
-    let needs: Vec<usize> = sections.iter().map(|(_, text)| js::len(text)).collect();
-    let shares = fair_shares(&needs, cap as i64 - overhead as i64);
-    if needs.iter().zip(&shares).any(|(need, share)| share < need) {
+    let budget = cap as i64 - overhead as i64;
+    let needs: Vec<usize> = sections.iter().map(|(_, text, _)| js::len(text)).collect();
+    // User sections first; the app's own text only gets what they leave (#3547).
+    let user_needs: Vec<usize> = needs
+        .iter()
+        .zip(&sections)
+        .map(|(&n, (_, _, user))| if *user { n } else { 0 })
+        .collect();
+    let mut shares = fair_shares(&user_needs, budget);
+    let left = budget - shares.iter().sum::<usize>() as i64;
+    for (i, (_, _, user)) in sections.iter().enumerate() {
+        if !*user {
+            if let (Some(share), Some(&need)) = (shares.get_mut(i), needs.get(i)) {
+                *share = (need as i64).min(left).max(0) as usize;
+            }
+        }
+    }
+    if sections
+        .iter()
+        .zip(needs.iter().zip(&shares))
+        .any(|((_, _, user), (need, share))| *user && share < need)
+    {
         complete = false;
     }
     let whole = sections
         .iter()
         .zip(&shares)
-        .map(|((label, text), &share)| format!("{label}:\n{}", js::slice(text, share)))
+        .map(|((label, text, _), &share)| format!("{label}:\n{}", js::slice(text, share)))
         .collect::<Vec<_>>()
         .join(SEP);
     let units = js::to_units(&whole);

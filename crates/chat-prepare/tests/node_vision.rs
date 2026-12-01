@@ -36,27 +36,27 @@ const BLOCKS: [(&str, &str, [f64; 2]); 6] = [
     (
         "describe",
         "32ae5d7cd1dbf23757144ac2365be277ca8eb4cc987049ba09f2c45dfe3dad4b",
-        [800.0, 877.0],
+        [807.0, 884.0],
     ),
     (
         "images",
         "7a3f65494ec0b81893863bcc4c4cde0e975204da966cad2c55aa46283600e5d2",
-        [883.0, 936.0],
+        [890.0, 943.0],
     ),
     (
         "pass",
         "c7a779371e4265304f65267626e8b88382dee3496ed511b01e514a46d416d816",
-        [1487.0, 1573.0],
+        [1502.0, 1588.0],
     ),
     (
         "replyWarning",
         "6e59e1b69262eba8572173bb53a0a8a18fb67503cb3cf76ae6f0df2f47370ec5",
-        [1642.0, 1645.0],
+        [1657.0, 1660.0],
     ),
     (
         "frameImageWarning",
         "b99f06cb0cacff7c4f34d1c116444e5155878ab94f5b91e397924de0874420ae",
-        [1832.0, 1834.0],
+        [1848.0, 1850.0],
     ),
 ];
 const DEFAULT: &str = "default";
