@@ -62,7 +62,7 @@ pub fn lookup<T: AsRef<std::ffi::OsStr>>(old: &str, get: impl Fn(&str) -> Option
 
 /// [`lookup`] on the process environment.
 pub fn var_os(old: &str) -> Option<std::ffi::OsString> {
-    lookup(old, std::env::var_os)
+    lookup(old, |k: &str| std::env::var_os(k))
 }
 
 /// [`lookup`] on the process environment, as `std::env::var` (`None` when unset or not UTF-8).
