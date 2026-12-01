@@ -182,6 +182,21 @@ const errorText = (value, fallback) => {
 };
 
 /** Turns the upstream event stream into the parts the chat loop understands, in order. */
+/** The events of `stream` (sseEvents), with one change: once the reader stops after a terminal event, a rejection
+ *  from closing the body (a connection reset after the last event, #2716) is dropped. The reply was read to its end;
+ *  a body failure before that still throws from next(). */
+async function* sseEventsToEnd(stream) {
+  const events = sseEvents(stream);
+  try {
+    for (;;) {
+      const next = await events.next();
+      if (next.done) return;
+      yield next.value;
+    }
+  } finally {
+    try { await events.return(); } catch { /* the body failed while closing, after the part that matters was read */ }
+  }
+}
 async function* chatParts(stream) {
   const toolIndex = new Map(); // upstream item id -> tool_calls index
   const argsSent = new Set();
@@ -196,7 +211,7 @@ async function* chatParts(stream) {
   // response.completed.output empty after streaming items. Text is rebuilt from whichever arrived.
   const messageText = (item) => (Array.isArray(item.content) ? item.content : [])
     .map((c) => (record(c) && (c.type === 'output_text' || c.type === 'text') && typeof c.text === 'string' ? c.text : '')).join('');
-  for await (const evt of sseEvents(stream)) {
+  for await (const evt of sseEventsToEnd(stream)) {
     const item = record(evt.item);
     switch (evt.type) {
       case 'response.output_text.delta':

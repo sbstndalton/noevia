@@ -600,3 +600,36 @@ test('#2715: a catalogue that is not a list counts as unreadable (no allowlist, 
     assert.match((await unreadable.json()).error.message, /model list could not be read/);
   }
 });
+
+test('#2716: a connection that fails while the finished reply is being closed does not replace the reply with an error', async (t) => {
+  const f = make(t);
+  await connect(f);
+  const events = (list) => list.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+  // A body whose clean-up (the cancel after the last event) rejects, as a reset connection does.
+  const resetOnCancel = (text) => {
+    let sent = false;
+    return new Response(new ReadableStream({
+      pull(controller) { if (!sent) { sent = true; controller.enqueue(new TextEncoder().encode(text)); } },
+      cancel() { throw new Error('connection reset'); },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const finished = events([{ type: 'response.output_text.delta', delta: 'Hello' }, { type: 'response.completed', response: { usage: { input_tokens: 7, output_tokens: 2, total_tokens: 9 } } }]);
+  f.fake.state.upstream.push(() => resetOnCancel(finished));
+  const streamed = await (await post(f, { stream: true })).text();
+  assert.match(streamed, /"content":"Hello"/);
+  assert.match(streamed, /"finish_reason":"stop"/);
+  assert.match(streamed, /"total_tokens":9/);
+  assert.match(streamed, /data: \[DONE\]\n\n$/);
+  f.fake.state.upstream.push(() => resetOnCancel(finished));
+  const whole = await post(f, { stream: false });
+  assert.equal(whole.status, 200);
+  assert.equal((await whole.json()).choices[0].message.content, 'Hello');
+  // An error event ends the reply too: the explicit error frame still arrives.
+  f.fake.state.upstream.push(() => resetOnCancel(events([{ type: 'response.output_text.delta', delta: 'part' }, { type: 'error', message: 'model overloaded' }])));
+  const failed = await (await post(f, { stream: true })).text();
+  assert.match(failed, /"error":\{"message":"model overloaded","source":"chatgpt"\}/);
+  assert.match(failed, /data: \[DONE\]\n\n$/);
+  // A body that fails before the reply finished is still an error.
+  f.fake.state.upstream.push(() => new Response(new ReadableStream({ pull(controller) { controller.error(new Error('connection reset')); } }), { status: 200 }));
+  assert.equal((await post(f, { stream: true })).status, 502);
+});
