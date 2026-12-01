@@ -47,17 +47,30 @@ pub fn parse_switch(raw: Option<&str>) -> Result<Switch, String> {
     }
 }
 
-/// `INFERENCE_SYSTEM_RESERVE_GIB`: a finite number from 0, else 8.
-pub fn reserve_gib(env: Option<&str>) -> f64 {
-    // `Number('')` is 0, which would silently drop the reserve: an empty value is unset.
+/// A setting in GiB: a finite number from 0, else `default`. An empty value is unset
+/// (`Number('')` is 0, which would silently drop the setting).
+fn gib_setting(env: Option<&str>, default: f64) -> f64 {
     let n = env
         .filter(|s| !s.trim().is_empty())
         .map_or(f64::NAN, chat_turn::js::string_to_number);
     if n.is_finite() && n >= 0.0 {
         n
     } else {
-        DEFAULT_RESERVE_GIB
+        default
     }
+}
+
+/// `INFERENCE_SYSTEM_RESERVE_GIB`: a finite number from 0, else 8.
+pub fn reserve_gib(env: Option<&str>) -> f64 {
+    gib_setting(env, DEFAULT_RESERVE_GIB)
+}
+
+/// The memory a load must leave free on the engine machine (`INFERENCE_RAM_FLOOR_GIB`, else 4).
+pub const DEFAULT_RAM_FLOOR_GIB: f64 = 4.0;
+
+/// `INFERENCE_RAM_FLOOR_GIB`: a finite number from 0, else 4.
+pub fn ram_floor_gib(env: Option<&str>) -> f64 {
+    gib_setting(env, DEFAULT_RAM_FLOOR_GIB)
 }
 
 /// One GPU of the engine machine.

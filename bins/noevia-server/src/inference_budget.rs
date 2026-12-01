@@ -158,6 +158,10 @@ pub struct Reader {
     /// The engine machine's facts (the model manager); `None`: Auto cannot be computed.
     host: Option<Box<dyn HostFacts>>,
     auto: Mutex<AutoState>,
+    /// `INFERENCE_RAM_FLOOR_GIB`: what a load must leave free on the engine machine.
+    ram_floor_gib: f64,
+    /// The last read of the machine for the load check, and when.
+    machine: Mutex<Option<(Instant, Option<EngineHost>)>>,
 }
 
 /// The engine machine's facts: the model manager's `GET /api/v1/host`.
@@ -181,6 +185,8 @@ struct AutoState {
 const AUTO_FRESH: Duration = Duration::from_secs(60);
 /// After a failed reading, the next attempt waits this long.
 const AUTO_RETRY: Duration = Duration::from_secs(10);
+/// A reading of the machine's free memory for a load is used for this long.
+const MACHINE_FRESH: Duration = Duration::from_secs(5);
 /// One ask of the model manager.
 const AUTO_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -207,7 +213,50 @@ impl Reader {
             reserve_gib: budget_auto::DEFAULT_RESERVE_GIB,
             host: None,
             auto: Mutex::new(AutoState::default()),
+            ram_floor_gib: budget_auto::DEFAULT_RAM_FLOOR_GIB,
+            machine: Mutex::new(None),
         }
+    }
+
+    /// `INFERENCE_RAM_FLOOR_GIB`.
+    pub fn with_ram_floor(mut self, floor_gib: f64) -> Reader {
+        self.ram_floor_gib = floor_gib;
+        self
+    }
+
+    /// The engine machine's real free memory for a load decision (the always-on check, whatever the
+    /// Auto switch says): the model manager's answer, at most 5 s old and bounded by 2 s, a failed
+    /// read kept for the same 5 s. `None` when the machine cannot be read or does not report its
+    /// free memory or its GPUs (then the check does not apply).
+    pub async fn machine_ram(
+        &self,
+    ) -> Option<crate::model_maint::load_refusal::MachineRam> {
+        let host = self.host.as_ref()?;
+        let cached = self
+            .machine
+            .lock()
+            .ok()?
+            .clone()
+            .filter(|(at, _)| at.elapsed() < MACHINE_FRESH);
+        let facts = match cached {
+            Some((_, facts)) => facts,
+            None => {
+                let facts = tokio::time::timeout(AUTO_DEADLINE, host.read())
+                    .await
+                    .ok()
+                    .flatten();
+                if let Ok(mut slot) = self.machine.lock() {
+                    *slot = Some((Instant::now(), facts.clone()));
+                }
+                facts
+            }
+        }?;
+        let vram_gib = facts.gpus.as_ref()?.iter().map(|g| g.vram_gib).sum();
+        Some(crate::model_maint::load_refusal::MachineRam {
+            available_gib: facts.ram_available_gib?,
+            floor_gib: self.ram_floor_gib,
+            vram_gib,
+        })
     }
 
     /// Turns on Auto (`shadow` or on) with its reserve and the engine machine's facts.
@@ -554,14 +603,16 @@ pub fn build_source(
     let dir = get("UI_DATA_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from);
-    let mut reader = Reader::new(Box::new(DbRows::new(dir)), get);
-    if auto != Switch::Off {
-        reader = reader.with_auto(
+    // The machine is read for Auto (when on) and always for the free-memory check of every load.
+    let reader = Reader::new(Box::new(DbRows::new(dir)), get)
+        .with_ram_floor(budget_auto::ram_floor_gib(
+            get("INFERENCE_RAM_FLOOR_GIB").as_deref(),
+        ))
+        .with_auto(
             auto,
             budget_auto::reserve_gib(get("INFERENCE_SYSTEM_RESERVE_GIB").as_deref()),
             loader_host(get)?,
         );
-    }
     Ok(Some((mode, Arc::new(reader))))
 }
 
@@ -1044,6 +1095,71 @@ mod tests {
                 "{raw:?}"
             );
         }
+    }
+
+    // ── The always-on free-memory read for loads ──────────────────────────────────────────────
+
+    #[test]
+    fn the_machines_free_memory_is_read_whatever_the_auto_switch_says() {
+        for switch in [Switch::Off, Switch::Shadow, Switch::On] {
+            let (r, asked, _l, _d) = auto_reader(switch, Stored::Missing, vec![Some(ms02())]);
+            let machine = futures_block(r.machine_ram()).unwrap();
+            assert_eq!(machine.available_gib, 44.0, "{switch:?}");
+            assert_eq!(machine.floor_gib, 4.0, "{switch:?}");
+            assert!((machine.vram_gib - 31.84).abs() < 0.01, "{switch:?}");
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "{switch:?}");
+        }
+    }
+
+    #[test]
+    fn the_machine_reading_is_at_most_five_seconds_old() {
+        let (r, asked, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
+        for _ in 0..4 {
+            assert!(futures_block(r.machine_ram()).is_some());
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        {
+            let mut slot = r.machine.lock().unwrap();
+            if let Some((at, facts)) = slot.take() {
+                *slot = Some((at - MACHINE_FRESH - Duration::from_secs(1), facts));
+            }
+        }
+        assert!(futures_block(r.machine_ram()).is_some());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn an_unreadable_or_partial_machine_gives_no_figure_and_the_floor_is_a_setting() {
+        // Unreadable.
+        let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![None]);
+        assert!(futures_block(r.machine_ram()).is_none());
+        // Free memory not reported.
+        let mut host = ms02();
+        host.ram_available_gib = None;
+        let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(host)]);
+        assert!(futures_block(r.machine_ram()).is_none());
+        // GPUs not reported: the RAM part of a footprint cannot be told.
+        let mut host = ms02();
+        host.gpus = None;
+        let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(host)]);
+        assert!(futures_block(r.machine_ram()).is_none());
+        // A machine with no GPU is reported and counts as all RAM.
+        let mut host = ms02();
+        host.gpus = Some(Vec::new());
+        let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(host)]);
+        assert_eq!(futures_block(r.machine_ram()).unwrap().vram_gib, 0.0);
+        // No model manager configured: nothing to read.
+        let (r, _l, _d) = reader(vec![Stored::Missing], None, HOST_64);
+        assert!(futures_block(r.machine_ram()).is_none());
+        // INFERENCE_RAM_FLOOR_GIB reaches the reader through build_source.
+        let env = |k: &str| match k {
+            "NOEVIA_RUST_INFERENCE_BUDGET" => Some("1".to_owned()),
+            "MODEL_LOADER_URL" => Some("http://127.0.0.1:9".to_owned()),
+            "INFERENCE_RAM_FLOOR_GIB" => Some("6.5".to_owned()),
+            _ => None,
+        };
+        let (_, reader) = build_source(&env).unwrap().unwrap();
+        assert_eq!(reader.ram_floor_gib, 6.5);
     }
 
     /// Runs one future to its end on a throwaway runtime.

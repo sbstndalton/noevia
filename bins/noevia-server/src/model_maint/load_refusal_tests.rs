@@ -25,6 +25,7 @@ struct Host {
     now: f64,
     reads: usize,
     estimates: Vec<Vec<(String, String)>>,
+    machine: Option<MachineRam>,
 }
 
 impl Host {
@@ -39,6 +40,7 @@ impl Host {
             now: T0,
             reads: 0,
             estimates: Vec::new(),
+            machine: None,
         }
     }
 }
@@ -72,6 +74,9 @@ impl LoadFacts for Host {
     }
     fn now_ms(&self) -> f64 {
         self.now
+    }
+    fn machine_ram(&mut self) -> Option<MachineRam> {
+        self.machine
     }
 }
 
@@ -1312,4 +1317,78 @@ async fn switched_on_with_no_budget_the_load_is_unchecked() {
         maint.load_decision("m", None).await,
         LoadDecision::Proceed
     ));
+}
+
+// ── The always-on real-free-RAM check ────────────────────────────────────────────────────────
+
+/// MS02 (2026-12-01): two 16 GiB cards, 44 GiB of RAM free, a 4 GiB floor.
+fn ms02_ram(available_gib: f64) -> MachineRam {
+    MachineRam {
+        available_gib,
+        floor_gib: 4.0,
+        vram_gib: 31.8,
+    }
+}
+
+#[test]
+fn a_load_that_fits_the_machines_real_free_memory_proceeds() {
+    let mut h = Host::new();
+    // 50 GiB total: 18.2 spill past the cards; 44 - 4 = 40 free.
+    h.estimate = Ok(est(50.0, 8192.0));
+    h.budget = 100_000.0;
+    h.machine = Some(ms02_ram(44.0));
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    // A model that fits the cards needs no RAM, however little is free.
+    h.estimate = Ok(est(20.0, 8192.0));
+    h.machine = Some(ms02_ram(1.0));
+    assert_eq!(decide(&mut h), Decision::Proceed);
+}
+
+#[test]
+fn a_load_past_the_real_free_memory_is_refused_whatever_the_budget() {
+    let mut h = Host::new();
+    // An administrator typed 100000 GiB: the budget passes everything; the machine does not.
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    h.machine = Some(ms02_ram(30.0));
+    let d = decide(&mut h);
+    let body = refused(&d);
+    assert_eq!(body.get("code").as_str(), Some("inference_budget"));
+    assert_eq!(body.get("reason").as_str(), Some(MACHINE_RAM));
+    assert_eq!(body.get("budgetGib").as_num(), Some(100_000.0));
+    assert_eq!(body.get("estimate").get("totalGib").as_num(), Some(80.0));
+    // 80 - 31.8 = 48.2 needed, 30 free, 4 kept.
+    assert_eq!(body.get("machine").get("neededGib").as_num(), Some(48.2));
+    assert_eq!(body.get("machine").get("freeGib").as_num(), Some(30.0));
+    assert_eq!(body.get("machine").get("floorGib").as_num(), Some(4.0));
+    let text = body.get("error").as_str().unwrap();
+    assert!(text.starts_with("m was not loaded: it needs about 48.2 GiB of system memory"), "{text}");
+    // Just inside the room (26 GiB) it proceeds; just over refuses.
+    h.estimate = Ok(est(31.8 + 25.95, 8192.0));
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    h.estimate = Ok(est(31.8 + 26.05, 8192.0));
+    assert_eq!(code(&decide(&mut h)), "inference_budget");
+}
+
+#[test]
+fn the_budgets_own_refusal_is_unchanged_and_comes_first() {
+    let mut h = Host::new();
+    h.budget = 16.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    h.machine = Some(ms02_ram(1.0));
+    let d = decide(&mut h);
+    // Over budget: today's body, with no `reason` and no `machine`.
+    let body = refused(&d);
+    assert_eq!(body.get("code").as_str(), Some("inference_budget"));
+    assert!(matches!(body.get("reason"), JValue::Undefined));
+    assert!(matches!(body.get("machine"), JValue::Undefined));
+}
+
+#[test]
+fn an_unknown_machine_never_refuses() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    h.machine = None;
+    assert_eq!(decide(&mut h), Decision::Proceed);
 }

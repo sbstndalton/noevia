@@ -160,6 +160,67 @@ pub trait LoadFacts {
     ) -> Result<JValue, EstimateFault>;
     /// `Date.now()`.
     fn now_ms(&self) -> f64;
+    /// The engine machine's real free memory, read just now (`None`: not known, then the check
+    /// below does not apply). Independent of the budget and of any number an administrator typed.
+    fn machine_ram(&mut self) -> Option<MachineRam> {
+        None
+    }
+}
+
+/// The engine machine's memory as a load sees it (the model manager's `GET /api/v1/host`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MachineRam {
+    /// `MemAvailable` of the machine, GiB.
+    pub available_gib: f64,
+    /// What a load must leave free (`INFERENCE_RAM_FLOOR_GIB`, default 4).
+    pub floor_gib: f64,
+    /// All the GPUs' VRAM, GiB: what a model's footprint can hold before it spills into RAM.
+    pub vram_gib: f64,
+}
+
+/// The `reason` of the refusal when a load would not fit the machine's real free memory.
+pub const MACHINE_RAM: &str = "machineRam";
+
+/// The always-on real-free-RAM check (#697 was a RAM hang, so the budget number is not the only
+/// net): the part of the estimate that cannot sit in VRAM must fit the machine's free RAM less the
+/// floor. `None` when it fits or the estimate has no finite total. The body is the budget refusal's
+/// (`code: inference_budget`) with a fixed `reason`, and the three numbers.
+pub fn machine_ram_refusal(
+    model: &str,
+    budget_gib: f64,
+    machine: &MachineRam,
+    est: &JValue,
+) -> Option<JValue> {
+    let total = est.get("totalGib").as_num().filter(|n| n.is_finite())?;
+    let need = (total - machine.vram_gib).max(0.0);
+    let room = machine.available_gib - machine.floor_gib;
+    if need <= room {
+        return None;
+    }
+    let r1 = model_writes::round1;
+    let (need, free, floor) = (r1(need), r1(machine.available_gib), r1(machine.floor_gib));
+    let t = js_json::number_to_string;
+    let error = format!(
+        "{model} was not loaded: it needs about {} GiB of system memory beyond the graphics memory, but this machine has only {} GiB free and keeps {} GiB spare. Unload something, pick a smaller quantization, or lower its context or prompt cache.",
+        t(need),
+        t(free),
+        t(floor)
+    );
+    Some(JValue::obj([
+        ("error", JValue::Str(error)),
+        ("code", JValue::from("inference_budget")),
+        ("reason", JValue::from(MACHINE_RAM)),
+        ("budgetGib", JValue::Num(budget_gib)),
+        ("estimate", est.clone()),
+        (
+            "machine",
+            JValue::obj([
+                ("neededGib", JValue::Num(need)),
+                ("freeGib", JValue::Num(free)),
+                ("floorGib", JValue::Num(floor)),
+            ]),
+        ),
+    ]))
 }
 
 /// llamacpp-manager.cjs `quarantined` (#697): models the runtime watchdog unloaded, with the preset
@@ -436,7 +497,14 @@ pub fn over_budget<H: LoadFacts, S: StateAccess + ?Sized>(
     if !est.truthy() {
         return Decision::Proceed;
     }
-    estimate_verdict(model, budget_gib, est)
+    // The budget's verdict first (unchanged); then the machine's real free memory, always on.
+    match estimate_verdict(model, budget_gib, est.clone()) {
+        Decision::Proceed => host
+            .machine_ram()
+            .and_then(|m| machine_ram_refusal(model, budget_gib, &m, &est))
+            .map_or(Decision::Proceed, Decision::Refused),
+        other => other,
+    }
 }
 
 /// Step 7: the estimate against the budget.
@@ -756,6 +824,7 @@ pub struct FrontFacts<L: FnMut() -> Read2> {
     dir: Option<std::path::PathBuf>,
     listing: L,
     now: f64,
+    machine: Option<MachineRam>,
 }
 
 impl<L: FnMut() -> Read2> FrontFacts<L> {
@@ -775,7 +844,14 @@ impl<L: FnMut() -> Read2> FrontFacts<L> {
             dir,
             listing,
             now,
+            machine: None,
         }
+    }
+
+    /// The engine machine's free memory, read by the caller just before the decision.
+    pub fn with_machine(mut self, machine: Option<MachineRam>) -> Self {
+        self.machine = machine;
+        self
     }
 }
 
@@ -838,6 +914,9 @@ impl<L: FnMut() -> Read2> LoadFacts for FrontFacts<L> {
     fn now_ms(&self) -> f64 {
         self.now
     }
+    fn machine_ram(&mut self) -> Option<MachineRam> {
+        self.machine
+    }
 }
 
 /// The front's own load decision (what `NOEVIA_RUST_LOAD_REFUSAL=rust` will answer in place of
@@ -867,12 +946,18 @@ pub async fn decide(
     let rt = tokio::runtime::Handle::current();
     let model = model.to_owned();
     let hold = hold.map(str::to_owned);
+    // The engine machine's real free memory (the always-on check), read now and at most 5 s old.
+    let machine = match maint.inference_budget.as_ref() {
+        Some((_, reader)) => reader.machine_ram().await,
+        None => None,
+    };
     let decided = tokio::task::spawn_blocking(move || {
         let listing = move || match &router {
             Some(r) => listing_of(rt.block_on(r.models_raw(hold.as_deref()))),
             None => Read2::Rejected,
         };
-        let mut facts = FrontFacts::new(sizing, budget_gib, dir, listing, now_ms());
+        let mut facts =
+            FrontFacts::new(sizing, budget_gib, dir, listing, now_ms()).with_machine(machine);
         // noevia#2912: the lock is taken per look-up, never across the listing.
         over_budget(&mut facts, &mut &*state, &model)
     })
