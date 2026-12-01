@@ -272,8 +272,44 @@ fn norm(v: &JValue, tree: &str, base: &str) -> JValue {
     wtf16::parse(&text(v).replace(tree, "<TREE>").replace(base, "<BASE>")).unwrap()
 }
 
+/// What one scenario run recorded.
+struct Ran {
+    started: JValue,
+    journal: Vec<JValue>,
+    asked: JValue,
+    logs: JValue,
+    review_logs: JValue,
+    calls: JValue,
+    lines: Vec<String>,
+    tree: String,
+    base: String,
+}
+
 /// One scenario through the Rust executor: what Node's recorder records.
 fn replay(name: &str, sc: &JValue) {
+    let ran = run(name, sc);
+    let (tree, b) = (ran.tree.clone(), ran.base.clone());
+    let same = |what: &str, got: JValue, want: &JValue| {
+        assert_eq!(text(&norm(&got, &tree, &b)), text(want), "{name}: {what}");
+    };
+    same("started", ran.started.clone(), sc.get("started"));
+    let JValue::Arr(want) = sc.get("journal") else {
+        panic!()
+    };
+    for (i, (got, want)) in ran.journal.iter().zip(want.iter()).enumerate() {
+        same(&format!("journal row {}", i + 1), got.clone(), want);
+    }
+    assert_eq!(ran.journal.len(), want.len(), "{name}: journal length");
+    same("approval cards", ran.asked, sc.get("asked"));
+    same("harness log", ran.logs, sc.get("logs"));
+    same("reviewer log", ran.review_logs, sc.get("reviewLogs"));
+    same("role engine calls", ran.calls, sc.get("reviewCalls"));
+    let sent = JValue::Arr(ran.lines.iter().map(|l| s(l)).collect());
+    same("what the sandbox received", sent, sc.get("sandboxLines"));
+}
+
+/// One scenario through the Rust executor; `prompt` (default: the fixture's) is the request.
+fn run(name: &str, sc: &JValue) -> Ran {
     let dir = tempfile::tempdir().unwrap();
     let base = fs::canonicalize(dir.path()).unwrap();
     let b = base.to_str().unwrap().to_string();
@@ -395,7 +431,11 @@ fn replay(name: &str, sc: &JValue) {
         .start(StartRequest {
             project_id: Some("qa-project".into()),
             repo_path: repo.to_str().unwrap().to_string(),
-            prompt: "Write NEW.md for the QA test.".into(),
+            prompt: sc
+                .get("prompt")
+                .as_str()
+                .unwrap_or("Write NEW.md for the QA test.")
+                .into(),
             capabilities: strings("capabilities"),
             domains: strings("domains"),
             harness: "opencode".into(),
@@ -417,26 +457,20 @@ fn replay(name: &str, sc: &JValue) {
     }
     let lines = agent.join().unwrap();
     let tree = started.get("workspace").as_str().unwrap().to_string();
-    let same = |what: &str, got: JValue, want: &JValue| {
-        assert_eq!(text(&norm(&got, &tree, &b)), text(want), "{name}: {what}");
-    };
-    same("started", started.clone(), sc.get("started"));
     let rows = fs::read_to_string(tenant.join("jobs").join(format!("{TASK}.jsonl"))).unwrap();
     let journal: Vec<JValue> = rows.lines().map(|l| wtf16::parse(l).unwrap()).collect();
-    let JValue::Arr(want) = sc.get("journal") else {
-        panic!()
-    };
-    for (i, (got, want)) in journal.iter().zip(want.iter()).enumerate() {
-        same(&format!("journal row {}", i + 1), got.clone(), want);
-    }
-    assert_eq!(journal.len(), want.len(), "{name}: journal length");
     let all = |l: &Log| JValue::Arr(l.lock().unwrap().clone());
-    same("approval cards", all(&asked), sc.get("asked"));
-    same("harness log", all(&logs), sc.get("logs"));
-    same("reviewer log", all(&review_logs), sc.get("reviewLogs"));
-    same("role engine calls", all(&calls), sc.get("reviewCalls"));
-    let sent = JValue::Arr(lines.iter().map(|l| s(l)).collect());
-    same("what the sandbox received", sent, sc.get("sandboxLines"));
+    Ran {
+        started,
+        journal,
+        asked: all(&asked),
+        logs: all(&logs),
+        review_logs: all(&review_logs),
+        calls: all(&calls),
+        lines,
+        tree,
+        base: b,
+    }
 }
 
 #[test]
@@ -487,4 +521,135 @@ fn a_reviewer_without_a_role_engine_says_so() {
         (s("error"), s("The reviewer could not be reached."))
     );
     assert!(review_gate::decide(&|| false, &make).is_none());
+}
+
+/// #3490: the fixture's approved scenario, with a request that asks for the code to be run, the
+/// `execute_command` capability, and `extra` ACP lines sent before the turn ends.
+fn run_request(extra: &[&str]) -> Ran {
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let mut sc = f.get("scenarios").get("approved-and-accepted").clone();
+    let JValue::Arr(script) = sc.get("script").clone() else {
+        panic!()
+    };
+    let end = script
+        .iter()
+        .position(|st| st.get("commit").as_bool() == Some(true))
+        .unwrap();
+    let mut steps: Vec<JValue> = script[..end].to_vec();
+    for line in extra {
+        steps.push(JValue::obj([("send", s(&format!("{line}\n")))]));
+    }
+    steps.extend(script[end..].iter().cloned());
+    let JValue::Obj(items) = &mut sc else {
+        panic!()
+    };
+    wtf16::set(items, "script", JValue::Arr(steps));
+    wtf16::set(
+        items,
+        "prompt",
+        s("Write NEW.md with a small script, then run it and show the exact output."),
+    );
+    wtf16::set(
+        items,
+        "capabilities",
+        JValue::Arr(vec![
+            s("read_repository"),
+            s("edit_file"),
+            s("execute_command"),
+        ]),
+    );
+    run("run-requested", &sc)
+}
+
+fn row<'a>(ran: &'a Ran, kind: &str) -> &'a JValue {
+    ran.journal
+        .iter()
+        .find(|r| r.get("type").as_str() == Some(kind))
+        .unwrap_or_else(|| panic!("no {kind} row"))
+}
+
+#[test]
+fn a_request_to_run_the_code_is_not_approved_when_nothing_ran() {
+    let ran = run_request(&[]);
+    let completed = row(&ran, "review.completed").get("data");
+    assert_eq!(completed.get("verdict").as_str(), Some("request_changes"));
+    let JValue::Arr(findings) = completed.get("findings") else {
+        panic!()
+    };
+    let flagged = findings.iter().any(|f| {
+        f.get("severity").as_str() == Some("major")
+            && f.get("message")
+                .as_str()
+                .is_some_and(|m| m.contains("reported no command run"))
+    });
+    assert!(flagged, "{}", text(completed));
+    let result = row(&ran, "job.completed").get("data").get("result");
+    assert_eq!(
+        result.get("review").get("verdict").as_str(),
+        Some("request_changes")
+    );
+    // The reviewer was told what ran.
+    let JValue::Arr(calls) = &ran.calls else {
+        panic!()
+    };
+    let runs = calls
+        .iter()
+        .find(|c| c.get("call").is_object())
+        .unwrap()
+        .get("call")
+        .get("state")
+        .get("execution")
+        .get("runs");
+    assert_eq!(text(runs), r#"{"commands":0,"failed":0,"succeeded":0}"#);
+    let JValue::Arr(logs) = &ran.logs else {
+        panic!()
+    };
+    assert!(logs
+        .iter()
+        .any(|l| l.get("event").as_str() == Some("code.review_unverified_run")));
+}
+
+#[test]
+fn a_request_to_run_the_code_whose_commands_all_failed_is_not_approved() {
+    let ran = run_request(&[
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"python3 new.py","kind":"execute","status":"in_progress"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed","rawOutput":{"exitCode":127}}}}"#,
+    ]);
+    let completed = row(&ran, "review.completed").get("data");
+    assert_eq!(completed.get("verdict").as_str(), Some("request_changes"));
+    assert!(text(completed).contains("every command that ran failed (1 of 1)"));
+}
+
+#[test]
+fn a_request_to_run_the_code_that_ran_keeps_the_reviewers_approval() {
+    let ran = run_request(&[
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"cat NEW.md","kind":"execute","status":"in_progress"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","rawOutput":{"exitCode":0}}}}"#,
+    ]);
+    let completed = row(&ran, "review.completed").get("data");
+    assert_eq!(completed.get("verdict").as_str(), Some("approve"));
+    assert_eq!(text(completed.get("findings")), "[]");
+    let result = row(&ran, "job.completed").get("data").get("result");
+    assert_eq!(result.get("meta").get("commands").as_num(), Some(1.0));
+}
+
+#[test]
+fn which_requests_ask_for_a_run() {
+    for yes in [
+        "Create totals.py. Run it and show the exact output.",
+        "Please execute the tests",
+        "Re-run the script",
+        "Schreibe das Skript und führe es aus, dann ausführen",
+        "Écris le script puis exécute-le: exécute",
+    ] {
+        assert!(review_gate::asks_to_run(yes), "{yes}");
+    }
+    for no in [
+        "Write NEW.md for the QA test.",
+        "Fix the typo in README",
+        "Rename runner.rs to driver.rs",
+        "Add a running total column",
+    ] {
+        assert!(!review_gate::asks_to_run(no), "{no}");
+    }
 }

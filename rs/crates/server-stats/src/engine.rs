@@ -192,6 +192,21 @@ impl Engine {
     /// also calls `health()` and `listModels()` (more `/models` and a `/props` per loaded model),
     /// whose results the handler never uses for that kind.
     pub async fn read(&self) -> Reply {
+        self.read_with_host(async { compose::Host::default() })
+            .await
+    }
+
+    /// [`Self::read`], with the llama.cpp kind's host fields taken from `host`, read alongside the
+    /// engine (sbstndalton/noevia#3417). The other kinds read their own host figures and never
+    /// poll `host`.
+    pub async fn read_with_host<H>(&self, host: H) -> Reply
+    where
+        H: std::future::Future<Output = compose::Host>,
+    {
+        if self.kind == Kind::LlamaCpp {
+            let (gen, host) = tokio::join!(self.llamacpp_stats(), host);
+            return compose::llamacpp_with_host(gen, host);
+        }
         match self.kind {
             Kind::None => compose::general(&Reads::disabled()),
             Kind::LlamaCpp => compose::llamacpp(self.llamacpp_stats().await),

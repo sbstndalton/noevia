@@ -120,9 +120,14 @@ function modelLoaderBoundary(array $config, string $manager = 'model-loader', st
         $webToken = serviceEnv($services['web'])['MODEL_LOADER_TOKEN'] ?? '';
         if (!hash_equals($token, $webToken)) $errors[] = "web: MODEL_LOADER_TOKEN is missing or differs from $manager's.";
     }
-    $managerNets = serviceNetworks($services[$manager]);
+    // A scalar `networks` is a named error, not the generic "could not validate Compose JSON" refusal (#2909).
+    $badNets = static fn(array $settings): bool => isset($settings['networks']) && !is_array($settings['networks']);
+    if ($badNets($services[$manager])) $errors[] = "$manager: networks must be a list or map.";
+    $managerNets = $badNets($services[$manager]) ? [] : serviceNetworks($services[$manager]);
     if (in_array('mode:host', $managerNets, true)) $errors[] = "$manager: host networking exposes the socket-backed API.";
-    if (isset($services[$diary]) && is_array($services[$diary])) {
+    if (isset($services[$diary]) && is_array($services[$diary]) && $badNets($services[$diary])) {
+        $errors[] = "$diary: networks must be a list or map.";
+    } elseif (isset($services[$diary]) && is_array($services[$diary])) {
         $diaryNets = serviceNetworks($services[$diary]);
         $shared = array_values(array_intersect($managerNets, $diaryNets));
         foreach ($diaryNets as $net) {
@@ -147,7 +152,7 @@ function nativeEgressProfile(array $config): array {
     if ($port === '' || $port === '0') return [];
     $errors = [];
     $native = $config['services']['egress-rs'] ?? null;
-    if (!preg_match('/^[1-9][0-9]{0,4}$/', $port) || (int)$port > 65535) return ['CODE_EGRESS_PORT is not a valid port.'];
+    if (!preg_match('/^[1-9][0-9]{0,4}\\z/', $port) || (int)$port > 65535) return ['CODE_EGRESS_PORT is not a valid port.'];
     if (!is_array($native)) return ['CODE_EGRESS_PORT is set but the egress-rs service is missing (noevia#2226): see deploy/examples/code-egress-rust.override.yml.'];
     $ne = serviceEnv($native);
     // As Core reads them: an empty value takes the default, then the value is trimmed.
@@ -163,7 +168,7 @@ function nativeEgressProfile(array $config): array {
     if (!array_key_exists('code', (array)($web['networks'] ?? []))) $errors[] = 'web must be on the code network to reach egress-rs.';
     if (!empty($native['ports'])) $errors[] = 'egress-rs must not publish ports.';
     foreach (['CODE_EGRESS_KEY_UID', 'CODE_EGRESS_KEY_GID'] as $key) {
-        if (!preg_match('/^(0|[1-9][0-9]{0,9})$/', $we[$key] ?? '')) $errors[] = "$key must be set on web.";
+        if (!preg_match('/^(0|[1-9][0-9]{0,9})\\z/', $we[$key] ?? '')) $errors[] = "$key must be set on web.";
     }
     if (($we['CODE_EGRESS_KEY_GID'] ?? '') === '0') $errors[] = 'CODE_EGRESS_KEY_GID must not be 0.';
     foreach (['CODE_EGRESS_KEY_UID', 'CODE_EGRESS_KEY_GID'] as $key) if ((int)($we[$key] ?? 0) >= 0xffffffff) $errors[] = "$key is out of range.";

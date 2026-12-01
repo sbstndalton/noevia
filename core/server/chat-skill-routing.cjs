@@ -7,6 +7,7 @@
 // more than MAX_SKILLS, and any doubt (flag off, embeddings down, no clear match) loads none,
 // which is exactly the old behaviour.
 const crypto = require('node:crypto');
+const { withTimeout, EMBED_TIMEOUT_MS } = require('./chat-tool-routing.cjs');
 const MESSAGE_CHARS = 2000;
 const MAX_SKILLS = 1;
 const MAX_BODY_CHARS = 12000;
@@ -20,7 +21,7 @@ const skillText = (s) => `${s.name}: ${s.description}`.slice(0, 1000);
 
 // #1636: `embedIdentity` (rag.embeddingIdentity: profile and model) keys the cache, so a vector made
 // by one embedding model is never compared with a message embedded by another.
-function createChatSkillRouter({ enabled, embed, embedIdentity = () => '', threshold = 0.5, margin = 0.03, cacheMax = 200 }) {
+function createChatSkillRouter({ enabled, embed, embedIdentity = () => '', threshold = 0.5, margin = 0.03, cacheMax = 200, timeoutMs = EMBED_TIMEOUT_MS }) {
   const cache = new Map();
   async function select(skills, message) {
     const rows = (Array.isArray(skills) ? skills : []).filter((s) => s && s.valid !== false && s.content && s.description);
@@ -28,14 +29,23 @@ function createChatSkillRouter({ enabled, embed, embedIdentity = () => '', thres
     let taskEmbedding, vectors;
     try {
       const keyed = rows.map((s) => ({ s, key: crypto.createHash('sha256').update(`${embedIdentity()}\u0000${skillText(s)}`).digest('hex') }));
-      const missing = keyed.filter((r) => !cache.has(r.key));
+      // #2821/#2822: the embedder sits on the chat path before the first model call, so both calls get a
+      // deadline (a hang fails open like any error). Vectors are read from what this call hit or fetched,
+      // never back from the cache after eviction, and a position a short reply lacks is not cached.
+      const vectorOf = new Map();
+      for (const r of keyed) if (cache.has(r.key)) vectorOf.set(r.key, cache.get(r.key));
+      const missing = keyed.filter((r) => !vectorOf.has(r.key));
       if (missing.length) {
-        const out = await embed(missing.map((r) => skillText(r.s)), { kind: 'document' });
-        missing.forEach((r, i) => cache.set(r.key, out[i]));
+        const out = await withTimeout(embed(missing.map((r) => skillText(r.s)), { kind: 'document' }), timeoutMs, 'skill embedding');
+        missing.forEach((r, i) => {
+          if (!Array.isArray(out?.[i])) return;
+          vectorOf.set(r.key, out[i]);
+          cache.set(r.key, out[i]);
+        });
         while (cache.size > cacheMax) cache.delete(cache.keys().next().value);
       }
-      vectors = keyed.map((r) => cache.get(r.key));
-      [taskEmbedding] = await embed([String(message).slice(0, MESSAGE_CHARS)], { kind: 'query' });
+      vectors = keyed.map((r) => vectorOf.get(r.key));
+      [taskEmbedding] = await withTimeout(embed([String(message).slice(0, MESSAGE_CHARS)], { kind: 'query' }), timeoutMs, 'message embedding');
     } catch (error) {
       return { loaded: [], reason: `embeddings unavailable: ${error.message}` };
     }

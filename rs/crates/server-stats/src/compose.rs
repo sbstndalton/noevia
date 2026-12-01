@@ -73,6 +73,18 @@ pub fn reported_token_rate(rate: Option<&Value>, count: Option<&Value>) -> Optio
     (count / rate >= 1.0).then_some(rate)
 }
 
+/// The llama.cpp kind's `tokensPerSecond` (sbstndalton/noevia#3496): generated tokens over the time
+/// spent generating them (`tokens_predicted_total / tokens_predicted_seconds_total`, both summed over
+/// the loaded processes), rounded to two decimals. The router's own `predicted_tokens_seconds` gauge
+/// is no use here: llama-server resets it on every `/metrics` read, so a poll mostly reads 0. The
+/// same floor as [`reported_token_rate`] applies: at least 2 tokens over at least one second.
+pub fn lifetime_token_rate(tokens: Option<f64>, seconds: Option<f64>) -> Option<f64> {
+    let tokens = tokens.filter(|t| t.is_finite() && *t >= 2.0)?;
+    let seconds = seconds.filter(|s| s.is_finite() && *s >= 1.0)?;
+    let rate = tokens / seconds;
+    rate.is_finite().then(|| (rate * 100.0).round() / 100.0)
+}
+
 fn key(out: &mut Vec<u8>, name: &str) {
     out.push(b',');
     out.push(b'"');
@@ -134,18 +146,35 @@ fn model_member(out: &mut Vec<u8>, model: Option<&Value>) -> Result<bool, Fault>
     }
 }
 
+/// Host telemetry for the llama.cpp kind (sbstndalton/noevia#3417): the engine containers' CPU and
+/// memory and the GPU they run on, as the model manager samples them (`GET /api/v1/backends`). The
+/// router itself reports none of these; a field the source did not measure stays `None` (`null`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Host {
+    pub cpu_percent: Option<f64>,
+    pub gpu_percent: Option<f64>,
+    pub vram_gb: Option<f64>,
+    pub memory_gb: Option<f64>,
+}
+
 /// The llama.cpp kind: `g` is `summarize`'s answer when the engine read succeeded, else `{}`
-/// (`None`); `mtp` is `g.mtp || []`. The adapter has no host telemetry and no per-request counts,
-/// so those fields are always `null`.
+/// (`None`); `mtp` is `g.mtp || []`. The router has no per-request counts, so those fields are
+/// always `null`; it has no host telemetry either, so without a [`Host`] reading (see
+/// [`llamacpp_with_host`]) the four host fields are `null`, as core's adapter answered.
 pub fn llamacpp(gen: Result<Option<Summary>, Fault>) -> Reply {
+    llamacpp_with_host(gen, Host::default())
+}
+
+/// [`llamacpp`] with the host fields taken from `host` (sbstndalton/noevia#3417).
+pub fn llamacpp_with_host(gen: Result<Option<Summary>, Fault>, host: Host) -> Reply {
     let gen = match gen {
         Ok(g) => g,
         Err(f) => return Reply::of(Err(f)),
     };
-    Reply::of(llamacpp_body(gen.as_ref()))
+    Reply::of(llamacpp_body(gen.as_ref(), host))
 }
 
-fn llamacpp_body(g: Option<&Summary>) -> Result<Vec<u8>, Fault> {
+fn llamacpp_body(g: Option<&Summary>, host: Host) -> Result<Vec<u8>, Fault> {
     let mut out = b"{\"up\":".to_vec();
     out.extend_from_slice(if g.is_some() { b"true" } else { b"false" });
     key(&mut out, "telemetryScope");
@@ -180,18 +209,23 @@ fn llamacpp_body(g: Option<&Summary>) -> Result<Vec<u8>, Fault> {
     finish(
         &mut out,
         &Fields {
-            // summarize() has no output_tokens, so reportedTokenRate is always null here.
-            tokens_per_second: None,
+            // summarize() has no per-request output_tokens, so core's reportedTokenRate was always
+            // null here; this is the loaded processes' lifetime generation rate instead
+            // (sbstndalton/noevia#3496), see [`lifetime_token_rate`].
+            tokens_per_second: g.and_then(|g| {
+                lifetime_token_rate(g.output_tokens_total, g.generation_seconds_total)
+            }),
             time_to_first_token: None,
             input_tokens: None,
             output_tokens: None,
             input_tokens_total: g.and_then(|g| g.input_tokens_total),
             output_tokens_total: g.and_then(|g| g.output_tokens_total),
             request_count: None,
-            cpu_percent: None,
-            gpu_percent: None,
-            vram_gb: None,
-            memory_gb: None,
+            // A non-finite figure is `null`, as `opt_number` would otherwise write it.
+            cpu_percent: host.cpu_percent.filter(|n| n.is_finite()),
+            gpu_percent: host.gpu_percent.filter(|n| n.is_finite()),
+            vram_gb: host.vram_gb.filter(|n| n.is_finite()),
+            memory_gb: host.memory_gb.filter(|n| n.is_finite()),
         },
     );
     Ok(out)
@@ -343,5 +377,50 @@ mod tests {
         let want = r#"{"up":false,"telemetryScope":null,"mtp":[],"tokensPerSecond":null,"timeToFirstToken":null,"inputTokens":null,"outputTokens":null,"inputTokensTotal":null,"outputTokensTotal":null,"requestCount":null,"cpuPercent":null,"gpuPercent":null,"vramGb":null,"memoryGb":null}"#;
         assert_eq!(general(&Reads::disabled()).body, want);
         assert_eq!(llamacpp(Ok(None)).body, want);
+        assert_eq!(llamacpp_with_host(Ok(None), Host::default()).body, want);
+    }
+
+    /// sbstndalton/noevia#3417: the host fields carry the model manager's figures; one it did not
+    /// measure (or a non-finite one) stays `null`, and nothing else in the answer changes.
+    #[test]
+    fn llamacpp_host_fields_come_from_the_host_reading() {
+        let host = Host {
+            cpu_percent: Some(12.5),
+            gpu_percent: None,
+            vram_gb: Some(9.25),
+            memory_gb: Some(f64::NAN),
+        };
+        let body = llamacpp_with_host(Ok(None), host).body;
+        assert_eq!(
+            body,
+            r#"{"up":false,"telemetryScope":null,"mtp":[],"tokensPerSecond":null,"timeToFirstToken":null,"inputTokens":null,"outputTokens":null,"inputTokensTotal":null,"outputTokensTotal":null,"requestCount":null,"cpuPercent":12.5,"gpuPercent":null,"vramGb":9.25,"memoryGb":null}"#
+        );
+    }
+
+    /// sbstndalton/noevia#3496: the lifetime rate needs both counters, at least 2 tokens and at least
+    /// one second of generation; it is rounded to two decimals.
+    #[test]
+    fn the_llamacpp_rate_is_tokens_over_generation_seconds() {
+        assert_eq!(
+            lifetime_token_rate(Some(25816.0), Some(518.105)),
+            Some(49.83)
+        );
+        assert_eq!(lifetime_token_rate(Some(80.0), None), None);
+        assert_eq!(lifetime_token_rate(None, Some(10.0)), None);
+        assert_eq!(lifetime_token_rate(Some(1.0), Some(1.0)), None);
+        assert_eq!(lifetime_token_rate(Some(500.0), Some(0.5)), None);
+        assert_eq!(lifetime_token_rate(Some(f64::INFINITY), Some(10.0)), None);
+        assert_eq!(lifetime_token_rate(Some(10.0), Some(f64::NAN)), None);
+        let summary = Summary {
+            tokens_per_second: Some(0.0),
+            input_tokens_total: Some(7.0),
+            output_tokens_total: Some(300.0),
+            generation_seconds_total: Some(12.0),
+            mtp: Vec::new(),
+        };
+        assert_eq!(
+            llamacpp(Ok(Some(summary))).body,
+            r#"{"up":true,"telemetryScope":"loaded model processes; counters reset on unload","mtp":[],"tokensPerSecond":25,"timeToFirstToken":null,"inputTokens":null,"outputTokens":null,"inputTokensTotal":7,"outputTokensTotal":300,"requestCount":null,"cpuPercent":null,"gpuPercent":null,"vramGb":null,"memoryGb":null}"#
+        );
     }
 }

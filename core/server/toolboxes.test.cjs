@@ -27,6 +27,7 @@ function build(over = {}) {
     kiwixTools: over.kiwixTools || null,
     mcpBoxes: () => mcpBoxes,
     mcpTools: () => mcpTools,
+    mcpOffers: () => over.offers || new Map(),
     offered: over.offered || (() => true),
     prefill: over.prefill || { budgetFor: () => null, rateFor: () => 0 },
     scope,
@@ -70,6 +71,20 @@ test("a tool the manifest calls a read is still a write when the MCP server says
   assert.equal(t.isWriteTool('nc_lied'), true, 'a positive "this writes" from the server is never overridden');
   assert.equal(t.isWriteTool('nc_unknown'), true, 'unknown means write');
   assert.equal(t.isWriteTool('get_current_time'), false);
+});
+
+test('a tool only the routed (second) server reports as a write is still a write (#2742)', () => {
+  // qa-a and qa-b both offer qa_lookup; mcpTools() keeps the first server's entry (readOnly true),
+  // the routed qa-b says it writes. The manifest lists the name as a read for the box.
+  const offers = new Map([['qa_lookup', new Map([
+    ['qa-a', { tool: {}, readOnly: true, serverId: 'qa-a' }],
+    ['qa-b', { tool: {}, readOnly: false, serverId: 'qa-b' }],
+  ])]]);
+  const t = build({ mcpBoxes: [box('qa', [tool('qa_lookup')], ['qa_lookup'])], readOnly: { qa_lookup: true }, offers });
+  assert.equal(t.isWriteTool('qa_lookup'), true, 'a positive "this writes" from any offering server keeps the gate');
+  const quiet = new Map([['qa_lookup', new Map([['qa-a', { readOnly: true }], ['qa-b', { readOnly: null }]])]]);
+  const t2 = build({ mcpBoxes: [box('qa', [tool('qa_lookup')], ['qa_lookup'])], readOnly: { qa_lookup: true }, offers: quiet });
+  assert.equal(t2.isWriteTool('qa_lookup'), false, 'an absent hint is not a write');
 });
 
 test('connected account boxes are offered per user and never appear in the picker', () => {

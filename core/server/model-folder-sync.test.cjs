@@ -167,3 +167,29 @@ test('#2305 configured loader wires the gated folder writer after manager creati
     assert.equal(writes, 1); assert.equal(reloads, 1); assert.equal(held, false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('#2841 stop() while a scan runs keeps the schedule stopped', async () => {
+  const timers = []; let release; let runs = 0;
+  const gate = new Promise((r) => { release = r; });
+  const sync = createFolderSync({ listUnregistered: async () => { runs++; await gate; return []; }, register: async () => {}, reloadPresets: async () => ({ ok: true }),
+    setTimer: (fn) => { timers.push(fn); return { unref() {} }; }, clearTimer: () => {} });
+  sync.start();
+  const tick = timers[0]();
+  while (runs === 0) await new Promise((r) => setImmediate(r));
+  sync.stop();
+  release();
+  await tick;
+  assert.equal(timers.length, 1, 'a stopped sync does not arm another scan');
+  sync.start();
+  assert.equal(timers.length, 2, 'start() after stop() arms the schedule again');
+});
+
+test('#2841 a stem listed twice is registered once and is not put on the never-retry list', async () => {
+  const registered = [];
+  const sync = createFolderSync({ listUnregistered: async () => ['dup', 'dup'],
+    register: async (s) => { if (registered.includes(s)) throw fail(409, 'name taken'); registered.push(s); }, reloadPresets: async () => ({ ok: true }) });
+  const out = await sync.run();
+  assert.deepEqual(registered, ['dup']);
+  assert.deepEqual(out.added, ['dup']);
+  assert.deepEqual(sync.skipped(), [], 'the registered stem is not remembered as refused');
+});

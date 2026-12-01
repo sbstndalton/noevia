@@ -316,7 +316,13 @@ pub(crate) fn args_of(row: &Value) -> Vec<String> {
     }
 }
 
-/// llamacpp-manager.cjs `nativeLabels`.
+/// llamacpp-manager.cjs `nativeLabels`, with one deliberate difference (sbstndalton/noevia#3481):
+/// `vision` says the model can answer a chat about an image, so a model that is not a chat model gets
+/// none, even when the router lists `image` among its input modalities (a multimodal embedding model
+/// served with an `--mmproj` is listed that way). Not a chat model is what core's chat-model-kind.cjs
+/// (and [`crate::model_kind::is_chat_generation_model`], which the role checks use) already says: an
+/// embedding or reranking flag, or `/embed|rerank/i` in the id (ASCII-only folding). Node's oracle still
+/// labels such a row `vision`; its role check refused the model either way.
 pub(crate) fn native_labels(row: &Value) -> Vec<&'static str> {
     let args = args_of(row);
     let has = |names: [&str; 2]| args.iter().any(|a| names.contains(&a.as_str()));
@@ -336,10 +342,19 @@ pub(crate) fn native_labels(row: &Value) -> Vec<&'static str> {
             .any(|m| matches!(m, Value::Str(s) if text(s) == "image")),
         _ => false,
     };
-    if image {
+    // `labels` holds only "embeddings"/"reranking" here: empty means no non-chat flag.
+    if image && labels.is_empty() && !non_chat_name(row) {
         labels.push("vision");
     }
     labels
+}
+
+/// chat-model-kind.cjs's name rule: `/embed|rerank/i` on the id, ASCII-only folding (no `u` flag).
+fn non_chat_name(row: &Value) -> bool {
+    id_of(row).is_some_and(|id| {
+        let lower = id.to_ascii_lowercase();
+        lower.contains("embed") || lower.contains("rerank")
+    })
 }
 
 pub(crate) fn labels_json(labels: &[&str]) -> JValue {
@@ -740,6 +755,62 @@ mod tests {
         assert!(!hash_id(&"a".repeat(31)));
         assert!(!hash_id(&"a".repeat(41)));
         assert!(!hash_id(&format!("{}g", "a".repeat(32))));
+    }
+
+    /// sbstndalton/noevia#3481: a multimodal embedding preset (an `--mmproj`, `image` in its input
+    /// modalities, no `--embedding` flag, as the live router lists `embeddinggemma-2-Q8_0`) is not
+    /// labelled `vision`; a chat model with the same listing still is.
+    #[test]
+    fn vision_is_a_chat_label_never_an_embedding_or_reranking_one() {
+        let row = |id: &str, args: &str| {
+            prompt_framing::json::parse_utf8(
+                format!(
+                    r#"{{"id":"{id}","status":{{"value":"unloaded","args":[{args}]}},"architecture":{{"input_modalities":["text","image","audio"]}}}}"#
+                )
+                .as_bytes(),
+                64,
+            )
+            .unwrap()
+        };
+        let mm = r#""--model","/models/m.gguf","--mmproj","/models/mmproj.gguf""#;
+        assert_eq!(
+            native_labels(&row("embeddinggemma-2-Q8_0", mm)),
+            Vec::<&str>::new()
+        );
+        assert_eq!(native_labels(&row("Syn-EMBED-mm", mm)), Vec::<&str>::new());
+        assert_eq!(
+            native_labels(&row("syn-reranker-mm", mm)),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            native_labels(&row("syn-chat-mm", r#""--embeddings","--mmproj","/m""#)),
+            vec!["embeddings"],
+            "an embedding flag is the label, never with vision"
+        );
+        assert_eq!(
+            native_labels(&row("syn-chat-mm", r#""--reranking""#)),
+            vec!["reranking"]
+        );
+        assert_eq!(
+            native_labels(&row("gemma-4-12b-it-qat-q4_0", mm)),
+            vec!["vision"]
+        );
+        // The name rule folds ASCII only, as the JS pattern without `u`: the Kelvin sign is no `k`.
+        assert_eq!(
+            native_labels(&row("syn-reran\u{212a}-chat", mm)),
+            vec!["vision"]
+        );
+        // A path naming an embedding file is not a capability (llamacpp-manager.cjs): still vision.
+        assert_eq!(
+            native_labels(&row("syn-chat", r#""--model","/models/embedding.gguf""#)),
+            vec!["vision"]
+        );
+        let text_only = prompt_framing::json::parse_utf8(
+            br#"{"id":"syn-chat","status":{"args":[]},"architecture":{"input_modalities":["text"]}}"#,
+            64,
+        )
+        .unwrap();
+        assert_eq!(native_labels(&text_only), Vec::<&str>::new());
     }
 
     #[test]

@@ -428,6 +428,10 @@ pub async fn run(args: Args) -> u8 {
         }
     };
     if let Some(app) = front.app().cloned() {
+        eprintln!(
+            "{}",
+            legacy_owner_startup_note(&app.data_root, &app.legacy_user_id)
+        );
         spawn_model_startup_check(app);
     }
     let listener = match tokio::net::TcpListener::bind((args.host.as_str(), port)).await {
@@ -835,12 +839,40 @@ pub(crate) const UNAVAILABLE: &str = "Diary storage is not available for this re
 
 /// The legacy owner's deployment-level corpus (Python's `legacy_owner` state) is not reproduced
 /// natively: answered 503 in standalone mode (see the S6 runbook: flip ON only once the legacy
-/// owner is app-managed).
+/// owner is app-managed; the release kit's `diary-switch.sh` refuses the switch while one exists,
+/// sbstndalton/noevia#3483). The first such answer of the process is logged ([`LEGACY_OWNER_REFUSED_LOG`]),
+/// so the outage is visible in the Diary log, not only to the owner.
 pub(crate) fn legacy_owner_unavailable() -> Response<Body> {
+    if first_legacy_owner_refusal() {
+        eprintln!("{LEGACY_OWNER_REFUSED_LOG}");
+    }
     server::detail(
         503,
         "The legacy Diary owner's deployment storage is not served in standalone mode.",
     )
+}
+
+/// The log line of the first refused legacy-owner request (no account id, no path).
+pub const LEGACY_OWNER_REFUSED_LOG: &str = "noevia-diary: WARNING standalone mode answered a legacy Diary owner (WebDAV storage) with 503: that owner's Diary is unavailable until DIARY_RUST_STANDALONE is rolled back or the owner is moved to app-managed storage (sbstndalton/noevia#3483)";
+
+static LEGACY_OWNER_REFUSED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// True exactly once per process: the first legacy-owner refusal.
+fn first_legacy_owner_refusal() -> bool {
+    !LEGACY_OWNER_REFUSED.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The startup line about legacy owners (sbstndalton/noevia#3483). Standalone mode always says that
+/// legacy-owner requests are answered 503; when `DIARY_LEGACY_USER_ID` names an account whose Diary
+/// is not on app-managed storage, it says that this owner's Diary is unavailable. Never names the
+/// account or a path.
+pub fn legacy_owner_startup_note(data_root: &Path, legacy_user_id: &str) -> String {
+    let uid = legacy_user_id.trim().to_ascii_lowercase();
+    if server::is_uuid(&uid) && !crate::legacy_storage::is_managed_tenant(data_root, &uid) {
+        return "noevia-diary: WARNING standalone mode: DIARY_LEGACY_USER_ID names a legacy Diary owner that is not on app-managed storage; every request of that owner is answered 503 (sbstndalton/noevia#3483). Roll back DIARY_RUST_STANDALONE or move the owner to app-managed storage.".into();
+    }
+    "noevia-diary: standalone mode: legacy Diary owners (WebDAV storage, no app-managed marker) are not served; their requests are answered 503 (sbstndalton/noevia#3483)".into()
 }
 
 /// A handler declined after its own checks: the standalone answer is a 503, never a 421.
@@ -978,6 +1010,42 @@ pub(crate) fn sanitize_backup_descriptor(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// sbstndalton/noevia#3483: the startup line warns when DIARY_LEGACY_USER_ID names a tenant that
+    /// is not app-managed, and never names the account.
+    #[test]
+    fn the_startup_note_warns_about_an_unmanaged_legacy_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let uid = "0f0f0f0f-0000-4000-8000-000000000a01";
+        let warn = legacy_owner_startup_note(dir.path(), &uid.to_ascii_uppercase());
+        assert!(
+            warn.contains("WARNING") && warn.contains("DIARY_LEGACY_USER_ID"),
+            "{warn}"
+        );
+        assert!(!warn.to_ascii_lowercase().contains(uid));
+        let root = dir.path().join("users").join(uid);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("managed-diary.active"), uid).unwrap();
+        let managed = legacy_owner_startup_note(dir.path(), uid);
+        assert!(!managed.contains("WARNING"), "{managed}");
+        assert!(managed.contains("answered 503"));
+        for none in ["", "  ", "not-a-uuid"] {
+            assert!(!legacy_owner_startup_note(dir.path(), none).contains("WARNING"));
+        }
+    }
+
+    /// The legacy-owner 503 is unchanged, and only the first one of the process is logged.
+    #[test]
+    fn the_legacy_owner_refusal_is_a_503_logged_once() {
+        let first = (0..3).filter(|_| first_legacy_owner_refusal()).count();
+        assert!(first <= 1, "logged at most once per process");
+        assert!(!first_legacy_owner_refusal());
+        let resp = legacy_owner_unavailable();
+        assert_eq!(resp.status().as_u16(), 503);
+        // No account directory or data path (the issue reference is the only slash).
+        assert!(!LEGACY_OWNER_REFUSED_LOG.contains("/users/"));
+        assert!(!LEGACY_OWNER_REFUSED_LOG.contains("DIARY_DATA_ROOT"));
+    }
 
     #[test]
     fn strict_switch_accepts_only_off_and_one() {

@@ -167,7 +167,8 @@ function knownError(e, nowMs = Date.now()) {
   if (type === 'usage_limit_reached' || /usage limit/i.test(message)) {
     const at = Number(e.resets_at) > 0 ? Number(e.resets_at) * 1000 : Number(e.resets_in_seconds) > 0 ? nowMs + Number(e.resets_in_seconds) * 1000 : null;
     const plan = typeof e.plan_type === 'string' && /^[a-z_]{1,20}$/i.test(e.plan_type) ? ` on your ${e.plan_type[0].toUpperCase()}${e.plan_type.slice(1)} plan` : '';
-    const when = at ? ` It resets at ${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC.` : '';
+    // #2692: a reset time past JS's date range (toISOString throws) reads as no reset time at all.
+    const when = at && Number.isFinite(new Date(at).getTime()) ? ` It resets at ${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC.` : '';
     return `ChatGPT usage limit reached${plan}.${when} Pick another provider in the model popup until then.`;
   }
   if (type === 'usage_not_included') return 'Your ChatGPT plan does not include the Codex usage that Sign in with ChatGPT relies on.';
@@ -181,6 +182,21 @@ const errorText = (value, fallback) => {
 };
 
 /** Turns the upstream event stream into the parts the chat loop understands, in order. */
+/** The events of `stream` (sseEvents), with one change: once the reader stops after a terminal event, a rejection
+ *  from closing the body (a connection reset after the last event, #2716) is dropped. The reply was read to its end;
+ *  a body failure before that still throws from next(). */
+async function* sseEventsToEnd(stream) {
+  const events = sseEvents(stream);
+  try {
+    for (;;) {
+      const next = await events.next();
+      if (next.done) return;
+      yield next.value;
+    }
+  } finally {
+    try { await events.return(); } catch { /* the body failed while closing, after the part that matters was read */ }
+  }
+}
 async function* chatParts(stream) {
   const toolIndex = new Map(); // upstream item id -> tool_calls index
   const argsSent = new Set();
@@ -195,7 +211,7 @@ async function* chatParts(stream) {
   // response.completed.output empty after streaming items. Text is rebuilt from whichever arrived.
   const messageText = (item) => (Array.isArray(item.content) ? item.content : [])
     .map((c) => (record(c) && (c.type === 'output_text' || c.type === 'text') && typeof c.text === 'string' ? c.text : '')).join('');
-  for await (const evt of sseEvents(stream)) {
+  for await (const evt of sseEventsToEnd(stream)) {
     const item = record(evt.item);
     switch (evt.type) {
       case 'response.output_text.delta':
@@ -469,17 +485,20 @@ function createChatGptOAuth({ db, broker, signal = () => '', fetchImpl = (...arg
       if (!/\/chat\/completions$/.test(pathname)) return errorResponse(404, 'Only chat completions are available through ChatGPT.');
       let body;
       try { body = JSON.parse(String(init.body || '')); } catch { return errorResponse(400, 'The chat request was not valid JSON.'); }
+      // #2693: the literal `null` parses but has no fields; it is refused like any other unreadable body.
+      if (body === null) return errorResponse(400, 'The chat request was not valid JSON.');
       const model = String(body.model || '');
       // The account's catalogue is the allowlist (fork 1bc2913/3b04587). If it cannot be read the
       // request goes ahead and the backend decides; a known miss is refused plainly.
       if (!model) return errorResponse(400, 'Choose a ChatGPT model in the model popup.');
-      const catalogue = await modelCatalogue(userId).catch(() => null);
-      if (Array.isArray(catalogue) && catalogue.length && !catalogue.some((m) => m.slug === model)) {
-        return errorResponse(400, `${model.slice(0, 80)} is not available on your ChatGPT account. Choose one of: ${catalogue.slice(0, 8).map((m) => m.slug).join(', ')}.`);
+      // #2715: anything but a list means the account's models could not be read.
+      const catalogue = await modelCatalogue(userId).then((list) => (Array.isArray(list) ? list : null), () => null);
+      if (Array.isArray(catalogue) && catalogue.length && !catalogue.some((m) => record(m) && m.slug === model)) {
+        return errorResponse(400, `${model.slice(0, 80)} is not available on your ChatGPT account. Choose one of: ${catalogue.slice(0, 8).map((m) => (record(m) ? m.slug : null)).filter(Boolean).join(', ')}.`);
       }
       const wantsStream = body.stream === true;
       const request = toResponsesRequest(body);
-      const info = catalogue?.find((m) => m.slug === model);
+      const info = catalogue?.find((m) => record(m) && m.slug === model);
       // #1311: an explicit effort the basic mapping does not forward (xhigh, max, ultra, or any
       // other level) is either sent, when this model's published list offers it, or refused with
       // the levels it does offer. It is never dropped, which would answer at a level nobody chose.
@@ -518,7 +537,8 @@ function createChatGptOAuth({ db, broker, signal = () => '', fetchImpl = (...arg
       if (r.headers.get('x-noevia-provider-message') === '1') return r;
       if (!r.ok || !r.body) {
         const text = (await readCappedText(r, 64 * 1024).catch(() => ({ text: '' }))).text;
-        return errorResponse(r.status || 502, upstreamMessage(text, r.status));
+        // #2714: a Response cannot carry a body with a null-body status, so those answer 502.
+        return errorResponse([204, 205, 304].includes(r.status) ? 502 : r.status || 502, upstreamMessage(text, r.status));
       }
       if (wantsStream) {
         const parts = chatParts(r.body);

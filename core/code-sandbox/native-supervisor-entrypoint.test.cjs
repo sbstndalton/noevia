@@ -82,19 +82,28 @@ function fixture(t) {
 
 test('Docker source pins the native archive and leaves verifier on explicit Node command', () => {
   assert.match(dockerfile, /NATIVE_SUPERVISOR_RS_REF=120533acc5362a81a2c24483320534873d402f9d/);
-  assert.match(dockerfile, /NATIVE_SUPERVISOR_RS_SHA256=18add3ce17a73666a3673ea16d94b5b4d88b81a204cad214ffd8a4e1cbe8026c/);
+  assert.match(dockerfile, /NATIVE_SUPERVISOR_RS_SHA256=cb46b3e15adcdd315ca4b42181db54ac56e9aa82a29563841c1254739d7911d6/);
   assert.match(dockerfile, /sha256sum -c -/);
   assert.match(dockerfile, /cargo build --locked --release -p code-sandbox-supervisor --bins/);
   assert.match(dockerfile, /COPY --from=native-supervisor --chmod=0555 .*code-sandbox-supervisor/);
   assert.match(dockerfile, /COPY --from=native-supervisor --chmod=0555 .*code-sandbox-session-exec/);
   assert.match(dockerfile, /COPY --chmod=0555 native-supervisor-entrypoint\.sh \/srv\/native-supervisor-entrypoint\.sh/);
-  assert.match(dockerfile, /COPY supervisor\.cjs pi-acp-bridge\.cjs verifier\.cjs/);
+  assert.match(dockerfile, /^COPY supervisor\.cjs pi-acp-bridge\.cjs \.\/$/m);
   assert.match(dockerfile, /CMD \["\/srv\/native-supervisor-entrypoint\.sh"\]/);
   assert.doesNotMatch(dockerfile, /^ENTRYPOINT\b/m);
   assert.match(dockerfile, /FROM node:22-bookworm-slim\s*$/m);
   assert.match(dockerfile, /ARG HARNESS_VERSION=1\.18\.31/);
   assert.match(dockerfile, /^USER node$/m);
   assert.match(dockerfile, /^EXPOSE 8030$/m);
+});
+
+test('runtime stage installs Debian python3 without pip, venv or dev headers (#3498)', () => {
+  const runtime = dockerfile.slice(dockerfile.search(/^FROM node:22-bookworm-slim\s*$/m));
+  const install = runtime.match(/apt-get install -y --no-install-recommends ([^\\\n]+)/);
+  assert.ok(install, 'runtime stage apt-get install line');
+  const packages = install[1].trim().split(/\s+/);
+  assert.deepEqual(packages, ['git', 'ca-certificates', 'python3']);
+  assert.doesNotMatch(runtime, /python3-(pip|venv|dev)|python3\.\d+-dev|\bpip3? install\b/);
 });
 
 test('default and explicit Node rollback exec the existing supervisor, even without native binaries', (t) => {

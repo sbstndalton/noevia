@@ -1923,3 +1923,80 @@ async fn healthcheck_reads_yaml_port_and_token_like_standalone() {
         (8010, None)
     );
 }
+
+/// sbstndalton/noevia#3483, the real binary on loopback: with DIARY_LEGACY_USER_ID naming a tenant
+/// that is not app-managed, standalone startup logs the WARNING; that owner's requests are 503 and
+/// only the first is logged; nothing in the log names the account. Synthetic data only.
+#[tokio::test]
+async fn standalone_binary_logs_the_legacy_owner_at_startup_and_its_first_503() {
+    use std::io::{Read, Write};
+    let tmp = TempDir::new().unwrap();
+    let data_root = tmp.path().join("data");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&data_root).unwrap();
+    let llm_url = start_mock_llm().await;
+    write_test_config_dir(&config_dir, &llm_url, &data_root);
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let log = tmp.path().join("stderr.log");
+    let mut child = Command::new(bin())
+        .args([
+            "--standalone",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ])
+        .current_dir(tmp.path())
+        .env("DIARY_RUST_STANDALONE", "1")
+        .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
+        .env("DIARY_DATA_ROOT", &data_root)
+        .env("DIARY_LEGACY_USER_ID", UID_OWNER_LEGACY)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let get = |path: &str| -> u16 {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {AUTH_TOKEN}\r\nX-Cowork-User-ID: {UID_OWNER_LEGACY}\r\nX-Cowork-Legacy-Owner: 1\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out.split_whitespace().nth(1).unwrap().parse().unwrap()
+    };
+    let mut ready = false;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ready, "standalone binary did not listen");
+    for path in ["/api/months", "/api/storage-status", "/api/months"] {
+        assert_eq!(get(path), 503, "{path}");
+    }
+    let pid = nix::unistd::Pid::from_raw(child.id() as i32);
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains("WARNING standalone mode: DIARY_LEGACY_USER_ID names a legacy Diary owner"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches(standalone::LEGACY_OWNER_REFUSED_LOG).count(),
+        1,
+        "{text}"
+    );
+    assert!(!text.contains(UID_OWNER_LEGACY), "{text}");
+    assert!(!user_root(&data_root, UID_OWNER_LEGACY)
+        .join("index.db")
+        .exists());
+}
