@@ -23,7 +23,11 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if !cfg!(feature = "native-laya") {
         return Err("native-laya feature required".into());
     }
-    let config = sensitivity_service::Config::production();
+    let mut config = sensitivity_service::Config::production();
+    // noevia#3096: the new NOEVIA_SYSTEM_ONE_* names win; the old LAYA_* names still work.
+    let env = |name: &str| std::env::var_os(name);
+    config.api_key = sensitivity_service::api_key_from_lookup(&env)?;
+    config.allowed_hosts = sensitivity_service::allowed_hosts_from_lookup(&env)?;
     // Install shutdown handlers before the90-second engine startup.
     // Cancelling Pool::start drops its owned process-group guards.
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

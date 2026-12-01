@@ -92,14 +92,22 @@ struct Front {
 }
 
 async fn front(dir: &std::path::Path) -> Front {
+    front_with(dir, &[]).await
+}
+
+/// [`front`] with more deployment environment (name, value) pairs.
+async fn front_with(dir: &std::path::Path, extra: &[(&'static str, &str)]) -> Front {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let env = HashMap::from([
+    let mut env = HashMap::from([
         ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
         ("UI_DATA_DIR", dir.display().to_string()),
         ("PUBLIC_ORIGIN", format!("http://{addr}")),
         ("COWORK_DECISION_URL", "http://laya:8040".to_string()),
     ]);
+    for (name, value) in extra {
+        env.insert(*name, (*value).to_string());
+    }
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     let (tx, rx) = oneshot::channel();
     let task = tokio::spawn(serve(listener, app, Limits::default(), async {
@@ -460,6 +468,259 @@ async fn decision_connection_test_policy() {
         )
         .unwrap(),
         0
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn saving_decision_settings_refreshes_feature_context_without_503() {
+    use server_account::feature_context::{
+        source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ChoiceReason,
+        ContextSource, Control, Registration, Reply, Snapshot, Uuid,
+    };
+    use std::time::{Duration, Instant};
+
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let start_id = "11111111111111111111111111111111";
+    let env = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", d.path().display().to_string()),
+        ("PUBLIC_ORIGIN", format!("http://{addr}")),
+        ("NOEVIA_START_ID", start_id.to_string()),
+    ]);
+    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    // Register an active feature runtime context before any decision URL is configured.
+    let layer = app.feature_context.clone().unwrap();
+    let controller = layer.controller();
+    let writer = app.writes.writer().unwrap();
+    let initial_snapshot = writer
+        .read(|r| {
+            Ok(Snapshot {
+                decision: source_fingerprint(r, ContextSource::Decision)?,
+                machines: source_fingerprint(r, ContextSource::InferenceMachines)?,
+                choice: Some(ChoiceReason::Unconfigured),
+                system_one_unconfigured: true,
+            })
+        })
+        .unwrap();
+    let facts = BootFacts {
+        env: [None; 23],
+        restart: [false, false],
+        browser: BrowserFact::Available,
+        code: false,
+        trust_proxy: false,
+    };
+    let cancel = Cancellation::default();
+    let control = Control {
+        request: Uuid::new_v4(),
+        deadline: Instant::now() + Duration::from_secs(5),
+        cancelled: cancel.signal(),
+    };
+    let reg = Registration {
+        boot: Uuid::new_v4(),
+        session: Uuid::new_v4(),
+        facts: facts.clone(),
+        snapshot: initial_snapshot,
+    };
+    assert!(matches!(
+        controller
+            .register(&writer, &control, reg, |tx| {
+                startup::initialize(tx, &facts, 1_700_000_000_000)
+            })
+            .unwrap(),
+        Reply::Ready(_)
+    ));
+
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(serve(listener, app.clone(), Limits::default(), async {
+        let _ = rx.await;
+    }));
+    let csrf = format!("Origin: http://{addr}\r\nX-CSRF-Token: csrf\r\n");
+
+    // Before saving decision settings: GET /api/features works (200).
+    let (status, _) = call(addr, "GET", "/api/features", ADMIN, "", b"").await;
+    assert_eq!(status, 200);
+
+    // Save decision settings via PUT /api/admin/decision-settings (#3099).
+    let (status, _) = call(
+        addr,
+        "PUT",
+        P,
+        ADMIN,
+        &csrf,
+        br#"{"url":"http://192.168.1.20:8040","timeoutMs":1500}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    // Immediately after save (with no renewal RPC): feature reads, admin feature toggles, and
+    // nativeClientAuth lookup must all succeed (never 503 FEATURE_RUNTIME_CONTEXT_UNAVAILABLE).
+    let (status, body) = call(addr, "GET", "/api/features", ADMIN, "", b"").await;
+    assert_eq!(status, 200, "GET /api/features after save: {body}");
+    let (status, body) = call(
+        addr,
+        "PUT",
+        "/api/admin/features/stepSupervision",
+        ADMIN,
+        &csrf,
+        br#"{"enabled":true}"#,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "PUT /api/admin/features/stepSupervision after save: {body}"
+    );
+    assert!(body.contains("\"enabled\":true"), "{body}");
+    let native_auth = writer
+        .read(|r| {
+            server_account::features::enabled(
+                &controller,
+                r,
+                server_features::Feature::NativeClientAuth,
+            )
+        })
+        .unwrap();
+    assert!(!native_auth);
+
+    // Resetting decision settings via DELETE also keeps feature reads alive immediately.
+    let (status, _) = call(addr, "DELETE", P, ADMIN, &csrf, b"").await;
+    assert_eq!(status, 200);
+    let (status, body) = call(addr, "GET", "/api/features", ADMIN, "", b"").await;
+    assert_eq!(status, 200, "GET /api/features after reset: {body}");
+
+    let _ = tx.send(());
+    let _ = task.await;
+}
+
+/// A loopback health server that records the raw request it was asked.
+async fn recording_upstream() -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else {
+                return;
+            };
+            let sink = std::sync::Arc::clone(&sink);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                sink.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = s.write_all(ok_json(r#"{"ready":true}"#).as_bytes()).await;
+            });
+        }
+    });
+    (addr, seen)
+}
+
+/// noevia#3096: Settings -> "Test connection" asks `/health` with the system-one key when the URL
+/// is the deployment's own decision host: `NOEVIA_SYSTEM_ONE_API_KEY` first, else `LAYA_API_KEY`,
+/// and never with the key when none is set or the host is not the deployment's own. The key
+/// never appears in the reply.
+#[tokio::test]
+async fn decision_connection_test_sends_the_system_one_key() {
+    type Extra = &'static [(&'static str, &'static str)];
+    let cases: [(Extra, Option<&str>); 6] = [
+        // Switch off: no key set, no header.
+        (&[], None),
+        // Each spelling alone.
+        (&[("LAYA_API_KEY", "syn-old")], Some("Bearer syn-old")),
+        (
+            &[("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new")],
+            Some("Bearer syn-new"),
+        ),
+        // The new name wins.
+        (
+            &[
+                ("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new"),
+                ("LAYA_API_KEY", "syn-old"),
+            ],
+            Some("Bearer syn-new"),
+        ),
+        // An empty new name falls through to the old one.
+        (
+            &[
+                ("NOEVIA_SYSTEM_ONE_API_KEY", ""),
+                ("LAYA_API_KEY", "syn-old"),
+            ],
+            Some("Bearer syn-old"),
+        ),
+        // A key that is not printable ASCII is never sent.
+        (&[("NOEVIA_SYSTEM_ONE_API_KEY", "has space")], None),
+    ];
+    for (extra, expected) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let _db = seed(d.path());
+        let (up, seen) = recording_upstream().await;
+        // The deployment's own decision host is the loopback address the probe will ask.
+        let own = format!("http://127.0.0.1:{}", up.port());
+        let mut env = vec![("COWORK_DECISION_URL", own.as_str())];
+        env.extend_from_slice(extra);
+        let f = front_with(d.path(), &env).await;
+        let csrf = format!("Origin: http://{}\r\nX-CSRF-Token: csrf\r\n", f.addr);
+        let body = format!(
+            r#"{{"url":"http://127.0.0.1:{}","timeoutMs":1500}}"#,
+            up.port()
+        );
+        let (status, reply) = call(f.addr, "POST", T, ADMIN, &csrf, body.as_bytes()).await;
+        assert_eq!(status, 200, "{extra:?}: {reply}");
+        assert!(
+            !reply.contains("syn-") && !reply.contains("has space"),
+            "{reply}"
+        );
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{extra:?}");
+        let auth: Vec<&str> = requests[0]
+            .lines()
+            .filter(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+            .collect();
+        match expected {
+            Some(value) => assert_eq!(
+                auth,
+                [format!("authorization: {value}").as_str()],
+                "{extra:?}"
+            ),
+            None => assert!(auth.is_empty(), "{extra:?}: {auth:?}"),
+        }
+        f.stop().await;
+    }
+
+    // A host that is not the deployment's own never gets the key, even with the switch on.
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let (up, seen) = recording_upstream().await;
+    let f = front_with(
+        d.path(),
+        &[
+            ("COWORK_DECISION_URL", "http://laya:8040"),
+            ("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new"),
+            ("LAYA_API_KEY", "syn-old"),
+        ],
+    )
+    .await;
+    let csrf = format!("Origin: http://{}\r\nX-CSRF-Token: csrf\r\n", f.addr);
+    let body = format!(
+        r#"{{"url":"http://127.0.0.1:{}","timeoutMs":1500}}"#,
+        up.port()
+    );
+    let (status, reply) = call(f.addr, "POST", T, ADMIN, &csrf, body.as_bytes()).await;
+    assert_eq!(status, 200, "{reply}");
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        !requests[0].to_ascii_lowercase().contains("authorization:"),
+        "{}",
+        requests[0]
     );
     f.stop().await;
 }

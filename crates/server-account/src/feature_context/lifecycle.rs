@@ -558,6 +558,46 @@ impl Controller {
         }
         Ok(result)
     }
+
+    /// Run a settings write that changes a feature-context source row (such as
+    /// `decision:configuration`) and refresh the active session's snapshot from the committed
+    /// state in the same step so feature reads never go 503 while waiting for the next renewal
+    /// (noevia#3099). If no session is currently active (e.g. before registration), the write
+    /// still commits normally.
+    pub fn write_and_refresh<T>(
+        &self,
+        writer: &Writer,
+        action: impl FnOnce(&WriteTx<'_>) -> Result<(T, Option<Snapshot>), StoreError>,
+    ) -> Result<T, StoreError> {
+        let _permit = self.runtime.operation_permit()?;
+        let (result, next_snapshot) = writer.write(action)?;
+        if let Some(mut snapshot) = next_snapshot {
+            if snapshot.validate().is_ok()
+                && writer
+                    .read(|reader| {
+                        self.runtime.check_incarnation(reader)?;
+                        snapshot.check_sources(reader)
+                    })
+                    .is_ok()
+            {
+                let mut state = self.state()?;
+                state.expire(self.now());
+                if let Some(session) = state.current {
+                    if let Some(record) = state.sessions.get_mut(&session) {
+                        if matches!(record.reply, Reply::Ready(_)) {
+                            if record.snapshot.choice == Some(ChoiceReason::Unsupported)
+                                && snapshot.choice.is_none()
+                            {
+                                snapshot.choice = Some(ChoiceReason::Unsupported);
+                            }
+                            record.snapshot = snapshot;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
 }
 
 #[cfg(test)]
@@ -1237,6 +1277,45 @@ mod tests {
         f.controller
             .release(&f.writer, &c, first.boot, first.session)?;
         assert!(matches!(native(&f, 72, 73)?, Reply::Ready(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn write_and_refresh_updates_active_snapshot_and_allows_subsequent_renew() -> Result<(), Error>
+    {
+        let f = fixture()?;
+        let admission = ready(&f)?;
+        // Save a decision configuration row inside write_and_refresh.
+        f.controller.write_and_refresh(&f.writer, |tx| {
+            tx.set_decision_configuration(
+                server_store::RustDecisionSettings::owned(),
+                r#"{"url":"http://192.168.1.20:8040","timeoutMs":1500}"#,
+            )?;
+            let r = tx.reader();
+            let snap = Snapshot {
+                decision: source_fingerprint(&r, ContextSource::Decision)?,
+                machines: source_fingerprint(&r, ContextSource::InferenceMachines)?,
+                choice: None,
+                system_one_unconfigured: false,
+            };
+            Ok(((), Some(snap)))
+        })?;
+        // Immediate reads succeed with the updated availability and same admission.
+        let view = f.writer.read(|r| f.controller.view(r))?;
+        assert!(view.admission == admission);
+        assert!(view.snapshot.choice.is_none());
+        assert!(!view.snapshot.system_one_unconfigured);
+        // Subsequent normal renewal from the producer (sequence = 1) still succeeds.
+        let (_cancel, c) = control(11);
+        let reply = f.controller.renew(
+            &f.writer,
+            &c,
+            Uuid::from_u128(1),
+            Uuid::from_u128(2),
+            1,
+            view.snapshot,
+        )?;
+        assert!(reply == Reply::Ready(admission));
         Ok(())
     }
 }
