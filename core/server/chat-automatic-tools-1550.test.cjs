@@ -56,12 +56,13 @@ const stream = (...frames) => ({ ok: true, body: (async function* () { for (cons
  */
 async function run(t, { message, route = 'fast', project = AUTO_PROJECT, nextcloudReady = true, driveConnected = false,
   boxes = [WEB, NC_FILES, NC_NOTES, MAIL_WRITES_ONLY], router = null, provider = { id: 'default', baseUrl: 'http://default.invalid' },
-  roles = ROLES, toolBudget = null, gateOn = true, chatWide = false, replies = null } = {}) {
+  roles = ROLES, toolBudget = null, gateOn = true, chatWide = false, replies = null,
+  toolResult = (name) => `synthetic result of ${name}` } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-automatic-tools-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const events = [], res = new EventEmitter();
   res.writeHead = () => {}; res.write = (line) => { if (String(line).startsWith('data: ')) events.push(JSON.parse(String(line).slice(6))); };
   res.end = () => { res.writableEnded = true; res.emit('finish'); };
-  const requests = [], ran = [], gateOffered = [], approvals = [];
+  const requests = [], ran = [], ranArgs = [], gateOffered = [], approvals = [];
   // `replies`: the model's answer per request (a frame); after the list, plain text.
   const fetch = async (url, init) => {
     requests.push({ url: String(url), body: JSON.parse(init.body) });
@@ -98,7 +99,7 @@ async function run(t, { message, route = 'fast', project = AUTO_PROJECT, nextclo
     rag: { filesContext: async () => null }, prefill: { recordSample() {} }, reduceToolResult: (text) => ({ text: String(text) }), diaryExtras: require('./diary-extras.cjs'),
     DIARY_BASE: 'http://fixture.invalid', TOOL_RESULT_CAP: 8000, json: () => {}, saveChats() {}, endpointApproved: () => true, diaryHeaders: () => ({}),
     grantContext: async raw => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }), chatWideApproved: () => chatWide, recordUsage() {}, recordToolUse() {},
-    executeToolCall: async (_project, name) => { ran.push(name); return `synthetic result of ${name}`; },
+    executeToolCall: async (_project, name, args) => { ran.push(name); ranArgs.push(args); return toolResult(name); },
     awaitApproval: async (request) => { approvals.push(request); return 'decline'; },
   });
   await handleChat({}, res, project
@@ -106,7 +107,7 @@ async function run(t, { message, route = 'fast', project = AUTO_PROJECT, nextclo
     : { spaceId: 'free', chatId: 'fixture-free-chat', message }, { user });
   const first = requests[0]?.body || {};
   return {
-    events, requests, ran, gateOffered, approvals,
+    events, requests, ran, ranArgs, gateOffered, approvals,
     pending: events.filter((e) => e.type === 'tool_pending').map((e) => e.name),
     model: first.model,
     tools: (first.tools || []).map((x) => x.function.name),
@@ -261,4 +262,43 @@ test('#1550 review: an added box never pushes the core tools out of a small mode
   assert.ok(r.tools.includes('read_project_file'));
   assert.ok(r.tools.includes('nc_calendar_synthetic_0'), 'the added box follows, as far as the budget goes');
   assert.ok(!r.tools.includes('tavily_search'), '"this week" beside a Nextcloud box does not add the web');
+});
+
+// #3494 (live QA): the gate's prefetched search carried the whole question, citation instruction included
+// ("the latest stable version of ... released? Cite your sources"), and the client was sent only the first 300
+// characters of the result, so the sources a reply cited could not be checked.
+const RUST_QUESTION = 'What is the latest stable version of the Rust programming language, and when was it released? Cite your sources.';
+
+test('#3494: the prefetched web search runs a cleaned query, not the citation instruction', async (t) => {
+  const r = await run(t, { message: RUST_QUESTION });
+  assert.deepEqual(r.ran, ['tavily_search']);
+  const sent = JSON.parse(r.ranArgs[0]);
+  assert.doesNotMatch(sent.query, /cite|sources/i, `the search query keeps no citation instruction (got ${JSON.stringify(sent.query)})`);
+  assert.doesNotMatch(sent.query, /[?.!]\s*$/, 'no trailing punctuation');
+  assert.match(sent.query, /latest stable version of the Rust programming language/);
+  const chip = r.events.find((e) => e.type === 'tool' && e.name === 'tavily_search');
+  assert.equal(chip.args, r.ranArgs[0], 'the chip shows the query that ran');
+});
+
+test('#3494: the client gets up to 4000 characters of a search result, not 300', async (t) => {
+  const long = `{"results":[{"url":"https://example.invalid/rust","content":"${'Rust 1.100.1 stable. '.repeat(600)}"}]}`;
+  const r = await run(t, { message: RUST_QUESTION, toolResult: () => long });
+  const result = r.events.find((e) => e.type === 'tool_result' && e.name === 'tavily_search');
+  assert.equal(result.text.length, 4000, `client text length ${result.text.length}`);
+  assert.equal(result.text, long.slice(0, 4000));
+});
+
+test('#3494: the client copy is bounded per result and per reply', () => {
+  const { createClientResultBudget, headUnits } = require('./tool-result-client.cjs');
+  const take = createClientResultBudget();
+  const big = 'a'.repeat(10000);
+  assert.deepEqual([1, 2, 3, 4, 5].map(() => take(big).length), [4000, 4000, 4000, 4000, 300], 'the 16000 total is spent, then 300 each');
+  const small = createClientResultBudget();
+  assert.equal(small('short'), 'short');
+  assert.equal(small(null), '');
+  const part = createClientResultBudget({ perResult: 4000, perTurn: 5000 });
+  assert.equal(part(big).length, 4000);
+  assert.equal(part(big).length, 1000, 'what is left of the total');
+  assert.equal(part(big).length, 300, 'the floor');
+  assert.equal(headUnits('ab\u{1F600}', 3), 'ab', 'never half a surrogate pair');
 });

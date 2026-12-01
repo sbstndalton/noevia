@@ -373,7 +373,8 @@ test('an oversized tool result is compacted for the model, and the chip still sh
   // The chip is the user's view and comes from the real result, not the
   // model's copy — a reduction must never change what the user is shown.
   const chip = f.events.find((e) => e.type === 'tool_result');
-  assert.equal(chip.text, raw.slice(0, 300));
+  // #3494: the client gets up to 4000 characters of the real result (tool-result-client.cjs).
+  assert.equal(chip.text, raw.slice(0, 4000));
 });
 
 test('a small tool result reaches the model byte-identical inside its untrusted frame', async () => {

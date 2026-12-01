@@ -978,7 +978,7 @@ impl<H: Host> Turn<'_, H> {
                         vec![
                             ("index", js::n(self.exchange.tool_offset + i)),
                             ("name", js::s(c.name.clone())),
-                            ("text", js::s(js::slice(&reply, 300))),
+                            ("text", js::s(gate.client_text(&reply))),
                         ],
                     ));
                     s.messages.push(js::obj([
@@ -1041,11 +1041,14 @@ impl<H: Host> Turn<'_, H> {
         {
             return false;
         }
+        // #3494: the gate builds a search query from the whole message; it goes through the cleaner a search the
+        // model makes itself goes through, so "... Cite your sources." never reaches the search engine. Any prefetched
+        // tool that carries a `query` is cleaned, whatever its name.
         let call = Call {
             index: 0.0,
             id: js::s(format!("gate-{}", host.uuid())),
             name: tool.to_string(),
-            args: js::stringify(args),
+            args: crate::helpers::clean_prefetch_args(tool, &js::stringify(args)).into_owned(),
             too_large: false,
         };
         let index = self.exchange.tool_offset;
@@ -1063,7 +1066,7 @@ impl<H: Host> Turn<'_, H> {
             vec![
                 ("index", js::n(index)),
                 ("name", js::s(call.name.clone())),
-                ("text", js::s(js::slice(&result, 300))),
+                ("text", js::s(gate.client_text(&result))),
             ],
         ));
         self.exchange.tool_offset = index + 1.0;

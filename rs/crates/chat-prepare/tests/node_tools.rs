@@ -645,6 +645,36 @@ fn replay(f: &JValue, c: &JValue) -> Result<(), String> {
         JValue::Bool(turn.cloud_ungranted),
     );
     let sel = offer::select(&turn);
+    // #3492 (core #3522, a named difference): the recording predates the rule that a box the account cannot use is
+    // not offered however it was chosen. Node's recorded `selectedBoxes` of such a turn still holds those boxes; the port's
+    // is the recorded one without them, and what is derived from the selection (routing, tools, frame) is no longer
+    // comparable, so the turn is checked on that alone (rs/crates/chat-prepare/tests/nextcloud_ready.rs covers the rule).
+    let node_selected = texts(out.get("selectedBoxes"));
+    let dropped: Vec<&String> = node_selected
+        .iter()
+        .filter(|id| {
+            cat.boxes
+                .iter()
+                .rfind(|b| &b.id == *id)
+                .is_some_and(|b| !ready_fn(b))
+        })
+        .collect();
+    if !dropped.is_empty() {
+        let want: Vec<String> = node_selected
+            .iter()
+            .filter(|id| !dropped.contains(id))
+            .cloned()
+            .collect();
+        return if stringify(&strs(&want)) == stringify(&strs(&sel.selected)) {
+            Ok(())
+        } else {
+            Err(format!(
+                "selectedBoxes (#3492: the not-ready boxes are dropped)\n  node: {}\n  rust: {}",
+                stringify(&strs(&want)),
+                stringify(&strs(&sel.selected))
+            ))
+        };
+    }
     same(
         "automaticTools",
         out.get("automaticTools"),

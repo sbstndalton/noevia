@@ -48,6 +48,7 @@ use std::sync::Mutex;
 
 use js_json::JValue;
 
+use crate::client_result::ClientResults;
 use crate::host::{EditTarget, GrantRun, Host, Ran, Target, ToolRun};
 use crate::js;
 use crate::skills::Skills;
@@ -248,6 +249,8 @@ pub struct Tools<'a> {
     pub declined: Vec<String>,
     not_approved: HashSet<String>,
     not_run: HashSet<String>,
+    /// #3494: what the client is sent of each tool result, bounded per result and per reply.
+    client: ClientResults,
 }
 
 fn audit_denied<H: Host>(host: &H, name: &str, reason: &str) {
@@ -340,7 +343,13 @@ impl<'a> Tools<'a> {
             declined: Vec::new(),
             not_approved: HashSet::new(),
             not_run: HashSet::new(),
+            client: ClientResults::default(),
         }
+    }
+
+    /// #3494: the client's copy of one tool result (`clientToolText`), charged to the reply's total.
+    pub fn client_text(&mut self, result: &str) -> String {
+        self.client.take(result)
     }
 
     fn route(&self, name: &str) -> Option<&str> {
@@ -544,7 +553,7 @@ impl<'a> Tools<'a> {
             ("type", js::s("tool_result")),
             ("index", js::n(offset + call.index)),
             ("name", js::s(call.name.clone())),
-            ("text", js::s(js::slice(&result, 300))),
+            ("text", js::s(self.client.take(&result))),
         ];
         if applied {
             event.push(("applied", JValue::Bool(true)));
