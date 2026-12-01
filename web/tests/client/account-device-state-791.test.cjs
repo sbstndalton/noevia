@@ -24,7 +24,7 @@ function load(name, requireMap, extra = {}) {
   const exports_ = {};
   const code = ts.transpileModule(fs.readFileSync(src(name), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const globals = { localStorage: global.localStorage, ...extra };
-  vm.runInNewContext(code, { exports: exports_, require: (id) => (id === './safe-storage' ? safeStorageModule(globals) : requireMap[id]), ...globals, JSON, Date, Object });
+  vm.runInNewContext(code, { exports: exports_, require: (id) => (id === './safe-storage' ? safeStorageModule(globals) : id === './legacy-wire-names' && !(id in requireMap) ? load('legacy-wire-names.ts', {}) : requireMap[id]), ...globals, JSON, Date, Object });
   return exports_;
 }
 // #905: sign-in and sign-out also claim and clear the cached account preferences.

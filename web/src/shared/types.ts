@@ -1,3 +1,4 @@
+import type { WireCodeTaskMode } from './legacy-wire-names';
 export type Role = 'user' | 'assistant';
 
 export interface RoutingDecision {
@@ -6,7 +7,8 @@ export interface RoutingDecision {
   selectedRole: string | null;
   effectiveRole: string;
   backend: 'decision-service' | 'llama-logit' | 'legacy';
-  model: 'convaiinnovations/laya' | null;
+  /** The decision model the server named, as it sent it; display only. */
+  model: string | null;
   calibrated: false;
   latencyMs: number | null;
   status: 'accepted' | 'fallback';
@@ -72,9 +74,9 @@ export interface Message {
   stats?: MessageStats;
   /** Set when this message was edited and the exchange re-run from here. */
   edited?: boolean;
-  /** A Cowork turn (#236): the code task this reply follows, shown as an inline task card. */
-  coworkTask?: CoworkTaskRef;
-  /** A Cowork start that failed keeps its repository so Retry uses the same harness. */
+  /** A Task turn (#236): the code task this reply follows, shown as an inline task card. Saved-chat field name (server rename pending). */
+  coworkTask?: CodeTaskRef;
+  /** A Task start that failed keeps its repository so Retry uses the same harness. Saved-chat field name (server rename pending). */
   coworkRepository?: string;
   /** The project passages placed in this reply's prompt (#552), in prompt order. */
   sources?: SourceRef[];
@@ -138,8 +140,8 @@ export interface ReplyPause {
 /** One project source the model was given for a reply. `file` is the project file's name. */
 export interface SourceRef { id: string; file: string; snippet: string; kind: 'excerpt' | 'file'; score?: number }
 
-/** The code task a Cowork reply started; the card reads its live state from the code API. */
-export interface CoworkTaskRef { projectId: string; taskId: string; repository: string }
+/** The code task a Task reply started; the card reads its live state from the code API. */
+export interface CodeTaskRef { projectId: string; taskId: string; repository: string }
 
 /** What a finished reply cost. Token counts come from the provider's own
  *  usage chunk (never estimated locally); elapsedMs is measured client-side
@@ -239,7 +241,7 @@ export interface ProjectAsset {
 }
 
 /** Values once recorded in `Project.modes` (storage name only since #1576). */
-export type ProjectMode = 'chat' | 'cowork' | 'code';
+export type ProjectMode = 'chat' | WireCodeTaskMode | 'code';
 
 export interface Project {
   reasoningEffort?: 'default' | 'low' | 'high' | null;
@@ -274,7 +276,7 @@ export interface Project {
   /** #1007: this chat's or project's own routing mode; absent follows the account's. */
   routingMode?: { mode: 'local' | 'cloud' | 'hybrid'; whenSensitive: 'ask' | 'local' };
   /** #1576: informational only. Every project is a chat project; Task is a per-send composer
-   *  choice. Older data may still hold 'cowork' or 'code' here; this client never reads or sends it. */
+   *  choice. Older data may still hold the code-task value or 'code' here; this client never reads or sends it. */
   modes?: ProjectMode[];
   /** Which modes receive the others' context (shared-context.cjs); both off by default. */
   sharedContext?: { chat: boolean; code: boolean };
@@ -334,7 +336,7 @@ export interface ChatMeta {
   /** Hidden from the default lists, still reachable under Archived. */
   archived?: boolean;
   /** The session's harness (#236). Absent means Chat, as for every chat before modes. */
-  mode?: 'chat' | 'cowork';
+  mode?: 'chat' | WireCodeTaskMode;
   /** When the chat was first saved (ms). Set once; the server keeps the first value (#737). */
   createdAt?: number;
   /** Chat framing (#737): suggested or confirmed. Absent means unframed. */
@@ -370,7 +372,7 @@ export interface HistoryEntry {
   reasoningMs?: number;
   toolCalls?: ToolCallView[];
   stats?: MessageStats;
-  coworkTask?: CoworkTaskRef;
+  coworkTask?: CodeTaskRef;
   sources?: SourceRef[];
   /** User turns only (#571): the exact Skill pin the message was sent with. */
   skill?: string;
@@ -430,13 +432,13 @@ export interface InstalledModel {
   sidecarProtected?: boolean;
   /** #545: a models.ini preset whose GGUF is not in the models folder. Listed as failed, never offered for chat, loading or tuning. */
   missingFile?: boolean;
-  /** #1084: a preset with no file here because its own service (Laya, an embedding/reranking sidecar) runs it. Not a fault. */
+  /** #1084: a preset with no file here because its own service (the decision model, an embedding/reranking sidecar) runs it. Not a fault. */
   servedElsewhere?: boolean;
   /** #1084: the loader's architecture label for the model file, for loaded and unloaded models alike. */
   shape?: { arch?: string; moe?: boolean; experts?: number; active?: number; label: string } | null;
   source?: string | null;
   mtp?: {supported:boolean;enabled:boolean;reason:string};
-  /** #1179: true when the model is the system routing model (Laya, marked in models.roles.json); absent on older servers. */
+  /** #1179: true when the model is the system routing model (the decision role, as the server reports it); absent on older servers. */
   system?: boolean;
   name: string;
   sizeGB: number | null;

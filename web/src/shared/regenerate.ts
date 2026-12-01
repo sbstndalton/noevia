@@ -28,7 +28,7 @@ function withoutTurnVariants(base: Message[], prompt: Message): Message[] {
  *  message directly before it. It is deliberately declined for:
  *  - anything but the final message (never touch earlier history),
  *  - an errored reply (that is what Retry is for),
- *  - a Cowork task reply (starting a new task is not "the same turn"),
+ *  - a Task reply (starting a new task is not "the same turn"),
  *  - a reply whose preceding message is not a plain user turn (nothing to resend).
  *
  *  The returned plan carries only `userText` (the original request) and `base` (the transcript

@@ -292,7 +292,7 @@ test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream)
   assert.match(main, /<SessionGate[\s\S]*<SignedInApp \/>/);
   assert.match(fs.readFileSync(path.join(V2, 'shell', 'SignedIn.tsx'), 'utf8'), /<WorkspaceProvider>[\s\S]*<AppShell \/>/);
   const session = fs.readFileSync(path.join(V2, 'data', 'session.tsx'), 'utf8');
-  for (const call of ['probeSession', 'passwordLogin', 'logout', "'cowork:unauthorized'"]) assert.ok(session.includes(call), call);
+  for (const call of ['probeSession', 'passwordLogin', 'logout', "'noevia:unauthorized'"]) assert.ok(session.includes(call), call);
   const ws = fs.readFileSync(path.join(V2, 'data', 'workspace.tsx'), 'utf8');
   for (const call of ['fetchWorkspace', 'saveFreeChats', 'saveProjectChats', 'moveChatToProject', 'deleteFreeChat', 'enqueueKeyed']) assert.ok(ws.includes(call), call);
   const chat = fs.readFileSync(path.join(V2, 'data', 'use-chat.ts'), 'utf8');

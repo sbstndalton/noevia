@@ -563,6 +563,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.prov.contextHint": "Hur mycket text modellen läser på en gång.",
   "account.prov.keyShow": "Visa nyckel",
   "account.prov.keyHide": "Dölj nyckel",
+  "account.prov.keySecret": "Hemlig nyckel, dold på skärmen.",
   "account.prov.nvidia": "NVIDIA:s gratisprov är till för testning. Villkoren begränsar vad du får använda det till.",
   "account.prov.share": "Dela med alla på den här servern",
   "account.prov.shareHint": "Då kan varje medlem använda den här tjänsten. Din nyckel förblir privat.",

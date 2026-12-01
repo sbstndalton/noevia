@@ -128,13 +128,13 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
     // reload is declined, the screen says why this tab is empty.
     const changed = () => setPhase({ kind: 'account-changed', blocked: false });
     const reloadBlocked = () => setPhase({ kind: 'account-changed', blocked: true });
-    window.addEventListener('cowork:unauthorized', dropped);
+    window.addEventListener('noevia:unauthorized', dropped);
     window.addEventListener(ACCOUNT_CHANGED_EVENT, changed);
     window.addEventListener(ACCOUNT_RELOAD_BLOCKED_EVENT, reloadBlocked);
     const stopWatching = watchAccountSession();
     return () => {
       live = false;
-      window.removeEventListener('cowork:unauthorized', dropped);
+      window.removeEventListener('noevia:unauthorized', dropped);
       window.removeEventListener(ACCOUNT_CHANGED_EVENT, changed);
       window.removeEventListener(ACCOUNT_RELOAD_BLOCKED_EVENT, reloadBlocked);
       stopWatching();

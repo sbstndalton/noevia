@@ -1,4 +1,4 @@
-// #1576: one chat surface. Task (internal id 'cowork') is a per-send composer choice offered only to
+// #1576: one chat surface. Task (internal id 'codeTask') is a per-send composer choice offered only to
 // an administrator with the codeHarness feature; nobody else sees a Task option, a free-chat hint or a
 // fallback caption. The project-level "Available in" (modes) switch is gone, and the Code sidebar's
 // "New task" opens a project chat with Task preselected. Renders the real components through Vite's
@@ -64,9 +64,9 @@ test('every catalogue carries the New task picker strings, translated outside En
 
 test('a pending Task choice is Chat on the client when Task is not offered, and held while access is unknown (#1839)', () => withModule('/src/shared/chat-mode.ts', (chatMode) => {
   const { modeWithAccess } = chatMode;
-  assert.equal(modeWithAccess('cowork', { offered: false, known: true }), 'chat', 'demoted admin / codeHarness off');
-  assert.equal(modeWithAccess('cowork', { offered: false }), 'chat', 'known by default');
-  assert.equal(modeWithAccess('cowork', { offered: true, known: true }), 'cowork');
-  assert.equal(modeWithAccess('cowork', { offered: false, known: false }), 'cowork', 'an admin is not demoted by a profile still loading');
+  assert.equal(modeWithAccess('codeTask', { offered: false, known: true }), 'chat', 'demoted admin / codeHarness off');
+  assert.equal(modeWithAccess('codeTask', { offered: false }), 'chat', 'known by default');
+  assert.equal(modeWithAccess('codeTask', { offered: true, known: true }), 'codeTask');
+  assert.equal(modeWithAccess('codeTask', { offered: false, known: false }), 'codeTask', 'an admin is not demoted by a profile still loading');
   assert.equal(modeWithAccess('chat', { offered: false, known: true }), 'chat');
 }));

@@ -6,8 +6,8 @@ import type { TaskAccess } from '../data/task-access';
 import { cn } from '../lib/utils';
 import { go } from '../shell/routes';
 
-const ORDER: ChatMode[] = ['chat', 'cowork'];
-/** "Chat" or "Task" in the interface language ('cowork' stays the internal id). */
+const ORDER: ChatMode[] = ['chat', 'codeTask'];
+/** "Chat" or "Task" in the interface language ('codeTask' is the internal id). */
 export const modeName = (t: Translate, mode: ChatMode): string => t(`chat.modeName.${mode}` as V2Key);
 const modeHint = (t: Translate, mode: ChatMode): string => t(`chat.modeHint.${mode}` as V2Key);
 
@@ -22,14 +22,14 @@ export function ModeToggle({ mode, access, projectId, disabled, onChoose }: { mo
     if (!step) return;
     e.preventDefault();
     const next = ORDER[(ORDER.indexOf(mode) + step + ORDER.length) % ORDER.length];
-    if (next === 'cowork' && needsProject) return;
+    if (next === 'codeTask' && needsProject) return;
     onChoose(next);
     requestAnimationFrame(() => (e.currentTarget.querySelector<HTMLElement>(`[data-mode="${next}"]`))?.focus());
   };
   return (
     <div role="radiogroup" aria-label={t('chat.modeSwitch.label')} onKeyDown={onKey} className="inline-flex h-8 shrink-0 items-center rounded-md bg-surface p-0.5 text-sm">
       {ORDER.map((m) => {
-        const off = disabled || (m === 'cowork' && needsProject);
+        const off = disabled || (m === 'codeTask' && needsProject);
         return (
           <button
             key={m}
@@ -39,7 +39,7 @@ export function ModeToggle({ mode, access, projectId, disabled, onChoose }: { mo
             aria-checked={m === mode}
             tabIndex={m === mode ? 0 : -1}
             disabled={off}
-            title={m === 'cowork' && needsProject ? t('chat.modeSwitch.needsProject') : modeHint(t, m)}
+            title={m === 'codeTask' && needsProject ? t('chat.modeSwitch.needsProject') : modeHint(t, m)}
             onClick={() => onChoose(m)}
             className={cn('h-7 rounded-sm px-2.5 transition-colors duration-instant disabled:opacity-50', m === mode ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:text-fg')}
           >
@@ -64,8 +64,8 @@ export function ModeCaption({ mode, access, projectId, repository, disabled, onR
       </p>
     );
   }
-  if (mode !== 'cowork') return null;
-  if (decision.harness === 'cowork') {
+  if (mode !== 'codeTask') return null;
+  if (decision.harness === 'codeTask') {
     return (
       <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted" aria-live="polite">
         <span>{t('chat.modeSwitch.runsIn')}</span>

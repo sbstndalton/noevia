@@ -283,7 +283,7 @@ export const EN_GB_ENGINE = {
   "engine.get.lookingUp": "Looking up {repo}…",
   "engine.get.errEmpty": "Paste a Hugging Face link or a model id first.",
   "engine.get.errNotModel": "That is not a model link. Paste a Hugging Face model page, an id like owner/name, or a direct https link to a .gguf file.",
-  "engine.get.errBadRepo": "That does not look like a Hugging Face model id. It should look like owner/name, for example unsloth/Qwen3-8B-GGUF.",
+  "engine.get.errBadRepo": "That does not look like a Hugging Face model id. It should look like owner/name, for example owner/model-GGUF.",
   "engine.get.errNotGguf": "That link points to a file that is not a GGUF model file. Noevia runs .gguf files.",
   "engine.get.errInsecure": "Only https links can be downloaded.",
   "engine.get.errNoRepo": "Hugging Face did not find {repo}, or it is private. Check the spelling.",

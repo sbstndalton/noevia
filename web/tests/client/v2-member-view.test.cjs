@@ -12,7 +12,7 @@ test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
 const MODELS = [
-  { name: 'qwen-test', sizeGB: 4.1, maxContext: 32768, loaded: true, failed: false, labels: ['chatFast'] },
+  { name: 'synth-test', sizeGB: 4.1, maxContext: 32768, loaded: true, failed: false, labels: ['chatFast'] },
   { name: 'gone-model', sizeGB: null, maxContext: null, loaded: false, failed: true, missingFile: true, labels: [] },
 ];
 const routes = {
@@ -47,8 +47,8 @@ test('a member sees a read-only Models page: Models and Connections, Usage as a 
     assert.match(d.text(), /Only an administrator can add or change them\./);
     assert.doesNotMatch(d.text(), /Local engine|classic Models page/);
     // A row opens to its details, read only.
-    await d.click(d.q('[data-model="qwen-test"] button'));
-    assert.match(d.q('[data-model="qwen-test"]').textContent, /32K/);
+    await d.click(d.q('[data-model="synth-test"] button'));
+    assert.match(d.q('[data-model="synth-test"]').textContent, /32K/);
     assert.equal(d.q('button[aria-label^="Unload"]'), null);
     assert.equal(d.q('button[aria-label^="Delete"]'), null);
     assert.equal(d.byText('button', 'Set role'), undefined);

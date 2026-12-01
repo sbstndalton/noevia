@@ -17,11 +17,11 @@ export const FEATURES_CHANGED = 'noevia:features-changed';
 // request-cache.ts); the listener below invalidates it the moment an admin save fires the
 // existing `FEATURES_CHANGED` event, so every mounted `useFeatureFlags()` still gets the fresh
 // answer it already re-fetches on that event, instead of the one still sitting in cache. A 401
-// (`cowork:unauthorized`) means this browser's flags may no longer be this session's to read.
+// (`noevia:unauthorized`) means this browser's flags may no longer be this session's to read.
 const FEATURES_KEY = 'noevia:features';
 if (typeof window !== 'undefined') {
   window.addEventListener(FEATURES_CHANGED, () => invalidateCached(FEATURES_KEY));
-  window.addEventListener('cowork:unauthorized', () => invalidateCached(FEATURES_KEY));
+  window.addEventListener('noevia:unauthorized', () => invalidateCached(FEATURES_KEY));
 }
 
 async function read<T>(response: Response, fallback: string): Promise<T> {

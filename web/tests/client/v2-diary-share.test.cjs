@@ -248,7 +248,7 @@ test('extras are off by default: reading them changes nothing, and Set up makes 
 test('extras: a file is removed only after a confirm, with the consequence in words', async () => {
   const w = world();
   await withDom(server, { role: 'member', hash: '#/diary/extras', handler: w.handler }, async (d) => {
-    w.st.context = { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Cowork/Diary extras', files: [{ name: 'Cowork/Diary extras/notes.md', source: 'upload', attachment: { id: 'a1', bytes: 900, group: 'Text', state: 'extracted' } }] };
+    w.st.context = { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Noevia/Diary extras', files: [{ name: 'Noevia/Diary extras/notes.md', source: 'upload', attachment: { id: 'a1', bytes: 900, group: 'Text', state: 'extracted' } }] };
     await mountExtras(d);
     await d.click(d.qa('button').find((b) => /^(Delete|Remove) notes\.md$/.test(b.getAttribute('aria-label') || '')));
     assert.match(d.q('[role=alertdialog]').textContent, /cannot be undone|Nothing else is deleted/);
@@ -265,14 +265,14 @@ test('extras: a file is removed only after a confirm, with the consequence in wo
 test('extras: adding a file goes through the project upload and the list reads it back', async () => {
   const w = world();
   await withDom(server, { role: 'member', hash: '#/diary/extras', handler: w.handler }, async (d) => {
-    w.st.context = { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Cowork/Diary extras', files: [] };
+    w.st.context = { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Noevia/Diary extras', files: [] };
     const sent = [];
     const api = {
       plan: async () => { throw new Error('no plan expected'); },
       upload: async (id, body, progress) => {
         sent.push([id, body.name]);
         progress({ stage: 'Sending file', stageKey: 'sending', percent: 50 });
-        w.st.context.files.push({ name: `Cowork/Diary extras/${body.name}`, source: 'upload', attachment: { id: 'a2', bytes: 5, group: 'Text', state: 'extracted' } });
+        w.st.context.files.push({ name: `Noevia/Diary extras/${body.name}`, source: 'upload', attachment: { id: 'a2', bytes: 5, group: 'Text', state: 'extracted' } });
         return { name: body.name, path: body.name, bytes: 5, attachment: { state: 'extracted', group: 'Text' } };
       },
     };
@@ -288,7 +288,7 @@ test('extras: adding a file goes through the project upload and the list reads i
 test('extras: a tool set is switched on and off on the extras place, and failures are fixed sentences', async () => {
   const w = world();
   await withDom(server, { role: 'member', hash: '#/diary/extras', handler: w.handler }, async (d) => {
-    w.st.context = { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Cowork/Diary extras', files: [] };
+    w.st.context = { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Noevia/Diary extras', files: [] };
     await mountExtras(d);
     const web = () => d.q('button[role=switch][aria-label="Web search"]');
     assert.equal(web().getAttribute('aria-checked'), 'false');

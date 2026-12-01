@@ -6,7 +6,7 @@ const NON_CHAT_NAME = /embed|rerank/i;
 
 export function isChatGenerationModel(name: string, labels: readonly string[] = []): boolean {
   const n = String(name || '').trim();
-  // Laya (the routing model) comes from the explicit system kind, not its name (#1179).
+  // The system decision model comes from the explicit system kind the server reports, never its name (#1179).
   if (!n || isSystemModel(n) || NON_CHAT_NAME.test(n)) return false;
   return !labels.some((l) => NON_CHAT_LABEL.test(l));
 }
@@ -23,8 +23,8 @@ export function chatGenerationModels<T extends { name: string; labels?: readonly
 export function splitChatSections(sections: readonly string[], installed: readonly { name: string; labels: string[]; system?: boolean }[]): { chat: string[]; excluded: string[] } {
   const chat: string[] = [], excluded: string[] = [];
   for (const s of sections) {
-    const labels = installed.find((m) => m.name === s)?.labels ?? [];
-    (isChatGenerationModel(s, labels) ? chat : excluded).push(s);
+    const row = installed.find((m) => m.name === s);
+    (row?.system !== true && isChatGenerationModel(s, row?.labels ?? []) ? chat : excluded).push(s);
   }
   return { chat, excluded };
 }

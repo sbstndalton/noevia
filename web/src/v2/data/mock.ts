@@ -11,8 +11,8 @@ export interface ModelOption {
 }
 
 export const MODELS: ModelOption[] = [
-  { id: 'qwen3.8-27b', name: 'Qwen3.8 27B', description: 'Local flagship on MS02, both B50s', where: 'local' },
-  { id: 'flash-next', name: 'Flash-Next', description: 'Fast local model for everyday chat', where: 'local' },
+  { id: 'chat-27b', name: 'Chat 27B', description: 'Local flagship on MS02, both B50s', where: 'local' },
+  { id: 'fast-9b', name: 'Fast 9B', description: 'Fast local model for everyday chat', where: 'local' },
   { id: 'flint', name: 'Flint', description: 'Small local model, quickest replies', where: 'local' },
 ];
 
@@ -92,8 +92,8 @@ export const PROVIDERS: { id: string; name: string; state: ProviderState; note: 
 
 export const HARNESSES = [
   { id: 'noevia', name: 'Noevia agent', group: 'local' as const, hint: 'Default tools and approvals' },
-  { id: 'qwen', name: 'Qwen tool harness', group: 'local' as const, hint: 'Qwen tool-call format' },
-  { id: 'deepseek', name: 'DeepSeek reasoner', group: 'local' as const, hint: 'Long reasoning, fewer tools' },
+  { id: 'toolcall', name: 'Tool-call harness', group: 'local' as const, hint: 'Native tool-call format' },
+  { id: 'reasoner', name: 'Reasoning harness', group: 'local' as const, hint: 'Long reasoning, fewer tools' },
   { id: 'opencode', name: 'OpenCode', group: 'local' as const, hint: 'Coding agent on a local model' },
   { id: 'hermes', name: 'Hermes', group: 'local' as const, hint: 'Autonomous, skills and memory' },
   { id: 'claude-code', name: 'Claude Code', group: 'subscription' as const, hint: 'Your Claude plan' },
@@ -139,8 +139,8 @@ export const VAULT_DIFF = {
 
 
 export const ENGINE_MODELS = [
-  { id: 'qwen3.8-27b', name: 'Qwen3.8 27B', quant: 'Q8_0', size: '28.7 GB', ctx: '262K', roles: ['chat'], status: 'loaded' as const },
-  { id: 'flash-next', name: 'Flash-Next', quant: 'Q8_0', size: '9.1 GB', ctx: '128K', roles: ['chat', 'decision'], status: 'ready' as const },
+  { id: 'chat-27b', name: 'Chat 27B', quant: 'Q8_0', size: '28.7 GB', ctx: '262K', roles: ['chat'], status: 'loaded' as const },
+  { id: 'fast-9b', name: 'Fast 9B', quant: 'Q8_0', size: '9.1 GB', ctx: '128K', roles: ['chat', 'decision'], status: 'ready' as const },
   { id: 'flint', name: 'Flint', quant: 'Q6_K', size: '4.2 GB', ctx: '128K', roles: ['chat'], status: 'ready' as const },
   { id: 'embed', name: 'Embedding small', quant: 'F16', size: '0.6 GB', ctx: '8K', roles: ['embedding'], status: 'ready' as const },
 ];
@@ -155,14 +155,14 @@ export const CARD_DEFAULTS = [
 ];
 
 export const DOWNLOADS = [
-  { id: 'd1', name: 'unsloth/Qwen3.8-27B-GGUF · Q6_K', progress: 62, fit: 'Fits GPU0+GPU1' },
+  { id: 'd1', name: 'owner/chat-27B-GGUF · Q6_K', progress: 62, fit: 'Fits GPU0+GPU1' },
   { id: 'd2', name: 'Flint-2 · Q8_0', progress: 8, fit: 'Fits GPU0' },
 ];
 
 export const SEARCH_RESULTS = [
-  { id: 's1', name: 'unsloth/Flash-Next-GGUF · Q8_0', size: '9.1 GB', fit: 'Fits GPU0' },
-  { id: 's2', name: 'unsloth/Qwen3.8-27B-GGUF · Q8_0', size: '28.7 GB', fit: 'Fits GPU0+GPU1' },
-  { id: 's3', name: 'Ornith-122B-GGUF · Q4_K_M', size: '71 GB', fit: 'Spills to RAM' },
+  { id: 's1', name: 'owner/fast-9B-GGUF · Q8_0', size: '9.1 GB', fit: 'Fits GPU0' },
+  { id: 's2', name: 'owner/chat-27B-GGUF · Q8_0', size: '28.7 GB', fit: 'Fits GPU0+GPU1' },
+  { id: 's3', name: 'owner/large-122B-GGUF · Q4_K_M', size: '71 GB', fit: 'Spills to RAM' },
 ];
 
 export const AUTOTUNE_STEPS = [
@@ -180,7 +180,7 @@ export const MACHINES = [
       { id: 'GPU0', used: 13.1, total: 16 },
       { id: 'GPU1', used: 11.4, total: 16 },
     ],
-    parts: { chat: 'Qwen3.8 27B', embedding: 'Embedding small', reranker: 'none', decision: 'Flash-Next' },
+    parts: { chat: 'Chat 27B', embedding: 'Embedding small', reranker: 'none', decision: 'System one' },
   },
 ];
 
@@ -196,7 +196,7 @@ export const USAGE_STATS = [
   { label: 'Longest streak', value: '21 days' },
   { label: 'Agent runs', value: '318' },
   { label: 'Avg tok/s', value: '41.2' },
-  { label: 'Top model', value: 'Qwen3.8 27B' },
+  { label: 'Top model', value: 'Chat 27B' },
   { label: 'Local share', value: '88%' },
 ];
 
@@ -230,7 +230,7 @@ export const FEED: FeedItem[] = [
       'Chemistry problem set 7 is due Monday 09:00.',
     ],
     links: [
-      { id: 't1', title: 'Soak test Qwen3.8 27B at 128K', state: 'running' },
+      { id: 't1', title: 'Soak test Chat 27B at 128K', state: 'running' },
       { id: 't3', title: 'Reply to the hosting renewal email', state: 'needs-input' },
     ],
   },
@@ -301,7 +301,7 @@ export const TOOL_LOG = [
 /** The agents' shared workspace (Operator Console right pane): folders of files with previews. */
 export interface WorkspaceFile { path: string; kind: 'md' | 'sh' | 'json' | 'log'; size: string; preview: string }
 export const WORKSPACE: WorkspaceFile[] = [
-  { path: 'HomeLab/pages/weekly-2026-48.md', kind: 'md', size: '1.3 KB', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for Flash-Next\n- Backup drill passed' },
+  { path: 'HomeLab/pages/weekly-2026-48.md', kind: 'md', size: '1.3 KB', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for the fast model\n- Backup drill passed' },
   { path: 'HomeLab/pages/kv-offload.md', kind: 'md', size: '0.6 KB', preview: VAULT[0].body },
   { path: 'HomeLab/scripts/restore-drill.sh', kind: 'sh', size: '0.4 KB', preview: '#!/usr/bin/env bash\nset -euo pipefail\n# pick 3 random files and verify hashes' },
   { path: 'runs/r1/plan.json', kind: 'json', size: '0.2 KB', preview: '{\n  "steps": ["read", "search", "draft", "approve", "write"]\n}' },
@@ -317,7 +317,7 @@ export interface AgentTask {
 }
 
 export const TASKS: AgentTask[] = [
-  { id: 't1', title: 'Soak test Qwen3.8 27B at 128K', channel: 'server-management', state: 'running', elapsed: '2h 14m', bucket: 'today' },
+  { id: 't1', title: 'Soak test Chat 27B at 128K', channel: 'server-management', state: 'running', elapsed: '2h 14m', bucket: 'today' },
   { id: 't2', title: 'Summarise this week in HomeLab', channel: 'server-management', state: 'running', elapsed: '3m 12s', bucket: 'today' },
   { id: 't3', title: 'Reply to the hosting renewal email', channel: 'small-business', state: 'needs-input', elapsed: '41m', bucket: 'today' },
   { id: 't4', title: 'Chemistry problem set 7 study plan', channel: 'school', state: 'queued', elapsed: 'queued', bucket: 'today' },
@@ -332,7 +332,7 @@ export interface AgentOutput { id: string; kind: OutputKind; title: string; agen
 
 export const OUTPUTS: AgentOutput[] = [
   { id: 'o1', kind: 'report', title: 'MS02 overnight soak report', agent: 'Overseer', when: 'Today 07:00', channel: 'server-management', preview: '6 h at a 48K prompt · 41.2 tok/s mean · 0 errors · GPU0 71 °C peak' },
-  { id: 'o2', kind: 'page', title: 'weekly-2026-48.md', agent: 'Researcher', when: 'Today 06:40', channel: 'server-management', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for Flash-Next' },
+  { id: 'o2', kind: 'page', title: 'weekly-2026-48.md', agent: 'Researcher', when: 'Today 06:40', channel: 'server-management', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for the fast model' },
   { id: 'o3', kind: 'script', title: 'restore-drill.sh', agent: 'Overseer', when: 'Yesterday', channel: 'server-management', preview: '#!/usr/bin/env bash\nset -euo pipefail\n# pick 3 random files and verify hashes' },
   { id: 'o4', kind: 'design', title: 'Invoice template, v2', agent: 'Researcher', when: 'Tue', channel: 'small-business', preview: 'One-page A4 layout · logo top-left · totals right-aligned' },
   { id: 'o5', kind: 'report', title: 'Problem set 7 study plan', agent: 'Researcher', when: 'Today 08:24', channel: 'school', preview: 'Session 1: stoichiometry · Session 2: equilibria · Session 3: review' },

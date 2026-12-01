@@ -28,12 +28,18 @@ import { clearDeviceState } from './account-device-state';
 import { accountBlockReason, accountChangedElsewhere } from './account-session';
 import { t } from './i18n';
 import { rememberSystemModels } from './model-system';
+import { CSRF_COOKIE, LEGACY_CSRF_COOKIE, STORAGE_RETRY_HEADER, WIRE_CODE_TASK_MODE } from './legacy-wire-names';
 import { API_MAJOR, hasApiMajorMismatch, hasApiMajorMismatchHeader, type SkillPin } from './api-contract';
 import { withPartialTurn } from './interrupted-reply';
 
 function cookie(name: string): string {
   const item = document.cookie.split(';').map((x) => x.trim()).find((x) => x.startsWith(`${name}=`));
   return item ? decodeURIComponent(item.slice(name.length + 1)) : '';
+}
+
+/** The CSRF token the server set: the Noevia cookie first, then the old one, so it works before and after the server renames it. */
+export function csrfToken(): string {
+  return cookie(CSRF_COOKIE) || cookie(LEGACY_CSRF_COOKIE);
 }
 
 // #422: `fetchProfile()` is called independently by every component that needs the signed-in
@@ -61,7 +67,7 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   if (accountChangedElsewhere()) throw new AccountChangedError();
   const headers = new Headers(init.headers);
   const method = (init.method || 'GET').toUpperCase();
-  const csrf = cookie('cowork_csrf');
+  const csrf = csrfToken();
   if (csrf && !['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-CSRF-Token', csrf);
   const response = await fetch(input, { ...init, headers, credentials: 'same-origin' });
   if (hasApiMajorMismatch(response)) {
@@ -72,7 +78,7 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
     // The session that the cached profile belonged to is gone — a signed-in read served from
     // cache after this point would be a different (stale) answer than the server now gives.
     clearRequestCache();
-    window.dispatchEvent(new Event('cowork:unauthorized'));
+    window.dispatchEvent(new Event('noevia:unauthorized'));
   }
   // Workspace refresh callers do not all dispatch workspace-changed (project creation,
   // deletion and configuration are examples). Successful writes invalidate before callers
@@ -93,7 +99,7 @@ export const setupStatus = (): Promise<{ configured: boolean; publicOrigin: stri
 export const completeSetup = (body: { setupCode: string; publicOrigin: string; username: string; displayName: string; password: string; diaryEnabled: boolean }) => postJson<{ user: AuthUser }>('/api/setup/complete', body);
 export const passwordLogin = (username: string, password: string) => postJson<{ user: AuthUser }>('/api/auth/login/password', { username, password });
 export const fetchSession = () => getJson<{ user: AuthUser }>('/api/auth/session');
-/** Session probe that stays quiet on 401 (no cowork:unauthorized event) — used
+/** Session probe that stays quiet on 401 (no noevia:unauthorized event) — used
  *  by the setup wizard, where "no session yet" is the normal fresh-deployment
  *  case, not an auth failure. Returns the user, or null when signed out. */
 export const probeSession = (): Promise<AuthUser | null> =>
@@ -174,7 +180,7 @@ async function nextcloudCall<T>(url: string, body: unknown): Promise<T> {
 export const startNextcloud = (baseUrl: string) => nextcloudCall<{ flowId: string; loginUrl: string; expiresAt: number }>('/api/integrations/storage/nextcloud/start', { baseUrl });
 /** #1433: ends the sign-in on the server too, so a poll already in flight revokes instead of saving. */
 export const cancelNextcloud = (flowId: string) => nextcloudCall<{ cancelled: boolean }>('/api/integrations/storage/nextcloud/cancel', { flowId });
-/** An empty corpusRoot keeps the folder already saved (the server falls back to it, then to Cowork/Diary). */
+/** An empty corpusRoot keeps the folder already saved (the server falls back to it, then to the default Diary folder). */
 export const pollNextcloud = (flowId: string, corpusRoot: string) => nextcloudCall<StorageSaveResult & { pending?: boolean }>('/api/integrations/storage/nextcloud/poll', { flowId, corpusRoot });
 export interface StorageEntry { name: string; path: string; isDir: boolean; size: number | null; ext: string }
 export const browseStorage = (path: string) => getJson<{ entries: StorageEntry[] }>(`/api/integrations/storage/files${path ? `/${path.split('/').map(encodeURIComponent).join('/')}` : ''}`);
@@ -224,7 +230,7 @@ function postSourceUpload(id: string, body: SourceUploadBody, progress: (value: 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/projects/${encodeURIComponent(id)}/upload?background=1`);
     xhr.setRequestHeader('Content-Type', 'application/json');
-    const csrf = cookie('cowork_csrf');
+    const csrf = csrfToken();
     if (csrf) xhr.setRequestHeader('X-CSRF-Token', csrf);
     xhr.timeout = 120000;
     xhr.upload.onprogress = e => progress({ stage: 'Sending file', stageKey: 'sending', percent: e.lengthComputable ? Math.round(100 * e.loaded / e.total) : undefined });
@@ -236,7 +242,7 @@ function postSourceUpload(id: string, body: SourceUploadBody, progress: (value: 
         reject(new Error(`The noevia app requires API ${API_MAJOR}. Reload the page.`));
         return;
       }
-      if (xhr.status === 401) { clearRequestCache(); window.dispatchEvent(new Event('cowork:unauthorized')); }
+      if (xhr.status === 401) { clearRequestCache(); window.dispatchEvent(new Event('noevia:unauthorized')); }
       try { const value = JSON.parse(xhr.responseText); if (xhr.status >= 400) reject(failureWithCode(value.error || 'Upload failed', value.code, xhr.status)); else resolve(value); }
       catch { reject(new Error('Invalid upload response')); }
     };
@@ -292,7 +298,7 @@ export const deleteProjectFile = (id: string, path: string) =>
   }).then(async (r) => { if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error || 'could not delete'); });
 
 /** Re-read every attached folder and refresh the project's sources from it. `storageRetry` is set only
- *  by the person's own "Refresh from storage" press (#1428/#1429, the Diary's X-Cowork-Storage-Retry
+ *  by the person's own "Refresh from storage" press (#1428/#1429, the Diary's storage-retry header
  *  contract): the server may then try storage again at once. Automatic refreshes never send it. */
 export const syncProjectSources = (id: string, options: { storageRetry?: boolean } = {}) =>
   postJson<{ files: { name: string; source: string | null; bytes: number }[]; skipped: { folder: string; file?: string; reason: string; code?: string; retained?: boolean }[] }>(
@@ -339,8 +345,6 @@ async function getJson<T>(url: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-/** The explicit-retry header (#1168, #1428): the same name diary-workspace.ts sends. */
-const STORAGE_RETRY_HEADER = 'X-Cowork-Storage-Retry';
 async function postJson<T>(url: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
   const res = await apiFetch(url, {
     method: 'POST',
@@ -618,7 +622,7 @@ export function fetchInstalledModels(): Promise<InstalledModel[]> {
   // do not each wait on their own copy of the same slow model-manager read.
   return cached(INSTALLED_MODELS_KEY, () => getJson<InstalledModel[]>('/api/models/installed').then(rows => {
     if(!Array.isArray(rows) || rows.some(row=>!row || typeof row.name!=='string' || !Array.isArray(row.labels) || row.labels.some(label=>typeof label!=='string')))throw new Error('Model list was invalid. Try loading it again.');
-    // #1179: the explicit system kind (Laya, marked in models.roles.json) for isSystemModel.
+    // #1179: the explicit system kind the server reports on each row, for isSystemModel.
     rememberSystemModels(rows);
     return rows;
   }), MODEL_READ_TTL_MS);
@@ -905,8 +909,8 @@ export async function* streamChat(
 }
 
 /** #237: the tools this account could use this turn, with permission state. Cached server-side ~30s. */
-export function fetchPermittedTools(projectId: string | null, mode: 'chat' | 'cowork'): Promise<{ mode: string; boxes: import('./tool-catalogue').PermittedBox[] }> {
-  const q = new URLSearchParams({ mode });
+export function fetchPermittedTools(projectId: string | null, mode: 'chat' | 'codeTask'): Promise<{ mode: string; boxes: import('./tool-catalogue').PermittedBox[] }> {
+  const q = new URLSearchParams({ mode: mode === 'codeTask' ? WIRE_CODE_TASK_MODE : mode });
   if (projectId) q.set('projectId', projectId);
   return getPermitted(`/api/toolboxes/permitted?${q}`);
 }
@@ -923,9 +927,9 @@ async function getPermitted<T>(url: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-/** #236: a Cowork turn. The server guards it (403 member, 409 harness off) and starts a code task. */
-export async function startCowork(body: { projectId: string; chatId: string; repository: string; message: string }): Promise<{ taskId: string; branch: string; repository: string }> {
-  const res = await apiFetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, mode: 'cowork', spaceId: body.projectId }) });
+/** #236: a Code task turn. The server guards it (403 member, 409 harness off) and starts a code task. */
+export async function startCodeTask(body: { projectId: string; chatId: string; repository: string; message: string }): Promise<{ taskId: string; branch: string; repository: string }> {
+  const res = await apiFetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, mode: WIRE_CODE_TASK_MODE, spaceId: body.projectId }) });
   if (!res.ok) throw Object.assign(new Error(await describeFailure(res, 'Code task could not start')), { status: res.status });
   const { task } = await res.json() as { task: { taskId: string; branch: string; repository: string } };
   return task;

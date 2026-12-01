@@ -60,7 +60,7 @@ export function ModelAdminControls({ model, onChanged, onNotice }: { model: Inst
   const system = isSystemModel(model.name);
   const missing = model.missingFile === true;
   const protectedModel = !system && model.sidecarProtected === true;
-  // Laya and the models a live service runs are run by their own services: the engine's Load and Unload would duplicate or break them.
+  // The system decision model and the models a live service runs are run by their own services: the engine's Load and Unload would duplicate or break them.
   const engineControls = !system && !protectedModel && !missing && !model.servedElsewhere;
   const resident = isResident(model);
   const verb = resident ? 'unload' : 'load';

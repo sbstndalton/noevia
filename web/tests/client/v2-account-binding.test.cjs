@@ -109,7 +109,7 @@ test('a session that ends (401) clears the device state like signing out, and sh
     await release(d);
     await mountGate(d);
     d.w.sessionStorage.setItem('noevia.v2.diary.draft:u1:2026-11-30', '{"text":"x"}');
-    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('cowork:unauthorized')); });
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:unauthorized')); });
     await d.settle();
     assert.equal(d.w.sessionStorage.getItem('noevia.v2.diary.draft:u1:2026-11-30'), null);
     assert.equal(d.w.localStorage.getItem(MARKER), null);

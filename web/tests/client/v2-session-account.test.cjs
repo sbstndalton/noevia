@@ -98,7 +98,7 @@ test('a dropped session drops the cached preferences of the account it belonged 
   const fx = await mount(t, { probe: A });
   await fx.render();
   fx.w.localStorage.setItem(PREFS, CACHED_PREFS);
-  fx.w.dispatchEvent(new fx.w.Event('cowork:unauthorized'));
+  fx.w.dispatchEvent(new fx.w.Event('noevia:unauthorized'));
   assert.equal(fx.w.localStorage.getItem(PREFS), null, 'the previous account preferences survived a dropped session');
 });
 

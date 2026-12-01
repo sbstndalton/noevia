@@ -563,6 +563,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.prov.contextHint": "Hoeveel tekst het model in één keer leest.",
   "account.prov.keyShow": "Sleutel tonen",
   "account.prov.keyHide": "Sleutel verbergen",
+  "account.prov.keySecret": "Geheime sleutel, verborgen op het scherm.",
   "account.prov.nvidia": "De gratis proefversie van NVIDIA is om te testen. De voorwaarden beperken waarvoor je hem mag gebruiken.",
   "account.prov.share": "Delen met iedereen op deze server",
   "account.prov.shareHint": "Dan kan elk lid deze dienst gebruiken. Je sleutel blijft privé.",

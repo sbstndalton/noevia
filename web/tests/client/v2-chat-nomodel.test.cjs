@@ -39,7 +39,7 @@ test('no model installed: the home says so; an administrator gets a way to Engin
 });
 
 test('a model is installed, or the list cannot be read: nothing is said and the home works', async () => {
-  for (const handler of [handlerFor([{ name: 'qwen', sizeGB: 1, loaded: true, labels: [], maxContext: 8192, suggested: false }]), handlerFor([], 500)]) {
+  for (const handler of [handlerFor([{ name: 'synth', sizeGB: 1, loaded: true, labels: [], maxContext: 8192, suggested: false }]), handlerFor([], 500)]) {
     await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
       await screen(d);
       assert.doesNotMatch(d.text(), /No model is installed/);

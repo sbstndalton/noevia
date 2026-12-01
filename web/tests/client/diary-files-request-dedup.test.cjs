@@ -85,7 +85,7 @@ test('#456 a call carrying its own AbortSignal (folder search) bypasses the cach
 }));
 
 // #1185 review nit: a Retry press must never be answered from a cached failure that was fetched
-// without the header, and must itself send X-Cowork-Storage-Retry.
+// without the header, and must itself send the storage-retry header.
 test('a storageRetry listFiles bypasses the cache and sends the retry header', () => withDiaryWorkspace(async ({ workspace, calls }) => {
   const headers = [];
   const base = global.fetch;

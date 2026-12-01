@@ -284,7 +284,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.get.lookingUp": "Slår upp {repo}…",
   "engine.get.errEmpty": "Klistra först in en Hugging Face-länk eller ett modell-id.",
   "engine.get.errNotModel": "Det är ingen modellänk. Klistra in en modellsida på Hugging Face, ett id som owner/name eller en direkt https-länk till en .gguf-fil.",
-  "engine.get.errBadRepo": "Det ser inte ut som ett modell-id från Hugging Face. Det ska se ut som owner/name, till exempel unsloth/Qwen3-8B-GGUF.",
+  "engine.get.errBadRepo": "Det ser inte ut som ett modell-id från Hugging Face. Det ska se ut som owner/name, till exempel owner/model-GGUF.",
   "engine.get.errNotGguf": "Länken pekar på en fil som inte är en GGUF-modellfil. Noevia kör .gguf-filer.",
   "engine.get.errInsecure": "Bara https-länkar kan laddas ner.",
   "engine.get.errNoRepo": "Hugging Face hittade inte {repo}, eller så är den privat. Kontrollera stavningen.",

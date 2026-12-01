@@ -14,7 +14,7 @@ function load(file, requireMap = {}) {
   return exports_;
 }
 const J = (v) => JSON.parse(JSON.stringify(v));
-const o = load('open-approvals.ts', { './api': { apiFetch() {} } });
+const o = load('open-approvals.ts', { './api': { apiFetch() {} }, './stop-approvals': { declinedOnStop: new Set() } });
 
 test('#2936 a kept write card becomes a pending call with its approval id', () => {
   const card = { id: 'ap-1', index: 0, name: 'project_write_file', args: '{"path":"qa.md"}', target: 'qa.md', targetKind: 'other', once: true, repeatOf: true, server: 'qa-srv', provenance: [{ field: 'path', source: 'web' }, 3], binding: { x: 1 } };

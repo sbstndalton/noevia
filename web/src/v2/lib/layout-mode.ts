@@ -1,14 +1,16 @@
 import { useSyncExternalStore } from 'react';
 import { safeLocal } from '../../shared/safe-storage';
+import { LEGACY_LAYOUT_KEY } from '../../shared/legacy-wire-names';
 
 // A5 Phone / desktop layout. The work is classic's own public/layout-mode.js, loaded by ui-v2.html before the page paints: it rewrites the
 // viewport meta (the one input every responsive rule reads), so a phone or tablet can be widened to the desktop layout, and it saves the choice
-// in this browser under the same key classic uses (`cowork-layout-mode`), so both pages agree. A computer ignores the viewport meta, so there
+// in this browser under LAYOUT_KEY, so both agree. A choice saved under the key used before the rename (LEGACY_LAYOUT_KEY) is moved
+// over on first read, by that script or, without it, by readLayoutMode here. A computer ignores the viewport meta, so there
 // "Phone" is a preview: the shell uses its phone chrome (use-mobile.ts) while the window stays as wide as it is. If the script is not present
 // (a dev server without it, a blocked script) the choice is still saved and read back, and only the device-widening is missing.
 
 export type LayoutMode = 'auto' | 'mobile' | 'desktop';
-export const LAYOUT_KEY = 'cowork-layout-mode';
+export const LAYOUT_KEY = 'noevia-layout-mode';
 export const LAYOUT_EVENT = 'noevia-layout-change';
 export const LAYOUT_MODES: readonly LayoutMode[] = ['auto', 'mobile', 'desktop'];
 type Device = 'mobile' | 'desktop';
@@ -20,8 +22,19 @@ export const isLayoutMode = (v: unknown): v is LayoutMode => typeof v === 'strin
 export function readLayoutMode(): LayoutMode {
   const a = api();
   if (a) return a.get();
-  const saved = safeLocal.get(LAYOUT_KEY); if (isLayoutMode(saved)) return saved;
-  return 'auto';
+  return migrateLayoutKey();
+}
+
+/** The saved choice: the Noevia key first, then the one used before the rename, which is moved under the new key and removed. */
+export function migrateLayoutKey(): LayoutMode {
+  const saved = safeLocal.get(LAYOUT_KEY);
+  const old = safeLocal.get(LEGACY_LAYOUT_KEY);
+  if (old !== null) {
+    if (!isLayoutMode(saved) && isLayoutMode(old)) safeLocal.set(LAYOUT_KEY, old);
+    safeLocal.remove(LEGACY_LAYOUT_KEY);
+  }
+  if (isLayoutMode(saved)) return saved;
+  return isLayoutMode(old) ? old : 'auto';
 }
 
 /** What this device is, as layout-mode.js detected it; a computer when the script is not there. */

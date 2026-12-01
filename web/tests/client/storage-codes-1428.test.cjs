@@ -2,7 +2,7 @@
 const srcPath = require('./src-path.cjs');
 // #1428: storage failures carry their own codes (storageForbidden, storageThrottled, storageTimeout,
 // storageUnreachable, storageLoginRejected) and are worded in every interface locale; #1429: only the
-// person's own "Refresh from storage" press sends X-Cowork-Storage-Retry: 1. Real catalogues and
+// person's own "Refresh from storage" press sends the storage-retry header (value 1). Real catalogues and
 // source-status.ts loaded from source; synthetic codes and folder names only.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');

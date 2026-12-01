@@ -10,8 +10,8 @@
 // of both child processes — vite (which bakes it into __NOEVIA_BUILD__ via
 // the `define` in vite.v2.config.ts) and stamp-icons (which writes it into
 // dist/version.json and the icon/manifest query strings) — so they always
-// agree. The Dockerfile sets STAMP_VERSION from COWORK_VERSION (the release
-// SHA compose.yaml already threads through as a build arg); a local
+// agree. The image build sets STAMP_VERSION from the release version
+// (the SHA compose.yaml threads through as a build arg); a local
 // `npm run build` with nothing set falls back to package.json's version plus
 // a build timestamp, so two local builds a minute apart still get different
 // version.json contents instead of silently matching each other.
@@ -28,8 +28,8 @@ const outDir = outDirFlagIndex !== -1 && args[outDirFlagIndex + 1]
   : path.join(__dirname, '..', 'dist');
 
 const incoming = process.env.STAMP_VERSION;
-// "dev" is compose.yaml's own default for COWORK_VERSION when nothing is
-// exported (${COWORK_VERSION:-dev}); treat it the same as unset rather than
+// "dev" is compose.yaml's own default for the release version when nothing is
+// exported; treat it the same as unset rather than
 // stamping the literal string "dev" on every local/default build.
 const version = incoming && incoming !== 'dev' ? incoming : `${pkg.version}+${Date.now().toString(36)}`;
 const childEnv = { ...process.env, STAMP_VERSION: version };

@@ -1,7 +1,7 @@
 // Account preferences that follow the person between browsers (#227 notifications, #230 input,
 // #231 locale). The server record (/api/account/preferences) is the truth; a copy is cached in
 // localStorage so the composer and notifications honour the choice before the first fetch
-// returns and when the network is gone. `noevia:` key because cowork-* keys are frozen contracts.
+// returns and when the network is gone. Keys use the `noevia:` prefix.
 import { useEffect, useSyncExternalStore } from 'react';
 import { apiFetch } from './api';
 import { accountChangedElsewhere } from './account-session';

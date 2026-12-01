@@ -11,7 +11,7 @@ test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
 const MODELS = () => [
-  { name: 'qwen-27b', sizeGB: 17.1, loaded: true, labels: ['chatSmart'], maxContext: 131072, suggested: false, source: 'cache' },
+  { name: 'synth-27b', sizeGB: 17.1, loaded: true, labels: ['chatSmart'], maxContext: 131072, suggested: false, source: 'cache' },
   { name: 'flash-9b', sizeGB: 9.4, loaded: false, labels: ['chatFast'], maxContext: 65536, suggested: false, source: 'preset', canDelete: false },
   { name: 'gone-3b', sizeGB: null, loaded: false, failed: true, missingFile: true, labels: [], maxContext: null, suggested: false },
   { name: 'embed-small', sizeGB: 0.6, loaded: true, labels: ['embedding'], maxContext: 8192, suggested: false, sidecarProtected: true },
@@ -88,8 +88,8 @@ test('an administrator picks a model and sees Load or Unload and Delete; a membe
     await pick(d, 'flash-9b');
     assert.ok(d.q('button[aria-label="Load flash-9b"]'));
     assert.ok(d.q('button[aria-label="Delete flash-9b"]'));
-    await pick(d, 'qwen-27b');
-    assert.ok(d.q('button[aria-label="Unload qwen-27b"]'));
+    await pick(d, 'synth-27b');
+    assert.ok(d.q('button[aria-label="Unload synth-27b"]'));
   });
   const w2 = world();
   await withDom(server, { role: 'member', hash: '#/engine', handler: w2.handler }, async (d) => {
@@ -99,7 +99,7 @@ test('an administrator picks a model and sees Load or Unload and Delete; a membe
     assert.equal(d.q('button[aria-label="Delete flash-9b"]'), null);
     assert.doesNotMatch(d.text(), /Memory budget|Clean up missing|Reload model settings/);
     assert.deepEqual(adminRequests(d.requests), []);
-    assert.match(d.text(), /qwen-27b/, 'the read-only list is still there');
+    assert.match(d.text(), /synth-27b/, 'the read-only list is still there');
   });
 });
 
@@ -121,15 +121,15 @@ test('Unload a model that is answering a request says so; "Unload anyway" states
   const w = world({ unloadBusy: true });
   await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
     await engine(d);
-    await pick(d, 'qwen-27b');
-    await d.click(d.q('button[aria-label="Unload qwen-27b"]'));
+    await pick(d, 'synth-27b');
+    await d.click(d.q('button[aria-label="Unload synth-27b"]'));
     await d.settle();
     assert.match(d.text(), /answering a request right now/);
     assert.match(d.text(), /stops that reply part-way/);
     assert.equal(w.st.models[0].loaded, true);
     await d.click(d.byText('button', 'Unload anyway'));
     await d.settle(120);
-    assert.deepEqual(d.requests.filter((r) => r.url === '/api/models/unload')[1].body, { name: 'qwen-27b', force: true });
+    assert.deepEqual(d.requests.filter((r) => r.url === '/api/models/unload')[1].body, { name: 'synth-27b', force: true });
     assert.equal(w.st.models[0].loaded, false);
   });
 });
@@ -151,19 +151,19 @@ test('Delete: the confirm names the model, the space freed and "cannot be undone
   const w = world();
   await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
     await engine(d);
-    await pick(d, 'qwen-27b');
-    await d.click(d.q('button[aria-label="Delete qwen-27b"]'));
+    await pick(d, 'synth-27b');
+    await d.click(d.q('button[aria-label="Delete synth-27b"]'));
     await d.settle();
     // The confirm names the model and its size, and says the file goes for good (#2026-12-01: Delete states what it really does).
-    assert.match(d.text(), /Delete qwen-27b \(17\.1 GB\)\?/);
-    assert.match(d.text(), /Removes qwen-27b from the list and permanently deletes its downloaded files/);
+    assert.match(d.text(), /Delete synth-27b \(17\.1 GB\)\?/);
+    assert.match(d.text(), /Removes synth-27b from the list and permanently deletes its downloaded files/);
     assert.match(d.text(), /frees about 17\.1 GB/);
     assert.match(d.text(), /cannot be undone/);
     assert.equal(d.requests.some((r) => r.url === '/api/models/delete'), false);
     await d.click(dialogButton(d, 'Keep it'));
     await d.settle();
     assert.equal(d.requests.some((r) => r.url === '/api/models/delete'), false);
-    assert.ok(w.st.models.some((m) => m.name === 'qwen-27b'));
+    assert.ok(w.st.models.some((m) => m.name === 'synth-27b'));
   });
 });
 
@@ -171,15 +171,15 @@ test('Delete by name: confirmed delete sends classic\'s body, the model leaves t
   const w = world();
   await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
     await engine(d);
-    await pick(d, 'qwen-27b');
-    await d.click(d.q('button[aria-label="Delete qwen-27b"]'));
+    await pick(d, 'synth-27b');
+    await d.click(d.q('button[aria-label="Delete synth-27b"]'));
     await d.settle();
     await d.click(dialogButton(d, 'Delete for good'));
     await d.settle(150);
-    assert.deepEqual(d.requests.find((r) => r.url === '/api/models/delete').body, { name: 'qwen-27b' });
-    assert.equal(w.st.models.some((m) => m.name === 'qwen-27b'), false);
-    assert.equal(d.q('[data-model="qwen-27b"]'), null);
-    assert.match(d.text(), /qwen-27b was deleted/);
+    assert.deepEqual(d.requests.find((r) => r.url === '/api/models/delete').body, { name: 'synth-27b' });
+    assert.equal(w.st.models.some((m) => m.name === 'synth-27b'), false);
+    assert.equal(d.q('[data-model="synth-27b"]'), null);
+    assert.match(d.text(), /synth-27b was deleted/);
     assert.match(d.text(), /Smart was cleared from auto-routing, which will pick another model/);
   });
 });
@@ -225,13 +225,13 @@ test('Delete: when the server says a service still uses it, the dialog switches 
   const w = world({ deleteRefusal: 'modelInUse' });
   await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
     await engine(d);
-    await pick(d, 'qwen-27b');
-    await d.click(d.q('button[aria-label="Delete qwen-27b"]'));
+    await pick(d, 'synth-27b');
+    await d.click(d.q('button[aria-label="Delete synth-27b"]'));
     await d.settle();
     await d.click(dialogButton(d, 'Delete for good'));
     await d.settle(120);
-    assert.match(d.text(), /qwen-27b is in use/);
-    assert.ok(w.st.models.some((m) => m.name === 'qwen-27b'));
+    assert.match(d.text(), /synth-27b is in use/);
+    assert.ok(w.st.models.some((m) => m.name === 'synth-27b'));
   });
 });
 
@@ -239,15 +239,15 @@ test('a failed Delete keeps the dialog open with plain words and the model stays
   const w = world({ failDelete: 'Error: ENOENT at /srv/models/a.js:9' });
   await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
     await engine(d);
-    await pick(d, 'qwen-27b');
-    await d.click(d.q('button[aria-label="Delete qwen-27b"]'));
+    await pick(d, 'synth-27b');
+    await d.click(d.q('button[aria-label="Delete synth-27b"]'));
     await d.settle();
     await d.click(dialogButton(d, 'Delete for good'));
     await d.settle(120);
-    assert.match(d.text(), /qwen-27b could not be deleted\. Nothing was removed\. Try again\./);
+    assert.match(d.text(), /synth-27b could not be deleted\. Nothing was removed\. Try again\./);
     assert.doesNotMatch(d.text(), /ENOENT|\/srv|a\.js/);
     assert.ok(dialogButton(d, 'Delete for good'), 'still offered to try again');
-    assert.ok(w.st.models.some((m) => m.name === 'qwen-27b'));
+    assert.ok(w.st.models.some((m) => m.name === 'synth-27b'));
   });
 });
 
@@ -337,18 +337,18 @@ test('Delete of a folder model whose file the scan cannot name: says it cannot d
 
 // The system model's confirm uses the same file check as every other delete: it promises a deletion from disk only when one will happen.
 test('Delete of the system model: a downloaded one says its files are deleted and goes by name with the system confirmation', async () => {
-  const w = world({ models: [...MODELS(), { name: 'laya-router', sizeGB: 1.2, loaded: false, labels: [], maxContext: 8192, suggested: false, source: 'cache', system: true }] });
+  const w = world({ models: [...MODELS(), { name: 'decision-router', sizeGB: 1.2, loaded: false, labels: [], maxContext: 8192, suggested: false, source: 'cache', system: true }] });
   await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
     await engine(d);
-    await pick(d, 'laya-router');
-    await d.click(d.q('button[aria-label="Delete laya-router"]'));
+    await pick(d, 'decision-router');
+    await d.click(d.q('button[aria-label="Delete decision-router"]'));
     await d.settle(120);
     const dialog = d.q('[role="alertdialog"]').textContent;
     assert.match(dialog, /check messages before they are sent \(auto routing\)/);
-    assert.match(dialog, /Removes laya-router from the list and permanently deletes its downloaded files from this server’s disk/);
+    assert.match(dialog, /Removes decision-router from the list and permanently deletes its downloaded files from this server’s disk/);
     await d.click(dialogButton(d, 'Delete for good'));
     await d.settle(150);
-    assert.deepEqual(d.requests.find((r) => r.url === '/api/models/delete').body, { name: 'laya-router', confirmSystem: true });
+    assert.deepEqual(d.requests.find((r) => r.url === '/api/models/delete').body, { name: 'decision-router', confirmSystem: true });
   });
 });
 
@@ -373,13 +373,13 @@ test('after a delete or a clean-up the focus lands on the result notice', async 
   const w = world();
   await withDom(server, { role: 'admin', hash: '#/engine', handler: w.handler }, async (d) => {
     await engine(d);
-    await pick(d, 'qwen-27b');
-    await d.click(d.q('button[aria-label="Delete qwen-27b"]'));
+    await pick(d, 'synth-27b');
+    await d.click(d.q('button[aria-label="Delete synth-27b"]'));
     await d.settle();
     await d.click(dialogButton(d, 'Delete for good'));
     await d.settle(150);
     assert.equal(d.w.document.activeElement?.id, 'v2-engine-notice');
-    assert.match(d.w.document.activeElement.textContent, /qwen-27b was deleted/);
+    assert.match(d.w.document.activeElement.textContent, /synth-27b was deleted/);
     await openNotFound(d);
     await d.click(d.byText('button', 'Remove 1 entry from the list'));
     await d.click(dialogButton(d, 'Remove entries only'));
@@ -391,8 +391,8 @@ test('after a delete or a clean-up the focus lands on the result notice', async 
   const w2 = world();
   await withDom(server, { role: 'admin', hash: '#/engine', handler: w2.handler }, async (d) => {
     await engine(d);
-    await pick(d, 'qwen-27b');
-    const opener = d.q('button[aria-label="Delete qwen-27b"]');
+    await pick(d, 'synth-27b');
+    const opener = d.q('button[aria-label="Delete synth-27b"]');
     opener.focus();
     await d.click(opener);
     await d.settle();
@@ -455,7 +455,7 @@ test('a failed budget save keeps the typed value and says so plainly; a failed r
 });
 
 test('Idle unload: shows the current time, saves the chosen one, says when it is not live yet, and Apply now confirms before unloading', async () => {
-  const w = world({ loadedAtReload: ['qwen-27b'] });
+  const w = world({ loadedAtReload: ['synth-27b'] });
   await withDom(server, { role: 'admin', hash: '#/engine/memory', handler: w.handler }, async (d) => {
     await engine(d);
     assert.match(d.text(), /After 30 minutes idle/);
@@ -475,18 +475,18 @@ test('Idle unload: shows the current time, saves the chosen one, says when it is
     await d.click(dialogButton(d, 'Unload and apply'));
     await d.settle(150);
     assert.deepEqual(d.requests.find((r) => r.url === '/api/models/presets/reload').body, { unload: true });
-    assert.match(d.text(), /qwen-27b was unloaded/);
+    assert.match(d.text(), /synth-27b was unloaded/);
   });
 });
 
 test('Reload model settings: a loaded model is reported first; "Unload them and apply" needs a confirm', async () => {
-  const w = world({ loadedAtReload: ['qwen-27b'] });
+  const w = world({ loadedAtReload: ['synth-27b'] });
   await withDom(server, { role: 'admin', hash: '#/engine/memory', handler: w.handler }, async (d) => {
     await engine(d);
     await d.click(d.byText('button', 'Reload model settings'));
     await d.settle(120);
     assert.deepEqual(d.requests.find((r) => r.url === '/api/models/presets/reload').body, { unload: false });
-    assert.match(d.text(), /qwen-27b is loaded right now and keeps the old settings until unloaded/);
+    assert.match(d.text(), /synth-27b is loaded right now and keeps the old settings until unloaded/);
     await d.click(d.byText('button', 'Unload them and apply'));
     assert.equal(d.requests.filter((r) => r.url === '/api/models/presets/reload').length, 1, 'not sent before the confirm');
     await d.click(dialogButton(d, 'Unload and apply'));

@@ -7,6 +7,7 @@
 // returns what the card shows (`card`); the chat then shows that card again here, and it can be answered here.
 import { apiFetch } from './api';
 import type { ToolCallView, ToolProvenance } from './types';
+import { declinedOnStop } from './stop-approvals';
 
 export interface OpenApproval { id: string; kind: 'write' | 'route'; card?: ToolCallView }
 
@@ -21,6 +22,8 @@ export function parseOpenApprovals(body: unknown): OpenApproval[] {
     if (!q || typeof q !== 'object') return [];
     const { id, kind, card } = q as { id?: unknown; kind?: unknown; card?: unknown };
     if (typeof id !== 'string' || !id || (kind !== 'write' && kind !== 'route')) return [];
+    // A question this tab declined on Stop is not offered again while the server's own list still has it.
+    if (declinedOnStop.has(id)) return [];
     const shown = kind === 'write' ? parseCard(id, card) : null;
     return [shown ? { id, kind, card: shown } : { id, kind }];
   });

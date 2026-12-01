@@ -12,13 +12,14 @@ import { ChatLinks } from '../components/ChatLinks';
 import { RouteWhy } from '../components/RouteWhy';
 import { RouteBadge } from '../components/RouteBadge';
 import { toolScopeText } from '../../shared/chat-labels';
+import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
 import { t as sharedT } from '../../shared/i18n';
 import { statsLine } from '../lib/reply-stats';
 import { Later, lazyNamed } from '../shell/lazy';
 const TaskCard = lazyNamed(() => import('../components/TaskCard'), 'TaskCard');
 import { ModeCaption, ModeToggle } from '../components/ModeSwitch';
 import { useTaskAccess } from '../data/task-access';
-import { decideDispatch, modeWithAccess, sessionMode, switchNeedsNewSession, type ChatMode } from '../../shared/chat-mode';
+import { decideDispatch, modeWithAccess, sessionMode, switchNeedsNewSession, wireMode, type ChatMode } from '../../shared/chat-mode';
 import { senderLabelText } from '../lib/sender-label';
 import { modeName } from '../components/ModeSwitch';
 import { showDirectionControls } from '../../shared/visible-controls';
@@ -356,7 +357,7 @@ export function ChatSurface() {
     if (next === mode) return;
     if (switchNeedsNewSession(messages.length, mode, next)) { setConfirmMode(next); return; }
     setAskedMode(next);
-    if (row) void patchChat(row, { mode: next }).catch(() => undefined);
+    if (row) void patchChat(row, { mode: wireMode(next) }).catch(() => undefined);
   };
   const startNewSession = (next: ChatMode) => {
     setConfirmMode(null);
@@ -371,27 +372,64 @@ export function ChatSurface() {
   const viewport = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
   const stick = useRef(true);
+  // #177 (noevia#2906): the reader's wheel or key said "up" and the scroll that follows has not finished, or has not started.
+  // While set, no streamed chunk or resize pins the view to the end, and the position alone does not re-arm following.
+  const away = useRef(false);
+  const lastTop = useRef(0);
+  const pin = () => {
+    const el = viewport.current;
+    if (!el || !stick.current || away.current) return;
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+  };
+  const leaveEnd = () => { away.current = true; stick.current = false; setAtEnd(false); };
   const onScroll = () => {
     const el = viewport.current;
     if (!el) return;
-    const end = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-    stick.current = end;
-    setAtEnd(end);
+    const previousTop = lastTop.current;
+    lastTop.current = el.scrollTop;
+    const out = reconcileScroll(away.current, previousTop, el);
+    away.current = out.away;
+    if (out.end === null) return;
+    stick.current = out.end;
+    setAtEnd(out.end);
   };
-  const jump = () => { viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); stick.current = true; };
-  useEffect(() => { if (stick.current && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight; }, [messages]);
-  useEffect(() => { stick.current = true; setAtEnd(true); }, [chatId]);
+  const onWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const el = viewport.current;
+    if (!el || e.defaultPrevented) return;
+    if (wheelLeavesEnd(e.deltaY, el, e.target, e.ctrlKey)) leaveEnd();
+    else if (e.deltaY > 0 && !e.ctrlKey) away.current = false;
+  };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const el = viewport.current;
+    if (el && !e.defaultPrevented && keyLeavesEnd(e, el)) leaveEnd();
+  };
+  // A finger has no wheel event: a slow drag that pulls the content up leaves the end the same way. Where the finger started.
+  const touchY = useRef<number | null>(null);
+  const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => { touchY.current = e.touches.length === 1 ? e.touches[0].clientY : null; };
+  const onTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const el = viewport.current;
+    const startY = touchY.current;
+    if (!el || startY === null || e.defaultPrevented || e.touches.length !== 1) return;
+    const y = e.touches[0].clientY;
+    if (touchLeavesEnd(startY, y, el, e.target)) { leaveEnd(); touchY.current = y; }
+    else if (y - startY < -TOUCH_SLOP) away.current = false; // dragging the content down, back toward the end
+  };
+  const onTouchEnd = () => { touchY.current = null; };
+  const jump = () => { away.current = false; viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); stick.current = true; };
+  useEffect(() => { pin(); }, [messages]);
+  useEffect(() => { stick.current = true; away.current = false; setAtEnd(true); }, [chatId]);
   // Something in the transcript grows after it was drawn (a task card loading its status, an image): stay at the end if the reader was there.
   useEffect(() => {
     const el = viewport.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const watch = new ResizeObserver(() => { if (stick.current) el.scrollTop = el.scrollHeight; });
+    const watch = new ResizeObserver(() => { pin(); });
     for (const child of Array.from(el.children)) watch.observe(child);
     return () => watch.disconnect();
   }, [messages.length === 0, chat.loading]);
   // A rotation or window resize rewraps the text: stay at the end if the reader was there.
   useEffect(() => {
-    const onResize = () => { if (stick.current && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight; };
+    const onResize = () => { pin(); };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -400,9 +438,10 @@ export function ChatSurface() {
     // A new chat gets its address now, without a remount, so its reply keeps streaming.
     if (!sub) window.history.replaceState(null, '', `#/chat/${chatId}`);
     stick.current = true;
+    away.current = false;
     // C27: a Task starts a coding task in the chosen repository instead of a chat reply. A Task that cannot run is sent as Chat, with a note.
     const decision = decideDispatch({ mode, harnessEnabled: access.harnessEnabled, canUseCode: access.canUseCode, projectId: taskProjectId, repository });
-    if (decision.harness === 'cowork' && repository && taskProjectId) { void chat.sendTask(text, repository, taskProjectId); return; }
+    if (decision.harness === 'codeTask' && repository && taskProjectId) { void chat.sendTask(text, repository, taskProjectId); return; }
     // C17: a new chat's first message also asks for a suggested project and tags; it never delays the reply.
     if (messages.length === 0) void frame.suggest(chatId, text, project?.id ?? started?.projectId ?? null);
     void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}), ...(decision.notice ? { notice: decision.notice } : {}) });
@@ -476,7 +515,7 @@ export function ChatSurface() {
         <>
           <div className="relative flex min-h-0 flex-1 flex-col">
             <h1 className="sr-only">{title}</h1>
-            <ScrollArea className="flex-1" viewportRef={viewport} onViewportScroll={onScroll}>
+            <ScrollArea className="flex-1" viewportRef={viewport} onViewportScroll={onScroll} onViewportWheel={onWheel} onViewportKeyDown={onKeyDown} onViewportTouchStart={onTouchStart} onViewportTouchMove={onTouchMove} onViewportTouchEnd={onTouchEnd}>
               <Column className="flex flex-col gap-6 py-8">
                 {chat.loading && <p className="text-sm text-fg-subtle">{t('chat.loadingChat')}</p>}
                 {messages.map((m, i) => m.role === 'user' ? (

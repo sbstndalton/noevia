@@ -84,7 +84,7 @@ test('#2116: the failed reply is never replayed to the model, before or after th
   assert.deepEqual(modelHistory([...reloaded, next]).map((e) => e.role), ['user', 'user']);
 });
 
-test('#2116: a failed Cowork start is not saved (its Retry must go to the harness, which a saved entry cannot say)', async () => {
+test('#2116: a failed Task start is not saved (its Retry must go to the harness, which a saved entry cannot say)', async () => {
   const mods = await load(['/src/shared/transcript-variants.ts']);
   const { entriesFor } = mods['/src/shared/transcript-variants.ts'];
   const entries = entriesFor([user, failed({ coworkRepository: 'synthetic/repo' })]);

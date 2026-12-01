@@ -3,7 +3,7 @@
 //   https://huggingface.co/<owner>/<repo>                      (also hf.co, www., /tree/<rev>, ?query, #hash)
 //   https://huggingface.co/<owner>/<repo>/blob/<rev>/<path>.gguf  (also /resolve/<rev>/…)
 //   <owner>/<repo>                                              a repository id
-//   <owner>/<repo>:<quant>                                       the llama.cpp `-hf` tag form, e.g. unsloth/Qwen3-8B-GGUF:Q4_K_M
+//   <owner>/<repo>:<quant>                                       the llama.cpp `-hf` tag form, e.g. owner/model-8B-GGUF:Q4_K_M
 //   <owner>/<repo>:<file>.gguf  or  <owner>/<repo>/<path>.gguf   one file of the repository
 //   https://<any host>/<…>.gguf                                  a direct link to one file (no size preview: the model service
 //                                                                downloads it as it is)

@@ -16,7 +16,7 @@ test('rounds to one decimal place, the precision every model-size display uses',
 });
 
 test('decimal GB from a raw byte count (bytes / 1e9), matching the server\'s own math', () => {
-  // gemma-4-E2B_q4_0-it, the exact file #443 was filed against: llama.cpp reported 3.3e9 bytes,
+  // tiny-4-E2B_q4_0-it, the exact file #443 was filed against: llama.cpp reported 3.3e9 bytes,
   // and the composer showed 3.3 GB from that (server/llamacpp-manager.cjs: size / 1e9).
   assert.equal(bytesToGB(3.3e9), 3.3);
   // The Model Loader's binary-GiB string for the same file rounded to 3.1 "GB" (1024**3 basis) —

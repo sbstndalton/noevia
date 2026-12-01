@@ -78,7 +78,7 @@ test('"Set up later" opens the app and is remembered for this account; the next 
     assert.ok(at > 0 && Date.now() - at < 5000, 'the time it was chosen is kept (a timestamp, nothing secret)');
     // Sign out and in again: no second offer inside 30 days.
     st.signedIn = false;
-    d.w.dispatchEvent(new d.w.Event('cowork:unauthorized'));
+    d.w.dispatchEvent(new d.w.Event('noevia:unauthorized'));
     await d.settle();
     assert.match(heading(d), /Sign in to Noevia/);
     await signInWithPassword(d);

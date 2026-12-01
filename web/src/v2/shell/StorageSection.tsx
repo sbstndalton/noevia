@@ -9,6 +9,7 @@ import '../i18n/account';
 import { t as tNow, useT } from '../i18n';
 import { storageKinds, canStartSignIn, looksLikeNextcloud, nextcloudProblem, nextcloudSignInAddress, savedNote, storageKindName, storageProblem } from '../lib/connections-model';
 import { Row, Section } from './settings-ui';
+import { DEFAULT_DIARY_FOLDER } from '../../shared/legacy-wire-names';
 
 // G9 Storage: where project files and the Diary live, and the sign-in that keeps them reachable. The same connection serves both, so
 // signing in again here repairs both. Same requests as classic's StoragePicker.tsx (GET and PUT /api/integrations/storage, its /test,
@@ -150,7 +151,7 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
             <Input type="url" inputMode="url" autoComplete="url" placeholder="https://cloud.example.com" disabled={waiting} value={server} onChange={(e) => setServer(e.target.value)} />
           </Field>
           <Field label={t('account.storage.folder')} hint={t('account.storage.folderHint')}>
-            <Input placeholder="Cowork/Diary" disabled={waiting} value={value.corpusRoot} onChange={(e) => patch({ corpusRoot: e.target.value })} />
+            <Input placeholder={DEFAULT_DIARY_FOLDER} disabled={waiting} value={value.corpusRoot} onChange={(e) => patch({ corpusRoot: e.target.value })} />
           </Field>
           <div className="flex flex-wrap gap-2">
             {!waiting && <Button variant="brand" disabled={!canStartSignIn(server, waiting, starting)} onClick={() => void signIn()}>{starting ? t('account.storage.opening') : signedIn || value.secretNeedsReauth ? t('account.storage.signInAgain') : t('account.storage.signIn')}</Button>}

@@ -11,8 +11,8 @@ import { invalidateModelReads } from './model-reads';
  *  freshly downloaded model appeared "after a while": nothing asked again.
  *
  *  Follows the existing `noevia:open-model-settings` convention. `noevia:` is
- *  the prefix for anything new; `cowork` identifiers are frozen compatibility
- *  contracts (see AGENTS.md). */
+ *  the prefix for every event name; old-brand names the server still uses live
+ *  in legacy-wire-names.ts. */
 export const MODELS_CHANGED = 'noevia:models-changed';
 
 export function notifyModelsChanged(): void {

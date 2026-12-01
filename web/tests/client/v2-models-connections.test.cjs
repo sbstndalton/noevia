@@ -16,23 +16,23 @@ test.after(async () => { await server.close(); });
 test('paste reader: Hugging Face links, ids, tags and file paths; bad input is named, never guessed', async () => {
   const { parseModelPaste } = await server.ssrLoadModule('/src/v2/data/hf-paste.ts');
   const hf = (repo, file = null, quant = null) => ({ kind: 'hf', repo, file, quant });
-  assert.deepEqual(parseModelPaste('https://huggingface.co/unsloth/Qwen3-8B-GGUF'), hf('unsloth/Qwen3-8B-GGUF'));
-  assert.deepEqual(parseModelPaste('  huggingface.co/unsloth/Qwen3-8B-GGUF/tree/main  '), hf('unsloth/Qwen3-8B-GGUF'));
-  assert.deepEqual(parseModelPaste('https://hf.co/unsloth/Qwen3-8B-GGUF?library=gguf'), hf('unsloth/Qwen3-8B-GGUF'));
-  assert.deepEqual(parseModelPaste('https://huggingface.co/unsloth/Qwen3-8B-GGUF/blob/main/Qwen3-8B-Q4_K_M.gguf'), hf('unsloth/Qwen3-8B-GGUF', 'Qwen3-8B-Q4_K_M.gguf'));
+  assert.deepEqual(parseModelPaste('https://huggingface.co/owner/model-8B-GGUF'), hf('owner/model-8B-GGUF'));
+  assert.deepEqual(parseModelPaste('  huggingface.co/owner/model-8B-GGUF/tree/main  '), hf('owner/model-8B-GGUF'));
+  assert.deepEqual(parseModelPaste('https://hf.co/owner/model-8B-GGUF?library=gguf'), hf('owner/model-8B-GGUF'));
+  assert.deepEqual(parseModelPaste('https://huggingface.co/owner/model-8B-GGUF/blob/main/model-8B-Q4_K_M.gguf'), hf('owner/model-8B-GGUF', 'model-8B-Q4_K_M.gguf'));
   assert.deepEqual(parseModelPaste('https://huggingface.co/a/b/resolve/main/sub%20dir/x-Q8_0.gguf?download=true'), hf('a/b', 'sub dir/x-Q8_0.gguf'));
-  assert.deepEqual(parseModelPaste('unsloth/Qwen3-8B-GGUF'), hf('unsloth/Qwen3-8B-GGUF'));
-  assert.deepEqual(parseModelPaste('unsloth/Qwen3-8B-GGUF:Q4_K_M'), hf('unsloth/Qwen3-8B-GGUF', null, 'Q4_K_M'));
-  assert.deepEqual(parseModelPaste('unsloth/Qwen3-8B-GGUF:Qwen3-8B-Q6_K.gguf'), hf('unsloth/Qwen3-8B-GGUF', 'Qwen3-8B-Q6_K.gguf'));
-  assert.deepEqual(parseModelPaste('unsloth/Qwen3-8B-GGUF/UD/Qwen3-8B-UD-Q4_K_XL.gguf'), hf('unsloth/Qwen3-8B-GGUF', 'UD/Qwen3-8B-UD-Q4_K_XL.gguf'));
+  assert.deepEqual(parseModelPaste('owner/model-8B-GGUF'), hf('owner/model-8B-GGUF'));
+  assert.deepEqual(parseModelPaste('owner/model-8B-GGUF:Q4_K_M'), hf('owner/model-8B-GGUF', null, 'Q4_K_M'));
+  assert.deepEqual(parseModelPaste('owner/model-8B-GGUF:model-8B-Q6_K.gguf'), hf('owner/model-8B-GGUF', 'model-8B-Q6_K.gguf'));
+  assert.deepEqual(parseModelPaste('owner/model-8B-GGUF/UD/model-8B-UD-Q4_K_XL.gguf'), hf('owner/model-8B-GGUF', 'UD/model-8B-UD-Q4_K_XL.gguf'));
   assert.deepEqual(parseModelPaste('https://example.org/models/tiny-Q4_0.gguf'), { kind: 'url', url: 'https://example.org/models/tiny-Q4_0.gguf', filename: 'tiny-Q4_0.gguf', host: 'example.org' });
   const reason = (v) => parseModelPaste(v).reason;
   assert.equal(reason(''), 'empty');
   assert.equal(reason('   '), 'empty');
-  assert.equal(reason('qwen'), 'badRepo');
+  assert.equal(reason('synth'), 'badRepo');
   assert.equal(reason('owner/../etc'), 'badRepo');
   assert.equal(reason('owner/name:bad tag'), 'notModel');
-  assert.equal(reason('https://huggingface.co/models?search=qwen'), 'notModel');
+  assert.equal(reason('https://huggingface.co/models?search=synth'), 'notModel');
   assert.equal(reason('https://huggingface.co/datasets/a/b'), 'notModel');
   assert.equal(reason('https://huggingface.co/a/b/blob/main/README.md'), 'notGguf');
   assert.equal(reason('http://example.org/x.gguf'), 'insecure');
@@ -44,24 +44,24 @@ test('paste reader: Hugging Face links, ids, tags and file paths; bad input is n
 // ---------- A world: models, the model service and providers ----------
 
 const MODELS = () => [
-  { name: 'qwen-27b', sizeGB: 17.1, loaded: true, labels: ['vision'], maxContext: 131072, suggested: false, source: 'cache' },
+  { name: 'synth-27b', sizeGB: 17.1, loaded: true, labels: ['vision'], maxContext: 131072, suggested: false, source: 'cache' },
   { name: 'flash-9b', sizeGB: 9.4, loaded: false, labels: [], maxContext: 65536, suggested: false, source: 'cache' },
   { name: 'nap-4b', sizeGB: 2.5, loaded: true, status: 'sleeping', labels: [], maxContext: 32768, suggested: false, source: 'cache' },
   ...['lib-a', 'lib-b', 'lib-c'].map((name) => ({ name, sizeGB: null, loaded: false, failed: true, missingFile: true, labels: [], maxContext: null, suggested: false })),
 ];
 const REPO = {
-  repo: 'unsloth/Qwen3-8B-GGUF',
+  repo: 'owner/model-8B-GGUF',
   groups: [
-    { shardBase: '', shards: null, bytes: 5.03e9, quant: 'Q4_K_M', projector: false, files: [{ path: 'Qwen3-8B-Q4_K_M.gguf', bytes: 5.03e9 }], fit: [{ name: 'B50', verdict: 'fits' }] },
-    { shardBase: '', shards: null, bytes: 8.71e9, quant: 'Q8_0', projector: false, files: [{ path: 'Qwen3-8B-Q8_0.gguf', bytes: 8.71e9 }], fit: [{ name: 'B50', verdict: 'tight' }] },
-    { shardBase: 'BF16/Qwen3-8B-BF16', shards: 2, bytes: 16.4e9, quant: 'BF16', projector: false, files: [{ path: 'BF16/Qwen3-8B-BF16-00001-of-00002.gguf', bytes: 8.2e9 }, { path: 'BF16/Qwen3-8B-BF16-00002-of-00002.gguf', bytes: 8.2e9 }], fit: [{ name: 'B50', verdict: 'oom' }] },
+    { shardBase: '', shards: null, bytes: 5.03e9, quant: 'Q4_K_M', projector: false, files: [{ path: 'model-8B-Q4_K_M.gguf', bytes: 5.03e9 }], fit: [{ name: 'B50', verdict: 'fits' }] },
+    { shardBase: '', shards: null, bytes: 8.71e9, quant: 'Q8_0', projector: false, files: [{ path: 'model-8B-Q8_0.gguf', bytes: 8.71e9 }], fit: [{ name: 'B50', verdict: 'tight' }] },
+    { shardBase: 'BF16/model-8B-BF16', shards: 2, bytes: 16.4e9, quant: 'BF16', projector: false, files: [{ path: 'BF16/model-8B-BF16-00001-of-00002.gguf', bytes: 8.2e9 }, { path: 'BF16/model-8B-BF16-00002-of-00002.gguf', bytes: 8.2e9 }], fit: [{ name: 'B50', verdict: 'oom' }] },
     { shardBase: '', shards: null, bytes: 0.7e9, quant: null, projector: true, files: [{ path: 'mmproj-F16.gguf', bytes: 0.7e9 }], fit: [] },
   ],
 };
 
 function world(over = {}) {
   const st = {
-    models: MODELS(), roles: { fast: 'flash-9b', smart: 'qwen-27b' }, free: 200e9, jobs: [], providers: [], nextId: 1, routing: { enabled: true, mode: 'hybrid', cloud: { providerId: '', fast: '', smart: '', code: '' } },
+    models: MODELS(), roles: { fast: 'flash-9b', smart: 'synth-27b' }, free: 200e9, jobs: [], providers: [], nextId: 1, routing: { enabled: true, mode: 'hybrid', cloud: { providerId: '', fast: '', smart: '', code: '' } },
     testRefuses: false, delays: {}, hub: {}, setUps: [], unregistered: [], sectionsFail: false, ...over,
   };
   const later = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
@@ -123,7 +123,7 @@ test('the model list is grouped: Loaded now, Ready, and the not-found entries fo
   await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
     await page(d);
     const names = (id) => d.qa(`[aria-labelledby="v2-models-${id}"] [data-model]`).map((li) => li.getAttribute('data-model'));
-    assert.deepEqual(names('loaded'), ['qwen-27b']);
+    assert.deepEqual(names('loaded'), ['synth-27b']);
     assert.deepEqual(names('ready'), ['flash-9b', 'nap-4b']);
     assert.deepEqual(names('notFound'), [], 'folded');
     assert.match(d.q('#v2-models-loaded').textContent, /Loaded now\s*1/);
@@ -131,7 +131,7 @@ test('the model list is grouped: Loaded now, Ready, and the not-found entries fo
     assert.match(d.q('#v2-models-notFound').textContent, /Not found by the app\s*3/);
     assert.match(d.text(), /1 loaded now · 3 on this server/);
     // The row says size, context and the chat roles it holds at a glance.
-    const row = d.q('[data-model="qwen-27b"]').textContent;
+    const row = d.q('[data-model="synth-27b"]').textContent;
     assert.match(row, /17\.1 GB/);
     assert.match(row, /128K context/);
     assert.match(row, /Smart/);
@@ -156,7 +156,7 @@ test('an opened row offers one set of actions: Unload or Load, Use it for a role
     });
     await d.click(button(d, 'Set role'));
     await d.settle(120);
-    assert.deepEqual(d.requests.find((r) => r.url === '/api/auto-roles' && r.method === 'PUT').body, { fast: 'flash-9b', smart: 'qwen-27b', code: 'flash-9b' });
+    assert.deepEqual(d.requests.find((r) => r.url === '/api/auto-roles' && r.method === 'PUT').body, { fast: 'flash-9b', smart: 'synth-27b', code: 'flash-9b' });
     assert.match(d.text(), /flash-9b now answers as Code/);
   });
 });
@@ -171,22 +171,22 @@ test('Get a model: a Hugging Face link shows the files with size, quant and fit 
   await withDom(server, { role: 'admin', hash: '#/engine/get', handler: st.handler }, async (d) => {
     await page(d);
     assert.equal(d.q('nav [data-section][aria-current="page"]').textContent.trim(), 'Get a model');
-    await paste(d, 'https://huggingface.co/unsloth/Qwen3-8B-GGUF');
-    assert.equal(d.requests.filter((r) => r.url.startsWith('/api/model-manager/search/repo?repo=unsloth%2FQwen3-8B-GGUF')).length, 1);
+    await paste(d, 'https://huggingface.co/owner/model-8B-GGUF');
+    assert.equal(d.requests.filter((r) => r.url.startsWith('/api/model-manager/search/repo?repo=owner%2Fmodel-8B-GGUF')).length, 1);
     const labels = d.qa('fieldset label').map((l) => l.textContent);
     assert.equal(labels.length, 3, 'the vision projector is not offered on its own');
     assert.match(labels[0], /Q4_K_M[\s\S]*5\.0 GB[\s\S]*Fits this server/);
     assert.match(labels[2], /BF16[\s\S]*2 parts[\s\S]*Too big for memory/);
     assert.ok(d.qa('fieldset input[type="radio"]')[0].checked, 'the first file that fits is chosen');
-    assert.match(d.text(), /Will download Qwen3-8B-Q4_K_M\.gguf \(Q4_K_M, 5\.0 GB\)/);
+    assert.match(d.text(), /Will download model-8B-Q4_K_M\.gguf \(Q4_K_M, 5\.0 GB\)/);
     assert.match(d.text(), /Free space on the models disk: 200\.0 GB/);
     assert.equal(d.requests.some((r) => r.url === '/api/model-manager/downloads' && r.method === 'POST'), false, 'nothing downloaded yet');
     // The id form with a tag preselects that quant.
-    await paste(d, 'unsloth/Qwen3-8B-GGUF:Q8_0');
+    await paste(d, 'owner/model-8B-GGUF:Q8_0');
     assert.ok(d.qa('fieldset input[type="radio"]')[1].checked);
-    assert.match(d.text(), /Will download Qwen3-8B-Q8_0\.gguf \(Q8_0, 8\.7 GB\)/);
+    assert.match(d.text(), /Will download model-8B-Q8_0\.gguf \(Q8_0, 8\.7 GB\)/);
     // A quant the repository does not have says so instead of silently picking another.
-    await paste(d, 'unsloth/Qwen3-8B-GGUF:Q2_K');
+    await paste(d, 'owner/model-8B-GGUF:Q2_K');
     assert.match(d.text(), /Q2_K is not in this repository/);
   });
 });
@@ -195,18 +195,18 @@ test('Get a model: Download sends the model service\'s own body, says it is queu
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/get', handler: st.handler }, async (d) => {
     await page(d);
-    await paste(d, 'unsloth/Qwen3-8B-GGUF:Q8_0');
+    await paste(d, 'owner/model-8B-GGUF:Q8_0');
     await d.click(button(d, 'Download (8.7 GB)'));
     await d.settle(150);
-    assert.deepEqual(d.requests.find((r) => r.url === '/api/model-manager/downloads' && r.method === 'POST').body, { repo: 'unsloth/Qwen3-8B-GGUF', path: 'Qwen3-8B-Q8_0.gguf', target: '' });
-    assert.match(d.text(), /Qwen3-8B-Q8_0\.gguf is queued\. Its progress shows below\./);
+    assert.deepEqual(d.requests.find((r) => r.url === '/api/model-manager/downloads' && r.method === 'POST').body, { repo: 'owner/model-8B-GGUF', path: 'model-8B-Q8_0.gguf', target: '' });
+    assert.match(d.text(), /model-8B-Q8_0\.gguf is queued\. Its progress shows below\./);
     assert.equal(field(d).value, '', 'the field is cleared for the next one');
-    assert.match(d.text(), /Qwen3-8B-Q8_0\.gguf[\s\S]*Queued|Queued[\s\S]*Qwen3-8B-Q8_0\.gguf/);
+    assert.match(d.text(), /model-8B-Q8_0\.gguf[\s\S]*Queued|Queued[\s\S]*model-8B-Q8_0\.gguf/);
     // A split file goes by its shard base.
-    await paste(d, 'unsloth/Qwen3-8B-GGUF:BF16');
+    await paste(d, 'owner/model-8B-GGUF:BF16');
     await d.click(button(d, 'Download (16.4 GB)'));
     await d.settle(150);
-    assert.deepEqual(d.requests.filter((r) => r.url === '/api/model-manager/downloads' && r.method === 'POST')[1].body, { repo: 'unsloth/Qwen3-8B-GGUF', shardBase: 'BF16/Qwen3-8B-BF16', target: '' });
+    assert.deepEqual(d.requests.filter((r) => r.url === '/api/model-manager/downloads' && r.method === 'POST')[1].body, { repo: 'owner/model-8B-GGUF', shardBase: 'BF16/model-8B-BF16', target: '' });
   });
 });
 
@@ -214,7 +214,7 @@ test('Get a model: bad input, an unknown repository and a file too big for the d
   const st = world({ free: 6e9 });
   await withDom(server, { role: 'admin', hash: '#/engine/get', handler: st.handler }, async (d) => {
     await page(d);
-    await paste(d, 'qwen');
+    await paste(d, 'synth');
     assert.match(d.q('[role="alert"]').textContent, /should look like owner\/name/);
     assert.equal(field(d).getAttribute('aria-invalid'), 'true');
     assert.equal(d.requests.some((r) => r.url.startsWith('/api/model-manager/search')), false, 'no lookup for bad input');
@@ -223,7 +223,7 @@ test('Get a model: bad input, an unknown repository and a file too big for the d
     await paste(d, 'nobody/nothing');
     assert.match(d.q('[role="alert"]').textContent, /Hugging Face did not find nobody\/nothing, or it is private/);
     assert.doesNotMatch(d.text(), /404 Client Error/);
-    await paste(d, 'unsloth/Qwen3-8B-GGUF:Q8_0');
+    await paste(d, 'owner/model-8B-GGUF:Q8_0');
     assert.match(d.text(), /Not enough room: the models disk has 6\.0 GB free/);
     assert.equal(button(d, 'Download (8.7 GB)').disabled, true);
     assert.equal(d.requests.some((r) => r.url === '/api/model-manager/downloads' && r.method === 'POST'), false);
@@ -260,6 +260,66 @@ test('Connections: one card per cloud account; not connected shows Connect with 
   });
 });
 
+// #167: where `-webkit-text-security` is not drawn (older Firefox) the CSS mask does nothing, so the box becomes a real password box.
+const openKeyBox = async (d, supports) => {
+  global.CSS = { ...global.CSS, supports };
+  await page(d);
+  await d.click(card(d, 'anthropic').querySelector('button[aria-label="Connect Anthropic with an API key"]'));
+  return card(d, 'anthropic').querySelector('input[name="provider-key"]');
+};
+const noValueInAria = (el, value) => {
+  for (const a of el.getAttributeNames()) if (/^aria-/.test(a)) assert.ok(!el.getAttribute(a).includes(value), `${a} must not hold the key`);
+  assert.ok(!el.hasAttribute('aria-valuetext'));
+};
+
+test('Secret key box: where text-security is supported it stays a masked text box, and the key never reaches aria attributes', async () => {
+  const st = world();
+  await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: st.handler }, async (d) => {
+    const key = await openKeyBox(d, (p, v) => p === '-webkit-text-security' && v === 'disc');
+    assert.equal(key.getAttribute('type'), 'text');
+    assert.equal(key.getAttribute('autocomplete'), 'off');
+    assert.match(key.getAttribute('style'), /text-security:\s*disc/);
+    assert.equal(key.getAttribute('data-mask'), 'css');
+    await d.setValue(key, 'sk-ant-secret-WXYZ');
+    const now = card(d, 'anthropic').querySelector('input[name="provider-key"]');
+    noValueInAria(now, 'sk-ant-secret-WXYZ');
+    assert.equal(now.getAttribute('aria-description'), 'Secret key, hidden on screen.', 'the hint does not claim screen readers stay silent');
+    assert.ok(!now.hasAttribute('aria-label'));
+    await d.click(card(d, 'anthropic').querySelector('button[aria-label="Show key"]'));
+    const shown = card(d, 'anthropic').querySelector('input[name="provider-key"]');
+    assert.equal(shown.getAttribute('type'), 'text');
+    assert.equal(shown.getAttribute('style') || '', '', 'Show key drops the CSS mask');
+    assert.equal(shown.getAttribute('data-masked'), 'false');
+    await d.click(card(d, 'anthropic').querySelector('button[aria-label="Hide key"]'));
+    const hidden = card(d, 'anthropic').querySelector('input[name="provider-key"]');
+    assert.equal(hidden.getAttribute('type'), 'text', 'still never a password box where the mask works');
+    assert.match(hidden.getAttribute('style'), /text-security:\s*disc/, 'masked again');
+  });
+});
+
+test('Secret key box: where text-security is unsupported it falls back to type=password, still without the key in aria attributes', async () => {
+  const st = world();
+  await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: st.handler }, async (d) => {
+    const key = await openKeyBox(d, () => false);
+    assert.equal(key.getAttribute('type'), 'password');
+    assert.equal(key.getAttribute('autocomplete'), 'new-password');
+    assert.equal(key.getAttribute('name'), 'provider-key');
+    assert.ok(key.hasAttribute('data-1p-ignore'));
+    assert.equal(key.getAttribute('data-lpignore'), 'true');
+    assert.ok(key.hasAttribute('data-bwignore'));
+    assert.equal(key.getAttribute('data-mask'), 'password');
+    assert.ok(!(key.getAttribute('style') || '').includes('text-security'));
+    await d.setValue(key, 'sk-ant-secret-WXYZ');
+    const now = card(d, 'anthropic').querySelector('input[name="provider-key"]');
+    noValueInAria(now, 'sk-ant-secret-WXYZ');
+    assert.ok(now.getAttribute('aria-description'));
+    await d.click(card(d, 'anthropic').querySelector('button[aria-label="Show key"]'));
+    assert.equal(card(d, 'anthropic').querySelector('input[name="provider-key"]').getAttribute('type'), 'text', 'Show key reveals it');
+    await d.click(card(d, 'anthropic').querySelector('button[aria-label="Hide key"]'));
+    assert.equal(card(d, 'anthropic').querySelector('input[name="provider-key"]').getAttribute('type'), 'password');
+  });
+});
+
 test('Connections: entering an API key tests it, then saves it; the key leaves the page and is never kept in the browser', async () => {
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: st.handler }, async (d) => {
@@ -272,10 +332,10 @@ test('Connections: entering an API key tests it, then saves it; the key leaves t
     assert.doesNotMatch(key.getAttribute('name'), /password/i);
     assert.match(key.getAttribute('style'), /text-security:\s*disc/);
     const toggle = card(d, 'anthropic').querySelector('button[aria-label="Show key"]');
-    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+    assert.ok(!toggle.hasAttribute('aria-pressed'), 'the changing label alone says the state (no pressed "Hide key")');
     await d.click(toggle);
     assert.equal(card(d, 'anthropic').querySelector('input[name="provider-key"]').getAttribute('style') || '', '', 'unmasked');
-    assert.equal(card(d, 'anthropic').querySelector('button[aria-label="Hide key"]').getAttribute('aria-pressed'), 'true');
+    assert.ok(!card(d, 'anthropic').querySelector('button[aria-label="Hide key"]').hasAttribute('aria-pressed'));
     await d.click(card(d, 'anthropic').querySelector('button[aria-label="Hide key"]'));
     assert.match(card(d, 'anthropic').querySelector('input[name="provider-key"]').getAttribute('style'), /text-security:\s*disc/, 'masked again');
     await d.setValue(key, 'sk-ant-secret-WXYZ');
@@ -400,12 +460,12 @@ test('Get a model: only the newest lookup answers, even when an older one comes 
     await d.setValue(field(d), 'slow/one');
     await submit();
     await d.settle(20);
-    await d.setValue(field(d), 'unsloth/Qwen3-8B-GGUF');
+    await d.setValue(field(d), 'owner/model-8B-GGUF');
     await submit();
     await d.settle(120);
-    assert.match(d.text(), /Will download Qwen3-8B-Q4_K_M\.gguf/);
+    assert.match(d.text(), /Will download model-8B-Q4_K_M\.gguf/);
     await d.settle(500); // the older answer arrives now
-    assert.match(d.text(), /Will download Qwen3-8B-Q4_K_M\.gguf/);
+    assert.match(d.text(), /Will download model-8B-Q4_K_M\.gguf/);
     assert.doesNotMatch(d.text(), /slow-Q2_K|slow\/one/);
   });
 });
@@ -414,12 +474,12 @@ test('Get a model: a download that finishes queueing does not clear a lookup sta
   const st = world({ delays: { 'POST /api/model-manager/downloads': 300 } });
   await withDom(server, { role: 'admin', hash: '#/engine/get', handler: st.handler }, async (d) => {
     await page(d);
-    await paste(d, 'unsloth/Qwen3-8B-GGUF:Q8_0');
+    await paste(d, 'owner/model-8B-GGUF:Q8_0');
     await d.click(button(d, 'Download (8.7 GB)'));
     await d.settle(20);
     await paste(d, 'https://files.example.net/next-Q4_0.gguf');
     await d.settle(400);
-    assert.match(d.text(), /Qwen3-8B-Q8_0\.gguf is queued/);
+    assert.match(d.text(), /model-8B-Q8_0\.gguf is queued/);
     assert.equal(field(d).value, 'https://files.example.net/next-Q4_0.gguf', 'the new text stays');
     assert.match(d.text(), /Direct link to next-Q4_0\.gguf/, 'the new lookup stays');
   });
@@ -429,12 +489,12 @@ test('Get a model: the "not in this repository" warning follows what was pasted,
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/get', handler: st.handler }, async (d) => {
     await page(d);
-    await paste(d, 'unsloth/Qwen3-8B-GGUF:Q8_0');
+    await paste(d, 'owner/model-8B-GGUF:Q8_0');
     assert.doesNotMatch(d.text(), /not in this repository/);
     await d.click(d.qa('fieldset input[type="radio"]')[0]);
     assert.ok(d.qa('fieldset input[type="radio"]')[0].checked);
     assert.doesNotMatch(d.text(), /not in this repository/, 'picking another file does not claim the pasted one is missing');
-    await paste(d, 'unsloth/Qwen3-8B-GGUF:Q2_K');
+    await paste(d, 'owner/model-8B-GGUF:Q2_K');
     assert.match(d.text(), /Q2_K is not in this repository/);
     await d.click(d.qa('fieldset input[type="radio"]')[1]);
     assert.match(d.text(), /Q2_K is not in this repository/, 'still missing after a pick');
@@ -486,14 +546,14 @@ test('Downloads: queueing a new download re-reads the list without remounting it
     const list = d.qa('h2').find((h) => h.textContent === 'Downloads').parentElement;
     assert.match(list.textContent, /Watched-Q4_K_M\.gguf[\s\S]*40%/);
     st.jobs[0] = { ...st.jobs[0], status: 'done', pct: 100 };
-    await paste(d, 'unsloth/Qwen3-8B-GGUF:Q8_0');
+    await paste(d, 'owner/model-8B-GGUF:Q8_0');
     await d.click(button(d, 'Download (8.7 GB)'));
     await d.settle(200);
     assert.ok(list.isConnected, 'the same list element: nothing was remounted');
     assert.equal(d.qa('h2').find((h) => h.textContent === 'Downloads').parentElement, list);
     assert.deepEqual(st.setUps, ['Watched-Q4_K_M']);
     assert.match(list.textContent, /Watched-Q4_K_M\.gguf finished downloading and is ready to use/);
-    assert.match(list.textContent, /Qwen3-8B-Q8_0\.gguf[\s\S]*Queued/);
+    assert.match(list.textContent, /model-8B-Q8_0\.gguf[\s\S]*Queued/);
   });
 });
 
@@ -524,10 +584,10 @@ test('Auto-tune: a picker of chat models only (never the embedding helper), Smar
   await withDom(server, { role: 'admin', hash: '#/engine/autotune', handler: st.handler }, async (d) => {
     await page(d);
     const select = [...d.qa('label')].find((l) => l.textContent.startsWith('Model to tune')).querySelector('select');
-    assert.deepEqual([...select.options].map((o) => o.value), ['qwen-27b', 'flash-9b', 'nap-4b']);
-    assert.equal(select.value, 'qwen-27b', 'Smart\'s model first');
+    assert.deepEqual([...select.options].map((o) => o.value), ['synth-27b', 'flash-9b', 'nap-4b']);
+    assert.equal(select.value, 'synth-27b', 'Smart\'s model first');
     const asked = () => d.requests.filter((r) => r.url.startsWith('/api/models/autotune?model=')).map((r) => decodeURIComponent(r.url.split('=')[1]));
-    assert.deepEqual(asked(), ['qwen-27b']);
+    assert.deepEqual(asked(), ['synth-27b']);
     await d.act(async () => {
       Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(select, 'flash-9b');
       select.dispatchEvent(new d.w.Event('change', { bubbles: true }));
@@ -622,12 +682,12 @@ test('Connections: an account card changes its default model and memory size (as
 test('Who answers what: a role cloud routing sends to an account says so, and a local model that is not on this server is marked', async () => {
   const providers = [{ id: 'p9', label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKeyMasked: '••••abcd' }];
   const row = (d, id) => d.q(`tr[data-service="${id}"]`).textContent;
-  const hybrid = world({ providers, roles: { fast: 'ghost-1b', smart: 'qwen-27b' }, routing: { enabled: true, mode: 'hybrid', cloud: { providerId: 'p9', fast: '', smart: 'claude-x', code: '' } } });
+  const hybrid = world({ providers, roles: { fast: 'ghost-1b', smart: 'synth-27b' }, routing: { enabled: true, mode: 'hybrid', cloud: { providerId: 'p9', fast: '', smart: 'claude-x', code: '' } } });
   await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: hybrid.handler }, async (d) => {
     await page(d);
     await d.settle(120);
     assert.match(row(d, 'chatSmart'), /claude-x[\s\S]*Anthropic \(cloud\), or this server for messages kept local/);
-    assert.doesNotMatch(row(d, 'chatSmart'), /qwen-27b/);
+    assert.doesNotMatch(row(d, 'chatSmart'), /synth-27b/);
     assert.match(row(d, 'chatFast'), /ghost-1b[\s\S]*Not on this server[\s\S]*This server/);
     assert.match(row(d, 'embedding'), /embed-small[\s\S]*MS02/);
     assert.doesNotMatch(row(d, 'embedding'), /Not on this server/, 'another machine\'s model is not checked against this list');
@@ -644,7 +704,7 @@ test('Who answers what: a role cloud routing sends to an account says so, and a 
   await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: local.handler }, async (d) => {
     await page(d);
     await d.settle(120);
-    assert.match(row(d, 'chatSmart'), /qwen-27b[\s\S]*This server/);
+    assert.match(row(d, 'chatSmart'), /synth-27b[\s\S]*This server/);
     assert.doesNotMatch(d.text(), /\(cloud\)/);
   });
 });

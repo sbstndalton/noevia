@@ -113,7 +113,7 @@ const state = {
     lastVerify: { at: now - 3 * 86400000, verifiedAt: now - 3 * 86400000, id: 'qa-b1', files: 40 }, lastError: null, snapshots: 12,
     google: { configured: true, state: 'disconnected' },
   },
-  webAddress: { origin: 'https://noevia.qa.invalid', source: 'settings', previous: ['https://cowork.qa.invalid'], rpId: 'noevia.qa.invalid' },
+  webAddress: { origin: 'https://noevia.qa.invalid', source: 'settings', previous: ['https://old.qa.invalid'], rpId: 'noevia.qa.invalid' },
   approvals: [{ chat: 'qa-c2', id: 'qa-ap1', kind: 'write', card: { id: 'qa-ap1', name: 'write_file', args: '{"path":"Plans/groceries.md"}', target: 'Plans/groceries.md', targetKind: 'drive', provenance: [{ source: 'a web page', field: 'content' }] } }],
   reasoningDefault: 'default',
   // G9/G10/G12 Settings > Integrations (synthetic, in memory). Drive: a device-code sign-in that Google "approves" 5 seconds after Connect; a
@@ -122,7 +122,7 @@ const state = {
     backup: { copyEnabled: false, copy: null, lastBackup: { at: now - 20 * 3600000, uploadedBytes: 5 * 1024 * 1024 } },
     tools: [{ name: 'drive_list', label: 'List files', write: false, mode: 'allow' }, { name: 'drive_read', label: 'Read a file', write: false, mode: 'ask' }, { name: 'drive_search', label: 'Search files', write: false, mode: 'ask' }, { name: 'drive_save', label: 'Save a file', write: true, mode: 'ask' }, { name: 'drive_delete', label: 'Delete a file', write: true, mode: 'block' }] },
   ncTools: [{ name: 'nc_list', label: 'List folders', write: false, mode: 'allow' }, { name: 'nc_read', label: 'Read a file', write: false, mode: 'ask' }, { name: 'nc_write', label: 'Write a file', write: true, mode: 'ask' }],
-  storage: { kind: process.env.QA_STORAGE === 'legacy' ? 'local' : 'nextcloud', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', username: 'qa', corpusRoot: 'Cowork/Diary', secretConfigured: true, secretNeedsReauth: process.env.QA_CONNECT !== 'drive' },
+  storage: { kind: process.env.QA_STORAGE === 'legacy' ? 'local' : 'nextcloud', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', username: 'qa', corpusRoot: 'Noevia/Diary', secretConfigured: true, secretNeedsReauth: process.env.QA_CONNECT !== 'drive' },
   ncPolls: 0,
   providers: [
     { id: 'qa-prov-default', label: 'Local engine', baseUrl: 'http://engine.qa.invalid:8080/v1', isDefault: true },
@@ -156,7 +156,7 @@ const state = {
   // Agents (noevia#3423, S1 real shapes). AGENTS_BACKEND=1 serves them, AGENTS_BACKEND=off404 404s every /api/agents/* path.
   agentsFeed: [
     { id: '5f0c1d9e8a7b6c5d4e3f2a1b0c9d8e7f', kind: 'briefing', channel: 'brief', title: 'Daily brief', createdAt: now - 3600000, readAt: null, dismissedAt: null, runId: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d',
-      points: ['1 agent run finished since the last brief.', '0 unread feed items, 0 waiting for you.', 'Engine: qwen3.8-27b is loaded.'],
+      points: ['1 agent run finished since the last brief.', '0 unread feed items, 0 waiting for you.', 'Engine: chat-27b is loaded.'],
       links: [{ id: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d', title: 'Daily brief', state: 'done' }], source: 'facts' },
     { id: '0a1b2c3d4e5f60718293a4b5c6d7e8f9', kind: 'update', channel: 'brief', title: 'Brief delayed: no model loaded', createdAt: now - 1800000, readAt: now - 1700000, dismissedAt: null, runId: '8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e',
       body: 'The brief waits until a chat model is loaded. Noevia does not load one for it.',
@@ -512,7 +512,7 @@ http.createServer(async (req, res) => {
     // C15 Compact: the chat's memory reads lower afterwards.
     if (b.compactOnly) { state.ctxUsed = 3000; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ type: 'status', text: 'Compacting' })}\n\n`); await new Promise((r) => setTimeout(r, 500)); res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`); return res.end(); }
     // C27 Task: start a synthetic code task that waits for permission.
-    if (b.mode === 'cowork') {
+    if (b.mode === 'cowork') { // the server's code-task mode value (rename pending server-side)
       const pr = state.projects.find((x) => x.id === b.projectId);
       if (!pr) return json({ error: 'No such project.' }, 404);
       const id = `qa-tc${state.codeTasks.length + 1}`;
@@ -732,6 +732,20 @@ http.createServer(async (req, res) => {
       services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
   }
+  // Engine page, Auto-tune and Usage tabs (synthetic). Shapes follow parseAutotune (src/v2/data/autotune-parse.ts) and parseUsage (src/shared/settings-data.ts).
+  if (p === '/api/models/autotune' && req.method === 'GET') {
+    const model = url.searchParams.get('model') || '';
+    return json({ job: null, history: [{ at: Date.now() - 2 * 86400000, specLabel: `Synthetic ${model || 'model'} · 8k context`, generation: 41.7 }, { at: Date.now() - 9 * 86400000, specLabel: 'Synthetic model · 4k context', generation: 38.2 }] });
+  }
+  if ((p === '/api/usage' || p === '/api/usage/aggregate') && req.method === 'GET') {
+    const day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+    const days = Array.from({ length: 14 }, (_, i) => ({ day: day(13 - i), input: 1200 + i * 90, output: 800 + i * 60, replies: 3 + (i % 5) }));
+    const sum = (rows) => rows.reduce((a, r) => ({ input: a.input + r.input, output: a.output + r.output, replies: a.replies + r.replies }), { input: 0, output: 0, replies: 0 });
+    const cost = (t) => ({ amount: null, pricedSubtotal: 0, pricedTokens: 0, unattributedTokens: t, unpricedModels: ['Synthetic-Chat'] });
+    return json({ allTime: sum(days), last7: sum(days.slice(-7)), last30: sum(days), days, models: [{ name: 'Synthetic-Chat', ...sum(days) }], timeZone: 'UTC', activeDays: days.length, currentStreak: days.length, longestStreak: days.length, retentionDays: 365,
+      costs: { currency: 'USD', configured: false, allTime: cost(1000), last7: cost(500), last30: cost(1000) },
+      ...(p === '/api/usage/aggregate' ? { aggregate: { accounts: 1, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
+  }
   if (p === '/api/models/assignments' && req.method === 'GET') return process.env.QA_RELEASE === '1' ? json({ admin: true, services: [{ id: 'embedding', model: 'Synthetic-Other', state: 'ready', canChange: true, managed: true }, { id: 'reranker', model: null, state: 'off', canChange: true }] }) : json({ error: 'Not found.' }, 404);
   if (p === '/api/models/prune-missing' && req.method === 'POST') {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
@@ -784,7 +798,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/integrations/storage/nextcloud/start' && req.method === 'POST') { if (failWrite) return json({ error: 'boom', code: 'nextcloudUnreachable', reason: 'timeout' }, 400); state.ncPolls = 0; return json({ flowId: 'qa-flow-1', loginUrl: 'https://cloud.qa.invalid/index.php/login/v2/flow/qa', expiresAt: Date.now() + 600000 }); }
   if (p === '/api/integrations/storage/nextcloud/poll' && req.method === 'POST') {
     if (++state.ncPolls < 3) { res.writeHead(202, { 'content-type': 'application/json' }); return res.end('{}'); }
-    state.storage = { kind: 'nextcloud', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', username: 'qa', corpusRoot: b.corpusRoot || 'Cowork/Diary', secretConfigured: true };
+    state.storage = { kind: 'nextcloud', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', username: 'qa', corpusRoot: b.corpusRoot || 'Noevia/Diary', secretConfigured: true };
     return json(state.storage);
   }
   if (p === '/api/integrations/storage/nextcloud/cancel' && req.method === 'POST') return json({ cancelled: true });
@@ -914,8 +928,8 @@ http.createServer(async (req, res) => {
   if ((dm = /^\/api\/profile\/diary-connectors\/([^/]+)$/.exec(p)) && req.method === 'DELETE') { state.diaryConnectors = state.diaryConnectors.filter((c) => c.id !== dm[1]); return json({ ok: true }); }
   if (p === '/api/diary/context' && req.method === 'GET') return json({ project: state.diaryExtras });
   if (p === '/api/diary/context' && req.method === 'POST') {
-    state.diaryExtras = state.diaryExtras || { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Cowork/Diary extras',
-      files: [{ name: 'Cowork/Diary extras/reading-notes.md', source: 'upload', attachment: { id: 'a1', bytes: 900, group: 'Text', state: 'extracted' } }] };
+    state.diaryExtras = state.diaryExtras || { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Noevia/Diary extras',
+      files: [{ name: 'Noevia/Diary extras/reading-notes.md', source: 'upload', attachment: { id: 'a1', bytes: 900, group: 'Text', state: 'extracted' } }] };
     return json({ project: state.diaryExtras });
   }
   if ((dm = /^\/api\/projects\/diary-extras\/files$/.exec(p)) && req.method === 'DELETE' && state.diaryExtras) { state.diaryExtras.files = state.diaryExtras.files.filter((f) => f.name !== b.path); return json({ ok: true }); }
@@ -1088,7 +1102,7 @@ http.createServer(async (req, res) => {
       tick(1500, () => { run.state = 'running'; run.bucket = 'active'; run.startedAt = Date.now(); });
       tick(4500, () => {
         run.state = 'done'; run.bucket = 'finished'; run.elapsedMs = Date.now() - run.startedAt;
-        state.agentsFeed.unshift({ id: hex(), kind: 'briefing', channel: 'brief', title: 'Daily brief', createdAt: Date.now(), readAt: null, dismissedAt: null, runId: id, points: ['1 agent run finished since the last brief.', 'Engine: qwen3.8-27b is loaded.'], links: [{ id, title: 'Daily brief', state: 'done' }], source: 'facts' });
+        state.agentsFeed.unshift({ id: hex(), kind: 'briefing', channel: 'brief', title: 'Daily brief', createdAt: Date.now(), readAt: null, dismissedAt: null, runId: id, points: ['1 agent run finished since the last brief.', 'Engine: chat-27b is loaded.'], links: [{ id, title: 'Daily brief', state: 'done' }], source: 'facts' });
       });
       };
       if (state.agentsFlags.holdBusy) { run.reason = 'busy'; run.hold = go; } else go();
@@ -1112,7 +1126,7 @@ http.createServer(async (req, res) => {
       state.agentsLog.detail.push({ id: run.id, at: Date.now() });
       const failed = run.state === 'failed';
       const steps = [['budgets', 'Check budgets'], ['wait', 'Wait for a free engine'], ['facts', 'Gather facts'], ['write', 'Write the brief'], ['post', 'Post to the feed']].map(([id, label], i) => ({ id, label, state: run.state === 'done' ? 'done' : failed ? (i < 1 ? 'done' : i === 1 ? 'failed' : 'pending') : i === 0 ? 'done' : i === 1 ? 'running' : 'pending' }));
-      return json({ ...run, startedAt: run.startedAt || null, endedAt: null, model: 'qwen3.8-27b', tokensIn: 412, tokensOut: 96, toolCalls: 3, errorCode: failed ? 'no-model' : null, reason: run.state === 'queued' ? run.reason || null : null, steps, tools: [{ at: run.createdAt, tool: 'runs.finished', arg: '1 runs', ok: true }] });
+      return json({ ...run, startedAt: run.startedAt || null, endedAt: null, model: 'chat-27b', tokensIn: 412, tokensOut: 96, toolCalls: 3, errorCode: failed ? 'no-model' : null, reason: run.state === 'queued' ? run.reason || null : null, steps, tools: [{ at: run.createdAt, tool: 'runs.finished', arg: '1 runs', ok: true }] });
     }
     if (p === '/api/agents/settings' && (req.method === 'GET' || req.method === 'PUT')) {
       if (req.method === 'PUT') {

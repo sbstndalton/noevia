@@ -162,13 +162,13 @@ test('instructions: Discard puts the saved text back; an outside change shows un
     assert.equal(byText('button', 'Discard'), undefined, 'Discard only appears with changes');
     // Another tab changes it: with no unsaved typing the box follows.
     world.projects[0].instructions = 'Changed elsewhere';
-    w.dispatchEvent(new w.Event('cowork:workspace-changed'));
+    w.dispatchEvent(new w.Event('noevia:workspace-changed'));
     await settle();
     assert.equal(q('textarea').value, 'Changed elsewhere');
     // With unsaved typing the box is left alone.
     await setValue(q('textarea'), 'Mine');
     world.projects[0].instructions = 'Changed again';
-    w.dispatchEvent(new w.Event('cowork:workspace-changed'));
+    w.dispatchEvent(new w.Event('noevia:workspace-changed'));
     await settle();
     assert.equal(q('textarea').value, 'Mine');
   });
@@ -332,7 +332,7 @@ test('archived project page says so and offers Restore; an active one offers Arc
 
 // ── 4. Files ─────────────────────────────────────────────────────────────────────────────────
 
-const stored = (name, extra = {}) => ({ name: `Cowork/Projects/Kitchen/Text/${name}`, source: 'Cowork/Projects/Kitchen', projectFolder: undefined, attachment: { id: `a-${name}`, bytes: 2048, group: 'Text', state: 'extracted' }, ...extra });
+const stored = (name, extra = {}) => ({ name: `Noevia/Projects/Kitchen/Text/${name}`, source: 'Noevia/Projects/Kitchen', projectFolder: undefined, attachment: { id: `a-${name}`, bytes: 2048, group: 'Text', state: 'extracted' }, ...extra });
 
 test('limits are classic\'s: 25 MB a file, 60 MB for a PDF, said in plain words with the file name', async () => {
   const { fileProblem, sizeText, uploadLimitsNote } = await model();
@@ -363,13 +363,13 @@ test('file rows: who may delete what follows classic (stored copy deletes, paste
   const { fileRows, fileAction, deleteCopy } = await model();
   const p = project({
     sourceFolders: ['Notes'],
-    projectFolder: 'Cowork/Projects/Kitchen',
+    projectFolder: 'Noevia/Projects/Kitchen',
     files: [
       stored('menu.md'),
       { name: 'pasted.txt', content: 'hi' },
       { name: 'Notes/week.md', source: 'Notes' },
       { name: 'Notes/deep/old.md', source: 'Notes' },
-      { name: 'Cowork/Projects/Kitchen/Documents/scan.pdf', source: 'Cowork/Projects/Kitchen', attachment: { id: 'x', bytes: 10, group: 'Documents', state: 'stored' } },
+      { name: 'Noevia/Projects/Kitchen/Documents/scan.pdf', source: 'Noevia/Projects/Kitchen', attachment: { id: 'x', bytes: 10, group: 'Documents', state: 'stored' } },
     ],
     assets: [{ id: 'img1', name: 'old photo.png', mime: 'image/png', bytes: 5 }],
   });
@@ -396,7 +396,7 @@ const fakeApi = (world, over = {}) => ({
   upload: async (id, body, progress) => {
     progress({ stage: 'Sending file', stageKey: 'sending', percent: 50 });
     const p = world.projects.find((x) => x.id === id);
-    p.projectFolder = 'Cowork/Projects/Kitchen';
+    p.projectFolder = 'Noevia/Projects/Kitchen';
     p.files.push(stored(body.name));
     return { name: body.name, path: body.name, bytes: 5, attachment: { state: 'extracted', group: 'Text' } };
   },
@@ -484,7 +484,7 @@ test('files card: dropping files adds them; dragging over shows the drop hint; a
 test('files card: Delete asks first; deleting a stored file removes it from storage, removing a pasted one only edits the project, an old image has its own call', async () => {
   await withDom(async ({ React, load, mount, live, settle, click, q, byText, world }) => {
     const { FilesCard } = await load('/src/v2/surfaces/ProjectFiles.tsx');
-    world.projects[0].projectFolder = 'Cowork/Projects/Kitchen';
+    world.projects[0].projectFolder = 'Noevia/Projects/Kitchen';
     world.projects[0].files = [stored('menu.md'), { name: 'pasted.txt', content: 'hi' }];
     world.projects[0].assets = [{ id: 'img1', name: 'old photo.png', mime: 'image/png', bytes: 5 }];
     await mount(React.createElement(live(FilesCard, 'p1', { api: fakeApi(world) })));
@@ -501,7 +501,7 @@ test('files card: Delete asks first; deleting a stored file removes it from stor
     await settle();
     const del = world.requests.find((r) => r.method === 'DELETE');
     assert.match(del.url, /\/api\/projects\/p1\/files$/);
-    assert.equal(del.body.path, 'Cowork/Projects/Kitchen/Text/menu.md');
+    assert.equal(del.body.path, 'Noevia/Projects/Kitchen/Text/menu.md');
     assert.deepEqual(world.projects[0].files.map((f) => f.name), ['pasted.txt']);
     assert.equal(q('button[aria-label="Delete menu.md"]'), null);
     // A pasted file is removed from the project by a settings change.
@@ -541,7 +541,7 @@ test('files card: statuses are plain (ready, waiting, could not be read) and a k
     world.projects[0].files = [
       stored('ok.md'),
       { name: 'queued.pdf', source: 'Notes', document: { state: 'queued' } },
-      { name: 'scan.pdf', source: 'Cowork/Projects/Kitchen', attachment: { id: 's', bytes: 9, group: 'Documents', state: 'stored', reasonId: 'noOcrText' } },
+      { name: 'scan.pdf', source: 'Noevia/Projects/Kitchen', attachment: { id: 's', bytes: 9, group: 'Documents', state: 'stored', reasonId: 'noOcrText' } },
       { name: 'gone.md', textMissing: true },
     ];
     await mount(React.createElement(live(FilesCard, 'p1', { api: fakeApi(world) })));

@@ -563,6 +563,7 @@ export const IT_IT_ACCOUNT: Record<AccountKey, string> = {
   "account.prov.contextHint": "Quanto testo legge il modello in una volta.",
   "account.prov.keyShow": "Mostra chiave",
   "account.prov.keyHide": "Nascondi chiave",
+  "account.prov.keySecret": "Chiave segreta, nascosta sullo schermo.",
   "account.prov.nvidia": "La prova gratuita di NVIDIA serve per provare. I suoi termini limitano gli usi consentiti.",
   "account.prov.share": "Condividi con tutti su questo server",
   "account.prov.shareHint": "Allora ogni membro potrà usare questo servizio. La tua chiave resta privata.",

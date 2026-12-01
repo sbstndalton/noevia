@@ -284,7 +284,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.get.lookingUp": "{repo} opzoeken…",
   "engine.get.errEmpty": "Plak eerst een Hugging Face-link of een model-id.",
   "engine.get.errNotModel": "Dat is geen modellink. Plak een modelpagina van Hugging Face, een id zoals owner/name of een directe https-link naar een .gguf-bestand.",
-  "engine.get.errBadRepo": "Dat lijkt geen model-id van Hugging Face. Het moet eruitzien als owner/name, bijvoorbeeld unsloth/Qwen3-8B-GGUF.",
+  "engine.get.errBadRepo": "Dat lijkt geen model-id van Hugging Face. Het moet eruitzien als owner/name, bijvoorbeeld owner/model-GGUF.",
   "engine.get.errNotGguf": "Die link wijst naar een bestand dat geen GGUF-modelbestand is. Noevia draait .gguf-bestanden.",
   "engine.get.errInsecure": "Alleen https-links kunnen worden gedownload.",
   "engine.get.errNoRepo": "Hugging Face vond {repo} niet, of het is privé. Controleer de spelling.",

@@ -9,7 +9,7 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const meter = (used, over = {}) => ({ historyCount: 2, model: 'Qwen', limit: 10000, limitSource: 'Configured backend context', used, reserve: 1000, safety: 500, threshold: 8000,
+const meter = (used, over = {}) => ({ historyCount: 2, model: 'Synth', limit: 10000, limitSource: 'Configured backend context', used, reserve: 1000, safety: 500, threshold: 8000,
   parts: [{ name: 'Messages & summary', tokens: used - 300 }, { name: 'Instructions, memory & sources', tokens: 300 }], compactedAt: null, covered: 0, updatedAt: 5, ...over });
 const sse = (...evs) => new Response(evs.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
 const lines = (n) => Array.from({ length: n }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `Line ${i}` }));

@@ -87,8 +87,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
     const changed = () => void refresh();
-    window.addEventListener('cowork:workspace-changed', changed);
-    return () => window.removeEventListener('cowork:workspace-changed', changed);
+    window.addEventListener('noevia:workspace-changed', changed);
+    return () => window.removeEventListener('noevia:workspace-changed', changed);
   }, [refresh]);
 
   const listOf = (projectId: string | null): ChatMeta[] | undefined =>

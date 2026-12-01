@@ -21,11 +21,12 @@
 // blocked or full) and the moments between a sign-in and its marker.
 import { clearRequestCache } from './request-cache';
 import { safeLocal, safeSession } from './safe-storage';
+import { LEGACY_TAB_ACCOUNT_KEYS } from './legacy-wire-names';
 
 const MARKER_KEY = 'noevia:session-account';
 /** Per-tab sessionStorage that belongs to one account and survives a reload: the pending Nextcloud
- *  sign-in flow (StoragePicker.tsx) and the "first visit" flag set when an account is created. */
-const TAB_ACCOUNT_KEYS = ['cowork-nextcloud-flow', 'cowork-new-account'];
+ *  sign-in flow and the "first visit" flag older builds set when an account was created. */
+const TAB_ACCOUNT_KEYS = LEGACY_TAB_ACCOUNT_KEYS;
 export const ACCOUNT_CHANGED_EVENT = 'noevia:account-changed';
 /** The reload did not happen (a beforeunload prompt, such as the Diary's unsaved text, was declined). */
 export const ACCOUNT_RELOAD_BLOCKED_EVENT = 'noevia:account-reload-blocked';

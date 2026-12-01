@@ -30,7 +30,7 @@ const TABLE = [
   ['/archived', '/#/archived'],
   ['/code', '/#/agents/tasks'],
   ['/models', '/#/engine'],
-  ['/models/Qwen3-27B-Q8_0', '/#/engine'],
+  ['/models/Synth3-27B-Q8_0', '/#/engine'],
   ['/settings', '/#/settings/appearance'],
   ['/settings/appearance', '/#/settings/appearance'],
   ['/settings/keyboard', '/#/settings/account'],
@@ -218,7 +218,7 @@ test('review B6: /models?section= lands on the Engine page; measuring and fittin
   const want = { '?section=performance': '/#/engine/autotune', '?section=hardware': '/#/engine/autotune', '?section=benchmarks': '/#/engine/autotune', '?section=overview': '/#/engine/autotune',
     '?section=models': '/#/engine', '?section=routing': '/#/engine', '?section=advanced': '/#/engine', '?section=nonsense': '/#/engine', '?section=': '/#/engine', '': '/#/engine' };
   for (const [search, url] of Object.entries(want)) assert.deepEqual([m.entryAction({ pathname: '/models', search }).kind, m.entryAction({ pathname: '/models', search }).url], ['replace', url], search || '(none)');
-  assert.equal(m.entryAction({ pathname: '/models/Qwen', search: '?section=performance' }).url, '/#/engine', 'the per-model address keeps no section');
+  assert.equal(m.entryAction({ pathname: '/models/Synth', search: '?section=performance' }).url, '/#/engine', 'the per-model address keeps no section');
   assert.equal(m.entryAction({ pathname: '/models', search: '?section=performance', hash: '#/chat/abc' }).url, '/#/chat/abc', 'a typed hash still wins');
   assert.equal(m.entryAction({ pathname: '/models', search: '?section=%%%' }).url, '/#/engine', 'an unreadable query never throws');
 });

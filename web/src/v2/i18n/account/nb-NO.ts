@@ -563,6 +563,7 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.prov.contextHint": "Hvor mye tekst modellen leser om gangen.",
   "account.prov.keyShow": "Vis nøkkel",
   "account.prov.keyHide": "Skjul nøkkel",
+  "account.prov.keySecret": "Hemmelig nøkkel, skjult på skjermen.",
   "account.prov.nvidia": "NVIDIAs gratisprøve er for testing. Vilkårene begrenser hva du kan bruke den til.",
   "account.prov.share": "Del med alle på denne serveren",
   "account.prov.shareHint": "Da kan alle medlemmer bruke denne tjenesten. Nøkkelen din forblir privat.",

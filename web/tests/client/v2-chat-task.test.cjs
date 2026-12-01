@@ -68,7 +68,7 @@ test('a free chat shows Task disabled with why, and Open Projects; no code reque
   await withDom(server, { role: 'admin', hash: '#/chat/f1', handler: w.handler }, async (d) => {
     await screen(d);
     assert.equal(radios(d).length, 2);
-    assert.equal(radio(d, 'cowork').disabled, true);
+    assert.equal(radio(d, 'codeTask').disabled, true);
     assert.equal(radio(d, 'chat').getAttribute('aria-checked'), 'true');
     assert.match(d.text(), /Task runs inside a project\./);
     assert.ok(d.byText('button', 'Open Projects'));
@@ -80,8 +80,8 @@ test('in a project chat with messages, choosing Task asks to start a new session
   const w = world();
   await withDom(server, { role: 'admin', hash: '#/chat/c1', handler: w.handler }, async (d) => {
     await screen(d);
-    assert.equal(radio(d, 'cowork').disabled, false);
-    await d.click(radio(d, 'cowork'));
+    assert.equal(radio(d, 'codeTask').disabled, false);
+    await d.click(radio(d, 'codeTask'));
     await d.settle(60);
     const dialog = d.q('[role="alertdialog"]');
     assert.ok(dialog);
@@ -91,11 +91,11 @@ test('in a project chat with messages, choosing Task asks to start a new session
     await d.settle(60);
     assert.equal(radio(d, 'chat').getAttribute('aria-checked'), 'true');
     assert.match(d.text(), /Earlier answer/);
-    await d.click(radio(d, 'cowork'));
+    await d.click(radio(d, 'codeTask'));
     await d.settle(60);
     await d.click(dialogButton(d, 'Start new session'));
     await d.settle(300);
-    assert.equal(radio(d, 'cowork').getAttribute('aria-checked'), 'true', 'the new session is a Task session');
+    assert.equal(radio(d, 'codeTask').getAttribute('aria-checked'), 'true', 'the new session is a Task session');
     assert.doesNotMatch(d.text(), /Earlier answer/, 'an empty session');
     assert.match(d.text(), /Runs a coding task in/);
     const repo = d.q('select[aria-label="Repository"]');
@@ -104,7 +104,7 @@ test('in a project chat with messages, choosing Task asks to start a new session
 });
 
 async function newTaskSession(d) {
-  await d.click(radio(d, 'cowork'));
+  await d.click(radio(d, 'codeTask'));
   await d.settle(60);
   await d.click(dialogButton(d, 'Start new session'));
   await d.settle(300);

@@ -121,7 +121,7 @@ export function persistableMessage(m: Message): Message | null {
   if (!m.error) return m;
   if (m.role !== 'assistant') return null;
   const record = appliedRecord(m);
-  // A failed Cowork start is retried on the harness that failed (retryLast), which a saved entry cannot say; it is not saved.
+  // A failed Task start is retried on the harness that failed (retryLast), which a saved entry cannot say; it is not saved.
   if (m.coworkRepository) return record;
   // An older error reply has no `failure`: its content is the sentence itself and nothing had streamed in.
   const failure = (m.failure ?? m.content).trim().slice(0, STORED_FAILURE_MAX);

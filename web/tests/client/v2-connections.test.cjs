@@ -20,7 +20,7 @@ function world(over = {}) {
   const st = {
     drive: { id: 'gdrive', state: 'disconnected', email: null, tools: TOOLS, backup: null }, nc: { id: 'nextcloud', state: 'connected', account: 'sam', baseUrl: 'https://cloud.example.com', boxes: [{ id: 'files', label: 'Nextcloud files', toolCount: 2 }], tools: [{ name: 'nc_list', label: 'List folders', write: false, mode: 'allow' }, { name: 'nc_write', label: 'Write a file', write: true, mode: 'ask' }] },
     noNextcloud: false, failConnectors: false, failConnect: false, failPolicy: false,
-    storage: { kind: 'nextcloud', baseUrl: 'https://cloud.example.com/remote.php/dav', username: 'sam', corpusRoot: 'Cowork/Diary', secretConfigured: true, secretNeedsReauth: true },
+    storage: { kind: 'nextcloud', baseUrl: 'https://cloud.example.com/remote.php/dav', username: 'sam', corpusRoot: 'Noevia/Diary', secretConfigured: true, secretNeedsReauth: true },
     ncPending: 2, ncStartError: null, ncPollError: null, saveError: null,
     providers: [
       { id: 'p-default', label: 'Local engine', baseUrl: 'http://engine:8080/v1', isDefault: true },
@@ -60,7 +60,7 @@ function world(over = {}) {
     if (rel === '/api/integrations/storage/nextcloud/poll' && method === 'POST') {
       if (st.ncPollError) return json({ error: 'raw words', code: st.ncPollError }, 400);
       if (st.ncPending-- > 0) return new Response('{}', { status: 202, headers: { 'content-type': 'application/json' } });
-      st.storage = { kind: 'nextcloud', baseUrl: 'https://cloud.example.com/remote.php/dav', username: 'sam', corpusRoot: body.corpusRoot || 'Cowork/Diary', secretConfigured: true };
+      st.storage = { kind: 'nextcloud', baseUrl: 'https://cloud.example.com/remote.php/dav', username: 'sam', corpusRoot: body.corpusRoot || 'Noevia/Diary', secretConfigured: true };
       return st.storage;
     }
     if (rel === '/api/integrations/storage/nextcloud/cancel' && method === 'POST') return { cancelled: true };
@@ -313,7 +313,7 @@ test('Storage: an expired Nextcloud sign-in is repaired in v2 through the same s
     await d.settle(200);
     const polls = d.requests.filter((r) => r.url.endsWith('/nextcloud/poll'));
     assert.ok(polls.length >= 3, 'asked until Nextcloud handed the password over');
-    assert.deepEqual(polls[0].body, { flowId: 'flow-secret-1', corpusRoot: 'Cowork/Diary' });
+    assert.deepEqual(polls[0].body, { flowId: 'flow-secret-1', corpusRoot: 'Noevia/Diary' });
     assert.match(d.text(), /Signed in to Nextcloud as sam/);
     assert.ok(!stored(d).includes('flow-secret-1'), 'the pending sign-in is never written to browser storage');
     assert.ok(!stored(d).includes('login/flow'));

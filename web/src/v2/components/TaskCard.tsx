@@ -4,7 +4,7 @@ import { Button } from './ui/button';
 import { cancelTask, decideTask, fetchTask, type CodeTask, type UnreadableTask } from '../../shared/code/api';
 import { isDecisionStale } from '../../shared/code/decision-guard';
 import { TASK_FINAL } from '../../shared/chat-mode';
-import type { CoworkTaskRef } from '../../shared/types';
+import type { CodeTaskRef } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { cancelFailed, decisionFailed, readFailed, taskStatus } from '../lib/task-model';
 import { staleDecision } from '../lib/code-tab-model';
@@ -17,7 +17,7 @@ import { PipelineDetails, PipelineStrip } from './PipelineCards';
 /** C27: a coding task inside the chat: its status, latest steps and output, the permission question (all three answers), Cancel while it
  *  runs and "Retry as a new task" once it failed or stopped. It follows the task by asking its own address every two seconds; nothing here
  *  decides for the person. Every failure is a fixed sentence (never the server's words or a route). */
-export function TaskCard({ task: ref, onRetry, disabled }: { task: CoworkTaskRef; onRetry: () => void; disabled: boolean }) {
+export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; onRetry: () => void; disabled: boolean }) {
   const t = useT();
   const [task, setTask] = useState<CodeTask | UnreadableTask | null>(null);
   const [error, setError] = useState('');

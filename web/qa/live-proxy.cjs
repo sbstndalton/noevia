@@ -67,7 +67,7 @@ function signIn() {
 
 // Sign the QA session out again when the proxy stops, so it leaves no extra device behind.
 const signOut = () => new Promise((resolve) => {
-  const csrf = jar.get('cowork_csrf');
+  const csrf = jar.get('noevia_csrf') || jar.get('cowork_csrf');
   upstream('POST', '/api/auth/logout', { cookie: cookieHeader(), origin: ORIGIN.origin, 'content-type': 'application/json', 'content-length': 2, ...(csrf ? { 'x-csrf-token': csrf } : {}) }, '{}', (res) => { res.resume(); res.on('end', resolve); });
   setTimeout(resolve, 5000);
 });
@@ -98,8 +98,9 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { signOut().then(
         const out = { ...up.headers };
         delete out['set-cookie'];
         // The client reads the CSRF cookie in JS; the session cookie stays inside this proxy.
-        const csrf = jar.get('cowork_csrf');
-        if (csrf) out['set-cookie'] = [`cowork_csrf=${csrf}; Path=/; SameSite=Lax`];
+        // The server is moving the cookie from cowork_csrf to noevia_csrf; pass on whichever it set.
+        out['set-cookie'] = ['noevia_csrf', 'cowork_csrf'].filter((name) => jar.get(name)).map((name) => `${name}=${jar.get(name)}; Path=/; SameSite=Lax`);
+        if (!out['set-cookie'].length) delete out['set-cookie'];
         res.writeHead(up.statusCode, out);
         up.pipe(res);
       });

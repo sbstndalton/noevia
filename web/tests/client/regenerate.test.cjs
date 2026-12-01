@@ -84,7 +84,7 @@ test('declines an errored reply — that is what Retry is for', () => {
   assert.equal(planRegenerate(msgs, 'a1'), null);
 });
 
-test('declines a Cowork task reply', () => {
+test('declines a Task reply', () => {
   const msgs = [user('u1', 'do a task'), assistantReply('a1', 'started', { coworkTask: { projectId: 'p1', taskId: 't1', repository: 'repo' } })];
   assert.equal(planRegenerate(msgs, 'a1'), null);
 });

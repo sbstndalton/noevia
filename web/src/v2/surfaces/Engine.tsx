@@ -245,7 +245,7 @@ function SampleAutoTune() {
         ))}
       </div>
       <pre className="h-32 overflow-y-auto rounded-md bg-surface p-3 font-mono text-xs text-fg-muted">
-{`[ae-plan] Qwen3.8 27B Q8_0 · 2× B50 split 52/48
+{`[ae-plan] Chat 27B Q8_0 · 2× B50 split 52/48
 [bench] cand 1  prompt 49152  pp 612 t/s  tg 41.2 t/s
 [bench] cand 2  prompt 49152  pp 590 t/s  tg 43.0 t/s
 [bench] cand 3  running…`}

@@ -162,7 +162,7 @@ test('stale guard: v2 passes the address it was opened with, so a one-time ?invi
 
 // ── A5: phone / desktop layout ──────────────────────────────────────────────────────────────
 
-test('layout choice: with layout-mode.js it goes through that script; without it the choice is still saved under the same key', async () => {
+test('layout choice: with layout-mode.js it goes through that script; without it the choice is still saved under the Noevia key', async () => {
   await withDom(server, {}, async (d) => {
     const m = await d.ssr('/src/v2/lib/layout-mode.ts');
     assert.equal(m.readLayoutMode(), 'auto');
@@ -170,7 +170,7 @@ test('layout choice: with layout-mode.js it goes through that script; without it
     const seen = [];
     d.w.addEventListener('noevia-layout-change', (e) => seen.push(e.detail.mode));
     m.setLayoutMode('mobile');
-    assert.equal(d.w.localStorage.getItem('cowork-layout-mode'), 'mobile', 'the key classic uses');
+    assert.equal(d.w.localStorage.getItem('noevia-layout-mode'), 'mobile', 'the Noevia key');
     assert.equal(m.readLayoutMode(), 'mobile');
     assert.deepEqual(seen, ['mobile']);
     m.setLayoutMode('banana');
@@ -185,6 +185,54 @@ test('layout choice: with layout-mode.js it goes through that script; without it
     assert.equal(m.phonePreview('mobile', 'mobile'), false, 'on a phone the viewport itself changes');
     assert.equal(m.phonePreview('auto', 'desktop'), false);
   });
+});
+
+test('a layout choice saved under the old key still loads, ends up under the Noevia key, and the old key is removed (no layout-mode.js)', async () => {
+  await withDom(server, {}, async (d) => {
+    d.w.localStorage.setItem('cowork-layout-mode', 'desktop');
+    const m = await d.ssr('/src/v2/lib/layout-mode.ts');
+    assert.equal(m.readLayoutMode(), 'desktop', 'the old saved value loads');
+    assert.equal(d.w.localStorage.getItem('noevia-layout-mode'), 'desktop', 'moved under the new key');
+    assert.equal(d.w.localStorage.getItem('cowork-layout-mode'), null, 'the old key is gone');
+    assert.equal(m.readLayoutMode(), 'desktop', 'and reads the same next time');
+    // A newer choice under the new key wins over a stale old one, and the old one is still cleaned up.
+    d.w.localStorage.setItem('noevia-layout-mode', 'mobile');
+    d.w.localStorage.setItem('cowork-layout-mode', 'desktop');
+    assert.equal(m.readLayoutMode(), 'mobile');
+    assert.equal(d.w.localStorage.getItem('cowork-layout-mode'), null);
+    // An unreadable old value is dropped, not moved.
+    d.w.localStorage.removeItem('noevia-layout-mode');
+    d.w.localStorage.setItem('cowork-layout-mode', 'banana');
+    assert.equal(m.readLayoutMode(), 'auto');
+    assert.equal(d.w.localStorage.getItem('noevia-layout-mode'), null);
+    assert.equal(d.w.localStorage.getItem('cowork-layout-mode'), null);
+  });
+});
+
+test('public/layout-mode.js moves a choice saved under the old key to the Noevia key before the first paint', () => {
+  const vm = require('node:vm');
+  const run = (stored) => {
+    const store = new Map(Object.entries(stored));
+    const attrs = {};
+    const localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+    const window = { dispatchEvent() {}, matchMedia: () => ({ matches: false }) };
+    const document = { documentElement: { setAttribute: (k, v) => { attrs[k] = v; }, getAttribute: (k) => attrs[k] ?? null }, querySelector: () => null };
+    vm.runInNewContext(read('public', 'layout-mode.js'), { window, document, localStorage, navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', maxTouchPoints: 0 }, screen: { width: 1920, height: 1080 }, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } } });
+    return { store, attrs, api: window.noeviaLayout };
+  };
+  const old = run({ 'cowork-layout-mode': 'mobile' });
+  assert.equal(old.api.get(), 'mobile', 'the old saved value loads');
+  assert.equal(old.attrs['data-layout-mode'], 'mobile');
+  assert.equal(old.store.get('noevia-layout-mode'), 'mobile', 'moved under the new key');
+  assert.equal(old.store.has('cowork-layout-mode'), false, 'the old key is removed');
+  const both = run({ 'noevia-layout-mode': 'desktop', 'cowork-layout-mode': 'mobile' });
+  assert.equal(both.api.get(), 'desktop', 'the new key wins');
+  assert.equal(both.store.has('cowork-layout-mode'), false);
+  const fresh = run({});
+  assert.equal(fresh.api.get(), 'auto');
+  fresh.api.set('desktop');
+  assert.equal(fresh.store.get('noevia-layout-mode'), 'desktop', 'a new choice is written under the Noevia key');
+  assert.equal(fresh.store.has('cowork-layout-mode'), false);
 });
 
 test('a computer showing the phone layout counts as a phone for the shell, and switches back live', async () => {
@@ -215,7 +263,7 @@ test('Settings > Appearance offers Automatic, Phone layout and Desktop layout, s
     assert.match(d.text(), /Phone layout previews the compact screen on this computer/);
     assert.equal(group.querySelector('[aria-checked="true"]').textContent.startsWith('Automatic'), true);
     await d.click([...group.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Phone layout'));
-    assert.equal(d.w.localStorage.getItem('cowork-layout-mode'), 'mobile');
+    assert.equal(d.w.localStorage.getItem('noevia-layout-mode'), 'mobile');
     assert.equal(d.q('[role="radiogroup"][aria-label="Screen layout"] [aria-checked="true"]').textContent, 'Phone layout');
     assert.equal(d.requests.length, 0, 'a per-browser choice sends nothing to the server');
   });

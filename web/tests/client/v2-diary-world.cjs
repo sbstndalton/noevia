@@ -134,7 +134,7 @@ function world(over = {}) {
     if (rel === '/api/diary/context' && method === 'GET') return st.contextFails ? json({ error: 'HTTP 500 /api/diary/context' }, 500) : { project: st.context };
     if (rel === '/api/diary/context' && method === 'POST') {
       if (st.contextFails) return json({ error: 'boom' }, 500);
-      st.context = st.context || { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Cowork/Diary extras', files: [{ name: 'Cowork/Diary extras/notes.md', source: 'upload', attachment: { id: 'a1', bytes: 900, group: 'Text', state: 'extracted' } }] };
+      st.context = st.context || { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Noevia/Diary extras', files: [{ name: 'Noevia/Diary extras/notes.md', source: 'upload', attachment: { id: 'a1', bytes: 900, group: 'Text', state: 'extracted' } }] };
       return { project: st.context };
     }
     if (rel === '/api/projects/diary-extras/config' && method === 'POST') { if (st.extrasConfigFails) return json({ error: 'boom' }, 500); Object.assign(st.context, body); return { ok: true }; }

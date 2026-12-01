@@ -562,6 +562,7 @@ export const EN_GB_ACCOUNT = {
   "account.prov.contextHint": "How much text the model reads at once.",
   "account.prov.keyShow": "Show key",
   "account.prov.keyHide": "Hide key",
+  "account.prov.keySecret": "Secret key, hidden on screen.",
   "account.prov.nvidia": "NVIDIA's free trial is for testing. Its terms limit what you may use it for.",
   "account.prov.share": "Share with everyone on this server",
   "account.prov.shareHint": "Every member can then use this service. Your key stays private.",

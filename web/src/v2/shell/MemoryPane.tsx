@@ -119,7 +119,7 @@ export function MemoryPane() {
     try {
       await saveProjectConfig(project.id, { memories });
       setProjects((list) => list?.map((p) => (p.id === project.id ? { ...p, memories } : p)) ?? null);
-      window.dispatchEvent(new Event('cowork:workspace-changed'));
+      window.dispatchEvent(new Event('noevia:workspace-changed'));
       setMessage({ ok: true, text: done });
       return true;
     } catch {

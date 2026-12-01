@@ -284,7 +284,7 @@ export const ES_ES_ENGINE: Record<EngineKey, string> = {
   "engine.get.lookingUp": "Buscando {repo}…",
   "engine.get.errEmpty": "Pega primero un enlace de Hugging Face o un id de modelo.",
   "engine.get.errNotModel": "Eso no es un enlace a un modelo. Pega una página de modelo de Hugging Face, un id como owner/name o un enlace https directo a un archivo .gguf.",
-  "engine.get.errBadRepo": "Eso no parece un id de modelo de Hugging Face. Debería tener la forma owner/name, por ejemplo unsloth/Qwen3-8B-GGUF.",
+  "engine.get.errBadRepo": "Eso no parece un id de modelo de Hugging Face. Debería tener la forma owner/name, por ejemplo owner/model-GGUF.",
   "engine.get.errNotGguf": "Ese enlace apunta a un archivo que no es un modelo GGUF. Noevia ejecuta archivos .gguf.",
   "engine.get.errInsecure": "Solo se pueden descargar enlaces https.",
   "engine.get.errNoRepo": "Hugging Face no encontró {repo}, o es privado. Revisa cómo está escrito.",

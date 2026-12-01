@@ -1,5 +1,6 @@
 import { apiFetch } from './api';
 import { cached, invalidateCachedPrefix } from './request-cache';
+import { STORAGE_RETRY_HEADER } from './legacy-wire-names';
 export interface DiaryFile { path: string; content: string | null; version: string | null }
 export interface FileEntry { path: string; name: string; isDir: boolean }
 export class DiaryRequestError extends Error {
@@ -9,7 +10,7 @@ export class DiaryRequestError extends Error {
   constructor(message: string, public status: number, public code?: string, public retryAfter?: number, public write = false) { super(message); this.name='DiaryRequestError'; }
 }
 /** The header an explicit Retry press adds so the server may reset a rejected-login cool-down (#1168). */
-export const STORAGE_RETRY_HEADER = 'X-Cowork-Storage-Retry';
+export { STORAGE_RETRY_HEADER };
 export async function diaryRequest<T>(path: string, body?: unknown, method = 'POST', signal?: AbortSignal, storageRetry = false): Promise<T> {
   // A request with no body is a GET whatever `method` says (the default POST only applies when there is a body):
   // it is not a write, so a failure of it must not read as "outcome unknown" (#2245).

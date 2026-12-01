@@ -11,13 +11,13 @@ test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
 const MODELS = () => [
-  { name: 'qwen-27b', sizeGB: 17.1, loaded: true, labels: ['chatSmart'], maxContext: 131072, suggested: false, source: 'cache' },
+  { name: 'synth-27b', sizeGB: 17.1, loaded: true, labels: ['chatSmart'], maxContext: 131072, suggested: false, source: 'cache' },
   { name: 'plain-7b', sizeGB: 4.1, loaded: false, labels: [], maxContext: 32768, suggested: false, source: 'cache' },
   { name: 'embed-small', sizeGB: 0.6, loaded: true, labels: ['embedding'], maxContext: 8192, suggested: false, sidecarProtected: true },
 ];
 
 function world(over = {}) {
-  const st = { models: MODELS(), roles: { fast: 'flash-9b', smart: 'qwen-27b', vision: 'qwen-27b' }, rolesStatus: 200, refuseFirst: 0, refuseAlways: false, deletes: 0,
+  const st = { models: MODELS(), roles: { fast: 'flash-9b', smart: 'synth-27b', vision: 'synth-27b' }, rolesStatus: 200, refuseFirst: 0, refuseAlways: false, deletes: 0,
     embedModel: 'embed-big', managed: true, assignmentsStatus: 200, ...over };
   st.handler = (rel, method, body) => {
     if (rel === '/api/models/installed') return st.models;
@@ -57,24 +57,24 @@ test('a model that holds a chat or vision role: the confirm names the roles and 
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
     await engine(d);
-    await open(d, 'qwen-27b');
+    await open(d, 'synth-27b');
     const note = d.q('[role="alertdialog"] [role="note"]');
     assert.ok(note, 'a warning shows before anything is deleted');
-    assert.match(note.textContent, /uses qwen-27b for Smart and Vision/);
+    assert.match(note.textContent, /uses synth-27b for Smart and Vision/);
     assert.match(note.textContent, /those roles are cleared and auto-routing will pick another model for them/);
     assert.equal(deleteCalls(d), 0);
     await d.click(dialogButton(d, 'Delete for good'));
     await d.settle(150);
     assert.equal(deleteCalls(d), 1);
-    assert.match(d.text(), /qwen-27b was deleted/);
+    assert.match(d.text(), /synth-27b was deleted/);
     assert.match(d.text(), /Smart and Vision were cleared from auto-routing, which will pick another model/);
   });
 });
 
 test('one role reads in the singular; a model with no role shows no warning; an unreadable roles list says so honestly and still allows the delete', async () => {
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: world({ roles: { fast: 'qwen-27b' } }).handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: world({ roles: { fast: 'synth-27b' } }).handler }, async (d) => {
     await engine(d);
-    await open(d, 'qwen-27b');
+    await open(d, 'synth-27b');
     assert.match(d.q('[role="alertdialog"] [role="note"]').textContent, /for Fast\. If you delete it, that role is cleared and auto-routing will pick another model for it/);
   });
   await withDom(server, { role: 'admin', hash: '#/engine', handler: world().handler }, async (d) => {
@@ -86,9 +86,9 @@ test('one role reads in the singular; a model with no role shows no warning; an 
   const st = world({ rolesStatus: 500 });
   await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
     await engine(d);
-    await open(d, 'qwen-27b');
+    await open(d, 'synth-27b');
     const text = d.q('[role="alertdialog"]').textContent;
-    assert.match(text, /could not check whether qwen-27b is chosen for Fast, Smart, Vision, Code or Creative/);
+    assert.match(text, /could not check whether synth-27b is chosen for Fast, Smart, Vision, Code or Creative/);
     assert.doesNotMatch(text, /HTTP 500|\/api\//);
     assert.ok(dialogButton(d, 'Delete for good') && !dialogButton(d, 'Delete for good').disabled);
   });
@@ -166,21 +166,21 @@ test('a folder model a service is letting go of: the confirm runs the same file 
 });
 
 // The system model is deleted by name with its confirmation; a refusal keeps its own meaning (#164 re-check).
-const LAYA = { name: 'laya-router', sizeGB: 1.2, loaded: false, labels: [], maxContext: 8192, suggested: false, source: 'cache', system: true };
+const SYSTEM_MODEL = { name: 'decision-router', sizeGB: 1.2, loaded: false, labels: [], maxContext: 8192, suggested: false, source: 'cache', system: true };
 
 test('system model: Delete goes by name with confirmSystem, and a modelInUse refusal is waited out and retried the same way', async () => {
   await fast();
-  const st = world({ models: [...MODELS(), LAYA], refuseFirst: 2 });
+  const st = world({ models: [...MODELS(), SYSTEM_MODEL], refuseFirst: 2 });
   await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
     await engine(d);
-    await open(d, 'laya-router');
+    await open(d, 'decision-router');
     assert.match(d.q('[role="alertdialog"]').textContent, /auto routing[\s\S]*permanently deletes its downloaded files/);
     await d.click(dialogButton(d, 'Delete for good'));
-    for (let end = Date.now() + 10000; Date.now() < end && !/laya-router was deleted/.test(d.text()); ) await d.settle(25);
+    for (let end = Date.now() + 10000; Date.now() < end && !/decision-router was deleted/.test(d.text()); ) await d.settle(25);
     const bodies = d.requests.filter((r) => r.url === '/api/models/delete').map((r) => r.body);
-    assert.deepEqual(bodies, [1, 2, 3].map(() => ({ name: 'laya-router', confirmSystem: true })), 'two refusals, then the delete, all by name');
+    assert.deepEqual(bodies, [1, 2, 3].map(() => ({ name: 'decision-router', confirmSystem: true })), 'two refusals, then the delete, all by name');
     assert.equal(d.requests.some((r) => r.url === '/api/model-manager/models/delete'), false);
-    assert.match(d.text(), /laya-router was deleted/);
+    assert.match(d.text(), /decision-router was deleted/);
   });
 });
 
