@@ -198,10 +198,10 @@ test('actual router decision flows through chat SSE with its scores and identity
   const { createSystemOneRouter } = require('./system-one-router.cjs');
   const router = createSystemOneRouter({ enabled: () => true, roles: () => ({ fast: 'fast-model', smart: 'smart-model' }),
     fallback: async () => 'fast', log: () => {}, backend: { supports: () => true, locality: 'local',
-      decide: async () => ({ selected: 'smart', scores: { fast: 0.125, smart: 0.875 }, metadata: { model: 'convaiinnovations/laya' } }) } });
+      decide: async () => ({ selected: 'smart', scores: { fast: 0.125, smart: 0.875 }, metadata: { model: 'system-one' } }) } });
   const result = await runDriveCall(t, { name: 'drive_read_file', autoDecision: message => router.classifyWithDetails(message) });
   const meta = result.events.find(event => event.type === 'meta');
-  assert.equal(meta.route, 'smart'); assert.equal(meta.routingDecision.model, 'convaiinnovations/laya');
+  assert.equal(meta.route, 'smart'); assert.equal(meta.routingDecision.model, 'system-one');
   assert.deepEqual(meta.routingDecision.scores, { fast: 0.125, smart: 0.875 });
   assert.equal(meta.routingDecision.status, 'accepted');
 });

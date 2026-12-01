@@ -83,12 +83,12 @@ test('per-request detail preserves actual offered scores and isolates simultaneo
         if (request.context.stateText === 'first') await new Promise(resolve => setTimeout(resolve, 5));
         return { selected: request.context.stateText === 'first' ? 'smart' : 'fast',
           scores: request.context.stateText === 'first' ? { fast: 0.23, smart: 0.77 } : { fast: 0.61, smart: 0.39 },
-          metadata: { model: 'convaiinnovations/laya', calibrated: false } };
+          metadata: { model: 'system-one', calibrated: false } };
       } } });
   const [first, second] = await Promise.all([router.classifyWithDetails('first'), router.classifyWithDetails('second')]);
   assert.equal(first.role, 'smart'); assert.deepEqual(first.routingDecision.scores, { fast: 0.23, smart: 0.77 });
   assert.equal(second.role, 'fast'); assert.deepEqual(second.routingDecision.scores, { fast: 0.61, smart: 0.39 });
-  assert.equal(first.routingDecision.model, 'convaiinnovations/laya');
+  assert.equal(first.routingDecision.model, 'system-one');
   assert.equal(first.routingDecision.calibrated, false);
   assert.deepEqual(first.routingDecision.offered.map(o => o.id), ['fast', 'smart']);
   assert.ok(Number.isFinite(first.routingDecision.latencyMs));
