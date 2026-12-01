@@ -618,6 +618,21 @@ pub(crate) fn sidecar_names_native(
     app: &App,
     data_dir: &Path,
 ) -> Result<std::collections::HashSet<String>, ()> {
+    match sidecar_names_partial(app, Some(data_dir)) {
+        (names, true) => Ok(names),
+        _ => Err(()),
+    }
+}
+
+/// Every sidecar name that can be read, and whether the reranker settings store could be read.
+/// Each source (the embedding service's environment, `embedding-config.json`, the deployment
+/// reranker seed, the saved reranker settings) stands on its own: one that cannot be read leaves
+/// the names the others gave (sbstndalton/noevia#3544 review finding 1), so a role check built on
+/// them never fails open. [`sidecar_names_native`] keeps the fail-closed `Err` for `missingFile`.
+pub(crate) fn sidecar_names_partial(
+    app: &App,
+    data_dir: Option<&Path>,
+) -> (std::collections::HashSet<String>, bool) {
     let mut names: std::collections::HashSet<String> = app
         .config
         .embedding_admin
@@ -625,7 +640,7 @@ pub(crate) fn sidecar_names_native(
         .into_iter()
         .collect();
     // Embedding config file (active / next / previous model names).
-    if let Ok(bytes) = std::fs::read(data_dir.join("embedding-config.json")) {
+    if let Some(Ok(bytes)) = data_dir.map(|d| std::fs::read(d.join("embedding-config.json"))) {
         if let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) {
             for slot in ["active", "next", "previous"] {
                 if let Some(model) = doc
@@ -658,7 +673,9 @@ pub(crate) fn sidecar_names_native(
     }
     // Effective reranker settings from SQLite (fail closed to Err if DB cannot be read, matching
     // core `rerankModelNames`).
-    let effective = crate::reranker_routes::effective_env(app).map_err(|_| ())?;
+    let Ok(effective) = crate::reranker_routes::effective_env(app) else {
+        return (names, false);
+    };
     if effective
         .get("NOEVIA_FEATURE_RAG_RERANK")
         .is_some_and(|v| is_truthy_flag(v))
@@ -670,7 +687,7 @@ pub(crate) fn sidecar_names_native(
             }
         }
     }
-    Ok(names)
+    (names, true)
 }
 
 /// Served catalogue built natively for `PUT /api/auto-roles` validation: `Null` when the model

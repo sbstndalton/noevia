@@ -508,6 +508,11 @@ impl Presets {
             .map(|s| (s.start, s.end, s.options.as_slice()))
     }
 
+    /// Every section name, in file order.
+    pub(crate) fn section_names(&self) -> impl Iterator<Item = &str> {
+        self.sections.iter().map(|s| s.name.as_str())
+    }
+
     /// `get(model).fields`: every editable field name, in `fields` order.
     pub fn field_names() -> Vec<&'static str> {
         FIELDS.iter().map(|(k, _)| *k).collect()
@@ -746,6 +751,19 @@ fn io_code(e: &std::io::Error) -> &'static str {
 /// The summary JSON text (crates/gguf `node::summary`, with the wasm wrapper's checks), or the
 /// message the JS throws.
 fn read_summary(file: &Path) -> Result<String, String> {
+    read_gguf(file, gguf::node::summary)
+}
+
+/// The GGUF header's architecture and declared pooling type
+/// ([`gguf::node::role_facts`]), read the way [`read_summary`] reads it.
+pub(crate) fn read_role_facts(file: &Path) -> Result<(String, Option<f64>), String> {
+    read_gguf(file, gguf::node::role_facts)
+}
+
+fn read_gguf<T>(
+    file: &Path,
+    parse: impl Fn(u64, &[gguf::node::Segment<'_>]) -> Result<T, gguf::node::Fault>,
+) -> Result<T, String> {
     let mut f = std::fs::File::open(file).map_err(|e| {
         let what = match e.kind() {
             std::io::ErrorKind::PermissionDenied => "permission denied",
@@ -791,7 +809,7 @@ fn read_summary(file: &Path) -> Result<String, String> {
                 bytes: &h.bytes,
             })
             .collect();
-        let (at, end) = match gguf::node::summary(size, &view) {
+        let (at, end) = match parse(size, &view) {
             Ok(text) => return Ok(text),
             Err(gguf::node::Fault::Need { at, end }) => {
                 let held = segs.iter().any(|s| s.off <= at && end <= s.off + len(s));

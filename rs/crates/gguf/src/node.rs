@@ -576,6 +576,24 @@ pub fn summary(size: u64, segs: &[Segment<'_>]) -> Result<String, Fault> {
     Ok(out)
 }
 
+/// The architecture and the declared pooling type (`<arch>.pooling_type`, llama.cpp: 0 none,
+/// 1 mean, 2 cls, 3 last, 4 rank) a GGUF header names, for telling an embedding or reranking model
+/// from a chat model by what the file says (sbstndalton/noevia#3516). Same faults as [`summary`].
+pub fn role_facts(size: u64, segs: &[Segment<'_>]) -> Result<(String, Option<f64>), Fault> {
+    let (first, _) = read_kept(size, segs, |k| k == "general.architecture")?;
+    let arch = match first.get("general.architecture") {
+        Some(Val::Str(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let key = format!("{arch}.pooling_type");
+    let (kv, _) = read_kept(size, segs, |k| k == key)?;
+    let pooling = match kv.get(&key) {
+        Some(Val::Num(n)) if n.is_finite() => Some(*n),
+        _ => None,
+    };
+    Ok((arch, pooling))
+}
+
 /// The wire call: input `u64le(size) u32le(n)`, then n × `u64le(off) u32le(len)` (sorted,
 /// disjoint, non-empty, inside the file; at most [`MAX_SEGMENTS`]), then the segments' bytes in
 /// order (at most [`MAX_WINDOW_BYTES`] in all). Status 0 replies `{"summary":{…}}`,
