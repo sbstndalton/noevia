@@ -3704,7 +3704,8 @@ fi
 # read from both sources and compared.
 if [ "$large_lock_core_owner" = host ]; then
   core_lock_file="$(sed -n "s/^const LOCK_FILE = '\([^']*\)';.*/\1/p" "$tree/core/server/large-document-file-lock.cjs" | head -1)"
-  rs_lock_file="$(sed -n 's/^pub const LARGE_LOCK_FILE: &str = "\([^"]*\)";.*/\1/p' "$tree/rs/crates/server-projects/src/extract.rs" | head -1)"
+  # #2880: `|| true` and no sed error: a missing file is an empty name for the die below (set -e/pipefail would end the script without a word).
+  rs_lock_file="$(sed -n 's/^pub const LARGE_LOCK_FILE: &str = "\([^"]*\)";.*/\1/p' "$tree/rs/crates/server-projects/src/extract.rs" 2>/dev/null | head -1 || true)"
   { [ -n "$core_lock_file" ] && [ "$core_lock_file" = "$rs_lock_file" ]; } \
     || die "large-document lock pairing: Core and Rust must name the same lock file (Core '$core_lock_file', Rust '$rs_lock_file')"
   grep -qF "db.exec('BEGIN IMMEDIATE')" "$tree/core/server/large-document-file-lock.cjs" \
@@ -3738,7 +3739,7 @@ if [ "$source_work_rs_owner" = rust ]; then
   [ -f "$tree/core/server/rust-source-ops.cjs" ] \
     || die "project source work ownership pairing: Core lacks its readers of the front's file operations"
   core_ops="$(sed -n "s/^const FILE = '\(source-file-ops\.json\)';.*/\1/p" "$tree/core/server/rust-source-ops.cjs" 2>/dev/null | head -1)"
-  rs_ops="$(sed -n 's/^pub const FILE: &str = "\(source-file-ops\.json\)";.*/\1/p' "$tree/rs/crates/server-projects/src/source_ops.rs" 2>/dev/null | head -1)"
+  rs_ops="$(sed -n 's/^pub const FILE: &str = "\(source-file-ops\.json\)";.*/\1/p' "$tree/rs/crates/server-projects/src/source_ops.rs" 2>/dev/null | head -1 || true)"  # #2880
   { [ -n "$core_ops" ] && [ "$core_ops" = "$rs_ops" ]; } \
     || die "project source work ownership pairing: Core and Rust must name the same file-operation list (Core '$core_ops', Rust '$rs_ops')"
   # The storage latch. A Core that still carries its copy (storage-latch.cjs, opened from index.cjs) must name
@@ -3749,7 +3750,7 @@ if [ "$source_work_rs_owner" = rust ]; then
   if [ -f "$tree/core/server/storage-latch.cjs" ] || [ -n "$core_latch" ]; then
     [ -f "$tree/core/server/storage-latch.cjs" ] \
       || die "project source work ownership pairing: Core lacks its reader of the storage latch it names"
-    rs_latch="$(sed -n 's/^pub const FILE: &str = "\(storage-latch\.db\)";.*/\1/p' "$tree/rs/crates/server-projects/src/storage_latch.rs" 2>/dev/null | head -1)"
+    rs_latch="$(sed -n 's/^pub const FILE: &str = "\(storage-latch\.db\)";.*/\1/p' "$tree/rs/crates/server-projects/src/storage_latch.rs" 2>/dev/null | head -1 || true)"  # #2880
     { [ -n "$core_latch" ] && [ "$core_latch" = "$rs_latch" ]; } \
       || die "project source work ownership pairing: Core and Rust must name the same storage latch file (Core '$core_latch', Rust '$rs_latch')"
     latch_core_code="$(code_lines "$tree/core/server/storage-latch.cjs")"
