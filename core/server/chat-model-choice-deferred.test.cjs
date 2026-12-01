@@ -134,17 +134,48 @@ test('no choice, or no header from the front, is exactly today\'s turn', async (
   assert.equal(invalidIgnored.refusal, undefined);
 });
 
-test('a chat model this server cannot serve is refused with a fixed code, never swapped silently', async (t) => {
-  const gone = await send(t, { project: MANUAL, ledger: true, body: { routing: 'manual', model: 'synthetic-gone-model' } });
-  assert.equal(gone.refusal?.status, 409);
-  assert.equal(gone.refusal.body.code, 'chat_model_unavailable');
-  assert.match(gone.refusal.body.error, /synthetic-gone-model/);
-  assert.deepEqual(gone.sentModels, [], 'nothing is sent upstream');
+function metaOf(r) {
+  for (const line of r.replies.map((x) => x.sse || '').join('').split('\n')) {
+    const m = line.replace(/^data:\s*/, '').trim();
+    if (!m.startsWith('{')) continue;
+    try { const o = JSON.parse(m); if (o.type === 'meta') return o; } catch { /* not a whole event */ }
+  }
+  return null;
+}
+
+test('a chat model this server no longer serves falls back to Auto with a model_gone note, never a 409', async (t) => {
+  const gone = await send(t, { project: MANUAL, roles: ROLES, ledger: true, body: { routing: 'manual', model: 'synthetic-gone-model' } });
+  assert.equal(gone.refusal, undefined, JSON.stringify(gone.refusal));
+  assert.equal(gone.model, 'synthetic-fast', 'Auto\'s pick answers, not the gone model and not the project\'s');
+  assert.ok(gone.sentModels.length > 0 && gone.sentModels.every((m) => m === 'synthetic-fast'), gone.sentModels.join());
+  const note = { role: 'chat', was: 'synthetic-gone-model', now: 'synthetic-fast', why: 'model_gone' };
+  const meta = metaOf(gone);
+  assert.deepEqual(meta.fallbacks, [note]);
+  assert.deepEqual(meta.routingDecision?.fallbacks ?? [note], [note], 'on the route too when the router left a decision');
+  // Auto not set up: the loaded model answers and the note still says so.
+  const unset = await send(t, { project: MANUAL, roles: null, body: { model: 'synthetic-gone-model' } });
+  assert.equal(unset.refusal, undefined, JSON.stringify(unset.refusal));
+  assert.equal(unset.model, 'synthetic-loaded');
+  assert.deepEqual(metaOf(unset).fallbacks, [{ role: 'chat', was: 'synthetic-gone-model', now: 'synthetic-loaded', why: 'model_gone' }]);
+  // A model that is served is no fallback.
+  const served = await send(t, { project: MANUAL, roles: ROLES, body: { model: 'synthetic-chat-model' } });
+  assert.equal(served.model, 'synthetic-chat-model');
+  assert.equal(metaOf(served).fallbacks, undefined);
+  // An unreadable catalogue cannot say a model is gone: the chosen model stays (as on the native path).
   const unreadable = await send(t, { project: MANUAL, catalogue: null, body: { model: 'synthetic-chat-model' } });
-  assert.equal(unreadable.refusal?.body.code, 'chat_model_unavailable');
-  const vectors = await send(t, { project: MANUAL, body: { model: 'synthetic-vectors' } });
+  assert.equal(unreadable.refusal, undefined, JSON.stringify(unreadable.refusal));
+  assert.equal(unreadable.model, 'synthetic-chat-model');
+  // No header: the field is ignored and nothing falls back.
+  const noHeader = await send(t, { project: MANUAL, req: relayed({ choiceHeader: false }), body: { model: 'synthetic-gone-model' } });
+  assert.equal(noHeader.model, 'synthetic-project-model');
+  assert.equal(metaOf(noHeader).fallbacks, undefined);
+});
+
+test('an embedding model is refused with chat_model_not_chat, not treated as gone', async (t) => {
+  const vectors = await send(t, { project: MANUAL, roles: ROLES, body: { model: 'synthetic-vectors' } });
   assert.equal(vectors.refusal?.status, 409);
   assert.equal(vectors.refusal.body.code, 'chat_model_not_chat');
+  assert.deepEqual(vectors.sentModels, []);
 });
 
 test('an invalid choice is a 400 with chat_model_invalid', async (t) => {

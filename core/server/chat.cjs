@@ -424,7 +424,7 @@ function createChatHandler({
     // Per-chat model choice (chat-model-choice.cjs): only on a relayed turn whose front asked for it; otherwise the
     // body's `routing` / `model` are ignored, as before. It outranks the project's routing, model and provider.
     const modelChoice = require('./chat-model-choice.cjs');
-    const chatChoice = modelChoice.fromTurn(body, require('./rust-chat-turn.cjs').relayedChoice(req));
+    let chatChoice = modelChoice.fromTurn(body, require('./rust-chat-turn.cjs').relayedChoice(req));
     if (chatChoice.kind === 'invalid') return json(res, 400, modelChoice.invalidAnswer());
 
     // Client-disconnect handling: if the browser goes away mid-generation,
@@ -950,6 +950,20 @@ function createChatHandler({
         }
       }
     }
+    // A chat's own model this box does not serve any more is no refusal: the turn falls back to Auto and the route says so
+    // (`model_gone`, as the native path does). An unreadable catalogue cannot say it is gone, so the model stays. An
+    // embedding/reranking model is not "gone": it keeps its 409 below.
+    let chatGone = null;
+    if (chatChoice.kind === 'manual') {
+      let cat = null;
+      try { cat = await servedCatalogue(); } catch { cat = null; }
+      if (Array.isArray(cat)) {
+        const entry = cat.find((m) => m && m.name === chatChoice.model);
+        const onMachine = !entry && chatMachines && typeof chatMachines.manualTarget === 'function' ? await chatMachines.manualTarget(chatChoice.model, cat) : null;
+        const unusable = entry && isChatGenerationModel(chatChoice.model, entry.labels) && (entry.missingFile || entry.failed);
+        if ((!entry && !onMachine) || unusable) { chatGone = chatChoice.model; chatChoice = { kind: 'auto', model: null }; }
+      }
+    }
     // Projects without a provider field use the configured default provider.
     // A chat's own model or Auto runs on this box's engine, whatever provider its project names.
     const projectProvider = chatChoice.kind !== 'inherit' ? undefined : project?.provider === 'lemonade' ? DEFAULT_PROVIDER_ID : project?.provider;
@@ -1203,15 +1217,12 @@ function createChatHandler({
     // only the manual/explicit path is re-checked here; the local catalogue is the only one this
     // check can see, so a cloud-provider model is never flagged (matches modelChoiceLabel's own
     // caveat in src/model-guidance.ts).
-    // A chat's own model: served here (or by a chat role's machine, #1849), and a chat model, or the turn is refused with
-    // a fixed code; it is never swapped for another model silently.
+    // A chat's own model that is served here (or by a chat role's machine, #1849) must be a chat model, or the turn is
+    // refused with a fixed code; one that is not served never gets here (it fell back to Auto above).
     if (chatChoice.kind === 'manual') {
       let catalogue = null;
       try { catalogue = await servedCatalogue(); } catch { catalogue = null; }
       const entry = Array.isArray(catalogue) ? catalogue.find((m) => m && m.name === model) : null;
-      const onMachine = !entry && chatMachines && typeof chatMachines.manualTarget === 'function' && Array.isArray(catalogue)
-        ? await chatMachines.manualTarget(model, catalogue) : null;
-      if (!entry && !onMachine) return json(res, 409, modelChoice.unavailableAnswer(model));
       if (entry && !isChatGenerationModel(model, entry.labels)) return json(res, 409, modelChoice.notChatAnswer(model));
     } else if (!wantsAuto && project && project.model === model && provider.id === DEFAULT_PROVIDER_ID) {
       const catalogue = await servedCatalogue();
@@ -1505,7 +1516,10 @@ function createChatHandler({
     if (!earlyStream) {
     eventWire.open();
     }
-    send({ type: 'meta', model, chatId: chatId || undefined, route: routedRole || undefined, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
+    // A chat's gone model: the note names it, and `now` is the model that answers (the same shape on the route and on meta).
+    const chatFallbacks = chatGone ? [modelChoice.goneNote(chatGone, model)] : undefined;
+    if (chatFallbacks && routingDecision) routingDecision = { ...routingDecision, fallbacks: chatFallbacks };
+    send({ type: 'meta', model, chatId: chatId || undefined, route: routedRole || undefined, fallbacks: chatFallbacks, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
       routing: routeTarget ? { route: routeTarget.route, reason: routeTarget.reason, ...(routeTarget.detail ? { detail: routeTarget.detail } : {}) } : undefined,
       routingDecision: routingDecision || undefined, skill: pinnedSkill?.record, contextProfile: contextProfile || undefined,
       sampling: sampling.source === 'none' ? undefined : { preset: sampling.presetId || undefined, source: sampling.source, values: sampling.params } });
