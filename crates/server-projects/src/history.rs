@@ -730,7 +730,7 @@ mod tests {
 
     /// A chat as the app really saves one: `pairs` question/answer turns, each answer with its reasoning,
     /// `calls` tool calls carrying `result_bytes` of output, stats and sources; each question with
-    /// attachment metadata; every tenth turn with a regenerated answer and an edited version. Nothing in it
+    /// a pinned skill; every tenth turn with a regenerated answer and an edited version. Nothing in it
     /// is an unknown field.
     fn legit_chat(pairs: usize, calls: usize, result_bytes: usize) -> String {
         let result = "r".repeat(result_bytes);
@@ -745,9 +745,8 @@ mod tests {
                 String::new()
             };
             entries.push(format!(
-                r#"{{"role":"user","content":"question {i} {pad}","files":[{{"name":"report-{i}.pdf","size":{size},"type":"application/pdf","id":"f_{i}"}},{{"name":"chart-{i}.png","size":2048,"type":"image/png","id":"g_{i}"}}],"attachments":[{{"name":"notes-{i}.md","bytes":4096}}]{extra}}}"#,
-                pad = "q".repeat(400),
-                size = 100_000 + i
+                r#"{{"role":"user","content":"question {i} {pad}","skill":"skill_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"{extra}}}"#,
+                pad = "q".repeat(400)
             ));
             let tool_calls = (0..calls)
                 .map(|c| {
@@ -784,7 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_chat_with_many_tool_calls_and_attachments_saves_and_reads_back_whole() {
+    fn a_long_chat_with_many_tool_calls_and_skills_saves_and_reads_back_whole() {
         let (root, dir) = setup();
         // 600 entries, 25 tool calls of 1.5 KiB each per answer: about 11 MiB of known fields.
         let h = legit_chat(300, 25, 1500);
@@ -815,8 +814,8 @@ mod tests {
                 "reasoningMs",
                 "toolCalls",
                 "stats",
-                "files",
-                "attachments",
+                "skill",
+                "sources",
                 "answers",
                 "answer",
                 "branches",

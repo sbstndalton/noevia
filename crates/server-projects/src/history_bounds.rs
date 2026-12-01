@@ -17,15 +17,17 @@
 //!
 //! **A legitimate chat loses nothing.** A key is *unknown* only when it is not in [`KNOWN`], which
 //! lists every field the web client saves (`entryOf`, `answerOf`), every field the server writes
-//! itself (`TurnRecord`, the partial reply) and the attachment names a client may add. Known fields
-//! are never bounded here, however large (a long tool-call log, the reasoning, the stats), so a chat
-//! with hundreds of turns, many tool calls and attachments is stored exactly as before. Content that
+//! itself (`TurnRecord`, the partial reply). Known fields are never bounded here, however large (a
+//! long tool-call log, the reasoning, the stats), so a chat with hundreds of turns and many tool calls
+//! is stored exactly as before. This is by design and means the abuse is not closed for known
+//! fields: bounding them is a follow-up. Content that
 //! is already within the bounds comes out byte-identical.
 //!
-//! **A chat saved before this existed is grandfathered.** A key that is over a bound but is
-//! byte-identical, name and value, to an unknown key the same transcript already holds on disk is
-//! kept, uncounted: it was stored before and cannot grow, so a save that sends the chat back never
-//! loses it. Nothing is truncated on a read, and a read never fails on size: the bounds apply on
+//! **A chat saved before this existed is grandfathered.** The unknown keys the transcript already holds
+//! on disk are counted as a multiset of (name, value): each stored occurrence can cover at most one
+//! occurrence in the new save, wherever it sits. A key over a bound that is covered is kept (and
+//! charged to the chat budget, before any new key is admitted), so a save that sends the chat back
+//! never loses it, and a save cannot copy stored keys onto more places than they were stored. Nothing is truncated on a read, and a read never fails on size: the bounds apply on
 //! writes only, and only to what a writer newly sends.
 //!
 //! **Cards.** `ui` (an assistant card) and `uiAnswer` (the person's answer, a user turn) are
@@ -47,8 +49,7 @@
 use js_json::wtf16;
 use js_json::JValue;
 use sha2::{Digest, Sha256};
-use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// One unknown key, its name and its serialised value together.
 pub const FIELD_MAX_BYTES: usize = 16 * 1024;
@@ -68,15 +69,15 @@ const ANSWER_VALUE_KEYS: usize = 8;
 /// levels, so this only meets a body built to nest further, which loses its nested alternatives.
 const MAX_NEST: usize = 64;
 
-/// The fields the app stores, never bounded here.
+/// The fields the app writes, never bounded here (known fields stay unbounded by design; bounding
+/// them is a follow-up, plan section 4).
 ///
-/// Web `entryOf` / `answerOf` / `messageFromEntry` (src/shared/transcript-variants.ts) and
-/// `HistoryEntry` (src/shared/types.ts): `role content model routingDecision routeTarget reasoning
+/// Web `entryOf` / `answerOf` (src/shared/transcript-variants.ts) and `HistoryEntry` / `ReplyVariant`
+/// / `TurnBranch` (src/shared/types.ts): `role content model routingDecision routeTarget reasoning
 /// reasoningMs toolCalls stats coworkTask sources skill paused failure interrupted stopped answers
-/// answer branches branch`, a version's `tail`, an answer's `senderLabel`. The server writes the
-/// same plus `savedAt`, `truncated` and `running` on a partial reply (chat-turn `record.rs`). The
-/// rest are names a client may add to a turn that are not size-bounded by any rule of ours:
-/// attachment and image metadata, ids and times, and the message flags the web `Message` type has.
+/// answer branches branch`, a version's `tail`, an answer's `senderLabel`. The server writes the same
+/// plus `savedAt` and `truncated` on a partial reply (chat-turn `record.rs`, backend-runtime
+/// `chat.rs`). Nothing else is a writer's field today, so nothing else is exempt.
 const KNOWN: &[&str] = &[
     "role",
     "content",
@@ -86,21 +87,15 @@ const KNOWN: &[&str] = &[
     "routeTarget",
     "reasoning",
     "reasoningMs",
-    "reasoningMode",
-    "reasoningEffort",
     "toolCalls",
     "stats",
     "coworkTask",
-    "coworkRepository",
     "sources",
     "skill",
     "paused",
     "failure",
     "interrupted",
     "stopped",
-    "error",
-    "warning",
-    "edited",
     "answers",
     "answer",
     "branches",
@@ -108,19 +103,6 @@ const KNOWN: &[&str] = &[
     "tail",
     "savedAt",
     "truncated",
-    "running",
-    "id",
-    "createdAt",
-    "timestamp",
-    "files",
-    "attachments",
-    "attachment",
-    "images",
-    "imageIds",
-    "turnImageIds",
-    "toolScope",
-    "toolScopeBoxes",
-    "skillScope",
 ];
 
 const CARD: &str = "ui";
@@ -153,26 +135,32 @@ impl Report {
     }
 }
 
-/// The unknown keys the transcript holds now, found only when a key is over a bound.
+/// The unknown keys the transcript holds now, counted per (name, value). Built on first use.
 struct Existing<'a> {
     history: Option<&'a [JValue]>,
-    hashes: OnceCell<HashSet<Vec<u8>>>,
+    counts: Option<HashMap<Vec<u8>, usize>>,
 }
 
 impl Existing<'_> {
-    fn holds(&self, key: &str, text: &str) -> bool {
+    /// Spends one stored occurrence of this key, if one is left.
+    fn take(&mut self, key: &str, text: &str) -> bool {
         let Some(history) = self.history else {
             return false;
         };
-        self.hashes
-            .get_or_init(|| {
-                let mut out = HashSet::new();
-                for entry in history {
-                    collect(entry, 0, &mut out);
-                }
-                out
-            })
-            .contains(&digest(key, text))
+        let counts = self.counts.get_or_insert_with(|| {
+            let mut out = HashMap::new();
+            for entry in history {
+                collect(entry, 0, &mut out);
+            }
+            out
+        });
+        match counts.get_mut(&digest(key, text)) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -189,11 +177,12 @@ fn is_unknown(key: &str) -> bool {
 }
 
 /// Every unknown key of `v` and of the alternatives inside it, hashed.
-fn collect(v: &JValue, depth: usize, out: &mut HashSet<Vec<u8>>) {
+fn collect(v: &JValue, depth: usize, out: &mut HashMap<Vec<u8>, usize>) {
     let JValue::Obj(fields) = v else { return };
     for (key, value) in fields {
         if is_unknown(key) {
-            out.insert(digest(key, &wtf16::stringify(value).unwrap_or_default()));
+            *out.entry(digest(key, &wtf16::stringify(value).unwrap_or_default()))
+                .or_insert(0) += 1;
         }
     }
     if depth >= MAX_NEST {
@@ -212,6 +201,9 @@ struct Walk<'a> {
     used: usize,
     report: Report,
     existing: Existing<'a>,
+    /// First pass: only keys over [`FIELD_MAX_BYTES`] are decided (kept when a stored occurrence
+    /// covers them, and charged), so they are paid for before any new key is admitted.
+    reserving: bool,
 }
 
 /// Bounds `history` in place (see the module). `existing` is the transcript as it is on disk now,
@@ -222,9 +214,15 @@ pub fn bound(history: &mut [JValue], existing: Option<&[JValue]>) -> Report {
         report: Report::default(),
         existing: Existing {
             history: existing,
-            hashes: OnceCell::new(),
+            counts: None,
         },
+        reserving: true,
     };
+    // Oldest first, so a stored occurrence covers the entry that held it before a new copy of it.
+    for entry in history.iter_mut() {
+        walk.item(entry, None, 0);
+    }
+    walk.reserving = false;
     for entry in history.iter_mut().rev() {
         walk.item(entry, None, 0);
     }
@@ -311,12 +309,23 @@ fn answer_ok(answer: &JValue, role: Option<&str>) -> bool {
 }
 
 impl Walk<'_> {
-    /// One unknown key: kept (and charged) when within every bound, or when the transcript already
-    /// held it; else dropped.
+    /// One unknown key: kept (and charged) when within every bound, or when a stored occurrence of it
+    /// is left to cover it; else dropped. Within a bound, the stored occurrence is spent as well, so
+    /// it cannot cover a second copy.
     fn admit(&mut self, key: &str, value: &JValue, kept_here: &mut usize) -> bool {
         let text = wtf16::stringify(value).unwrap_or_default();
         let size = key.len().saturating_add(text.len());
-        if size <= FIELD_MAX_BYTES
+        let over_field = size > FIELD_MAX_BYTES;
+        if self.reserving {
+            if !over_field {
+                return true;
+            }
+        } else if over_field {
+            // Decided in the first pass: what is still here was covered and charged.
+            return true;
+        }
+        let covered = self.existing.take(key, &text);
+        if !over_field
             && *kept_here < FIELDS_PER_ENTRY
             && self.used.saturating_add(size) <= CHAT_BUDGET_BYTES
         {
@@ -324,8 +333,9 @@ impl Walk<'_> {
             self.used += size;
             return true;
         }
-        if self.existing.holds(key, &text) {
+        if covered {
             self.report.grandfathered += 1;
+            self.used = self.used.saturating_add(size);
             return true;
         }
         self.report.dropped_fields += 1;
@@ -466,7 +476,7 @@ mod tests {
         assert_eq!(report.dropped_fields, 1);
         // Known keys are never counted against the 16.
         let known = format!(
-            r#"[{{"role":"user","content":"a","files":["a"],"toolCalls":[],{}}}]"#,
+            r#"[{{"role":"user","content":"a","sources":["a"],"toolCalls":[],{}}}]"#,
             keys(16)
         );
         assert_eq!(run(&known).0, known);
@@ -543,7 +553,7 @@ mod tests {
     fn known_fields_are_never_bounded() {
         let huge = "y".repeat(2 * 1024 * 1024);
         let input = format!(
-            r#"[{{"role":"assistant","content":"{huge}","reasoning":"{huge}","toolCalls":[{{"result":"{huge}"}}],"attachments":[{{"name":"{huge}"}}]}}]"#
+            r#"[{{"role":"assistant","content":"{huge}","reasoning":"{huge}","toolCalls":[{{"result":"{huge}"}}],"stats":{{"note":"{huge}"}},"sources":[{{"title":"{huge}"}}]}}]"#
         );
         let (out, report) = run(&input);
         assert_eq!(out, input);
@@ -701,11 +711,12 @@ mod tests {
             r#"[{{"role":"user","content":"a",{old}}},{{"role":"user","content":"b",{old},{fresh}}}]"#
         ));
         let report = bound(&mut next, Some(&stored));
+        // One stored occurrence covers one: the entry that held it keeps it, the copy does not.
         assert!(next[0].get("legacy").as_str().is_some());
-        assert!(next[1].get("legacy").as_str().is_some());
+        assert_eq!(next[1].get("legacy"), &JValue::Undefined);
         assert_eq!(next[1].get("fresh"), &JValue::Undefined);
-        assert_eq!(report.grandfathered, 2);
-        assert_eq!(report.dropped_fields, 1);
+        assert_eq!(report.grandfathered, 1);
+        assert_eq!(report.dropped_fields, 2);
         // Without the stored copy the old key is no better than a new one.
         let mut alone = parse(&format!(r#"[{{"role":"user","content":"a",{old}}}]"#));
         assert_eq!(bound(&mut alone, None).dropped_fields, 1);
@@ -722,5 +733,70 @@ mod tests {
         let stored = parse(&format!(r#"[{{"role":"user","content":"a",{old}}}]"#));
         let mut next = parse(&format!(r#"[{{"role":"user","content":"z",{old}}}]"#));
         assert_eq!(bound(&mut next, Some(&stored)).dropped_fields, 0);
+    }
+
+    #[test]
+    fn stored_keys_cannot_be_copied_back_to_32_mib() {
+        // Save 1: 64 keys of 16 KiB spread over four entries (16 each): exactly the 1 MiB budget.
+        let entry = |i: usize| {
+            let keys = (0..16)
+                .map(|k| field(&format!("k{k:02}"), FIELD_MAX_BYTES))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(r#"{{"role":"user","content":"m{i}",{keys}}}"#)
+        };
+        let first = (0..4).map(entry).collect::<Vec<_>>().join(",");
+        let mut stored = parse(&format!("[{first}]"));
+        let report = bound(&mut stored, None);
+        assert_eq!(report.dropped_fields, 0);
+        // Save 2: the same keys copied onto 2,048 entries (32 MiB), the stored chat as the base.
+        let second = (0..2048).map(entry).collect::<Vec<_>>().join(",");
+        let mut next = parse(&format!("[{second}]"));
+        bound(&mut next, Some(&stored));
+        let unknown = |h: &[JValue]| -> usize {
+            h.iter()
+                .map(|e| match e {
+                    JValue::Obj(f) => f
+                        .iter()
+                        .filter(|(k, _)| is_unknown(k))
+                        .map(|(k, v)| k.len() + wtf16::stringify(v).unwrap().len())
+                        .sum::<usize>(),
+                    _ => 0,
+                })
+                .sum()
+        };
+        assert_eq!(unknown(&stored), CHAT_BUDGET_BYTES);
+        assert!(
+            unknown(&next) <= CHAT_BUDGET_BYTES,
+            "{} bytes of extras after the copy",
+            unknown(&next)
+        );
+    }
+
+    #[test]
+    fn an_old_oversized_chat_saved_back_keeps_every_key_byte_for_byte() {
+        // On disk before the bounds: 40 KiB keys, 20 of them on one entry, three entries.
+        let entry = |i: usize| {
+            let keys = (0..20)
+                .map(|k| field(&format!("old{k:02}"), 40 * 1024))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(r#"{{"role":"user","content":"m{i}",{keys}}}"#)
+        };
+        let text_in = format!("[{}]", (0..3).map(entry).collect::<Vec<_>>().join(","));
+        let stored = parse(&text_in);
+        let mut next = parse(&text_in);
+        let report = bound(&mut next, Some(&stored));
+        assert_eq!(text(&next), text_in);
+        assert_eq!(report.dropped_fields, 0);
+        assert_eq!(report.grandfathered, 60);
+        // A new key beside them does not fit: the stored ones were charged first.
+        let mut more = parse(&text_in);
+        if let JValue::Obj(f) = &mut more[2] {
+            f.push(("fresh".into(), JValue::Str("z".repeat(100))));
+        }
+        let report = bound(&mut more, Some(&stored));
+        assert_eq!(more[2].get("fresh"), &JValue::Undefined);
+        assert_eq!(report.dropped_fields, 1);
     }
 }
