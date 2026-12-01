@@ -132,6 +132,10 @@ struct MockEngine {
     served: Mutex<String>,
     /// More chat models `/models` lists (unloaded until asked to load), for the per-chat model tests.
     extra: Mutex<Vec<String>>,
+    /// Preset-sourced models `/models` lists (unloaded): the model manager's scan decides whether their file exists.
+    presets: Mutex<Vec<String>>,
+    /// Which of those presets the router reports as failed to load.
+    failed: Mutex<Vec<String>>,
     chat_requests: Mutex<Vec<serde_json::Value>>,
     load_requests: Mutex<Vec<String>>,
 }
@@ -145,6 +149,8 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         already_running_on_load: AtomicBool::new(false),
         served: Mutex::new("good".to_owned()),
         extra: Mutex::new(Vec::new()),
+        presets: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
         chat_requests: Mutex::new(Vec::new()),
         load_requests: Mutex::new(Vec::new()),
     });
@@ -186,6 +192,15 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                                     "unloaded"
                                 };
                                 data.push(serde_json::json!({ "id": name, "status": { "value": value, "args": [] } }));
+                            }
+                            let failed = e.failed.lock().unwrap().clone();
+                            for name in e.presets.lock().unwrap().iter() {
+                                let status = if failed.contains(name) {
+                                    serde_json::json!({ "value": "unloaded", "failed": true, "args": [] })
+                                } else {
+                                    serde_json::json!({ "value": "unloaded", "args": [] })
+                                };
+                                data.push(serde_json::json!({ "id": name, "source": "preset", "status": status }));
                             }
                             data.push(serde_json::json!({ "id": "nomic-embed-text", "status": { "value": "unloaded", "args": ["--embeddings"] } }));
                             let body =
@@ -2990,5 +3005,260 @@ async fn the_project_config_route_clears_a_null_model_and_keeps_a_missing_one() 
         assert_eq!(st, 200, "{on}");
         assert_eq!(stored_project(&f, "pa")["routing"], "auto");
         assert_eq!(model(&f), None, "{on}: null clears");
+    }
+}
+
+/// A stand-in model manager: `GET /api/v1/models` answers the folder scan with a file for each name given.
+async fn mock_loader(
+    with_files: &[&str],
+    delay_ms: u64,
+) -> (SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = serde_json::json!({
+        "models": with_files.iter().map(|m| serde_json::json!({ "modelId": m, "sections": [m] })).collect::<Vec<_>>()
+    })
+    .to_string();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let body = body.clone();
+            let counted = Arc::clone(&counted);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |_req: Request<Incoming>| {
+                    let body = body.clone();
+                    let counted = Arc::clone(&counted);
+                    async move {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        Ok::<_, std::io::Error>(json_res(200, body))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    (addr, hits)
+}
+
+/// The front's scan cache as a populated model manager would leave it.
+fn prime_scan_cache(f: &TestFront, files: &[&str]) {
+    let body = serde_json::json!({
+        "models": files.iter().map(|m| serde_json::json!({ "modelId": m, "sections": [m] })).collect::<Vec<_>>()
+    });
+    let body = js_json::wtf16::parse(&body.to_string()).expect("scan body");
+    let generation = f.app.model_scan_cache.generation();
+    assert!(f.app.model_scan_cache.publish(generation, body));
+}
+
+/// Gap 1 of the #3553 end-to-end run: a free chat that names a model whose file the scan does not hold
+/// (a preset with no GGUF) is a gone model like an unserved one: Auto answers, with the `model_gone` note,
+/// and the engine is never asked to load it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_chat_model_with_a_missing_file_falls_back_to_auto_with_a_note() {
+    let (loader, _hits) = mock_loader(&["good", "alt", "has-file"], 0).await;
+    let url = format!("http://{loader}");
+    let on = spawn_front(
+        true,
+        true,
+        true,
+        &[
+            (PER_CHAT_FLAG.0, PER_CHAT_FLAG.1),
+            ("MODEL_LOADER_URL", url.as_str()),
+        ],
+    )
+    .await;
+    {
+        let mut extra = on.engine.extra.lock().unwrap();
+        extra.push("alt".to_owned());
+        let mut presets = on.engine.presets.lock().unwrap();
+        presets.push("no-file".to_owned());
+        presets.push("has-file".to_owned());
+    }
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    prime_scan_cache(&on, &["good", "alt", "has-file"]);
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"no-file"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert!(is_auto(&m), "{sse}");
+    assert_eq!(m["model"], "good", "{sse}");
+    let note = serde_json::json!({"role":"chat","was":"no-file","now":"good","why":"model_gone"});
+    assert_eq!(m["fallbacks"][0], note, "{sse}");
+    assert_eq!(m["routingDecision"]["fallbacks"][0], note, "{sse}");
+    assert_eq!(streamed_model(&on), "good");
+    let loads = on.engine.load_requests.lock().unwrap().clone();
+    assert!(!loads.iter().any(|m| m == "no-file"), "{loads:?}");
+    // A preset the scan does hold, and a served non-preset model, are no fallback.
+    for ok in ["has-file", "alt"] {
+        let (st, sse) = per_chat_turn(&on, None, &format!(r#"{{"model":"{ok}"}}"#)).await;
+        assert_eq!(st, 200, "{sse}");
+        let m = meta_of(&sse);
+        assert_eq!(m["model"], ok, "{sse}");
+        assert!(m.get("fallbacks").is_none(), "{ok}: {sse}");
+    }
+    assert!(on.node.hits.lock().unwrap().is_empty());
+}
+
+/// Gap 3 of the same run: the 409 for a chat model that cannot chat carries the fixed code, as core's
+/// does, for a chat's own model and a project's manual model alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_not_a_chat_model_409_carries_its_code() {
+    let on = per_chat_front(true).await;
+    let (st, body) = per_chat_turn(&on, None, r#"{"model":"nomic-embed-text"}"#).await;
+    assert_eq!(st, 409, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "chat_model_not_chat", "{body}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("nomic-embed-text is an embedding"),
+        "{body}"
+    );
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"pe","name":"E","routing":"manual","model":"nomic-embed-text","files":[]}]}"#,
+    )
+    .unwrap();
+    let (st, body) = per_chat_turn(&on, Some("pe"), "").await;
+    assert_eq!(st, 409, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "chat_model_not_chat", "{body}");
+}
+
+/// Per-turn latency: the scan is never on the hot path. With a slow model manager (2 s per scan), a plain
+/// Auto turn and a turn naming a served model never ask it at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plain_turns_never_touch_the_model_scan() {
+    let (loader, hits) = mock_loader(&["good", "alt", "has-file"], 2000).await;
+    let url = format!("http://{loader}");
+    let on = spawn_front(
+        true,
+        true,
+        true,
+        &[PER_CHAT_FLAG, ("MODEL_LOADER_URL", url.as_str())],
+    )
+    .await;
+    on.engine.extra.lock().unwrap().push("alt".to_owned());
+    on.engine
+        .presets
+        .lock()
+        .unwrap()
+        .push("has-file".to_owned());
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    let t = std::time::Instant::now();
+    let (st, sse) = per_chat_turn(&on, None, "").await;
+    let auto_ms = t.elapsed().as_millis();
+    assert_eq!(st, 200, "{sse}");
+    let t = std::time::Instant::now();
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"alt"}"#).await;
+    let manual_ms = t.elapsed().as_millis();
+    assert_eq!(st, 200, "{sse}");
+    eprintln!("TIMING auto_turn_ms={auto_ms} manual_served_turn_ms={manual_ms} (model manager scan takes 2000 ms)");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "a plain turn asked the model manager for a scan"
+    );
+    assert!(
+        auto_ms < 1500 && manual_ms < 1500,
+        "auto {auto_ms} ms, manual {manual_ms} ms"
+    );
+}
+
+/// A cold scan cache never holds a turn up either: the turn that names an unloaded preset goes on as
+/// today (nothing is reported missing without a scan) while the cache fills in the background; the
+/// next turn then sees the missing file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cold_scan_cache_fills_in_the_background_and_is_never_waited_on() {
+    let (loader, hits) = mock_loader(&["good"], 2000).await;
+    let url = format!("http://{loader}");
+    let on = spawn_front(
+        true,
+        true,
+        true,
+        &[PER_CHAT_FLAG, ("MODEL_LOADER_URL", url.as_str())],
+    )
+    .await;
+    on.engine.presets.lock().unwrap().push("no-file".to_owned());
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    let t = std::time::Instant::now();
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"no-file"}"#).await;
+    let cold_ms = t.elapsed().as_millis();
+    assert_eq!(st, 200, "{sse}");
+    eprintln!("TIMING cold_cache_named_preset_turn_ms={cold_ms} (scan takes 2000 ms)");
+    assert!(cold_ms < 1500, "the turn waited {cold_ms} ms on the scan");
+    // Without a scan nothing is missing: today's behaviour.
+    assert!(meta_of(&sse).get("fallbacks").is_none(), "{sse}");
+    for _ in 0..100 {
+        if on.app.model_scan_cache.snapshot().hit.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        on.app.model_scan_cache.snapshot().hit.is_some(),
+        "the cache never filled"
+    );
+    assert!(hits.load(Ordering::SeqCst) >= 1);
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"no-file"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(meta_of(&sse)["fallbacks"][0]["why"], "model_gone", "{sse}");
+}
+
+/// Core parity (noevia#3553): a listed model whose file is there but whose load failed falls back with
+/// `why: "load_failed"`; a missing file or an unlisted model with `model_gone`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_load_says_load_failed_and_a_missing_file_or_unlisted_model_says_model_gone() {
+    let (loader, _hits) = mock_loader(&["good", "broken"], 0).await;
+    let url = format!("http://{loader}");
+    let on = spawn_front(
+        true,
+        true,
+        true,
+        &[PER_CHAT_FLAG, ("MODEL_LOADER_URL", url.as_str())],
+    )
+    .await;
+    {
+        let mut presets = on.engine.presets.lock().unwrap();
+        presets.push("broken".to_owned());
+        presets.push("broken-no-file".to_owned());
+        let mut failed = on.engine.failed.lock().unwrap();
+        failed.push("broken".to_owned());
+        failed.push("broken-no-file".to_owned());
+    }
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    prime_scan_cache(&on, &["good", "broken"]);
+    for (model, why) in [
+        ("broken", "load_failed"),
+        ("broken-no-file", "model_gone"),
+        ("vanished", "model_gone"),
+    ] {
+        let (st, sse) = per_chat_turn(&on, None, &format!(r#"{{"model":"{model}"}}"#)).await;
+        assert_eq!(st, 200, "{model}: {sse}");
+        let m = meta_of(&sse);
+        let note = serde_json::json!({"role":"chat","was":model,"now":"good","why":why});
+        assert_eq!(m["fallbacks"][0], note, "{model}: {sse}");
+        assert_eq!(m["routingDecision"]["fallbacks"][0], note, "{model}: {sse}");
+        assert_eq!(streamed_model(&on), "good");
     }
 }

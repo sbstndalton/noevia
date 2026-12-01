@@ -35,6 +35,8 @@ use crate::reply;
 
 /// The fixed machine code of a 400 for an invalid `routing` / `model`.
 pub const INVALID_CODE: &str = "chat_model_invalid";
+/// The fixed machine code of a 409 for a chosen model that is not a chat model (core's `chat_model_not_chat`).
+pub const NOT_CHAT_CODE: &str = "chat_model_not_chat";
 /// The request header that tells Node to honour a relayed turn's `routing` / `model` (core
 /// `rust-chat-turn.cjs`). Only this front sets it; a client's copy is removed.
 pub const CHOICE_HEADER: &str = "x-noevia-chat-choice";

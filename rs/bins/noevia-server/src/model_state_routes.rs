@@ -514,6 +514,23 @@ pub(crate) fn long_pairs(rows: &[Value], presets: Option<&Presets>) -> Vec<(Stri
         .collect()
 }
 
+/// models.cjs `missingFile` for one catalogue row: a preset whose model file the scan does not hold,
+/// unless it is a system model or a sidecar model served elsewhere. No scan means nothing is missing.
+pub(crate) fn row_missing_file(
+    preset: bool,
+    model_path: Option<&str>,
+    id: &str,
+    scan: Option<&[JValue]>,
+    section_roles: &HashMap<String, String>,
+    sidecars: &HashSet<String>,
+) -> bool {
+    let no_file = scan.is_some() && preset && file_for(scan, id).is_none();
+    let system = crate::model_kind::is_system_model_at(section_roles, id, model_path);
+    let elsewhere = preset
+        && ((system && (scan.is_none() || no_file)) || (no_file && sidecars.contains(id.trim())));
+    no_file && !elsewhere
+}
+
 /// A scanned file for `id` (models.cjs `fileFor`: by the section name or model id the scan reports).
 pub(crate) fn file_for<'a>(scan: Option<&'a [JValue]>, id: &str) -> Option<&'a JValue> {
     scan?.iter().find(|f| {
