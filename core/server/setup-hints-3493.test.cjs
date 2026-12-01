@@ -3,7 +3,7 @@
 // ("Settings → Storage", "Settings → Diary & storage", "Settings → Connected apps", and "Settings > Connectors" in
 // the model's notes) and one of them showed the server setting MCP_NEXTCLOUD_ORIGINS, which the model then relayed
 // as "open your MCP settings". Storage and connectors both live under Settings → Integrations. No hint names a
-// server setting. Internal identifiers (nextcloud box ids, cowork names) are unchanged.
+// server setting. Internal identifiers (nextcloud box ids and other internal names) are unchanged.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
