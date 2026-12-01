@@ -19,6 +19,11 @@
 //! [`CODE_REVIEW_SHA256`]).
 //!
 //! Named differences from Node:
+//! - A request that asks for its code to be run ([`asks_to_run`]) is checked against the runs the
+//!   task reported (#3490): the reviewer is told them (`execution.runs`), and when no command ran
+//!   successfully, a verdict of `approve` becomes `request_changes` with a finding that says the
+//!   result was not verified by running it. Node approves on the diff alone. Other requests are
+//!   reviewed exactly as Node reviews them.
 //! - The reviewer's deadline covers the pin and the call as Node's does, but a pin still under way
 //!   when it passes is waited for (Node's pin takes no signal either; its answer is then refused
 //!   as `timeout`, as Node refuses it).
@@ -38,7 +43,7 @@ use code_pipeline::driver::{Deadline, Session, Signal};
 use code_pipeline::review::{review_pin_code, REVIEW_ACTION, REVIEW_CANCELLED_BEFORE};
 use code_pipeline::review::{review_timeout_reason, DEFAULT_DEADLINE_MS};
 use code_pipeline::sessions::{review_in_session, verdict_value};
-use code_pipeline::{RoleFail, Verdict};
+use code_pipeline::{Finding, RoleFail, Verdict};
 use js_json::{to_js_string, wtf16, JValue};
 use std::sync::Arc;
 
@@ -166,6 +171,70 @@ pub fn decide(
         .or_else(|| Some(Arc::new(Unreachable)))
 }
 
+/// Words that ask for the code to be run (#3490), in the languages the app speaks. Matched as
+/// whole words, case-insensitively; a request with none of them is reviewed as before.
+const RUN_WORDS: &[&str] = &[
+    "run",
+    "rerun",
+    "re-run",
+    "execute",
+    "exec",
+    "ausführen",
+    "exécute",
+    "exécuter",
+    "ejecuta",
+    "ejecutar",
+    "ejecútalo",
+    "esegui",
+    "eseguire",
+    "eseguilo",
+    "executa",
+    "executar",
+    "rodar",
+    "uitvoeren",
+    "kör",
+    "kjør",
+];
+
+/// Whether the person's request asks for the code to be run (#3490).
+pub fn asks_to_run(request: &str) -> bool {
+    request
+        .to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '-'))
+        .any(|w| RUN_WORDS.contains(&w))
+}
+
+/// The commands the run reported (`meta.commands`, one per exit code) and how many of them failed.
+fn command_runs(result: &JValue) -> (u64, u64) {
+    let n = |k: &str| match result.get("meta").get(k) {
+        JValue::Num(v) if v.is_finite() && *v >= 0.0 => *v as u64,
+        _ => 0,
+    };
+    let commands = n("commands");
+    (commands, n("failedCommands").min(commands))
+}
+
+/// #3490: a request that asked for its code to be run, where no command ran successfully, is not
+/// approved: the verdict gets a finding saying so and `approve` becomes `request_changes`. `None`
+/// when the runs back the verdict (or the request did not ask for one).
+fn unverified_run(
+    asked: bool,
+    commands: u64,
+    failed: u64,
+    capabilities: &[String],
+) -> Option<String> {
+    if !asked || commands > failed {
+        return None;
+    }
+    Some(if !capabilities.iter().any(|c| c == "execute_command") {
+        "The request asks for the code to be run, but this task was not allowed to run commands, so the result was not verified by running it.".to_string()
+    } else if commands == 0 {
+        "The request asks for the code to be run, but this task reported no command run, so the result was not verified by running it.".to_string()
+    } else {
+        format!("The request asks for the code to be run, but every command that ran failed ({failed} of {commands}), so the result was not verified by running it.")
+    })
+}
+
 /// A log entry's own keys (the executor puts `at` and `taskId` first).
 pub(crate) type Entry<'k> = Vec<(&'k str, JValue)>;
 
@@ -244,6 +313,8 @@ impl Gate<'_> {
             }
         };
         let files = change.as_ref().map(paths);
+        let asked = asks_to_run(self.prompt);
+        let (commands, failed) = command_runs(&result);
         let mut requested = shas();
         let count = files
             .as_ref()
@@ -275,6 +346,22 @@ impl Gate<'_> {
                 _ => JValue::Undefined,
             };
             let changed = JValue::Arr(files.clone().unwrap_or_default());
+            let mut execution = vec![
+                ("headSha".to_string(), self.head_sha.clone()),
+                ("changedFiles".to_string(), changed),
+                ("summary".to_string(), s(&run_summary(&result))),
+            ];
+            if asked {
+                // What the reviewer needs to judge a request to run the code (#3490).
+                execution.push((
+                    "runs".to_string(),
+                    JValue::obj([
+                        ("commands", JValue::Num(commands as f64)),
+                        ("failed", JValue::Num(failed as f64)),
+                        ("succeeded", JValue::Num((commands - failed) as f64)),
+                    ]),
+                ));
+            }
             let state = JValue::obj([
                 ("taskId", s(self.task_id)),
                 ("tenantId", self.tenant_id.map_or(JValue::Null, s)),
@@ -284,14 +371,7 @@ impl Gate<'_> {
                     JValue::Arr(self.capabilities.iter().map(|c| s(c)).collect()),
                 ),
                 ("plan", plan),
-                (
-                    "execution",
-                    JValue::obj([
-                        ("headSha", self.head_sha.clone()),
-                        ("changedFiles", changed),
-                        ("summary", s(&run_summary(&result))),
-                    ]),
-                ),
+                ("execution", JValue::Obj(execution)),
                 ("change", change.clone()),
                 (
                     "credentials",
@@ -329,6 +409,27 @@ impl Gate<'_> {
                 reason: s("The reviewer could not be reached."),
             })
         });
+        let outcome = match outcome {
+            Ok((mut verdict, corrected)) => {
+                if let Some(message) = unverified_run(asked, commands, failed, self.capabilities) {
+                    verdict.findings.push(Finding {
+                        severity: "major",
+                        file: None,
+                        message: message.encode_utf16().collect(),
+                    });
+                    if verdict.verdict == "approve" {
+                        verdict.verdict = "request_changes";
+                    }
+                    (self.log)(vec![
+                        ("event", s("code.review_unverified_run")),
+                        ("commands", JValue::Num(commands as f64)),
+                        ("failed", JValue::Num(failed as f64)),
+                    ]);
+                }
+                Ok((verdict, corrected))
+            }
+            other => other,
+        };
         let reviewed = outcome.is_ok();
         let reason = match &outcome {
             Ok((verdict, corrected)) => {
