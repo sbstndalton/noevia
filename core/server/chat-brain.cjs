@@ -223,6 +223,7 @@ function removeBrain(dir, chatId, { fs = require('node:fs') } = {}) {
 }
 
 // ── Generation ──────────────────────────────────────────────────────────────────────────────
+const TIMEOUT_MAX = 2 ** 31 - 1; // the longest delay setTimeout honours
 const DEFAULT_DEADLINE_MS = 30000; // idle, off the request path: more room than the in-turn packet
 const MAX_TRANSCRIPT_CHARS = 20000;
 const SYSTEM = [
@@ -267,7 +268,8 @@ function createBrainBuilder({ enabled, model, complete, admit, loadedModel = () 
       // Never swap the answer model out: admitted only when the reasoner is the loaded model, or sits
       // beside it on the keep-alongside list and fits the budget (admitReasoner, #740).
       if (await admit(m, { answerModel: loaded, answerIsLocal: !!loaded })) return skip('budget');
-      const ms = Math.max(100, Number(deadlineMs()) || DEFAULT_DEADLINE_MS);
+      // #2870: setTimeout runs any delay above 2^31 - 1 (and Infinity) after 1 ms, so the wait is capped there.
+      const ms = Math.min(TIMEOUT_MAX, Math.max(100, Number(deadlineMs()) || DEFAULT_DEADLINE_MS));
       const controller = new AbortController();
       let timer, output;
       try {
