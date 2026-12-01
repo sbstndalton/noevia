@@ -585,7 +585,10 @@ async fn on_keeps_the_automatic_row_current_without_an_audit_record() {
     let got = m.get().await;
     assert_eq!(got["budgetGib"].as_f64(), Some(71.8));
     // Core reads the row on every use: it now says 71.8, and nothing was audited.
-    assert_eq!(m.row().as_deref(), Some(r#"{"mode":"auto","budgetGib":71.8}"#));
+    assert_eq!(
+        m.row().as_deref(),
+        Some(r#"{"mode":"auto","budgetGib":71.8}"#)
+    );
     assert_eq!(audits(&m), before);
     m.stop().await;
     // An admin number is never rewritten, and at shadow nothing is.

@@ -1414,8 +1414,7 @@ mod tests {
             .unwrap()
             .iter()
             .any(|l| l == "[inference-budget] could not refresh the Automatic row"));
-        *r.row_tried.lock().unwrap() =
-            Some(Instant::now() - ROW_RETRY - Duration::from_secs(1));
+        *r.row_tried.lock().unwrap() = Some(Instant::now() - ROW_RETRY - Duration::from_secs(1));
         futures_block(r.budget_gib());
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
@@ -1424,11 +1423,7 @@ mod tests {
     fn concurrent_loads_share_one_read_of_the_machines_free_memory() {
         let reads = Arc::new(AtomicUsize::new(0));
         let (r, _l, _d) = reader(vec![Stored::Missing], None, HOST_64);
-        let r = Arc::new(r.with_auto(
-            Switch::Off,
-            8.0,
-            Some(Box::new(Slow(Arc::clone(&reads)))),
-        ));
+        let r = Arc::new(r.with_auto(Switch::Off, 8.0, Some(Box::new(Slow(Arc::clone(&reads))))));
         futures_block(async {
             let mut all = Vec::new();
             for _ in 0..8 {
