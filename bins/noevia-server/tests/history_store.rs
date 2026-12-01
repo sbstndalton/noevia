@@ -337,6 +337,64 @@ async fn a_client_save_leaves_a_running_replys_partial_and_supersedes_a_leftover
     );
 }
 
+/// noevia-rs#762 (web#216): the reply the server records when its client left carries the route's
+/// `routeFallbacks`, and both it and a client-saved `failureAction` survive the sanitiser and the
+/// B5a bounds on save and on read.
+#[tokio::test]
+async fn route_fallbacks_and_failure_action_survive_save_and_read() {
+    use chat_turn::record::TurnRecord;
+    let note = r#"[{"role":"fast","was":"qa-gone","now":"qa-here","why":"model_gone"}]"#;
+    let mut turn = TurnRecord::at(0);
+    for line in [
+        format!(
+            r#"{{"type":"meta","model":"qa","route":"fast","routingDecision":{{"target":"local","fallbacks":{note}}},"fallbacks":{note}}}"#
+        ),
+        r#"{"type":"delta","text":"qa answer"}"#.to_string(),
+    ] {
+        turn.observe(&wtf16::parse(&line).unwrap());
+    }
+    let recorded = wtf16::stringify(&turn.partial_entry().unwrap()).unwrap();
+    let entry: Value = serde_json::from_str(&recorded).unwrap();
+    assert_eq!(entry["routeFallbacks"], serde_json::from_str::<Value>(note).unwrap());
+
+    let (root, addr) = start().await;
+    let base = json!([{"role": "user", "content": "q"}]);
+    std::fs::write(
+        history_file(&user_dir(root.path(), USER), "c-762"),
+        json!({"history": base}).to_string(),
+    )
+    .unwrap();
+    let (status, saved) = op(
+        addr,
+        "append-if-last",
+        json!({"user": USER, "chat": "c-762", "message": "q", "entry": entry}),
+    )
+    .await;
+    assert_eq!((status, saved["outcome"].as_str()), (200, Some("saved")));
+    let (_, now) = op(addr, "read", json!({"user": USER, "chat": "c-762"})).await;
+    assert_eq!(now["history"][1]["routeFallbacks"], entry["routeFallbacks"]);
+    assert_eq!(now["history"][1]["routingDecision"]["fallbacks"], entry["routeFallbacks"]);
+
+    // A failed Automatic reply is saved by the client (the 409 comes before any stream): its
+    // `failureAction`, and a long `routeFallbacks` beyond the unknown-field bounds, are kept whole.
+    let long = "y".repeat(40 * 1024);
+    let client = json!([
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "failure": "qa failed", "failureAction": "auto-roles",
+         "routeFallbacks": [{"role": "fast", "was": long, "now": "qa-here", "why": "model_gone"}]}
+    ]);
+    let (status, _) = op(
+        addr,
+        "write",
+        json!({"user": USER, "chat": "c-762b", "history": client}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (_, back) = op(addr, "read", json!({"user": USER, "chat": "c-762b"})).await;
+    assert_eq!(back["history"][1]["failureAction"], "auto-roles");
+    assert_eq!(back["history"][1]["routeFallbacks"], client[1]["routeFallbacks"]);
+}
+
 #[tokio::test]
 async fn the_interrupted_reply_append_and_a_client_save_never_both_lose() {
     // Many rounds of the race Node's chat turn had with the history save: the transcript ends
