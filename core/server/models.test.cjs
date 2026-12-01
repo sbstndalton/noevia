@@ -312,11 +312,15 @@ test('#1084: size and shape come from the loader scan, joined by section or mode
   assert.equal(by['from-cache'].shape, null);
 });
 
-test('#1084: a sidecar preset with no local file is served elsewhere, not missing; ordinary presets stay missing', async () => {
+test('#1084: a sidecar preset with no local file is served elsewhere, not missing; ordinary presets stay missing', async (t) => {
+  const modelSystem = require('./model-system.cjs');
+  modelSystem.useRolesBeside(null);
+  modelSystem.rememberSectionRoles(JSON.stringify({ 'syn-system-one': 'system-routing' }));
+  t.after(() => { modelSystem.useRolesBeside(null); modelSystem.rememberSectionRoles(''); });
   const f = fixture({
     env: { MODEL_LOADER_URL: 'http://loader', EMBEDDING_MODEL: 'embed-x' },
     models: [
-      { id: 'laya_multilingual_f16', source: 'preset' },
+      { id: 'syn-system-one', source: 'preset' },
       { id: 'embed-x', source: 'preset', labels: ['embedding'] },
       { id: 'gone-13b', source: 'preset' },
       { id: 'present-7b', source: 'preset' },
@@ -326,7 +330,7 @@ test('#1084: a sidecar preset with no local file is served elsewhere, not missin
       : { ok: true, status: 200, body: { models: [{ key: 'a.gguf', modelId: 'present-7b', sections: ['present-7b'], bytes: 1e9 }] } },
   });
   const by = Object.fromEntries((await f.service.modelsInstalled()).map((m) => [m.name, m]));
-  for (const id of ['laya_multilingual_f16', 'embed-x']) {
+  for (const id of ['syn-system-one', 'embed-x']) {
     assert.equal(by[id].servedElsewhere, true, id);
     assert.equal(by[id].missingFile, false, id);
     assert.equal(by[id].failed, false, id);

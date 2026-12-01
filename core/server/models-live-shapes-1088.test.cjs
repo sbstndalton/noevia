@@ -3,7 +3,7 @@
 // fixture is a synthetic copy of what the live router (GET /models) and the model-loader scan
 // (GET /api/v1/models) returned for an eight-model install: the router rows carry no size, no
 // shape and (for unloaded models) no meta; the llama.cpp adapter reduces them again before
-// modelsInstalled() sees them; Laya's preset points at a file that only exists in its own service.
+// modelsInstalled() sees them; the system-one model's preset points at a file that only exists in its own service.
 // Everything runs through the real llama.cpp adapter, so a change to what the adapter passes on
 // (it drops status.args, for one) shows up here and not only live.
 const test = require('node:test');
@@ -11,6 +11,11 @@ const assert = require('node:assert/strict');
 const { createModelManager } = require('./model-manager.cjs');
 const { createModelService } = require('./models.cjs');
 const shapes = require('./fixtures/models-live-shapes-1088.json');
+const modelSystem = require('./model-system.cjs');
+
+// The fixture's routing model is marked as the live install marks it: by its role in models.roles.json (its name decides nothing).
+test.beforeEach(() => { modelSystem.useRolesBeside(null); modelSystem.rememberSectionRoles(JSON.stringify({ laya_multilingual_f16: 'system-routing' })); });
+test.afterEach(() => { modelSystem.useRolesBeside(null); modelSystem.rememberSectionRoles(''); });
 
 const CHAT = ['Qwen3.5-4B-UD-Q8_K_XL', 'Qwen3.5-9B-UD-Q4_K_XL', 'gemma-4-12b-it-qat-q4_0', 'gemma-4-E2B_q4_0-it', 'gemma-4-E4B-it-qat-UD-Q4_K_XL'];
 const env = { MODEL_LOADER_URL: 'http://loader:8090', MODEL_LOADER_TOKEN: 'test-only', EMBEDDING_MODEL: 'nomic-embed-text-v1', RERANK_MODEL: 'qwen3-reranker-0.6b-q8_0', NOEVIA_FEATURE_RAG_RERANK: 'false' };
@@ -47,7 +52,7 @@ test('#1088: every local model has a GB size and a shape; the loader byte count 
   assert.equal(by['gemma-4-12b-it-qat-q4_0'].sizeGB, 7, 'the one loaded model, which also has router meta');
 });
 
-test('#1087: Laya reads as served elsewhere, not missing, with its real row shape', async () => {
+test('#1087: the system-one model reads as served elsewhere, not missing, with its real row shape', async () => {
   const { service } = build();
   const laya = byName(await service.modelsInstalled())['laya_multilingual_f16'];
   assert.equal(laya.servedElsewhere, true);
@@ -56,7 +61,7 @@ test('#1087: Laya reads as served elsewhere, not missing, with its real row shap
   assert.equal(laya.status, 'served-elsewhere');
 });
 
-test('#1087: Laya is still served elsewhere when the folder scan cannot be read, and no ordinary model turns missing', async () => {
+test('#1087: the system-one model is still served elsewhere when the folder scan cannot be read, and no ordinary model turns missing', async () => {
   for (const scan of [() => { throw new Error('timeout'); }, () => ({ ok: false, status: 502, body: {} }), () => ({ ok: true, status: 200, body: { models: [] } })]) {
     const { service } = build({ scan });
     const by = byName(await service.modelsInstalled());
