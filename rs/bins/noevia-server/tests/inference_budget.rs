@@ -695,6 +695,83 @@ async fn switch_off_reproduces_node_off_503_and_switch_on_bypasses_node_off_with
 /// noevia#2795: a member's `PUT` of the budget or the idle unload time is answered 403 without the front reading
 /// its body first (core answers in its prelude, before `readJson`). The body here never arrives: a front that
 /// buffers it first would wait for it and answer nothing.
+/// noevia#2795 review: the second drop of core's reads is bounded in the answer. A core whose
+/// `/internal/auto-roles/invalidate` hangs on the second call must not hold a model write's answer
+/// for the bridge's whole 2 s timeout, and that drop must still be sent (it is not abandoned).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_core_does_not_hold_a_model_write_for_the_second_drop_of_its_reads() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let node_port = listener.local_addr().unwrap().port();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&drops);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut c, _)) = listener.accept().await else {
+                break;
+            };
+            let counted = Arc::clone(&counted);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let Ok(n) = c.read(&mut buf).await else {
+                    return;
+                };
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                if head.starts_with("POST /internal/auto-roles/invalidate ")
+                    && counted.fetch_add(1, Ordering::SeqCst) + 1 >= 2
+                {
+                    // The second drop: a core that is slow to answer.
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                }
+                let _ = c
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    .await;
+            });
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    lay_models(dir.path());
+    let _db = seed(dir.path());
+    // The switch is off: core's bridge is in use, as in production before the budget is native.
+    let (addr, stop_front, task) = spawn_front(
+        dir.path(),
+        node_port,
+        &[
+            ("MODEL_MANAGER_KIND", "llamacpp".to_owned()),
+            ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:1".to_owned()),
+            (
+                "LLAMACPP_PRESET_PATH",
+                dir.path().join("models.ini").display().to_string(),
+            ),
+            (
+                "LLAMACPP_MODELS_PATH",
+                dir.path().join("models").display().to_string(),
+            ),
+        ],
+    )
+    .await;
+    let started = std::time::Instant::now();
+    let (st, _, body) = http_call(
+        addr,
+        "PUT",
+        "/api/models/inference-budget",
+        ADMIN,
+        true,
+        r#"{"budgetGib":0}"#,
+    )
+    .await;
+    let took = started.elapsed();
+    assert_eq!(st, 400, "{body}");
+    assert!(
+        took < Duration::from_millis(1200),
+        "the write waited {took:?} for core's second drop (unbounded wait is up to 2 s)"
+    );
+    // The drop was still sent: both drops reached core even though the answer did not wait for the second.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(drops.load(Ordering::SeqCst), 2, "both drops must be sent");
+    let _ = stop_front.send(());
+    let _ = task.await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_members_model_write_is_refused_before_its_body_is_read() {
     let dir = tempfile::tempdir().unwrap();

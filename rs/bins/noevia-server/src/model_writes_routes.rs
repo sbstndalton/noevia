@@ -167,7 +167,7 @@ pub async fn serve(
             native_budget,
         )
         .await;
-        invalidate_reads(&task_app, native_budget).await;
+        drop_reads_after_write(&task_app, native_budget).await;
         out
     });
     match work.await {
@@ -178,6 +178,24 @@ pub async fn serve(
             &JValue::obj([("error", JValue::from("Internal error"))]),
         ),
     }
+}
+
+/// How long a write's answer waits for the second drop of core's reads. Core's own `finally` drops them
+/// in process and at once; over the bridge the drop is a request, and with a slow core it would hold the
+/// answer for up to the bridge's whole 2 s timeout on every model write (#2795 review). The drop is
+/// started either way and always runs to its end on its own task; only the wait is bounded, so a healthy
+/// core is still dropped before the client hears back and a slow one costs the client no more than this.
+const SECOND_DROP_WAIT: Duration = Duration::from_millis(250);
+
+/// The second drop of core's reads, after the write has settled: started on its own task (so it still
+/// completes if this one ends), awaited for at most [`SECOND_DROP_WAIT`].
+async fn drop_reads_after_write(app: &Arc<App>, native_budget: bool) {
+    if native_budget {
+        return;
+    }
+    let task_app = Arc::clone(app);
+    let mut drop = tokio::spawn(async move { invalidate_reads(&task_app, false).await });
+    let _ = tokio::time::timeout(SECOND_DROP_WAIT, &mut drop).await;
 }
 
 /// Asks core to drop its shared model reads (`invalidateModelReads`), as its models routes do before and after a
