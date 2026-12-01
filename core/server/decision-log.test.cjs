@@ -161,3 +161,19 @@ test('a held lock blocks the rotation but never the line; a stale lock is broken
   assert.match(fs.readFileSync(file, 'utf8'), /"selected":"smart"/);
   assert.ok(!fs.existsSync(lock) && !fs.existsSync(`${lock}.reap`), 'released');
 });
+
+test('#2776: the rotation bound counts the bytes a line writes, not its UTF-16 length', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-dlog-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'system-one-decisions.jsonl');
+  const at = new Date('2026-09-22T08:00:00Z');
+  const sample = JSON.stringify({ at: at.toISOString(), kind: 'route', cause: '\u00e9'.repeat(45) }) + '\n';
+  assert.ok(Buffer.byteLength(sample) > sample.length, 'the line is longer in bytes than in UTF-16 units');
+  // Two lines fit; a third passes the length test (2 bytes + 1 length) but not the byte bound.
+  const maxBytes = 2 * Buffer.byteLength(sample) + sample.length;
+  const log = createDecisionLog({ dir, maxBytes, now: () => at, echo: null });
+  for (let i = 0; i < 6; i++) {
+    log('route', { cause: '\u00e9'.repeat(45) });
+    assert.ok(fs.statSync(file).size <= maxBytes, `the file is ${fs.statSync(file).size} bytes after record ${i + 1}, over the ${maxBytes} bound`);
+  }
+  assert.ok(fs.existsSync(`${file}.1`), 'rotated');
+});
