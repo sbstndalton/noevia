@@ -700,7 +700,11 @@ async fn the_installed_list_marks_system_rows_by_role_only() {
                 .map(|r| r["system"].clone())
                 .unwrap()
         };
-        assert_eq!(system("laya_multilingual_f16"), json!(want_named), "{roles:?}");
+        assert_eq!(
+            system("laya_multilingual_f16"),
+            json!(want_named),
+            "{roles:?}"
+        );
         assert_eq!(system("syn-path-only-laya"), json!(want_path), "{roles:?}");
         assert_eq!(system("good"), json!(want_good), "{roles:?}");
     }

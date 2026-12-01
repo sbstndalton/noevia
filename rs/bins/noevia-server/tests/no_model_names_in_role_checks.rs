@@ -27,8 +27,22 @@ const SOURCES: [(&str, &str); 5] = [
 
 /// Model families whose names must not decide anything here (lower case).
 const NAMES: [&str; 16] = [
-    "laya", "qwen", "gemma", "llama-", "llama3", "mistral", "phi-", "kev-", "deepseek", "granite",
-    "smollm", "bonsai", "inkling", "ornith", "flash-next", "gpt-oss",
+    "laya",
+    "qwen",
+    "gemma",
+    "llama-",
+    "llama3",
+    "mistral",
+    "phi-",
+    "kev-",
+    "deepseek",
+    "granite",
+    "smollm",
+    "bonsai",
+    "inkling",
+    "ornith",
+    "flash-next",
+    "gpt-oss",
 ];
 
 /// The source without its `#[cfg(test)]` module (Rust) and without comments.
@@ -54,7 +68,11 @@ fn role_checks_name_no_model() {
             }
         }
     }
-    assert!(found.is_empty(), "model names in role checks:\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "model names in role checks:\n{}",
+        found.join("\n")
+    );
 }
 
 #[test]

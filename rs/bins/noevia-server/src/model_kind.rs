@@ -80,7 +80,10 @@ fn is_system_routing_role(role: &str) -> bool {
 /// `isSystemModel(id)`: the section's explicit role decides; no role, no system model.
 pub fn is_system_model(roles: &HashMap<String, String>, id: &str) -> bool {
     let key = js_trim(id);
-    !key.is_empty() && roles.get(key).is_some_and(|role| is_system_routing_role(role))
+    !key.is_empty()
+        && roles
+            .get(key)
+            .is_some_and(|role| is_system_routing_role(role))
 }
 
 /// `isSystemModel(id, modelPath)`: the path is never consulted (a file name does not make a model a
@@ -157,10 +160,16 @@ mod tests {
         let none = HashMap::new();
         // Without a role no name is a system model (owner order 2026-12-01), not even the
         // former routing model's.
-        for chat in ["syn-chat", "laya", "Laya_v2", "laya.x", " laya-1 ", "layaway"] {
+        for chat in [
+            "syn-chat", "laya", "Laya_v2", "laya.x", " laya-1 ", "layaway",
+        ] {
             assert!(is_chat_generation_model(&none, chat, None), "{chat:?}");
             assert!(!is_system_model(&none, chat), "{chat:?}");
-            assert!(!is_system_model_at(&none, chat, Some("/models/laya_x.gguf")));
+            assert!(!is_system_model_at(
+                &none,
+                chat,
+                Some("/models/laya_x.gguf")
+            ));
         }
         for not in ["", "syn-embed", "syn-Reranker"] {
             assert!(!is_chat_generation_model(&none, not, None), "{not:?}");
@@ -180,7 +189,10 @@ mod tests {
         );
         assert!(is_chat_generation_model(&r, "syn-a", None));
         assert!(!is_chat_generation_model(&r, "routing-x", None));
-        assert!(!is_chat_generation_model(&r, "old", None), "the legacy stored role still works");
+        assert!(
+            !is_chat_generation_model(&r, "old", None),
+            "the legacy stored role still works"
+        );
         assert!(is_system_model_at(&r, "routing-x", None));
         assert!(is_chat_generation_model(&r, "bad", None));
         assert!(roles("not json").is_empty() && roles("[1]").is_empty());

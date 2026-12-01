@@ -437,7 +437,10 @@ mod tests {
         // Without a role no name or path is a system-one section (owner order 2026-12-01).
         for (ini_text, name) in [
             ("[laya-x]\nctx-size = 1\n", "laya-x"),
-            ("[laya_multilingual_f16]\nctx-size = 1\n", "laya_multilingual_f16"),
+            (
+                "[laya_multilingual_f16]\nctx-size = 1\n",
+                "laya_multilingual_f16",
+            ),
             ("[syn]\nmodel = /models/laya_x.gguf\n", "syn"),
         ] {
             assert!(!routing(ini_text, None, name), "{name}");
