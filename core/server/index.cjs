@@ -444,11 +444,6 @@ const PROVIDERS = arrayProxy('providers');
 // The provider registry: lookup and request headers (providers.cjs). The files are the Rust front's.
 const providerRegistry = require('./providers.cjs').createProviderRegistry({ PROVIDERS, DEFAULT_PROVIDER_ID });
 const { getProvider, providerHeaders } = providerRegistry;
-// #2899: the default row without a workspace. The workspace store puts this row first and drops any shared or account row
-// with its id (workspace.cjs loadShared/mergeProviders), so getProvider(DEFAULT_PROVIDER_ID) is always this row. The chat
-// brain builder runs from the front's loopback call, outside any request scope, where the workspace-bound registry throws.
-const engineRegistry = require('./providers.cjs').createProviderRegistry({ PROVIDERS: [{ ...DEFAULT_PROVIDER_ROW }], DEFAULT_PROVIDER_ID });
-
 const FREE_CHATS = arrayProxy('freeChats');
 
 // Usage accounting (daily rollups per tenant) lives in usage.cjs; its routes are the front's.
@@ -892,48 +887,23 @@ const chatFramingSuggestBridge = require('./rust-chat-framing-suggest.cjs').crea
 // #741: "Mirror chats to Diary", per user and off by default. One-way, debounced, through the Diary
 // files client above, as the chat's own user. Runs only with chatFraming on and the Diary add-on on.
 const vaultMirrorLib = require('./chat-vault-mirror.cjs');
-const chatBrainLib = require('./chat-brain.cjs');
 const vaultMirrorAvailable = (userId) => features.enabled('chatFraming') && authService.diaryEnabled(userId);
 const chatVaultMirror = vaultMirrorLib.createChatVaultMirror({
   enabled: (userId) => vaultMirrorAvailable(userId) && vaultMirrorLib.readPreferences(workspaceStore.get(userId).dir).enabled,
   lists: (userId) => diaryAsUser(userId, () => ({ freeChats: Array.from(FREE_CHATS), projects: PROJECTS.filter((proj) => !diaryExtras.internalProject(proj)) })),
   deleted: (userId) => diaryAsUser(userId, () => require('./chat-lists.cjs').readTombstones(currentWorkspace().dir)),
   readHistory: (userId, chatId) => diaryAsUser(userId, () => readHistory(chatId)),
-  readBrain: (userId, chatId) => chatBrainLib.readBrain(workspaceStore.get(userId).dir, chatId)?.brain || null,
   files: diaryFiles,
   index: { read: (userId) => vaultMirrorLib.readIndex(workspaceStore.get(userId).dir), write: (userId, state) => vaultMirrorLib.writeIndex(workspaceStore.get(userId).dir, state) },
   log: (...args) => console.warn(...args),
 });
-// rust-chat-mirror-v1: the Rust front decides when the mirror and the brains run (it tails the change journal, debounces,
-// retries); this process does their work (rust-chat-mirror.cjs) and tells the front what only it sees.
+// rust-chat-mirror-v1: the Rust front decides when the mirror runs (it tails the change journal, debounces,
+// retries); this process does the work (rust-chat-mirror.cjs) and tells the front what only it sees.
 const chatMirrorClient = require('./rust-chat-mirror.cjs').createScheduleClient({ store: PROJECT_STORE });
 projectsChangedElsewhere = (userId) => chatMirrorClient.schedule(userId, null);
-// #742: each mirrored chat gets a small "brain" when it goes idle, built by the reasoner role (same
-// engine and budget gate as #740; skipped without a reasoner model). Needs framingReasoner +
-// chatFraming AND the user's mirror opt-in. Stored per chat in the user's own workspace.
-const brainStore = { read: (userId, chatId) => chatBrainLib.readBrain(workspaceStore.get(userId).dir, chatId),
-  write: (userId, chatId, record) => chatBrainLib.writeBrain(workspaceStore.get(userId).dir, chatId, record),
-  remove: (userId, chatId) => chatBrainLib.removeBrain(workspaceStore.get(userId).dir, chatId) };
-const chatBrains = chatBrainLib.createBrainRunner({
-  enabled: (userId) => features.enabled('framingReasoner') && vaultMirrorAvailable(userId) && vaultMirrorLib.readPreferences(workspaceStore.get(userId).dir).enabled,
-  chat: (userId, chatId) => diaryAsUser(userId, () => [...Array.from(FREE_CHATS), ...PROJECTS.filter((proj) => !diaryExtras.internalProject(proj)).flatMap((proj) => proj.chats || [])].find((c) => c && c.id === chatId) || null),
-  readHistory: (userId, chatId) => diaryAsUser(userId, () => readHistory(chatId)),
-  deleted: (userId) => diaryAsUser(userId, () => require('./chat-lists.cjs').readTombstones(currentWorkspace().dir)),
-  store: brainStore,
-  builder: chatBrainLib.createBrainBuilder({
-    enabled: () => features.enabled('framingReasoner') && features.enabled('chatFraming'),
-    model: () => framingSettings.get().framingReasonerModel,
-    complete: require('./framing-reasoner.cjs').createEngineCompletion({ getProvider: engineRegistry.getProvider, providerHeaders: engineRegistry.providerHeaders, providerId: DEFAULT_PROVIDER_ID, fetch: (...a) => fetch(...a) }),
-    admit: async (model, { answerModel, answerIsLocal }) => require('./framing-reasoner.cjs').admitReasoner({ model, answerModel, answerIsLocal,
-      keep: await require('./rerank-settings.cjs').withSettings(() => require('./llamacpp-manager.cjs').keepAlongside()), loadRefusal: typeof modelManager.loadRefusal === 'function' ? modelManager.loadRefusal : null }),
-    loadedModel: () => lastLoadedModel(),
-    log: (entry) => recordDecision('chat-brain', entry),
-  }),
-  log: (...args) => console.warn(...args),
-});
 // #2153: transcripts are written by the Rust store alone; the front tails its per-user change journal and runs
-// the mirror and brain schedules (rust-chat-mirror-v1). It calls these two executors on loopback.
-const chatMirrorBridge = require('./rust-chat-mirror.cjs').createExecutorBridge({ secret: FRONT_SECRET, json, readJson, mirror: chatVaultMirror, brains: chatBrains });
+// the mirror schedule (rust-chat-mirror-v1). It calls this executor on loopback.
+const chatMirrorBridge = require('./rust-chat-mirror.cjs').createExecutorBridge({ secret: FRONT_SECRET, json, readJson, mirror: chatVaultMirror });
 // Track R8: the native chat executor's hand-off and tool bridges (rust-chat-native.cjs; only the front's loopback calls).
 const chatWriteTargetFor = (name, rawArgs, { user }) => (driveTools.names.has(name) ? driveTools.describeTarget(user, name, rawArgs) : null);
 // #687: the storage account a project file edit is bound to (the chat loop and the native executor's edit-target bridge).
@@ -1035,10 +1005,6 @@ const { handleChat } = require('./chat.cjs').createChatHandler({
   // #1785: a generated title is saved in the signed-in user's own lists, over the derived title only.
   chatTitles: { save: (projectId, chatId, title, firstMessage) => projectStore.setChatTitle(projectId, chatId, title, firstMessage),
     autoNamed: (projectId, chatId, firstMessage) => projectStore.chatAutoNamed(projectId, chatId, firstMessage) },
-  // #742: linked chats' brains, read from the signed-in user's own workspace and lists only.
-  brainContext: { enabled: () => features.enabled('brainContext') && features.enabled('chatFraming'), maxChars: () => framingSettings.get().brainContextChars,
-    chats: () => [...Array.from(FREE_CHATS), ...PROJECTS.filter((proj) => !diaryExtras.internalProject(proj)).flatMap((proj) => proj.chats || [])],
-    read: (chatId) => chatBrainLib.readBrain(currentWorkspace().dir, chatId) },
   DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool, executeToolCall,
   oauthServerIds, accountReady, chatWideApproved, redeemChatGrant, openApproval, awaitApproval, revokeChatGrant, recordUsage, recordToolUse, automaticToolsReady,
   // #917: which of the signed-in workspace's lists holds a chat id ('free', a project id, or null).

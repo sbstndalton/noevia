@@ -720,24 +720,21 @@ test('#1071: /api/routing-mode is the Rust front\'s; Node only reads the account
   fs.writeFileSync(path.join(dir, rm.FILE), JSON.stringify({ mode: 'hybrid', whenSensitive: 'local', cloud: { providerId: 'cloud-x', smart: 'm1' } }));
   assert.equal(rm.read(dir).whenSensitive, 'local');
 });
-test('linked brain context stays local: dropped on a cloud route and from the router input, kept on a local route (#815)', async (t) => {
-  const { CONTEXT_INTRO } = require('./chat-brain.cjs');
+test('linked chat brains are gone (noevia#3488): a leftover brainContext option adds nothing to a local, hybrid or cloud turn', async (t) => {
   const brain = { brain_schema: 1, summary: 'Synthetic linked summary marker.', decisions: [], facts: [], open_questions: [], entities: [] };
   const frame = { kind: 'question', tags: [], links: ['linked-a'], confirmed: true, source: 'user' };
   const chats = () => [{ id: 'fixture-chat', title: 't', updatedAt: 1, frame }, { id: 'linked-a', title: 'Linked', updatedAt: 1 }];
   const brainContext = { enabled: () => true, maxChars: () => 2000, chats, read: (id) => (id === 'linked-a' ? { brain } : null) };
   const opts = { chat: { frame }, project: { chats: chats() }, brainContext };
-  const cloud = await run(t, { ...opts, flag: true, settings: { ...HYBRID, mode: 'cloud' } });
-  assert.ok(cloud.upstream[0].url.startsWith(CLOUD));
-  assert.doesNotMatch(JSON.stringify(cloud.upstream), /Synthetic linked summary marker|chat brain/, 'cloud mode: no brain text');
-  const hybrid = await run(t, { ...opts, flag: true, settings: HYBRID, verdict: 'clear' });
-  assert.ok(hybrid.upstream[0].url.startsWith(CLOUD));
-  assert.doesNotMatch(JSON.stringify(hybrid.upstream), /Synthetic linked summary marker/, 'hybrid cloud route: no brain text');
-  assert.doesNotMatch(JSON.stringify(hybrid.sensitivityCalls), /Synthetic linked summary marker/, 'the router never weighs a brain');
+  for (const settings of [{ ...HYBRID, mode: 'cloud' }, HYBRID, { ...HYBRID, mode: 'local' }]) {
+    const out = await run(t, { ...opts, flag: true, settings, verdict: 'clear' });
+    assert.doesNotMatch(JSON.stringify(out.upstream), /Synthetic linked summary marker|chat brain/, `mode ${settings.mode}: no brain text`);
+    assert.doesNotMatch(JSON.stringify(out.sensitivityCalls), /Synthetic linked summary marker/, 'the router never weighs a brain');
+  }
   const local = await run(t, { ...opts, flag: true, settings: { ...HYBRID, mode: 'local' } });
   assert.ok(local.upstream[0].url.startsWith(LOCAL));
   const system = local.upstream[0].body.messages.find((m) => m.role === 'system').content;
-  assert.ok(system.includes(CONTEXT_INTRO) && system.includes('Synthetic linked summary marker.'), 'a local route keeps it');
+  assert.doesNotMatch(system, /Synthetic linked summary marker|Linked chats|brain/i, 'a local route gets no brain block either');
 });
 
 test('#1007: a project override replaces mode and sensitive handling, keeps the account cloud, and stays under the allowed list', () => {
