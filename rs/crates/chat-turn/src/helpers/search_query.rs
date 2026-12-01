@@ -146,8 +146,23 @@ fn escape_raw_lone(raw: &str) -> Option<Cow<'_, str>> {
 /// cleaned. Anything that is not a JSON object with a string `query` on a tool whose name says it
 /// searches is returned as it arrived; a cleaned one is `JSON.stringify({ ...args, query })`.
 pub fn clean_search_args<'a>(name: &str, raw_args: &'a str) -> Cow<'a, str> {
+    if !test(&SEARCH_NAME, &units(name)) {
+        return Cow::Borrowed(raw_args);
+    }
+    clean_query_arg(raw_args)
+}
+
+/// `cleanSearchArgs(name, rawArgs, { anyTool: true })` (#3494, the tool gate's prefetch): the same cleaning for a
+/// tool whose name does not say it searches. A read the gate runs with the whole message as its `query` (a drive or
+/// project lookup) carries the question, not the request wrapper.
+pub fn clean_prefetch_args<'a>(_name: &str, raw_args: &'a str) -> Cow<'a, str> {
+    clean_query_arg(raw_args)
+}
+
+/// The arguments with a string `query` cleaned; anything else as it arrived.
+fn clean_query_arg(raw_args: &str) -> Cow<'_, str> {
     let unchanged = Cow::Borrowed(raw_args);
-    if !test(&SEARCH_NAME, &units(name)) || raw_args.is_empty() {
+    if raw_args.is_empty() {
         return unchanged;
     }
     let Some(parse_text) = escape_raw_lone(raw_args) else {
@@ -173,5 +188,36 @@ pub fn clean_search_args<'a>(name: &str, raw_args: &'a str) -> Cow<'a, str> {
     match wtf16::stringify(&JValue::Obj(items)) {
         Some(out) => Cow::Owned(out),
         None => unchanged,
+    }
+}
+
+#[cfg(test)]
+mod prefetch_tests {
+    use super::*;
+
+    const ASKED: &str = r#"{"query":"What is the latest Rust? Cite your sources."}"#;
+    const CLEAN: &str = r#"{"query":"What is the latest Rust"}"#;
+
+    #[test]
+    fn a_prefetched_tool_not_named_search_has_its_query_cleaned() {
+        // clean_search_args keeps to tools whose name says they search; the gate prefetch does not.
+        assert_eq!(clean_search_args("drive_find_by_name", ASKED), ASKED);
+        assert_eq!(clean_prefetch_args("drive_find_by_name", ASKED), CLEAN);
+        assert_eq!(clean_prefetch_args("tavily_search", ASKED), CLEAN);
+        assert_eq!(clean_search_args("tavily_search", ASKED), CLEAN);
+    }
+
+    #[test]
+    fn arguments_without_a_string_query_are_returned_as_they_arrived() {
+        for raw in [
+            "",
+            "not json",
+            "[1]",
+            r#"{"fileId":"qa-file"}"#,
+            r#"{"query":7}"#,
+            r#"{"query":"ab"}"#,
+        ] {
+            assert_eq!(clean_prefetch_args("drive_read_file", raw), raw);
+        }
     }
 }
