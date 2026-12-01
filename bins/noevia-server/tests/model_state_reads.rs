@@ -547,7 +547,12 @@ async fn rows_say_whether_they_can_chat_and_be_served_by_architecture_and_flags_
     assert_eq!(status, 200, "{body}");
     let v = parse(&body);
     let flags = |n: &str| {
-        let r = v.as_array().unwrap().iter().find(|r| r["name"] == n).unwrap();
+        let r = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == n)
+            .unwrap();
         (r["chatCapable"].clone(), r["servable"].clone())
     };
     let (yes, no) = (json!(true), json!(false));

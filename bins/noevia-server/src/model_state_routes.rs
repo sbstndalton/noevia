@@ -355,10 +355,7 @@ pub(crate) fn native_labels(row: &Value) -> Vec<&'static str> {
 /// Decided by architecture alone, never by a model's name (noevia-web#228).
 fn arch_cannot_chat(arch: &str) -> bool {
     let a = arch.trim().to_ascii_lowercase();
-    a.starts_with("dflash")
-        || a == "controlvector"
-        || a.ends_with("bert")
-        || a == "t5encoder"
+    a.starts_with("dflash") || a == "controlvector" || a.ends_with("bert") || a == "t5encoder"
 }
 
 /// `chatCapable` of an installed row: not a system model, not an embedding or reranking model by
@@ -710,8 +707,7 @@ async fn installed_list_with(
                     meta_number(row, "size").map_or(JValue::Null, |s| JValue::Num(round1(s / 1e9)))
                 }
             };
-            let arch = file
-                .and_then(|f| f.get("shape").get("arch").as_str().map(str::to_owned));
+            let arch = file.and_then(|f| f.get("shape").get("arch").as_str().map(str::to_owned));
             let shape = file
                 .map(|f| f.get("shape"))
                 .filter(|s| s.truthy())
