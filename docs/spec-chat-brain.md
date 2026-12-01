@@ -1,5 +1,12 @@
 # Chat brain, schema 1
 
+> **Removed (noevia#3488).** The per-chat brain, its builder, the chat reader of linked brains and the
+> `POST /internal/chat-mirror/brain` executor were removed once the Logseq chat graph
+> (`NOEVIA_RUST_CHAT_GRAPH`, noevia-rs `chat-graph-writer`) replaced them. This page stays as history.
+> The `brainContext` feature switch (a row of the locked feature catalog) and the stored `brainContextChars`
+> framing setting are kept but do nothing; the chat vault mirror still writes `brain_schema: 0` in its notes'
+> frontmatter.
+
 A chat brain is a small, structured note about one chat: what it was about, what was decided, what
 was established, what is still open and who or what came up. It is a framework interface, versioned
 like the [task packet](spec-task-packet.md). Any model that emits this JSON can fill the reasoner
