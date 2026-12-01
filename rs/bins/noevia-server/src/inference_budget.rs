@@ -482,7 +482,7 @@ mod tests {
             ("source", JValue::from("admin")),
             ("defaultGib", JValue::Num(16.0)),
             ("minGib", JValue::Num(2.0)),
-            ("maxGib", JValue::Num(60.0)),
+            ("maxGib", JValue::Num(1_000_000.0)),
             ("hostRamGib", JValue::Num(64.0)),
             ("limited", JValue::Bool(false)),
         ]);
