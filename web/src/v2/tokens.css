@@ -575,8 +575,10 @@
 @utility z-overlay { z-index: var(--z-overlay); }
 /* The visible viewport as public/viewport.js measures it (a phone keyboard shrinks it); 100dvh where that script has not run. */
 @utility h-dvh-shell { height: var(--visible-viewport-height, 100dvh); }
-/* Chat/Diary empty state: greeting centred at about 38% of the viewport (§4.1). */
-@utility pt-greeting { padding-top: max(24px, calc(38dvh - 120px)); }
+/* Chat/Diary empty state: greeting centred at about 38% of the viewport (§4.1). The VISIBLE viewport, not 100dvh: on iOS Safari the on-screen keyboard
+   does not change dvh, so a padding of 38dvh left the composer's bottom row (the model chip, Send) below the keyboard on a new chat (#223, real iOS check).
+   public/viewport.js keeps --visible-viewport-height at the visible height; where it has not run, 100dvh is the same as before. */
+@utility pt-greeting { padding-top: max(24px, calc(var(--visible-viewport-height, 100dvh) * 0.38 - 120px)); }
 /* Empty-home ambient glow behind the composer (Gemini home, 2026-11-28): a plain radial gradient,
    token-coloured, no blur filter. */
 @utility bg-ambient { background: radial-gradient(ellipse 60% 42% at 50% 46%, var(--ambient) 0%, color-mix(in oklab, var(--ambient) 38%, transparent) 42%, transparent 72%); }
