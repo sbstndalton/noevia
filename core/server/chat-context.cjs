@@ -220,15 +220,22 @@ async function compactContinuation({messages,tools,limit,limitSource,model,summa
 }
 // #3491: the refusal when the context is still over its threshold at the end of prepare. A fresh chat has nothing
 // older to compact, so one message larger than the model's context used to be refused with advice about attached
-// sources the chat did not have. When the newest user message, with the instructions and tools, cannot fit and is
-// itself the largest part, the refusal names the message and the sizes instead.
+// sources the chat did not have. When the newest user message cannot fit by itself (with the tools), or does not fit
+// with the instructions and is the largest part, the refusal names the message and the sizes instead; if the
+// instructions, sources and tools are over the limit on their own too, it says so as well. The Rust native executor
+// (rs/crates/context-fit `still_too_full`) words this the same way.
 function stillTooFull({original,system,tools,limit,limitSource,model,meter}) {
  let latest=original.length-1;while(latest>=0 && original[latest]?.role!=='user')latest--;
  if(latest>=0) {
-  const alone=measure([...system,original[latest]],tools,limit,limitSource,model);
-  if(alone.used>alone.threshold && biggestPart(alone.parts).name==='Messages & summary') {
+  const message=original[latest];
+  const byItself=measure([message],tools,limit,limitSource,model);
+  const alone=measure([...system,message],tools,limit,limitSource,model);
+  const named=byItself.used>byItself.threshold || (alone.used>alone.threshold && biggestPart(alone.parts).name==='Messages & summary');
+  if(named) {
    const n=(v)=>Number(v).toLocaleString('en-US');
-   return `This message is too long for the loaded model: it is about ${n(tokens(original[latest]))} tokens, and ${model||'the model'} has a ${n(limit)}-token context, of which about ${n(Math.max(0,meter.threshold))} tokens can hold the conversation (the rest is kept for the reply). Shorten or split the message, or choose a model with more context. No inference call was made.`;
+   const sources=measure(system,tools,limit,limitSource,model);
+   const also=system.length && sources.used>sources.threshold?` The instructions, attached sources and tools are also over the limit on their own (about ${n(sources.used)} tokens): reduce the attached sources too.`:'';
+   return `This message is too long for the loaded model: it is about ${n(tokens(message))} tokens, and ${model||'the model'} has a ${n(limit)}-token context, of which about ${n(Math.max(0,meter.threshold))} tokens can hold the conversation (the rest is kept for the reply). Shorten or split the message, or choose a model with more context.${also} No inference call was made.`;
   }
  }
  return 'Context is still too full after compaction. Reduce attached sources or start a new chat. No messages were deleted.';

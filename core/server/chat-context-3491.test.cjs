@@ -50,3 +50,13 @@ test('#3491: a message that fits is not refused', async (t) => {
     tools: TOOLS, limit: 32768, model: 'synthetic-32k', summarize: noSummary });
   assert.ok(out.meter.used <= out.meter.threshold);
 });
+
+test('#3491: when the sources and the message are both over the limit, the message is named and so are the sources', async (t) => {
+  const sources = { role: 'system', content: 'Synthetic attached source paragraph. '.repeat(9000) };
+  const huge = { role: 'user', content: 'QA filler. '.repeat(16000) };
+  const refused = await ctx.prepare({ dir: tmp(t), id: 'qa-3491e', messages: [sources, huge], tools: TOOLS, limit: 32768,
+    model: 'synthetic-32k', summarize: noSummary }).then(() => null, (e) => e.message);
+  assert.match(String(refused), /^This message is too long for the loaded model/);
+  assert.match(refused, /reduce the attached sources too/);
+  assert.match(refused, /No inference call was made\.$/);
+});
