@@ -223,7 +223,10 @@ fn number_is_javascripts() {
 fn the_figure_is_held_to_the_range() {
     let r = budget::range(Some(64.0));
     let f = budget::figure(Some(f64::INFINITY), 16.0, r);
-    assert_eq!((f.budget_gib, f.admin, f.limited), (1_000_000.0, true, true));
+    assert_eq!(
+        (f.budget_gib, f.admin, f.limited),
+        (1_000_000.0, true, true)
+    );
     let f = budget::figure(None, 16.0, r);
     assert_eq!((f.budget_gib, f.admin, f.limited), (16.0, false, false));
     let f = budget::figure(Some(0.5), 16.0, r);
