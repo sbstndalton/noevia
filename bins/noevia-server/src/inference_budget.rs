@@ -819,16 +819,14 @@ mod tests {
         )
     }
 
-    fn auto_reader(
-        switch: Switch,
-        row: Stored,
-        answers: Vec<Option<EngineHost>>,
-    ) -> (
+    type AutoRig = (
         Arc<Reader>,
         Arc<AtomicUsize>,
         Arc<Mutex<Vec<String>>>,
         tempdir::Dir,
-    ) {
+    );
+
+    fn auto_reader(switch: Switch, row: Stored, answers: Vec<Option<EngineHost>>) -> AutoRig {
         let (r, logs, dir) = reader(vec![row], None, HOST_64);
         let (host, asked) = fake(answers);
         (

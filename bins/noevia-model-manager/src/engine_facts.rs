@@ -70,8 +70,11 @@ pub fn parse_env_mib(raw: &str) -> Option<Vec<u64>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// One DRM card: its number, name, PCI address and BAR2 size in MiB (when it is a model GPU).
+type Card = (u32, String, Option<String>, Option<u64>);
+
 /// `card<N>` directories under the DRM root with a PCI device, in numeric order.
-fn cards(drm: &Path) -> Option<Vec<(u32, String, Option<String>, Option<u64>)>> {
+fn cards(drm: &Path) -> Option<Vec<Card>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(drm).ok()?.flatten().take(256) {
         let name = entry.file_name();
