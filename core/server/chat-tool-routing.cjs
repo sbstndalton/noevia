@@ -47,13 +47,22 @@ function createChatToolRouter({ enabled, boxes, embed, embedModel = () => '', to
     // silently truncates to the shorter of the two and returns a meaningless score instead of failing.
     // Box texts are the searched side ('document'); the message is the query (#1636).
     const keyed = rows.map((box) => ({ box, key: crypto.createHash('sha256').update(`${embedModel()}\u0000${boxText(box)}`).digest('hex') }));
-    const missing = keyed.filter((row) => !cache.has(row.key));
+    // #2821: this call reads its vectors from what it hit or fetched, never back from the cache after
+    // eviction (more boxes than cacheMax, or cacheMax 0, evicted them before the read). A position the
+    // reply does not have is not cached, so that box is unranked this turn and asked for again the next.
+    const vectorOf = new Map();
+    for (const row of keyed) if (cache.has(row.key)) vectorOf.set(row.key, cache.get(row.key));
+    const missing = keyed.filter((row) => !vectorOf.has(row.key));
     if (missing.length) {
       const vectors = await withTimeout(embed(missing.map((row) => boxText(row.box)), { kind: 'document' }), timeoutMs, 'toolbox embedding');
-      missing.forEach((row, i) => cache.set(row.key, vectors[i]));
+      missing.forEach((row, i) => {
+        if (!Array.isArray(vectors?.[i])) return;
+        vectorOf.set(row.key, vectors[i]);
+        cache.set(row.key, vectors[i]);
+      });
       while (cache.size > cacheMax) cache.delete(cache.keys().next().value);
     }
-    return keyed.map(({ box, key }) => ({ id: box.id, tools: (box.tools || []).map((t) => t.function?.name), embedding: cache.get(key) }));
+    return keyed.map(({ box, key }) => ({ id: box.id, tools: (box.tools || []).map((t) => t.function?.name), embedding: vectorOf.get(key) }));
   }
 
   async function select(selectedIds, message) {
@@ -84,4 +93,4 @@ function createChatToolRouter({ enabled, boxes, embed, embedModel = () => '', to
   return { select };
 }
 
-module.exports = { createChatToolRouter, boxText };
+module.exports = { createChatToolRouter, boxText, withTimeout, EMBED_TIMEOUT_MS };
