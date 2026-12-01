@@ -86,6 +86,8 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Mjuk",
   "settings.motion.title": "Minska rörelse",
   "settings.motion.hint": "Följer din systeminställning tills du slår på det",
+  "settings.oled.title": "Helsvart (OLED)",
+  "settings.oled.hint": "Endast i mörkt läge: en helsvart bakgrund som sparar batteri på OLED-skärmar",
   "settings.reset.button": "Återställ gränssnittet till standard",
   "settings.reset.title": "Återställa gränssnittet till standard?",
   "settings.reset.body": "Det här återställer tema, egna färger, teckensnitt, sken, hörnradie och den modulära layouten (ordning i sidofältet, dolda delar, arbetsytemoduler, täthet och inspektör) till Noevias standardvärden på den här enheten. Dina chattar, projekt och din Dagbok påverkas inte.",

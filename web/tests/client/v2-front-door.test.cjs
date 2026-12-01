@@ -103,6 +103,20 @@ test('before paint: with no choice the page follows the device; unreadable stora
   assert.equal(runBoot({ theme: 'purple', appearance: 'nonsense', systemLight: true }).root.dataset.theme, 'light');
 });
 
+test('before paint: true black (OLED) applies in dark only, overrides custom bg/surface and turns the browser chrome black', () => {
+  const on = runBoot({ theme: 'dark', appearance: { trueBlack: true } });
+  assert.equal(on.root.dataset.oled, 'on');
+  assert.deepEqual(on.metas, ['#000000', '#000000']);
+  const light = runBoot({ theme: 'light', appearance: { trueBlack: true } });
+  assert.equal(light.root.dataset.oled, undefined, 'light mode ignores true black');
+  assert.deepEqual(light.metas, ['#faf9f5', '#faf9f5']);
+  const custom = runBoot({ theme: 'dark', appearance: { trueBlack: true, custom: { bg: '#202030', surface: '#2a2a3a', text: '#eeeeee', accent: '#aa3344' } } });
+  assert.equal(custom.root.dataset.oled, 'on');
+  assert.equal(custom.root.style.getPropertyValue('--bg'), '', 'the picked background gives way to black');
+  assert.equal(custom.root.style.getPropertyValue('--text'), '#eeeeee', 'other picked colours stay');
+  assert.equal(runBoot({ theme: 'dark', appearance: { trueBlack: 'yes' } }).root.dataset.oled, undefined, 'only a real true turns it on');
+});
+
 test('before paint: a preset, custom colours, fonts and reduced motion are applied the way the app applies them', () => {
   const a = runBoot({ theme: 'dark', appearance: { preset: 'cobalt', fontUi: 'system', radius: 'soft', reduceMotion: true } });
   assert.equal(a.root.dataset.preset, 'cobalt');
@@ -203,6 +217,30 @@ test('Settings > Appearance offers Automatic, Phone layout and Desktop layout, s
     await d.click([...group.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Phone layout'));
     assert.equal(d.w.localStorage.getItem('cowork-layout-mode'), 'mobile');
     assert.equal(d.q('[role="radiogroup"][aria-label="Screen layout"] [aria-checked="true"]').textContent, 'Phone layout');
+    assert.equal(d.requests.length, 0, 'a per-browser choice sends nothing to the server');
+  });
+});
+
+test('Settings > Appearance: the True black (OLED) switch saves per browser and turns the dark page black; light mode ignores it', async () => {
+  await withDom(server, {}, async (d) => {
+    d.w.localStorage.setItem('noevia.v2.theme', JSON.stringify('dark'));
+    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
+    const Host = () => d.React.createElement(SettingsDialog, { open: true, category: 'Appearance', onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    await d.mount(d.React.createElement(Host));
+    await d.settle();
+    const sw = () => d.q('[data-testid="settings-true-black"]');
+    assert.ok(sw(), 'the switch is on the Appearance page');
+    assert.equal(sw().getAttribute('aria-label'), 'True black (OLED)');
+    assert.match(d.text(), /Dark mode only/);
+    assert.equal(sw().getAttribute('aria-checked'), 'false');
+    assert.equal(d.w.document.documentElement.dataset.oled, undefined);
+    await d.click(sw());
+    await d.settle();
+    assert.equal(sw().getAttribute('aria-checked'), 'true');
+    assert.equal(JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')).trueBlack, true);
+    assert.equal(d.w.document.documentElement.dataset.oled, 'on', 'the dark page turns black');
     assert.equal(d.requests.length, 0, 'a per-browser choice sends nothing to the server');
   });
 });

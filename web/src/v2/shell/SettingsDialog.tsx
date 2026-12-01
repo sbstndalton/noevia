@@ -285,6 +285,14 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
         </span>
         <Switch aria-label={t('settings.motion.title')} checked={appearance.reduceMotion} onCheckedChange={(v) => set('reduceMotion', v)} />
       </label>
+
+      <label className="flex min-h-touch cursor-pointer items-center justify-between gap-4 text-sm">
+        <span>
+          {t('settings.oled.title')}
+          <span className="block text-xs text-fg-subtle">{t('settings.oled.hint')}</span>
+        </span>
+        <Switch data-testid="settings-true-black" aria-label={t('settings.oled.title')} checked={appearance.trueBlack} onCheckedChange={(v) => set('trueBlack', v)} />
+      </label>
     </>
   );
 }

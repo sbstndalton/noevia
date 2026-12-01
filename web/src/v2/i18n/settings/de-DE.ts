@@ -86,6 +86,8 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Weich",
   "settings.motion.title": "Bewegung reduzieren",
   "settings.motion.hint": "Folgt deiner Systemeinstellung, bis du es einschaltest",
+  "settings.oled.title": "Echtes Schwarz (OLED)",
+  "settings.oled.hint": "Nur im dunklen Modus: ein rein schwarzer Hintergrund, der auf OLED-Bildschirmen Akku spart",
   "settings.reset.button": "Oberfläche auf Standard zurücksetzen",
   "settings.reset.title": "Oberfläche auf Standard zurücksetzen?",
   "settings.reset.body": "Dadurch kehren Design, eigene Farben, Schriften, Leuchten, Eckenradius und das modulare Layout (Reihenfolge der Seitenleiste, ausgeblendete Bereiche, Arbeitsbereich-Module, Dichte und Inspektor) auf diesem Gerät zu den Standardwerten von Noevia zurück. Deine Chats, Projekte und dein Tagebuch bleiben unberührt.",

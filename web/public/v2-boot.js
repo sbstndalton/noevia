@@ -27,7 +27,10 @@
     if (typeof appearance[key] === 'string' && /^[a-z0-9-]+$/.test(appearance[key])) root.dataset[attribute] = appearance[key];
   }
   if (appearance.reduceMotion === true) root.dataset.motion = 'reduce';
+  // True black (dark only): tokens.css `[data-oled]` takes the page and surface colours, so picked bg/surface are not set inline.
+  const oled = appearance.trueBlack === true && theme === 'dark';
+  if (oled) { root.dataset.oled = 'on'; root.style.removeProperty('--bg'); root.style.removeProperty('--surface'); }
   // The browser's own chrome (address bar, installed-app title bar) follows the chosen theme, not only the device's.
-  const chrome = bg ? custom.bg : theme === 'light' ? '#faf9f5' : '#151515';
+  const chrome = oled ? '#000000' : bg ? custom.bg : theme === 'light' ? '#faf9f5' : '#151515';
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.setAttribute('content', chrome);
 })();
