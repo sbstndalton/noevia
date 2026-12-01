@@ -77,7 +77,8 @@ const MAX_NEST: usize = 64;
 /// reasoningMs toolCalls stats coworkTask sources skill paused failure interrupted stopped answers
 /// answer branches branch`, a version's `tail`, an answer's `senderLabel`. The server writes the same
 /// plus `savedAt` and `truncated` on a partial reply (chat-turn `record.rs`, backend-runtime
-/// `chat.rs`). Nothing else is a writer's field today, so nothing else is exempt.
+/// `chat.rs`). `routeFallbacks` and `failureAction` are kept known ahead of noevia-rs#762 (web#216).
+/// Nothing else is a writer's field today, so nothing else is exempt.
 const KNOWN: &[&str] = &[
     "role",
     "content",
@@ -96,6 +97,8 @@ const KNOWN: &[&str] = &[
     "failure",
     "interrupted",
     "stopped",
+    "routeFallbacks",
+    "failureAction",
     "answers",
     "answer",
     "branches",
@@ -553,7 +556,7 @@ mod tests {
     fn known_fields_are_never_bounded() {
         let huge = "y".repeat(2 * 1024 * 1024);
         let input = format!(
-            r#"[{{"role":"assistant","content":"{huge}","reasoning":"{huge}","toolCalls":[{{"result":"{huge}"}}],"stats":{{"note":"{huge}"}},"sources":[{{"title":"{huge}"}}]}}]"#
+            r#"[{{"role":"assistant","content":"{huge}","reasoning":"{huge}","toolCalls":[{{"result":"{huge}"}}],"stats":{{"note":"{huge}"}},"sources":[{{"title":"{huge}"}}],"routeFallbacks":["{huge}"],"failureAction":"{huge}"}}]"#
         );
         let (out, report) = run(&input);
         assert_eq!(out, input);
