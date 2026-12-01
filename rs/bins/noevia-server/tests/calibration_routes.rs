@@ -83,18 +83,28 @@ async fn settled(f: &Front) -> Value {
 /// noevia#2432: a load the router reports as `status.value == "failed"` ends the step at once. The
 /// fixture answers `failed` for every load over 16,384 tokens and its model's native context is
 /// 32,768, so the first ladder size fails; the worker used to keep polling that status for the
-/// whole 10-minute load limit, and this run never settled inside the helper's 30 seconds.
+/// whole 10-minute load limit, so step 1 stayed `running`. The later ladder sizes load and the run
+/// goes on to a long prompt that waits for the cancel, so the run is cancelled once step 1 is read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_load_the_router_reports_as_failed_fails_the_step_at_once() {
     let (_d, f, _up, e) = rig().await;
     assert_eq!(write(f.addr, "POST", PATH, ADMIN, ASK).await.0, 202);
-    let job = settled(&f).await;
-    assert_eq!(job["status"], "failed", "{job}");
-    let steps = job["steps"].as_array().unwrap();
-    assert!(!steps.is_empty(), "{job}");
-    assert_eq!(steps[0]["status"], "failed", "{job}");
-    assert_eq!(steps[0]["cause"], "load", "{job}");
+    let mut first = Value::Null;
+    for _ in 0..200 {
+        let (_, v) = get(f.addr, PATH, ADMIN).await;
+        let step = &v["job"]["steps"][0];
+        if step["status"] == "failed" {
+            first = step.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(first["status"], "failed", "step 1 never failed: {first}");
+    assert_eq!(first["cause"], "load", "{first}");
     assert!(e.count("POST /models/load") >= 1);
+    let (s, _) = write(f.addr, "POST", "/api/models/calibration/cancel", ADMIN, "").await;
+    assert_eq!(s, 202);
+    settled(&f).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

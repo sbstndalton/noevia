@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 
-const SUITE_CHECKS: u32 = 363;
+const SUITE_CHECKS: u32 = 364;
 
 fn have(program: &str) -> bool {
     Command::new(program)
@@ -75,6 +75,6 @@ fn the_script_suite_passes_against_the_native_supervisor_and_the_reference() {
     );
     let (passed, failed) = native_counts.unwrap_or_default();
     assert_eq!(failed, 0);
-    // The script's suite at noevia 11bf2da7 makes 363 checks.
+    // The script suite makes 364 checks (363 at noevia 11bf2da7, plus the slow-front check of #2362).
     assert_eq!(passed, SUITE_CHECKS, "the suite ran {passed} checks");
 }
