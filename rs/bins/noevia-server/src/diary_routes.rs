@@ -695,14 +695,23 @@ mod storage_retry_tests {
 
     #[test]
     fn retry_under_the_new_or_the_old_header_name_once_with_one() {
-        assert!(storage_retry_pressed(&map(&[("x-noevia-storage-retry", "1")])));
-        assert!(storage_retry_pressed(&map(&[("x-cowork-storage-retry", "1")])));
+        assert!(storage_retry_pressed(&map(&[(
+            "x-noevia-storage-retry",
+            "1"
+        )])));
+        assert!(storage_retry_pressed(&map(&[(
+            "x-cowork-storage-retry",
+            "1"
+        )])));
         assert!(storage_retry_pressed(&map(&[
             ("x-noevia-storage-retry", "1"),
             ("x-cowork-storage-retry", "1")
         ])));
         assert!(!storage_retry_pressed(&map(&[])));
-        assert!(!storage_retry_pressed(&map(&[("x-noevia-storage-retry", "0")])));
+        assert!(!storage_retry_pressed(&map(&[(
+            "x-noevia-storage-retry",
+            "0"
+        )])));
         assert!(!storage_retry_pressed(&map(&[
             ("x-noevia-storage-retry", "1"),
             ("x-noevia-storage-retry", "1")

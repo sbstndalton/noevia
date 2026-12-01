@@ -496,14 +496,24 @@ fn session_cookies_are_set_rotated_and_cleared_together_with_one_value() {
         ]));
         assert!(r.cookies.iter().all(|c| c.contains("Max-Age=2592000")));
         // A sign-in while signed in issues a fresh pair: new values, still equal across names.
-        let (s, _, again) = call(&w, &mut b, "POST", "/api/auth/login/password", &right, T0 + 1);
+        let (s, _, again) = call(
+            &w,
+            &mut b,
+            "POST",
+            "/api/auth/login/password",
+            &right,
+            T0 + 1,
+        );
         assert_eq!(s, 200);
         let rotated = jar(&again.cookies);
         assert_ne!(rotated.get("noevia_session"), set.get("noevia_session"));
         assert_ne!(rotated.get("noevia_csrf"), set.get("noevia_csrf"));
         let (s, v, _) = call(&w, &mut b, "GET", "/api/auth/session", "", T0 + 2);
         assert_eq!(s, 200);
-        assert_eq!(v["csrfToken"].as_str(), rotated.get("noevia_csrf").map(String::as_str));
+        assert_eq!(
+            v["csrfToken"].as_str(),
+            rotated.get("noevia_csrf").map(String::as_str)
+        );
         let (s, _, _) = call(
             &w,
             &mut b,

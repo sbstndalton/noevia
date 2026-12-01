@@ -235,14 +235,24 @@ mod tests {
         assert_eq!(c("theme=dark").csrf_cookie(), None);
         assert_eq!(Creds::default().csrf_cookie(), None);
         // Session: the non-empty new cookie, else the old one.
-        assert_eq!(c("cowork_session=s1").session_cookie().as_deref(), Some("s1"));
-        assert_eq!(c("noevia_session=s2").session_cookie().as_deref(), Some("s2"));
         assert_eq!(
-            c("cowork_session=s1; noevia_session=s2").session_cookie().as_deref(),
+            c("cowork_session=s1").session_cookie().as_deref(),
+            Some("s1")
+        );
+        assert_eq!(
+            c("noevia_session=s2").session_cookie().as_deref(),
             Some("s2")
         );
         assert_eq!(
-            c("cowork_session=s1; noevia_session=").session_cookie().as_deref(),
+            c("cowork_session=s1; noevia_session=s2")
+                .session_cookie()
+                .as_deref(),
+            Some("s2")
+        );
+        assert_eq!(
+            c("cowork_session=s1; noevia_session=")
+                .session_cookie()
+                .as_deref(),
             Some("s1")
         );
         assert_eq!(c("noevia_session=").session_cookie(), None);
