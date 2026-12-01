@@ -64,6 +64,16 @@ async fn rig() -> (tempfile::TempDir, server_store::rusqlite::Connection, Front)
     )
     .await;
     write_snapshot(&f, d.path(), catalogue());
+    // #3492: the administrator's Nextcloud connection is usable (a credential at a declared origin), so its
+    // Nextcloud boxes are offered; the member has none until a test gives it one.
+    storage(
+        &db,
+        A,
+        "nextcloud",
+        "https://cloud.example.test/remote.php/dav",
+        "ada",
+        &seal("app-password", Some(A), 4),
+    );
     project(
         d.path(),
         A,
@@ -667,4 +677,49 @@ fn a_device_token_may_read_the_list_but_not_change_a_permission() {
     assert!(server_auth::identity::browser_only_path(POLICY, "PUT"));
     assert!(!server_auth::identity::browser_only_path(CONNECTORS, "GET"));
     assert!(!server_auth::identity::browser_only_path(PERMITTED, "GET"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_nextcloud_box_is_offered_only_while_the_accounts_own_connection_is_usable_3492() {
+    let (_d, db, f) = rig().await;
+    let a = f.addr;
+    let state = |body: &Value| {
+        let b = boxes(body)["nextcloud-notes"].clone();
+        (
+            b["state"].as_str().unwrap().to_owned(),
+            b["reasonCode"].as_str().map(str::to_owned),
+            perm(&b, "nc_notes_search_notes"),
+        )
+    };
+    // No storage connection: the box is shown, unavailable, with the connect reason; its tools cannot be used.
+    let (st, body) = get(a, PERMITTED, MEMBER).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        state(&body),
+        ("unavailable".into(), Some("connect".into()), "unavailable".into())
+    );
+    assert_eq!(boxes(&body)["nextcloud-notes"]["active"], false);
+    // A connection at a declared origin: offered.
+    storage(
+        &db,
+        B,
+        "nextcloud",
+        "https://cloud.example.test/remote.php/dav",
+        "bea",
+        &seal("app-password", Some(B), 5),
+    );
+    let (_, body) = get(a, PERMITTED, MEMBER).await;
+    assert_eq!(state(&body).0, "available", "{body}");
+    // At an origin the operator did not declare, the credential would not be forwarded: unavailable again.
+    storage(
+        &db,
+        B,
+        "webdav",
+        "https://other.example.test/dav",
+        "bea",
+        &seal("app-password", Some(B), 6),
+    );
+    let (_, body) = get(a, PERMITTED, MEMBER).await;
+    assert_eq!(state(&body).1.as_deref(), Some("connect"));
+    assert!(!body.to_string().contains("app-password"));
 }
