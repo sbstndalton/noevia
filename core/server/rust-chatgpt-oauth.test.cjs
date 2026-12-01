@@ -10,6 +10,11 @@ const path = require('node:path');
 const test = require('node:test');
 const owned = require('./rust-chatgpt-oauth.cjs');
 const { createRustAuthGuard, FRONT_TABLES } = require('./rust-auth.cjs');
+// #3439: the golden vector is opened and sealed by secret-envelope.cjs, which has no JS path since #1071: it
+// needs dav-parse.wasm (gitignored, built from server/dav-parse.lock). Like every other test that needs the module,
+// this one is skipped when it is not built, unless DAV_PARSE_WASM_REQUIRED=1 (the image build sets it: there it runs).
+const skipWasm = !fs.existsSync(process.env.DAV_PARSE_WASM || require('./dav-parse-wasm.cjs').DEFAULT_WASM)
+  && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built (set DAV_PARSE_WASM_REQUIRED=1 to require it)';
 
 // Shared with noevia-rs tests/chatgpt_oauth.rs: the stored token JSON in core's key order, sealed
 // enc:v2 for account A with key [7;32] and nonce 0x01..0x0c (iv | tag | body, AAD noevia:user:<id>).
@@ -107,7 +112,7 @@ test('no Node source writes chatgpt_oauth_tokens but the reseal', () => {
   assert.equal(seen.filter((s) => /^UPDATE/.test(s)).pop(), owned.RESEAL_SQL);
 });
 
-test('the stored token format the broker writes: enc:v2 bound to the owner, the golden vector both ways', (t) => {
+test('the stored token format the broker writes: enc:v2 bound to the owner, the golden vector both ways', { skip: skipWasm }, (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-chatgpt-golden-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'secrets.key'), Buffer.alloc(32, 7), { mode: 0o600 });
