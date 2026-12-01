@@ -180,11 +180,61 @@ pub enum Credential<T> {
     Transient,
 }
 
-/// An access token for one call and the generation of the sign-in it came from.
-#[derive(Clone, Debug, PartialEq)]
+/// An access token for one call and the generation of the sign-in it came from. The token is zeroized
+/// when the value is dropped (sbstndalton/noevia#3327) and never printed by `Debug`.
+#[derive(Clone, PartialEq)]
 pub struct Session {
     pub access: String,
     pub generation: String,
+}
+
+impl Session {
+    /// Overwrites the token's bytes and empties it (what `Drop` does).
+    fn wipe(&mut self) {
+        self.access.zeroize();
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("access", &"[REDACTED]")
+            .field("generation", &self.generation)
+            .finish()
+    }
+}
+
+/// Zeroizes the credential values of a parsed `POST /v1/mcp/call` body (its `nextcloud` header values)
+/// as soon as [`Request::from_json`] has read them, before any `.await` (sbstndalton/noevia#3327).
+/// [`Request::from_json`] keeps its own copies in [`Zeroizing`], so this only scrubs the parse tree
+/// the route handed over.
+///
+/// What this process cannot reach: the raw request bytes the route was given (an immutable, shared
+/// `Bytes` from hyper), and the copies the HTTP client makes of outbound header values (`http::HeaderValue`
+/// is an immutable `Bytes`, and hyper encodes it into its own write buffer). Neither type exposes its
+/// buffer for zeroizing; every copy this module owns ([`ZeroizingHeaders`], [`Session`], the static and
+/// internal tokens, [`Request::nextcloud`]) is wiped on drop.
+pub fn scrub_request_body(body: &mut JValue) {
+    if let JValue::Obj(items) = body {
+        for (k, v) in items.iter_mut() {
+            if k == "nextcloud" {
+                if let JValue::Obj(headers) = v {
+                    for (name, value) in headers.iter_mut() {
+                        name.zeroize();
+                        if let JValue::Str(s) = value {
+                            s.zeroize();
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Why a round ended without a result: the HTTP status and Retry-After when there was an answer, and
@@ -412,7 +462,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
         }
         "directory" => b.directory_headers(&server.id).await,
         "bearer" => match server.token_env.as_deref().and_then(|e| b.static_token(e)) {
-            Some(token) => bearer(&token),
+            Some(token) => bearer(&Zeroizing::new(token)),
             None => {
                 return Answer::plain(format!(
                     "ERROR: {name} needs {}, which is not configured on this deployment.",
@@ -434,7 +484,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
             let pid = req.project.as_deref().filter(|p| !p.is_empty());
             inapp = uid.map(|u| (u.to_string(), pid.map(str::to_string), target.map(str::to_string)));
             match b.internal_token(uid, pid, req.write, target) {
-                Some(token) => bearer(&token),
+                Some(token) => bearer(&Zeroizing::new(token)),
                 None => return Answer::plain(format!("ERROR calling {name}: {UNAVAILABLE}")),
             }
         }
@@ -931,59 +981,75 @@ impl<T> Credential<T> {
 /// 404 while `NOEVIA_RUST_MCP_CALLS` is off (mcp_routes.rs answers that before anything else); 400 for a
 /// body that is not a call; 503 when the front cannot build its clients. The call runs in its own task:
 /// the request going away stops it, and its session is still closed.
-pub async fn op(app: &Arc<App>, mcp: &Arc<Mcp>, body: &JValue) -> Response<Body> {
+///
+/// Parses and scrubs `body`'s Nextcloud credentials synchronously before returning the future, so
+/// cancelling or dropping the future before completion (or before its first poll) never leaves
+/// credentials behind in `body` (sbstndalton/noevia#3327).
+pub fn op<'a>(
+    app: &'a Arc<App>,
+    mcp: &'a Arc<Mcp>,
+    body: &mut JValue,
+) -> impl Future<Output = Response<Body>> + Send + 'a {
     use crate::mcp_routes::{internal, internal_error};
-    if !app.config.mcp.calls {
-        return internal_error(404, "not found");
-    }
-    let request = match Request::from_json(body) {
-        Ok(r) => r,
-        Err(why) => return internal_error(400, why),
+    let parsed = if !app.config.mcp.calls {
+        Err((404, "not found"))
+    } else {
+        Request::from_json(body).map_err(|why| (400, why))
     };
-    let Some(calls) = calls_of(app, mcp) else {
-        return internal_error(503, "unavailable");
-    };
-    let servers = crate::mcp_discovery_backend::server_specs(app).await;
-    let (gone, stop) = tokio::sync::watch::channel(false);
-    let fence = request
-        .write_fence
-        .clone()
-        .map(|id| crate::write_fence::WriteFence::of_core(Some(Arc::clone(app)), id));
-    let backend = AppBackend {
-        app: Arc::clone(app),
-        mcp: Arc::clone(mcp),
-        calls,
-        servers,
-        stop: StopSignal::Watch(stop),
-        fence: fence.clone(),
-    };
-    let task = tokio::spawn(async move {
-        let answer = execute(&backend, &backend.calls.limits, &request).await;
-        drop(backend);
-        answer
-    });
-    // Held until the answer is in: dropping this handler (the caller went away) drops `gone`.
-    let answer = task.await;
-    drop(gone);
-    // noevia-rs#566: a tools/call refused at the call's closed write fence; core reads it as not run.
-    if fence
-        .as_ref()
-        .is_some_and(crate::write_fence::WriteFence::refused)
-    {
-        return internal(
-            crate::write_fence::FENCED_STATUS,
-            &JValue::obj([("fenced", JValue::Bool(true))]),
-        );
-    }
-    match answer {
-        Ok(a) => internal(
-            200,
-            &JValue::obj([
-                ("text", JValue::Str(a.text)),
-                ("reduce", JValue::Bool(a.reduce)),
-            ]),
-        ),
-        Err(_) => internal_error(500, "the call failed"),
+    // sbstndalton/noevia#3327: scrub the parse tree's copy of the call's Nextcloud credentials
+    // synchronously before any `.await` (on both `Ok` and `Err`), so async cancellation can never
+    // leave them in `body`.
+    scrub_request_body(body);
+    async move {
+        let request = match parsed {
+            Ok(r) => r,
+            Err((status, why)) => return internal_error(status, why),
+        };
+        let Some(calls) = calls_of(app, mcp) else {
+            return internal_error(503, "unavailable");
+        };
+        let servers = crate::mcp_discovery_backend::server_specs(app).await;
+        let (gone, stop) = tokio::sync::watch::channel(false);
+        let fence = request
+            .write_fence
+            .clone()
+            .map(|id| crate::write_fence::WriteFence::of_core(Some(Arc::clone(app)), id));
+        let backend = AppBackend {
+            app: Arc::clone(app),
+            mcp: Arc::clone(mcp),
+            calls,
+            servers,
+            stop: StopSignal::Watch(stop),
+            fence: fence.clone(),
+        };
+        let task = tokio::spawn(async move {
+            let answer = execute(&backend, &backend.calls.limits, &request).await;
+            drop(backend);
+            answer
+        });
+        // Held until the answer is in: dropping this handler (the caller went away) drops `gone`.
+        let answer = task.await;
+        drop(gone);
+        // noevia-rs#566: a tools/call refused at the call's closed write fence; core reads it as not run.
+        if fence
+            .as_ref()
+            .is_some_and(crate::write_fence::WriteFence::refused)
+        {
+            return internal(
+                crate::write_fence::FENCED_STATUS,
+                &JValue::obj([("fenced", JValue::Bool(true))]),
+            );
+        }
+        match answer {
+            Ok(a) => internal(
+                200,
+                &JValue::obj([
+                    ("text", JValue::Str(a.text)),
+                    ("reduce", JValue::Bool(a.reduce)),
+                ]),
+            ),
+            Err(_) => internal_error(500, "the call failed"),
+        }
     }
 }
 
@@ -1091,6 +1157,106 @@ pub fn resolve_nextcloud_headers(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    /// sbstndalton/noevia#3327: a session's token is wiped (what `Drop` runs) and `Debug` never shows it.
+    #[test]
+    fn a_session_token_is_wiped_and_never_printed() {
+        let mut s = super::Session {
+            access: "qa-secret-access-3327".into(),
+            generation: "g1".into(),
+        };
+        let shown = format!("{s:?}");
+        assert!(!shown.contains("qa-secret-access-3327"), "{shown}");
+        assert!(shown.contains("g1"));
+        let clone = s.clone();
+        s.wipe();
+        assert!(s.access.is_empty());
+        assert_eq!(
+            clone.access, "qa-secret-access-3327",
+            "a clone owns its own copy"
+        );
+    }
+
+    /// sbstndalton/noevia#3327: the parsed call body's Nextcloud header values are scrubbed, nothing else.
+    #[test]
+    fn the_parsed_body_loses_its_nextcloud_credentials() {
+        let mut body = js_json::parse(
+            r#"{"server":"s","name":"n","nextcloud":{"Authorization":"Basic qa-secret-3327"},"user":"u"}"#,
+        )
+        .unwrap();
+        let req = super::Request::from_json(&body).unwrap();
+        super::scrub_request_body(&mut body);
+        assert!(!js_json::stringify(&body)
+            .unwrap()
+            .contains("qa-secret-3327"));
+        assert_eq!(body.get("user").as_str(), Some("u"));
+        assert_eq!(body.get("server").as_str(), Some("s"));
+        // The request keeps its own (zeroizing) copy for the call.
+        let kept = req.nextcloud.as_ref().unwrap();
+        assert_eq!(kept.first().unwrap().1.as_str(), "Basic qa-secret-3327");
+    }
+
+    /// sbstndalton/noevia#3327: `op` scrubs `body` synchronously before any `.await` (on both `Ok`
+    /// and `Err` parse paths, and when the switch is off), so dropping the future before completion
+    /// never leaves Nextcloud credentials behind.
+    #[test]
+    fn op_scrubs_nextcloud_credentials_synchronously_even_if_future_dropped() {
+        let d = tempfile::tempdir().unwrap();
+        let make_app = |calls_on: bool| {
+            let config = crate::config::Config::from_lookup(|k| match k {
+                "UI_DATA_DIR" => Some(d.path().display().to_string()),
+                "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+                "NOEVIA_RUST_MCP_CALLS" if calls_on => Some("1".into()),
+                _ => None,
+            })
+            .unwrap();
+            App::new(config)
+        };
+
+        let app = make_app(true);
+        let mcp = app.mcp.as_ref().unwrap();
+
+        // Ok parse path: future is dropped without ever being polled.
+        let mut ok_body = js_json::parse(
+            r#"{"server":"s","name":"n","nextcloud":{"Authorization":"Basic qa-secret-3327-ok","X-Cowork-User-ID":"u1"},"user":"u1"}"#,
+        )
+        .unwrap();
+        let ok_fut = super::op(&app, mcp, &mut ok_body);
+        let ok_rendered = js_json::stringify(&ok_body).unwrap();
+        assert!(!ok_rendered.contains("qa-secret-3327-ok"), "{ok_rendered}");
+        assert!(!ok_rendered.contains("Authorization"), "{ok_rendered}");
+        assert_eq!(ok_body.get("user").as_str(), Some("u1"));
+        drop(ok_fut);
+
+        // Err parse path (missing `name` and non-string header entry): still scrubbed before `.await`.
+        let mut err_body = js_json::parse(
+            r#"{"server":"s","nextcloud":{"Authorization":"Basic qa-secret-3327-err","bad":1},"user":"u1"}"#,
+        )
+        .unwrap();
+        let err_fut = super::op(&app, mcp, &mut err_body);
+        let err_rendered = js_json::stringify(&err_body).unwrap();
+        assert!(
+            !err_rendered.contains("qa-secret-3327-err"),
+            "{err_rendered}"
+        );
+        assert!(!err_rendered.contains("Authorization"), "{err_rendered}");
+        drop(err_fut);
+
+        // Switch-off path: still scrubbed synchronously if `op` is invoked directly.
+        let app_off = make_app(false);
+        let mcp_off = app_off.mcp.as_ref().unwrap();
+        let mut off_body = js_json::parse(
+            r#"{"server":"s","name":"n","nextcloud":{"Authorization":"Basic qa-secret-3327-off"},"user":"u1"}"#,
+        )
+        .unwrap();
+        let off_fut = super::op(&app_off, mcp_off, &mut off_body);
+        let off_rendered = js_json::stringify(&off_body).unwrap();
+        assert!(
+            !off_rendered.contains("qa-secret-3327-off"),
+            "{off_rendered}"
+        );
+        drop(off_fut);
+    }
+
     use super::*;
 
     #[test]

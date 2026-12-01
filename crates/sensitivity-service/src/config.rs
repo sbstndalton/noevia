@@ -97,6 +97,8 @@ impl Config {
                 Duration::from_secs(2),
                 Duration::from_secs(8),
             ],
+            api_key: None,
+            allowed_hosts: None,
         }
     }
     pub fn production() -> Self {

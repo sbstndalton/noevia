@@ -345,6 +345,60 @@ pub fn fallbacks_note(done: &[Fallback]) -> JValue {
     )
 }
 
+/// The role a per-chat model's fallback note carries: the model a chat chose, not one of the five
+/// Auto roles (so it is no [`Role`], which names only those).
+pub const CHAT_FALLBACK_ROLE: &str = "chat";
+
+/// A chat's own model (`perChatModel`) that is gone: the catalogue does not serve it. Like a role's
+/// model ([`missing_roles`]), a row with `missingFile`, or one whose load `failed`, serves nothing.
+/// An unknown catalogue (not a list) reports nothing gone.
+pub fn chat_model_gone(installed: &JValue, model: &str) -> bool {
+    chat_model_fallback_why(installed, model).is_some()
+}
+
+/// Why a chat's own model cannot answer, as the fallback note's `why` (core noevia#3553): a listed
+/// model whose file is there but whose load `failed` is `"load_failed"`; one with a `missingFile`, or
+/// not listed at all, is `"model_gone"`. `None` when the catalogue serves it (or is unknown).
+pub fn chat_model_fallback_why(installed: &JValue, model: &str) -> Option<&'static str> {
+    let JValue::Arr(rows) = installed else {
+        return None;
+    };
+    let row = rows
+        .iter()
+        .find(|m| !m.is_nullish() && m.get("name").as_str() == Some(model));
+    match row {
+        None => Some("model_gone"),
+        Some(m) if m.get("missingFile").truthy() => Some("model_gone"),
+        Some(m) if m.get("failed").truthy() => Some("load_failed"),
+        Some(_) => None,
+    }
+}
+
+/// [`fallbacks_note`] for a turn that may also have left a chat's own model that is gone
+/// (`{role:"chat", was, now, why}`, listed first, `now` the model that answered, `why` from
+/// [`chat_model_fallback_why`]).
+/// `None` when nothing fell back.
+pub fn fallbacks_note_with_chat(
+    done: &[Fallback],
+    chat: Option<(&str, &str, &str)>,
+) -> Option<JValue> {
+    let JValue::Arr(mut items) = fallbacks_note(done) else {
+        return None;
+    };
+    if let Some((was, now, why)) = chat {
+        items.insert(
+            0,
+            JValue::obj([
+                ("role", JValue::from(CHAT_FALLBACK_ROLE)),
+                ("was", JValue::from(was)),
+                ("now", JValue::from(now)),
+                ("why", JValue::from(why)),
+            ]),
+        );
+    }
+    (!items.is_empty()).then_some(JValue::Arr(items))
+}
+
 /// `/^(embedding|embeddings|rerank|reranking|reranker)$/i.test(label)` (`NOT_CHAT`, `NON_CHAT_LABEL`):
 /// ASCII case folding only (a non-Unicode JS regex).
 fn not_chat_label(label: &JValue) -> Result<bool, Thrown> {
@@ -1021,6 +1075,86 @@ mod fallback_tests {
             missing_roles(&r, &JValue::Arr(vec![ok, row("fine", true, &[])]))
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_chats_own_model_is_gone_when_the_catalogue_does_not_serve_it() {
+        let mut no_file = row("nofile", false, &[]);
+        if let JValue::Obj(b) = &mut no_file {
+            b.push(("missingFile".into(), JValue::Bool(true)));
+        }
+        let mut broken = row("broken", false, &[]);
+        if let JValue::Obj(b) = &mut broken {
+            b.push(("failed".into(), JValue::Bool(true)));
+        }
+        let cat = JValue::Arr(vec![row("fine", true, &[]), no_file, broken]);
+        assert!(!chat_model_gone(&cat, "fine"));
+        assert!(chat_model_gone(&cat, "absent"));
+        assert!(chat_model_gone(&cat, "nofile"));
+        assert!(chat_model_gone(&cat, "broken"));
+        // An unknown catalogue (the engine did not answer) reports nothing gone.
+        assert!(!chat_model_gone(&JValue::Null, "absent"));
+    }
+
+    #[test]
+    fn a_chats_fallback_says_load_failed_only_for_a_listed_model_whose_file_is_there() {
+        let mut no_file = row("nofile", false, &[]);
+        let mut broken = row("broken", false, &[]);
+        let mut broken_no_file = row("both", false, &[]);
+        for (r, keys) in [
+            (&mut no_file, &["missingFile"][..]),
+            (&mut broken, &["failed"][..]),
+            (&mut broken_no_file, &["failed", "missingFile"][..]),
+        ] {
+            if let JValue::Obj(b) = r {
+                for k in keys {
+                    b.push(((*k).into(), JValue::Bool(true)));
+                }
+            }
+        }
+        let cat = JValue::Arr(vec![
+            row("fine", true, &[]),
+            no_file,
+            broken,
+            broken_no_file,
+        ]);
+        assert_eq!(chat_model_fallback_why(&cat, "fine"), None);
+        assert_eq!(chat_model_fallback_why(&cat, "broken"), Some("load_failed"));
+        assert_eq!(chat_model_fallback_why(&cat, "nofile"), Some("model_gone"));
+        assert_eq!(chat_model_fallback_why(&cat, "both"), Some("model_gone"));
+        assert_eq!(chat_model_fallback_why(&cat, "absent"), Some("model_gone"));
+        assert_eq!(chat_model_fallback_why(&JValue::Null, "absent"), None);
+    }
+
+    #[test]
+    fn the_chat_fallback_joins_the_role_fallbacks_first() {
+        assert_eq!(fallbacks_note_with_chat(&[], None), None);
+        let one = fallbacks_note_with_chat(&[], Some(("old", "new", "model_gone"))).unwrap();
+        let JValue::Arr(items) = &one else { panic!() };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].get("role").as_str(), Some("chat"));
+        assert_eq!(items[0].get("was").as_str(), Some("old"));
+        assert_eq!(items[0].get("now").as_str(), Some("new"));
+        assert_eq!(items[0].get("why").as_str(), Some("model_gone"));
+        let role = Fallback {
+            role: Role::Fast,
+            was: "a".into(),
+            now: "b".into(),
+        };
+        let both = fallbacks_note_with_chat(
+            std::slice::from_ref(&role),
+            Some(("old", "b", "load_failed")),
+        )
+        .unwrap();
+        let JValue::Arr(items) = &both else { panic!() };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].get("role").as_str(), Some("chat"));
+        assert_eq!(items[1].get("role").as_str(), Some("fast"));
+        // With no chat model gone it is exactly the roles' note.
+        assert_eq!(
+            fallbacks_note_with_chat(std::slice::from_ref(&role), None),
+            Some(fallbacks_note(std::slice::from_ref(&role)))
         );
     }
 

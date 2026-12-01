@@ -418,7 +418,14 @@ pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Respons
     let Some(mcp) = app.mcp.as_ref().map(Arc::clone) else {
         return internal_error(503, "unavailable");
     };
-    let body = match js_json::parse(&String::from_utf8_lossy(raw)) {
+    // A body that is not valid UTF-8 is copied into an owned String by the lossy decode: wipe that copy once
+    // parsed (the borrowed case holds no copy; the raw `Bytes` themselves are out of reach).
+    let text = String::from_utf8_lossy(raw);
+    let parsed = js_json::parse(&text);
+    if let std::borrow::Cow::Owned(mut copy) = text {
+        zeroize::Zeroize::zeroize(&mut copy);
+    }
+    let mut body = match parsed {
         Ok(b @ JValue::Obj(_)) => b,
         _ => return internal_error(400, "invalid JSON"),
     };
@@ -427,7 +434,11 @@ pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Respons
     }
     // Track R5: one MCP tool call (mcp_call.rs), behind NOEVIA_RUST_MCP_CALLS.
     if op == "call" {
-        return crate::mcp_call::op(&app, &mcp, &body).await;
+        // sbstndalton/noevia#3327: `op` parses and scrubs `body`'s Nextcloud credentials synchronously
+        // before any `.await`; dropping `body` here keeps the scrubbed tree out of the awaited future.
+        let call = crate::mcp_call::op(&app, &mcp, &mut body);
+        drop(body);
+        return call.await;
     }
     mcp.sweep_once(&app).await;
     let user = word(&body, "user", 256);

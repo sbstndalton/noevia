@@ -26,6 +26,7 @@ pub mod chat_decision_native;
 pub mod chat_edge;
 pub mod chat_framing_native;
 pub mod chat_grants;
+pub mod chat_model;
 // Track R14: core's toolbox chat facts built here (NOEVIA_RUST_CHAT_FACTS); part of the MCP discovery.
 #[cfg(feature = "rust-storage-reads")]
 pub mod chat_facts_native;
@@ -820,11 +821,26 @@ pub struct App {
 
 impl App {
     /// sbstndalton/noevia#3332: start the Node-absence sampler eagerly at server startup when
-    /// `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` (must be called inside a Tokio runtime). No-op when off.
-    pub fn start_node_presence(&self) {
-        if self.config.node_presence_eager {
+    /// `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` (must be called inside a Tokio runtime). No-op when off, and also
+    /// when nothing reads the proof: neither `NOEVIA_RUST_APPROVAL_REVOKE` nor `NOEVIA_RUST_EMBEDDING_OWNER`
+    /// is on (sbstndalton/noevia#3346). Returns whether the sampler was started.
+    pub fn start_node_presence(&self) -> bool {
+        let wanted = self.config.node_presence_eager
+            && (self.config.approval_revoke || self.config.embedding_owner);
+        if wanted {
             self.config.node_presence.start();
         }
+        wanted
+    }
+
+    /// Whether a pending-revocation 503 carries `Retry-After` (#3332): only under
+    /// `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` with `NOEVIA_RUST_APPROVAL_REVOKE=1` (the only revoke path that
+    /// reads the proof), and only while Node's absence is still unproven. A Node that answers but failed to
+    /// acknowledge gets no hint (sbstndalton/noevia#3346).
+    pub fn revocation_retry_after(&self) -> bool {
+        self.config.node_presence_eager
+            && self.config.approval_revoke
+            && self.config.node_presence.absence_unproven()
     }
 
     /// `connectorRate.rateLimited(key, limit, 60000)`: counts this call, true when it is over.

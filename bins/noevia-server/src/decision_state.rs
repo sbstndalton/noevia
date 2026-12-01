@@ -68,6 +68,19 @@ pub fn profile_for(id: &str) -> Profile {
     }
 }
 
+/// The `/v1/decisions` service's own key (noevia#3096): `NOEVIA_SYSTEM_ONE_API_KEY`, else the old
+/// `LAYA_API_KEY`. A blank new key counts as unset, so it never hides a real old one (core
+/// `systemOneKeyFrom`).
+pub fn system_one_api_key(get: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["NOEVIA_SYSTEM_ONE_API_KEY", "LAYA_API_KEY"]
+        .into_iter()
+        .find_map(|k| get(k).filter(|v| !js_trim(v).is_empty()))
+}
+
+/// Hosts that may get the system-one key besides the decision URL's own: the compose service
+/// name, new or old.
+pub const SYSTEM_ONE_HOSTS: &[&str] = &["system-one", "laya"];
+
 /// The deployment's decision environment, as Node reads it from `process.env`; an unset variable
 /// is `None`.
 #[derive(Clone, Default)]
@@ -75,6 +88,8 @@ pub struct DecisionEnv {
     pub url: Option<String>,
     pub model: Option<String>,
     pub api_key: Option<String>,
+    /// `NOEVIA_SYSTEM_ONE_API_KEY`, else `LAYA_API_KEY`.
+    pub system_one_api_key: Option<String>,
     pub sensitivity_url: Option<String>,
     pub sensitivity_model: Option<String>,
     pub sensitivity_api_key: Option<String>,
@@ -86,6 +101,10 @@ impl std::fmt::Debug for DecisionEnv {
             .field("url", &self.url)
             .field("model", &self.model)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field(
+                "system_one_api_key",
+                &self.system_one_api_key.as_ref().map(|_| "<redacted>"),
+            )
             .field("sensitivity_url", &self.sensitivity_url)
             .field("sensitivity_model", &self.sensitivity_model)
             .field(
@@ -102,6 +121,7 @@ impl DecisionEnv {
             url: get("COWORK_DECISION_URL"),
             model: get("COWORK_DECISION_MODEL"),
             api_key: get("COWORK_DECISION_API_KEY"),
+            system_one_api_key: system_one_api_key(get),
             sensitivity_url: get("COWORK_SENSITIVITY_DECISION_URL"),
             sensitivity_model: get("COWORK_SENSITIVITY_DECISION_MODEL"),
             sensitivity_api_key: get("COWORK_SENSITIVITY_DECISION_API_KEY"),
@@ -177,13 +197,16 @@ fn backend_for(
     url: &str,
     model: Option<&str>,
     api_key: Option<&str>,
+    system_one_api_key: Option<&str>,
     link_local: bool,
 ) -> Option<Backend> {
     let base_url = configuration(url, link_local)?;
     let profile = profile_for(model.unwrap_or(""));
-    let key = api_key
-        .map(js_trim)
-        .filter(|k| profile.protocol == Protocol::TypeSafe && key_ok(k));
+    let raw_key = match profile.protocol {
+        Protocol::TypeSafe => api_key,
+        Protocol::Laya => system_one_api_key,
+    };
+    let key = raw_key.map(js_trim).filter(|k| key_ok(k));
     Some(Backend {
         base_url,
         model: profile.id,
@@ -226,6 +249,7 @@ impl DecisionState {
         let machine = machine_url_for(reader, "decision")?;
         let deployment = Deployment {
             url: self.env.url.clone().unwrap_or_default(),
+            ..Default::default()
         };
         let v = view(&saved(reader)?, machine.as_deref(), &deployment);
         Ok(Current {
@@ -265,7 +289,18 @@ impl DecisionState {
         } else {
             None
         };
-        Ok(backend_for(&base, model, key, current.source != "machine"))
+        let system_one_key = if same_host {
+            non_empty(&self.env.system_one_api_key)
+        } else {
+            None
+        };
+        Ok(backend_for(
+            &base,
+            model,
+            key,
+            system_one_key,
+            current.source != "machine",
+        ))
     }
 
     /// core `get().timeoutMs`: the decision deadline every chat caller passes (port-6e).
@@ -285,6 +320,16 @@ impl DecisionState {
                 None
             }
         };
+        let system_one_key_for = |host: &str| {
+            let allowed = !host.is_empty()
+                && (SYSTEM_ONE_HOSTS.contains(&host)
+                    || host == host_of(env.url.as_deref().unwrap_or("")));
+            if allowed {
+                non_empty(&env.system_one_api_key)
+            } else {
+                None
+            }
+        };
         let model = non_empty(&env.sensitivity_model);
         let own_key = trimmed(&env.sensitivity_api_key);
         if let Some(machine) = machine_url_for(reader, "sensitivity")? {
@@ -294,18 +339,37 @@ impl DecisionState {
             let host = host_of(&base);
             let own_url = trimmed(&env.sensitivity_url);
             if !own_key.is_empty() && !own_url.is_empty() && host == host_of(own_url) {
-                return Ok(backend_for(&base, model, Some(own_key), false));
+                return Ok(backend_for(
+                    &base,
+                    model,
+                    Some(own_key),
+                    Some(own_key),
+                    false,
+                ));
             }
-            return Ok(backend_for(&base, model, shared_key(&host), false));
+            return Ok(backend_for(
+                &base,
+                model,
+                shared_key(&host),
+                system_one_key_for(&host),
+                false,
+            ));
         }
         let url = trimmed(&env.sensitivity_url);
         if url.is_empty() {
             return self.backend(reader);
         }
         if !own_key.is_empty() {
-            return Ok(backend_for(url, model, Some(own_key), false));
+            return Ok(backend_for(url, model, Some(own_key), Some(own_key), false));
         }
-        Ok(backend_for(url, model, shared_key(&host_of(url)), false))
+        let host = host_of(url);
+        Ok(backend_for(
+            url,
+            model,
+            shared_key(&host),
+            system_one_key_for(&host),
+            false,
+        ))
     }
 
     /// core `describe()` (#1796): what Settings -> Models shows for the decision service and the
@@ -416,15 +480,81 @@ mod tests {
         assert_eq!(profile_for("other").id, "laya");
     }
 
+    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_string())
+        }
+    }
+
+    #[test]
+    fn the_system_one_key_reads_the_new_name_then_the_old_one() {
+        // New name wins.
+        let both = env_of(&[
+            ("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new-key"),
+            ("LAYA_API_KEY", "syn-old-key"),
+        ]);
+        assert_eq!(system_one_api_key(&both).as_deref(), Some("syn-new-key"));
+        assert_eq!(
+            DecisionEnv::from_lookup(&both)
+                .system_one_api_key
+                .as_deref(),
+            Some("syn-new-key")
+        );
+        // Each spelling alone.
+        let old = env_of(&[("LAYA_API_KEY", "syn-old-key")]);
+        assert_eq!(system_one_api_key(&old).as_deref(), Some("syn-old-key"));
+        let new = env_of(&[("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new-key")]);
+        assert_eq!(system_one_api_key(&new).as_deref(), Some("syn-new-key"));
+        // A blank new key counts as unset, so it never hides a real old one.
+        for blank in ["", "  ", "\t"] {
+            let pairs = [
+                ("NOEVIA_SYSTEM_ONE_API_KEY", blank),
+                ("LAYA_API_KEY", "syn-old-key"),
+            ];
+            assert_eq!(
+                system_one_api_key(&env_of(&pairs)).as_deref(),
+                Some("syn-old-key"),
+                "{blank:?}"
+            );
+        }
+        assert_eq!(
+            system_one_api_key(&env_of(&[("NOEVIA_SYSTEM_ONE_API_KEY", "")])),
+            None
+        );
+        assert_eq!(system_one_api_key(&env_of(&[])), None);
+        // Debug never shows it.
+        assert!(!format!("{:?}", DecisionEnv::from_lookup(&both)).contains("syn-new-key"));
+    }
+
     #[test]
     fn debug_never_prints_a_key() {
         let b = backend_for(
             "http://10.0.0.5:8040",
             Some("kev-0.8b"),
             Some("synthetic-key-1"),
+            None,
             true,
         )
         .unwrap();
+        let laya_b = backend_for(
+            "http://laya:8040",
+            None,
+            Some("kev-only-key"),
+            Some("synthetic-laya-key-2"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            laya_b.health_headers(),
+            &[(
+                "Authorization".to_string(),
+                "Bearer synthetic-laya-key-2".to_string()
+            )]
+        );
+        assert!(!format!("{laya_b:?}").contains("synthetic-laya-key-2"));
         assert_eq!(b.health_headers().len(), 1);
         assert!(!format!("{b:?}").contains("synthetic-key-1"));
         let e = DecisionEnv {
