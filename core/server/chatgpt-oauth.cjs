@@ -470,17 +470,19 @@ function createChatGptOAuth({ db, broker, signal = () => '', fetchImpl = (...arg
       if (!/\/chat\/completions$/.test(pathname)) return errorResponse(404, 'Only chat completions are available through ChatGPT.');
       let body;
       try { body = JSON.parse(String(init.body || '')); } catch { return errorResponse(400, 'The chat request was not valid JSON.'); }
+      // #2693: the literal `null` parses but has no fields; it is refused like any other unreadable body.
+      if (body === null) return errorResponse(400, 'The chat request was not valid JSON.');
       const model = String(body.model || '');
       // The account's catalogue is the allowlist (fork 1bc2913/3b04587). If it cannot be read the
       // request goes ahead and the backend decides; a known miss is refused plainly.
       if (!model) return errorResponse(400, 'Choose a ChatGPT model in the model popup.');
       const catalogue = await modelCatalogue(userId).catch(() => null);
-      if (Array.isArray(catalogue) && catalogue.length && !catalogue.some((m) => m.slug === model)) {
-        return errorResponse(400, `${model.slice(0, 80)} is not available on your ChatGPT account. Choose one of: ${catalogue.slice(0, 8).map((m) => m.slug).join(', ')}.`);
+      if (Array.isArray(catalogue) && catalogue.length && !catalogue.some((m) => record(m) && m.slug === model)) {
+        return errorResponse(400, `${model.slice(0, 80)} is not available on your ChatGPT account. Choose one of: ${catalogue.slice(0, 8).map((m) => (record(m) ? m.slug : null)).filter(Boolean).join(', ')}.`);
       }
       const wantsStream = body.stream === true;
       const request = toResponsesRequest(body);
-      const info = catalogue?.find((m) => m.slug === model);
+      const info = catalogue?.find((m) => record(m) && m.slug === model);
       // #1311: an explicit effort the basic mapping does not forward (xhigh, max, ultra, or any
       // other level) is either sent, when this model's published list offers it, or refused with
       // the levels it does offer. It is never dropped, which would answer at a level nobody chose.
