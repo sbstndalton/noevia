@@ -30,9 +30,11 @@ function cleanSearchQuery(query) {
 }
 
 /** The arguments a call carries, with a search tool's `query` cleaned. Anything that is not a JSON
- *  object with a string `query` on a tool whose name says it searches is returned as it arrived. */
-function cleanSearchArgs(name, rawArgs) {
-  if (typeof name !== 'string' || !/search/i.test(name) || typeof rawArgs !== 'string' || !rawArgs) return rawArgs;
+ *  object with a string `query` on a tool whose name says it searches is returned as it arrived.
+ *  `anyTool` (#3494, the tool gate's prefetch): the tool need not have "search" in its name, so a read the gate runs
+ *  with the whole message as its `query` (a drive or project lookup) carries the question, not the request wrapper. */
+function cleanSearchArgs(name, rawArgs, { anyTool = false } = {}) {
+  if (typeof name !== 'string' || (!anyTool && !/search/i.test(name)) || typeof rawArgs !== 'string' || !rawArgs) return rawArgs;
   let args;
   try { args = JSON.parse(rawArgs); } catch { return rawArgs; }
   if (!args || typeof args !== 'object' || Array.isArray(args) || typeof args.query !== 'string') return rawArgs;

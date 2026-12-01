@@ -48,6 +48,9 @@ WEB=${CONF_WEB:-cowork-web-1}; EG=${CONF_EGRESS:-cowork-egress-rs-1}; URL=${CONF
 [ -n "$GATE" ] && [ -f "$GATE" ] || { echo switch_error=conf_gate_missing; exit 64; }
 ENV=$A/config/.env; UP=$A/tools/preflight/up.sh; KD=$A/egress-control; BASE=$C/docker-compose.yml; OVR=$C/docker-compose.override.yml
 AK=${CONF_WEB_ANCHOR_KEY:-NOEVIA_RUST_STATS}; ANCHOR_RE="^      $AK: "
+# #2903: the anchor key is used in a regular expression (awk, grep -E): a kit.conf value may hold '.' or '+', which would
+# anchor on another line (A.B on AXB). Only a plain environment key name is accepted.
+[[ "$AK" =~ ^[A-Z][A-Z0-9_]*$ ]] || { echo switch_error=conf_web_anchor_key; exit 64; }
 # #3231: an unreadable .env fails closed with env_unreadable (never echoes contents).
 kit_env_readable "$ENV" || { echo "switch_error=env_unreadable (the live .env cannot be read; nothing changed)"; exit 64; }
 # #3200: a held switch (held-switches.txt) is never SET by a forward run; removing one stays possible (ROLLBACK=1).
@@ -65,6 +68,8 @@ validold_re() { valid_re "$1" "$2" || { [ "$R" = 1 ] && [ -n "$1" ]; }; }
 CLINES=()
 for ((i = 0; i < NKEYS; i++)); do
   k=${KEYS[$i]}; n=${NEWS[$i]}; o=${OLDS[$i]}
+  # #2903: a key is a plain environment key name (it is also used in grep and awk); web-switches.txt is shape-checked only in CI.
+  [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ ]] || { echo switch_error=key_refused; exit 64; }
   re=$(awk -v k="$k" '$1 == k { print $2; exit }' "$HERE/web-switches.txt")
   [ -n "$re" ] || { echo switch_error=key_refused; exit 64; }
   valid_re "$n" "$re" && validold_re "$o" "$re" && [ "$n" != "$o" ] || { echo switch_error=value_refused; exit 64; }
@@ -130,7 +135,7 @@ for ((i = 0; i < NKEYS; i++)); do
     [ "$oc" = 1 ] || echo "NOTE the override has $oc line(s) for $k (expected 1): allowed for a rollback"
   fi
   # #3230: switch.sh only edits .env and override.yml; if the key is in base docker-compose.yml, see README.md manual undo.
-  [ "$(grep -c -- "$k" "$BASE" || true)" = 0 ] || die key_in_base_compose
+  [ "$(grep -cF -- "$k" "$BASE" || true)" = 0 ] || die key_in_base_compose  # -F: the key is text, not a pattern (#2903)
 done
 # #3208: no forward flip while another switch in the live .env holds a value its row does not allow (0, true, on, " 1"): the
 # next recreate would hand it to a front that refuses to start on it. KEY's own value is OLD, checked above. Names only.
