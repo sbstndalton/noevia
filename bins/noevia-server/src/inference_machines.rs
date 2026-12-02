@@ -48,7 +48,7 @@ pub fn state(raw: Option<&str>) -> Value {
         .flatten()
         .filter(|m| {
             m["id"].is_string()
-                && m["id"] != "local"
+                && !matches!(m["id"].as_str(), Some("local" | "web" | "engine"))
                 && m["name"].is_string()
                 && m["address"].is_string()
         })
@@ -95,7 +95,15 @@ pub fn state(raw: Option<&str>) -> Value {
         }
         assignments.insert(service.to_string(), row);
     }
-    json!({"version":1,"machines":machines,"assignments":assignments})
+    let mut out = json!({"version":1,"machines":machines,"assignments":assignments});
+    if let Some(wn) = s
+        .get("webName")
+        .filter(|v| v.is_string())
+        .and_then(|v| name(v).ok())
+    {
+        out["webName"] = Value::String(wn);
+    }
+    out
 }
 pub(crate) fn truthy(v: &Value) -> bool {
     match v {
@@ -311,6 +319,25 @@ pub fn mutate(s: &mut Value, body: &Value, id: &str, unresolved: bool) -> Result
     let unknown = || fail(404, "unknownMachine", "That machine is not on the list.");
     match action {
         "add" | "update" => {
+            if action == "update" && coerce(&body["id"])? == "web" {
+                let n = name(&body["name"])?;
+                let rows = s["machines"].as_array().cloned().unwrap_or_default();
+                if rows
+                    .iter()
+                    .any(|m| text(&m["name"]).to_lowercase() == n.to_lowercase())
+                {
+                    return Err(fail(
+                        409,
+                        "duplicateName",
+                        "Another machine already has that name.",
+                    ));
+                }
+                s["webName"] = Value::String(n.clone());
+                let mut out = view(s);
+                out["machine"] =
+                    json!({"id":"web","builtIn":true,"kind":"server","name":n,"address":null});
+                return Ok(out);
+            }
             let old = if action == "update" {
                 Some(
                     machine(s, &coerce(&body["id"])?)
@@ -424,7 +451,10 @@ pub fn mutate(s: &mut Value, body: &Value, id: &str, unresolved: bool) -> Result
                 ));
             }
             let id = coerce(&body["machine"])?;
-            if id != "local" && machine(s, &id).is_none() {
+            let builtin_reset = id == "local"
+                || (chat(&service) && id == "engine")
+                || (!chat(&service) && id == "web");
+            if !builtin_reset && machine(s, &id).is_none() {
                 return Err(unknown());
             }
             if service == "embedding" {
@@ -434,7 +464,7 @@ pub fn mutate(s: &mut Value, body: &Value, id: &str, unresolved: bool) -> Result
                     "Embeddings are not set up, so there is nothing to move.",
                 ));
             }
-            if id == "local" {
+            if builtin_reset {
                 if let Some(a) = s["assignments"].as_object_mut() {
                     a.remove(&service);
                 }
@@ -662,5 +692,575 @@ pub(crate) fn network_reason(ip: Option<std::net::IpAddr>) -> &'static str {
             }
         }
         None => "not an address",
+    }
+}
+
+// ── Built-in web + engine host identity and MS02 merge (noevia-rs#803 / plan 1.3-BE) ────────
+
+/// Validates a host display label: trimmed, 1..=60 chars, no control characters, and never a bare
+/// 12-hex-character Docker container ID.
+pub fn sanitize_hostname(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 60
+        || trimmed.chars().any(|c| c < ' ' || c == '\u{7f}')
+    {
+        return None;
+    }
+    if trimmed.len() == 12 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Detects the web host's default label at startup (`NOEVIA_WEB_NAME` ->
+/// `/proc/sys/kernel/hostname` -> `HOSTNAME` -> `"web"`).
+pub fn detect_web_hostname_from(
+    env: &impl Fn(&str) -> Option<String>,
+    proc_hostname: &std::path::Path,
+) -> String {
+    if let Some(n) = env("NOEVIA_WEB_NAME")
+        .as_deref()
+        .and_then(sanitize_hostname)
+    {
+        return n;
+    }
+    if let Ok(raw) = std::fs::read_to_string(proc_hostname) {
+        if raw.len() <= 256 {
+            if let Some(n) = sanitize_hostname(&raw) {
+                return n;
+            }
+        }
+    }
+    env("HOSTNAME")
+        .as_deref()
+        .and_then(sanitize_hostname)
+        .unwrap_or_else(|| "web".to_owned())
+}
+
+pub fn detect_web_hostname() -> String {
+    detect_web_hostname_from(
+        &|k| std::env::var(k).ok(),
+        std::path::Path::new("/proc/sys/kernel/hostname"),
+    )
+}
+
+/// Extracts `(scheme://host, lowercased_host)` from a URL or bare host/IP (e.g. `"10.69.0.133"`,
+/// `"http://10.69.0.133:18000/v1"`, `"http://llama:8080/v1"`).
+pub fn normalize_host_address(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let u = url::Url::parse(&with_scheme).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = u.host_str()?;
+    let base = format!("{}://{host}", u.scheme());
+    Some((base, host.to_ascii_lowercase()))
+}
+
+/// Extracts the lower-cased URL host (`where`) from a service URL or address.
+pub fn host_of_url(raw: &str) -> Option<String> {
+    normalize_host_address(raw).map(|(_, h)| h)
+}
+
+fn is_web_local_host(host: &str) -> bool {
+    !host.contains('.')
+        || host == "localhost"
+        || host.starts_with("127.")
+        || host == "::1"
+        || host == "[::1]"
+}
+
+/// Deployment environment keys captured at startup for host identity and sidecar address
+/// resolution (isolated per `Config` so tests never mutate process env).
+#[derive(Debug, Clone, Default)]
+pub struct HostIdentityEnv(std::collections::HashMap<String, String>);
+
+impl HostIdentityEnv {
+    const KEYS: &'static [&'static str] = &[
+        "INFERENCE_BASE_URL",
+        "LEMONADE_BASE_URL",
+        "NOEVIA_ENGINE_NAME",
+        "NOEVIA_ENGINE_ADDRESS",
+        "NOEVIA_WEB_NAME",
+        "MODEL_LOADER_URL",
+        "MODEL_LOADER_TOKEN",
+        "OCR_BASE_URL",
+        "DOCLING_BASE_URL",
+        "EMBEDDING_BASE_URL",
+        "EMBEDDING_SERVICE_URL",
+        "COWORK_DECISION_URL",
+        "COWORK_SENSITIVITY_DECISION_URL",
+        "COWORK_DECISION_MODEL",
+        "COWORK_SENSITIVITY_DECISION_MODEL",
+        "HOSTNAME",
+    ];
+
+    pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Self {
+        let mut map = std::collections::HashMap::new();
+        for key in Self::KEYS {
+            if let Some(val) = get(key) {
+                map.insert((*key).to_owned(), val);
+            }
+        }
+        Self(map)
+    }
+
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+}
+
+/// Inputs used to split `"local"` into built-in `web` and `engine` hosts, merge the `engine` host
+/// with any matching added machine record, and emit explicit `host` and `where` per service row.
+#[derive(Debug, Clone, Default)]
+pub struct HostIdentity {
+    pub web_name: String,
+    pub inference_base_url: Option<String>,
+    pub engine_name_env: Option<String>,
+    pub engine_address_env: Option<String>,
+    pub loader_hostname: Option<String>,
+    pub effective_urls: std::collections::HashMap<String, Option<String>>,
+}
+
+impl HostIdentity {
+    /// Returns true if any deployment env or persisted state activates host-identity resolution.
+    pub fn env_configured(env: &impl Fn(&str) -> Option<String>, state: &Value) -> bool {
+        [
+            "INFERENCE_BASE_URL",
+            "LEMONADE_BASE_URL",
+            "NOEVIA_ENGINE_ADDRESS",
+            "NOEVIA_ENGINE_NAME",
+            "MODEL_LOADER_URL",
+            "NOEVIA_WEB_NAME",
+        ]
+        .iter()
+        .any(|k| env(k).is_some_and(|v| !v.trim().is_empty()))
+            || state
+                .get("webName")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    pub fn from_env(
+        env: &impl Fn(&str) -> Option<String>,
+        loader_hostname: Option<String>,
+        effective_urls: std::collections::HashMap<String, Option<String>>,
+    ) -> Self {
+        let non_empty = |k: &str| {
+            env(k)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let inference_base_url =
+            non_empty("INFERENCE_BASE_URL").or_else(|| non_empty("LEMONADE_BASE_URL"));
+        Self {
+            web_name: detect_web_hostname_from(
+                env,
+                std::path::Path::new("/proc/sys/kernel/hostname"),
+            ),
+            inference_base_url,
+            engine_name_env: non_empty("NOEVIA_ENGINE_NAME")
+                .as_deref()
+                .and_then(sanitize_hostname),
+            engine_address_env: non_empty("NOEVIA_ENGINE_ADDRESS"),
+            loader_hostname: loader_hostname.as_deref().and_then(sanitize_hostname),
+            effective_urls,
+        }
+    }
+
+    /// Resolves `(engine_base_address, engine_where_host)` from `NOEVIA_ENGINE_ADDRESS` first,
+    /// falling back to `INFERENCE_BASE_URL`.
+    pub fn resolved_engine_target(&self) -> (Option<String>, Option<String>) {
+        if let Some((addr, host)) = self
+            .engine_address_env
+            .as_deref()
+            .and_then(normalize_host_address)
+        {
+            return (Some(addr), Some(host));
+        }
+        if let Some((addr, host)) = self
+            .inference_base_url
+            .as_deref()
+            .and_then(normalize_host_address)
+        {
+            return (Some(addr), Some(host));
+        }
+        (None, None)
+    }
+
+    /// Finds an added machine record whose address host matches the resolved engine host.
+    pub fn merged_added_machine_id(&self, state: &Value) -> Option<String> {
+        let (_, engine_where) = self.resolved_engine_target();
+        let engine_where = engine_where?;
+        state["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| {
+                m["address"]
+                    .as_str()
+                    .and_then(host_of_url)
+                    .is_some_and(|h| h == engine_where)
+            })
+            .and_then(|m| m["id"].as_str())
+            .map(str::to_owned)
+    }
+}
+
+/// Returns true when `machine_id` is an added machine currently merged with the built-in engine
+/// host (so removing it while chat roles default to the engine is refused with `409 inUse`).
+pub fn is_merged_engine_machine(
+    state: &Value,
+    machine_id: &str,
+    env: &impl Fn(&str) -> Option<String>,
+) -> bool {
+    let id = HostIdentity::from_env(env, None, std::collections::HashMap::new());
+    id.merged_added_machine_id(state).as_deref() == Some(machine_id)
+}
+
+/// Splits `"local"` in `view` into built-in `web` (`kind:"server"`) and `engine` (`kind:"engine"`)
+/// hosts, merges `engine` into any matching added machine record (e.g. MS02), and attaches
+/// explicit `host` and `where` fields to every service row.
+///
+/// Compatible with the engine-view backend addendum (`2026-12-01-engine-view-backend.md`):
+/// - `kind: "server"` is emitted on EXACTLY ONE machine (`id: "web"`).
+/// - Every registry machine keeps its exact `id` so device readings never drop on id mismatch.
+pub fn apply_host_identity(mut view: Value, state: &Value, id: &HostIdentity) -> Value {
+    let web_name = state
+        .get("webName")
+        .and_then(Value::as_str)
+        .and_then(sanitize_hostname)
+        .unwrap_or_else(|| sanitize_hostname(&id.web_name).unwrap_or_else(|| "web".to_owned()));
+
+    let (engine_addr, engine_where) = id.resolved_engine_target();
+    let merged_id = id.merged_added_machine_id(state);
+    let engine_host_id = merged_id.clone().unwrap_or_else(|| "engine".to_owned());
+
+    // Standalone engine host display name: prefer model-loader self-reported hostname when
+    // reachable, else NOEVIA_ENGINE_NAME, else resolved address host, else "engine".
+    let standalone_engine_name = id
+        .loader_hostname
+        .clone()
+        .or_else(|| id.engine_name_env.clone())
+        .or_else(|| engine_where.clone())
+        .unwrap_or_else(|| "engine".to_owned());
+
+    // Build machines[] without `"local"`:
+    // 1. Built-in `web` host (exactly one `kind: "server"` machine).
+    let mut machines: Vec<Value> = vec![json!({
+        "id": "web",
+        "builtIn": true,
+        "kind": "server",
+        "name": web_name,
+        "address": null,
+        "services": []
+    })];
+
+    // 2. Built-in `engine` host when NOT merged with an added machine record.
+    if merged_id.is_none() {
+        let mut eng = json!({
+            "id": "engine",
+            "builtIn": true,
+            "kind": "engine",
+            "engineHost": true,
+            "name": standalone_engine_name,
+            "address": engine_addr,
+            "services": []
+        });
+        if let Some(lh) = &id.loader_hostname {
+            eng["hostname"] = Value::String(lh.clone());
+        }
+        machines.push(eng);
+    }
+
+    // 3. Added machine records (with the matched MS02 record merged as the engine host).
+    let added_machines: Vec<Value> = state["machines"].as_array().cloned().unwrap_or_default();
+    for m in &added_machines {
+        let mut m = m.clone();
+        let m_id = m["id"].as_str().unwrap_or_default();
+        m["kind"] = Value::String("engine".to_owned());
+        m["services"] = json!([]);
+        if merged_id.as_deref() == Some(m_id) {
+            m["builtIn"] = Value::Bool(true);
+            m["engineHost"] = Value::Bool(true);
+            if let Some(lh) = &id.loader_hostname {
+                m["hostname"] = Value::String(lh.clone());
+            }
+        }
+        machines.push(m);
+    }
+
+    let match_machine_by_host = |url_host: &str| -> Option<String> {
+        if let Some(found) = added_machines.iter().find(|m| {
+            m["address"]
+                .as_str()
+                .and_then(host_of_url)
+                .is_some_and(|h| h == url_host)
+        }) {
+            return found["id"].as_str().map(str::to_owned);
+        }
+        if engine_where.as_deref() == Some(url_host) {
+            return Some(engine_host_id.clone());
+        }
+        None
+    };
+
+    let address_host_of = |m_id: &str| -> Option<String> {
+        added_machines
+            .iter()
+            .find(|m| m["id"].as_str() == Some(m_id))
+            .and_then(|m| m["address"].as_str())
+            .and_then(host_of_url)
+    };
+
+    // Resolve explicit `host`, `where`, and `machine` on every service row.
+    if let Some(services) = view["services"].as_array_mut() {
+        for row in services.iter_mut() {
+            let sid = text(&row["id"]);
+            let explicit_machine = state["assignments"]
+                .get(&sid)
+                .and_then(|a| a["machine"].as_str())
+                .map(str::to_owned);
+
+            let eff_url = id
+                .effective_urls
+                .get(&sid)
+                .and_then(|o| o.as_deref())
+                .or_else(|| row.get("url").and_then(Value::as_str))
+                .filter(|u| !u.trim().is_empty())
+                .map(str::to_owned);
+            let url_host = eff_url.as_deref().and_then(host_of_url);
+
+            let (host, where_host): (String, Option<String>) = if chat(&sid) {
+                if let Some(m_id) = explicit_machine {
+                    let wh = url_host.or_else(|| address_host_of(&m_id));
+                    (m_id, wh)
+                } else {
+                    let wh = engine_where.clone().or(url_host);
+                    (engine_host_id.clone(), wh)
+                }
+            } else if let Some(m_id) = explicit_machine {
+                let wh = url_host.or_else(|| address_host_of(&m_id));
+                (m_id, wh)
+            } else if let Some(h) = url_host {
+                let resolved_host = if let Some(matched) = match_machine_by_host(&h) {
+                    matched
+                } else if is_web_local_host(&h) {
+                    "web".to_owned()
+                } else {
+                    "other".to_owned()
+                };
+                (resolved_host, Some(h))
+            } else {
+                // Unconfigured / no URL: belongs to the web host, with `where: null`.
+                ("web".to_owned(), None)
+            };
+
+            row["machine"] = Value::String(host.clone());
+            row["host"] = Value::String(host);
+            row["where"] = where_host.map_or(Value::Null, Value::String);
+        }
+    }
+
+    // Recompute each machine's `services[]` from the resolved `host` of every service row.
+    let services_snapshot = view["services"].as_array().cloned().unwrap_or_default();
+    for m in &mut machines {
+        let m_id = m["id"].as_str().unwrap_or_default();
+        m["services"] = services_snapshot
+            .iter()
+            .filter(|svc| svc["host"].as_str() == Some(m_id))
+            .map(|svc| svc["id"].clone())
+            .collect::<Vec<_>>()
+            .into();
+    }
+
+    view["machines"] = Value::Array(machines);
+    view
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod host_identity_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn merges_engine_with_added_ms02_record_and_emits_host_and_where() {
+        let mut s = json!({
+            "version": 1,
+            "machines": [
+                { "id": "m_ms02", "name": "MS02", "address": "http://10.69.0.133" }
+            ],
+            "assignments": {
+                "decision": { "machine": "m_ms02", "port": 11435 },
+                "sensitivity": { "machine": "m_ms02", "port": 18040 }
+            }
+        });
+        let raw_view = view_with(
+            &s,
+            &json!({"baseUrl": "http://10.69.0.133:18080/v1"}),
+            Some("http://embed:8080/v1"),
+            [true, true],
+        );
+
+        let mut urls = HashMap::new();
+        urls.insert("decision".into(), Some("http://10.69.0.133:11435".into()));
+        urls.insert(
+            "sensitivity".into(),
+            Some("http://10.69.0.133:18040".into()),
+        );
+        urls.insert(
+            "embedding".into(),
+            Some("http://10.69.0.133:18080/v1".into()),
+        );
+        // Real MS02 sidecar addresses vs DaServer-local container addresses:
+        urls.insert("reranker".into(), Some("http://10.69.0.133:18091".into()));
+        urls.insert("ocr".into(), Some("http://ocr:8030".into()));
+        urls.insert("documents".into(), Some("http://docling:8031".into()));
+
+        let id = HostIdentity {
+            web_name: "DaServer".into(),
+            inference_base_url: Some("http://llama:8080/v1".into()),
+            engine_name_env: Some("MS02".into()),
+            engine_address_env: Some("10.69.0.133".into()),
+            loader_hostname: Some("ms02".into()),
+            effective_urls: urls,
+        };
+
+        let out = apply_host_identity(raw_view, &s, &id);
+        let machines = out["machines"].as_array().unwrap();
+        // Exactly two machines: built-in web (DaServer) + ONE merged MS02 (no duplicate "engine" or "local").
+        assert_eq!(machines.len(), 2, "{out}");
+        assert!(!machines.iter().any(|m| m["id"] == "local"));
+        assert!(!machines.iter().any(|m| m["id"] == "engine"));
+
+        // Engine-view addendum: exactly ONE machine with kind:"server".
+        let servers: Vec<_> = machines.iter().filter(|m| m["kind"] == "server").collect();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0]["id"], "web");
+        assert_eq!(servers[0]["name"], "DaServer");
+        assert_eq!(servers[0]["services"], json!(["ocr", "documents"]));
+
+        let ms02 = machines.iter().find(|m| m["id"] == "m_ms02").unwrap();
+        assert_eq!(ms02["name"], "MS02");
+        assert_eq!(ms02["kind"], "engine");
+        assert_eq!(ms02["engineHost"], true);
+        assert_eq!(ms02["hostname"], "ms02");
+        let ms02_svcs: Vec<&str> = ms02["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        for expected in [
+            "chatFast",
+            "chatSmart",
+            "chatCode",
+            "chatCreative",
+            "vision",
+            "decision",
+            "sensitivity",
+            "embedding",
+            "reranker",
+        ] {
+            assert!(ms02_svcs.contains(&expected), "missing {expected}: {ms02}");
+        }
+
+        let svc = |name: &str| {
+            out["services"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == name)
+                .unwrap()
+        };
+        assert_eq!(svc("chatCode")["host"], "m_ms02");
+        assert_eq!(svc("chatCode")["where"], "10.69.0.133");
+        assert_eq!(svc("reranker")["host"], "m_ms02");
+        assert_eq!(svc("reranker")["where"], "10.69.0.133");
+        assert_eq!(svc("ocr")["host"], "web");
+        assert_eq!(svc("ocr")["where"], "ocr");
+        assert_eq!(svc("documents")["host"], "web");
+        assert_eq!(svc("documents")["where"], "docling");
+
+        // Editable web label via mutate(action:"update", id:"web")
+        mutate(
+            &mut s,
+            &json!({"action": "update", "id": "web", "name": "DaServer-Main"}),
+            "unused",
+            false,
+        )
+        .unwrap();
+        let renamed = apply_host_identity(view(&s), &s, &id);
+        assert_eq!(renamed["machines"][0]["name"], "DaServer-Main");
+    }
+
+    #[test]
+    fn standalone_engine_prefers_loader_hostname_then_env_then_address_host() {
+        let s = empty();
+        let raw = view(&s);
+
+        // 1. Model-loader hostname wins over NOEVIA_ENGINE_NAME
+        let with_loader = apply_host_identity(
+            raw.clone(),
+            &s,
+            &HostIdentity {
+                web_name: "DaServer".into(),
+                inference_base_url: Some("http://llama:8080/v1".into()),
+                engine_name_env: Some("EnvName".into()),
+                engine_address_env: Some("10.69.0.133".into()),
+                loader_hostname: Some("ms02-from-loader".into()),
+                effective_urls: HashMap::new(),
+            },
+        );
+        let eng = with_loader["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "engine")
+            .unwrap();
+        assert_eq!(eng["name"], "ms02-from-loader");
+        assert_eq!(eng["address"], "http://10.69.0.133");
+        assert_eq!(eng["kind"], "engine");
+
+        // 2. Without loader hostname, falls back to NOEVIA_ENGINE_NAME
+        let with_env = apply_host_identity(
+            raw.clone(),
+            &s,
+            &HostIdentity {
+                web_name: "DaServer".into(),
+                inference_base_url: Some("http://llama:8080/v1".into()),
+                engine_name_env: Some("MS02".into()),
+                engine_address_env: Some("10.69.0.133".into()),
+                loader_hostname: None,
+                effective_urls: HashMap::new(),
+            },
+        );
+        assert_eq!(with_env["machines"][1]["name"], "MS02");
+
+        // 3. Without either, falls back to address host
+        let with_addr = apply_host_identity(
+            raw,
+            &s,
+            &HostIdentity {
+                web_name: "DaServer".into(),
+                inference_base_url: Some("http://llama:8080/v1".into()),
+                engine_name_env: None,
+                engine_address_env: None,
+                loader_hostname: None,
+                effective_urls: HashMap::new(),
+            },
+        );
+        assert_eq!(with_addr["machines"][1]["name"], "llama");
+        assert_eq!(with_addr["machines"][1]["address"], "http://llama");
     }
 }

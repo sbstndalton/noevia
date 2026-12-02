@@ -350,22 +350,21 @@ pub(crate) fn native_labels(row: &Value) -> Vec<&'static str> {
     labels
 }
 
-/// Architectures (the GGUF `general.architecture` the folder scan reports as `shape.arch`) that
-/// cannot answer a chat: draft/speculative models, control vectors and encoder-only embedders.
-/// Decided by architecture alone, never by a model's name (noevia-web#228).
-fn arch_cannot_chat(arch: &str) -> bool {
-    let a = arch.trim().to_ascii_lowercase();
-    a.starts_with("dflash") || a == "controlvector" || a.ends_with("bert") || a == "t5encoder"
-}
-
-/// `chatCapable` of an installed row: not a system model, not an embedding or reranking model by
-/// its labels, and not a draft/control/encoder architecture. Reads flags and architecture only.
+/// `chatCapable` of an installed row: derived strictly as `kind in {chat, vision}` from GGUF
+/// header/architecture, flags and system role, never from model or file names (noevia-rs#802).
+#[cfg(test)]
 pub(crate) fn chat_capable(system: bool, labels: &[&str], arch: Option<&str>) -> bool {
-    !system
-        && !labels
-            .iter()
-            .any(|l| *l == "embeddings" || *l == "reranking")
-        && !arch.is_some_and(arch_cannot_chat)
+    crate::model_header_kind::resolve_kind(&crate::model_header_kind::KindInputs {
+        system,
+        section_role: None,
+        labels,
+        args: &[],
+        preset_flags: crate::model_sizing::PresetKindFlags::default(),
+        header_kind: None,
+        scan_arch: arch,
+        sidecar_kind: None,
+    })
+    .is_chat_capable()
 }
 
 /// `servable` of an installed row: its file is present, it is not marked failed and no service
@@ -625,15 +624,34 @@ async fn installed_list_with(
 ) -> Result<Vec<JValue>, ListFault> {
     let raw = data_rows(listing).ok_or(ListFault::Engine)?;
     let rows: Vec<&Value> = raw.iter().filter(|r| id_of(r).is_some()).collect();
-    let (pairs, roles, presets) = {
+    let (pairs, roles, presets, sidecar_kinds, header_kinds) = {
         let sizing = Arc::clone(sizing);
         let listing = listing.clone();
+        let sidecar_sources = crate::model_header_kind::SidecarSources::from_app(app);
         tokio::task::spawn_blocking(move || {
             let presets = sizing.presets_path().and_then(|p| read_presets(p).ok());
+            let raw_rows = data_rows(&listing).unwrap_or(&[]);
+            let sidecar_kinds = crate::model_header_kind::SidecarKinds::read_from(&sidecar_sources);
+            let mut header_kinds: HashMap<String, crate::model_header_kind::ModelKind> =
+                HashMap::new();
+            for r in raw_rows {
+                let Some(id) = id_of(r) else { continue };
+                let args = args_of(r);
+                let path = model_path(&args)
+                    .map(str::to_owned)
+                    .or_else(|| presets.as_ref().and_then(|p| p.files(&id).0));
+                if let Some(p) = path.as_deref() {
+                    if let Some(k) = crate::model_header_kind::cached_header_kind(&sizing, p) {
+                        header_kinds.insert(id, k);
+                    }
+                }
+            }
             (
-                long_pairs(data_rows(&listing).unwrap_or(&[]), presets.as_ref()),
+                long_pairs(raw_rows, presets.as_ref()),
                 crate::model_kind::roles_beside(sizing.presets_path()),
                 presets,
+                sidecar_kinds,
+                header_kinds,
             )
         })
         .await
@@ -802,11 +820,28 @@ async fn installed_list_with(
                 "source",
                 string_at(row, "source").map_or(JValue::Null, JValue::Str),
             );
+            let row_args = args_of(row);
+            let row_labels = native_labels(row);
+            let preset_flags = presets
+                .as_ref()
+                .map(|p| p.kind_flags(name))
+                .unwrap_or_default();
+            let kind =
+                crate::model_header_kind::resolve_kind(&crate::model_header_kind::KindInputs {
+                    system,
+                    section_role: roles.get(name.trim()).map(String::as_str),
+                    labels: &row_labels,
+                    args: &row_args,
+                    preset_flags,
+                    header_kind: header_kinds.get(name).copied(),
+                    scan_arch: arch.as_deref(),
+                    sidecar_kind: sidecar_kinds.kind_of(name),
+                });
+            crate::model_header_kind::remember_row_kind(name, kind);
+            // Additive (noevia-rs#802): structural kind; chatCapable = kind in {chat, vision}.
+            put("kind", JValue::Str(kind.as_str().to_owned()));
             // Additive (noevia-web#228): the web hides a row when either is false.
-            put(
-                "chatCapable",
-                JValue::Bool(chat_capable(system, &native_labels(row), arch.as_deref())),
-            );
+            put("chatCapable", JValue::Bool(kind.is_chat_capable()));
             put(
                 "servable",
                 JValue::Bool(
