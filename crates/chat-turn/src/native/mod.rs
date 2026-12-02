@@ -188,6 +188,12 @@ pub async fn run<H: Host>(
     ended
 }
 
+/// #3570: a tool whose name says it searches or extracts (the same rule as the "Searching" status).
+fn searches_or_extracts(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.contains("search") || name.contains("extract")
+}
+
 /// `Math.max(...keys) + 1` of a round's calls.
 fn next_offset(calls: &[(f64, Slot)]) -> f64 {
     calls
@@ -435,6 +441,15 @@ impl<H: Host> Turn<'_, H> {
         body
     }
 
+    /// #3570: a write or action tool is on offer (the project's writes and edits among the offered tools).
+    fn offers_writes(&self, s: &Rounds) -> bool {
+        s.tools.iter().any(|t| {
+            t.get("function").get("name").as_str().is_some_and(|n| {
+                self.p.writes.iter().any(|w| w == n) || self.p.edit_tools.iter().any(|w| w == n)
+            })
+        })
+    }
+
     /// chat.cjs `requestTools().tools`.
     fn offers_tools(&self, s: &Rounds) -> bool {
         !s.tools_off && !s.tools.is_empty()
@@ -528,11 +543,25 @@ impl<H: Host> Turn<'_, H> {
             // #3570: the prefetch already ran the search. With a usable result the model answers from it: no
             // tools are offered and no model-chosen search or extract round follows (the round that would
             // write one is the answer). With nothing, or an error, it gets one tool round, then the answer.
-            if host.answer_from_prefetch() {
+            // Only for the gate's search or extract tools: any other read (a file, a calendar) is followed by
+            // whatever the person asked next. And a turn that offers a write or action tool keeps its action
+            // round: the search and extract tools are taken away, the rest is offered as before.
+            if host.answer_from_prefetch() && searches_or_extracts(tool) {
+                let writes = self.offers_writes(&s);
                 if s.prefetched && !s.prefetch_empty {
-                    s.final_pass = true;
+                    if writes {
+                        s.tools.retain(|t| {
+                            !t.get("function")
+                                .get("name")
+                                .as_str()
+                                .is_some_and(searches_or_extracts)
+                        });
+                        s.tool_rounds = 2;
+                    } else {
+                        s.final_pass = true;
+                    }
                     self.stages.add("rounds.skipped", 3.0);
-                } else {
+                } else if !writes {
                     s.tool_rounds = 1;
                     self.stages.add("rounds.skipped", 2.0);
                 }

@@ -2172,9 +2172,24 @@ fn a_prefetched_search_says_so_before_it_starts() {
 
 // ── #3570: answer from the gate's prefetch ──────────────────────────────────
 
+/// The recorded prefetch turns with the gate's read renamed to a search (`search` true) or left a file read, and the
+/// project's write tools kept (`writes` true) or dropped from the frame's `writes`.
+fn renamed(case: &JValue, search: bool, writes: bool) -> JValue {
+    let mut text = js::stringify(case);
+    if search {
+        text = text.replace("drive_read_file", "drive_search_files");
+    }
+    let mut case = wtf16::parse(&text).unwrap();
+    if !writes {
+        let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+        *field_mut(prepared, "writes") = JValue::Arr(Vec::new());
+    }
+    case
+}
+
 /// The recorded `gate_prefetch` turn (a usable read), but the model's first round writes a search call and a second
 /// round answers: the shape of a turn that digs again after a prefetch. `empty` makes the prefetch's result empty.
-fn prefetched_then_model_searches(f: &JValue, empty: bool) -> JValue {
+fn prefetched_then_model_searches(f: &JValue, empty: bool, search: bool, writes: bool) -> JValue {
     let read = case_named(f, "gate_prefetch");
     let failed = case_named(f, "gate_prefetch_failed");
     let mut text = js::stringify(&read);
@@ -2193,17 +2208,30 @@ fn prefetched_then_model_searches(f: &JValue, empty: bool) -> JValue {
     };
     bridge.push(failed_bridge[2].clone());
     *field_mut(&mut case, "stubs") = failed.get("stubs").clone();
-    case
+    renamed(&case, search, writes)
 }
 
-/// Which of the engine's requests offered tools.
-fn tools_offered(script: &Script) -> Vec<bool> {
+/// The tools each engine request offered.
+fn tools_offered(script: &Script) -> Vec<Vec<String>> {
     script
         .requests
         .lock()
         .unwrap()
         .iter()
-        .map(|r| wtf16::parse(&r.body).unwrap().get("tools").truthy())
+        .map(|r| match wtf16::parse(&r.body).unwrap().get("tools") {
+            JValue::Arr(tools) => tools
+                .iter()
+                .filter_map(|t| t.get("function").get("name").as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+fn offered_any(script: &Script) -> Vec<bool> {
+    tools_offered(script)
+        .iter()
+        .map(|t| !t.is_empty())
         .collect()
 }
 
@@ -2214,15 +2242,15 @@ fn skipped(script: &Script) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A usable prefetch: the model answers from it. No tools are offered, the search its first round writes anyway is
-/// not run, and there is no second round.
+/// A usable search prefetch on a turn with no write tool: the model answers from it. No tools are offered, the search
+/// its first round writes anyway is not run, and there is no second round.
 #[test]
 fn a_usable_prefetch_is_answered_from_with_no_extra_round() {
     let f = fixture();
-    let case = prefetched_then_model_searches(&f, false);
+    let case = prefetched_then_model_searches(&f, false, true, false);
     let (script, ended) = replay_flag(&f, &case, &[], true);
     assert!(matches!(ended, Ended::Done));
-    assert_eq!(tools_offered(&script), [false], "one request, no tools");
+    assert_eq!(offered_any(&script), [false], "one request, no tools");
     let events = sent(&script);
     let results: Vec<String> = events
         .iter()
@@ -2238,30 +2266,30 @@ fn a_usable_prefetch_is_answered_from_with_no_extra_round() {
     assert_eq!(skipped(&script).as_deref(), Some("rounds.skipped=3"));
 }
 
-/// A prefetch that returned nothing: the model keeps its tools for ONE round, then the answer is asked for.
+/// A search prefetch that returned nothing: the model keeps its tools for ONE round, then the answer is asked for.
 #[test]
 fn an_empty_prefetch_gets_one_extra_round() {
     let f = fixture();
-    let case = prefetched_then_model_searches(&f, true);
+    let case = prefetched_then_model_searches(&f, true, true, false);
     let (script, ended) = replay_flag(&f, &case, &[], true);
     assert!(matches!(ended, Ended::Done));
     assert_eq!(
-        tools_offered(&script),
+        offered_any(&script),
         [true, false],
         "a tool round, then the answer"
     );
     assert_eq!(skipped(&script).as_deref(), Some("rounds.skipped=2"));
 }
 
-/// A prefetch that failed: the tool is required once (as before), then the answer, not up to three more rounds.
+/// A search prefetch that failed: the tool is required once (as before), then the answer, not up to three more rounds.
 #[test]
 fn an_errored_prefetch_gets_one_extra_round() {
     let f = fixture();
-    let case = case_named(&f, "gate_prefetch_failed");
+    let case = renamed(&case_named(&f, "gate_prefetch_failed"), true, false);
     let (script, ended) = replay_flag(&f, &case, &[], true);
     assert!(matches!(ended, Ended::Done));
     assert_eq!(
-        tools_offered(&script),
+        offered_any(&script),
         [true, false],
         "a tool round, then the answer"
     );
@@ -2273,17 +2301,122 @@ fn an_errored_prefetch_gets_one_extra_round() {
 fn with_the_flag_off_the_rounds_are_what_they_were() {
     let f = fixture();
     for (name, case) in [
-        ("usable", prefetched_then_model_searches(&f, false)),
-        ("empty", prefetched_then_model_searches(&f, true)),
-        ("errored", case_named(&f, "gate_prefetch_failed")),
+        (
+            "usable",
+            prefetched_then_model_searches(&f, false, true, false),
+        ),
+        (
+            "empty",
+            prefetched_then_model_searches(&f, true, true, false),
+        ),
+        (
+            "errored",
+            renamed(&case_named(&f, "gate_prefetch_failed"), true, false),
+        ),
     ] {
         let (script, ended) = replay_flag(&f, &case, &[], false);
         assert!(matches!(ended, Ended::Done), "{name}");
         assert_eq!(
-            tools_offered(&script),
+            offered_any(&script),
             [true, true],
             "{name}: tools in both rounds"
         );
         assert_eq!(skipped(&script), None, "{name}");
     }
+}
+
+/// F1: only the search and extract tools are shortcut. A prefetched file read is followed by whatever the person asked
+/// next, so its turn keeps every round; and a search turn that has write tools keeps its empty/errored rounds.
+#[test]
+fn a_prefetch_that_is_not_a_search_or_a_turn_with_writes_keeps_its_rounds() {
+    let f = fixture();
+    let file_read = prefetched_then_model_searches(&f, false, false, false);
+    let (script, _) = replay_flag(&f, &file_read, &[], true);
+    assert_eq!(
+        offered_any(&script),
+        [true, true],
+        "a file read is not shortcut"
+    );
+    assert_eq!(skipped(&script), None);
+    let search_with_writes = prefetched_then_model_searches(&f, true, true, true);
+    let (script, _) = replay_flag(&f, &search_with_writes, &[], true);
+    assert_eq!(
+        offered_any(&script),
+        [true, true],
+        "an empty search with write tools offered keeps its rounds"
+    );
+    assert_eq!(skipped(&script), None);
+}
+
+/// F1: a usable search prefetch followed by an action request ("search it, then trash the file"): the write tool is
+/// still offered and the model's write still runs (its card is answered); only the search tools are gone.
+#[test]
+fn a_usable_search_prefetch_still_gives_a_write_its_round() {
+    let f = fixture();
+    let read = case_named(&f, "gate_prefetch");
+    let failed = case_named(&f, "gate_prefetch_failed");
+    let mut case = case_named(&f, "tool_approved");
+    let JValue::Arr(search_exec) = js::obj([("b", failed.get("bridge").clone())])
+        .get("b")
+        .clone()
+    else {
+        panic!()
+    };
+    let scrub = wtf16::parse(
+        &js::stringify(&JValue::Arr(match read.get("bridge") {
+            JValue::Arr(b) => vec![b[1].clone()],
+            _ => panic!(),
+        }))
+        .replace("drive_read_file", "drive_search_files"),
+    )
+    .unwrap();
+    let JValue::Arr(base_bridge) = case.get("bridge").clone() else {
+        panic!()
+    };
+    let mut bridge = vec![search_exec[2].clone()];
+    let JValue::Arr(scrub) = scrub else { panic!() };
+    bridge.push(scrub[0].clone());
+    bridge.extend(base_bridge.into_iter().skip(1));
+    *field_mut(&mut case, "bridge") = JValue::Arr(bridge);
+    let JValue::Arr(base_stubs) = case.get("stubs").clone() else {
+        panic!()
+    };
+    let mut stubs = vec![js::obj([
+        ("op", js::s("policy")),
+        ("name", js::s("drive_search_files")),
+        ("write", JValue::Bool(false)),
+        ("answer", js::s("allow")),
+    ])];
+    stubs.extend(base_stubs);
+    *field_mut(&mut case, "stubs") = JValue::Arr(stubs);
+    let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+    js::set(
+        prepared,
+        "gate",
+        js::obj([
+            ("tool", js::s("drive_search_files")),
+            ("prefetch", js::obj([("query", js::s("QA"))])),
+        ]),
+    );
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    let offered = tools_offered(&script);
+    assert_eq!(offered.len(), 2, "the write round, then the answer");
+    assert!(
+        offered[0].iter().any(|n| n == "drive_trash_file"),
+        "{offered:?}"
+    );
+    assert!(
+        !offered[0]
+            .iter()
+            .any(|n| n.contains("search") || n.contains("extract")),
+        "no search tool after the prefetch: {offered:?}"
+    );
+    let events = sent(&script);
+    let ran = events.iter().any(|e| {
+        e.get("type").as_str() == Some("tool_result")
+            && e.get("name").as_str() == Some("drive_trash_file")
+            && !e.get("text").as_str().unwrap_or("").starts_with("Not run")
+    });
+    assert!(ran, "the write ran: {:?}", sent(&script));
 }
