@@ -946,13 +946,21 @@ jobs:
           persist-credentials: false
           ref: ff8f314d7496e83d3b2d229089f8aabb4ddf67f9
           path: legacy-services
+      # noevia-rs#282: the fixture's "services" field is the one record of the services commit the sections oracle is
+      # recorded against; it is checked out from there and the generator labels its output with that HEAD.
+      - name: Sections oracle services commit, from the fixture
+        id: sections-ref
+        run: |
+          services=$(sed -n 's/^  "services": "\([0-9a-f]\{40\}\)",$/\1/p' bins/noevia-model-manager/tests/fixtures/sections.json)
+          [ -n "$services" ] || { echo "::error::bins/noevia-model-manager/tests/fixtures/sections.json has no \"services\" commit"; exit 1; }
+          echo "services=$services" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
           persist-credentials: false
           # noevia#2127: the oracle is recorded against services main (merged code). services#121 (role-key reader, changes ini.py) re-records it when it merges.
-          ref: 0efed4e7cfb1f44aa7d4e5fb02252500ac03137a
+          ref: ${{ steps.sections-ref.outputs.services }}
           path: sections-services
       - if: runner.environment == 'github-hosted'
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -977,7 +985,10 @@ jobs:
           cargo run --locked -q -p noevia-model-manager --bin generate-sections-schema -- legacy-services/model-manager/app "$RUNNER_TEMP/sections-schema.json"
           cmp bins/noevia-model-manager/src/sections/schema.json "$RUNNER_TEMP/sections-schema.json"
           cargo run --locked -q -p noevia-model-manager --bin generate-sections-oracle -- sections-services/model-manager/app "$RUNNER_TEMP/sections.json"
-          cmp bins/noevia-model-manager/tests/fixtures/sections.json "$RUNNER_TEMP/sections.json"
+          cmp bins/noevia-model-manager/tests/fixtures/sections.json "$RUNNER_TEMP/sections.json" || {
+            echo "::error::sections.json differs from the oracle regenerated at services ${{ steps.sections-ref.outputs.services }}. When the model-manager sections change in noevia-services, re-record in the same release: check out the new services commit, run generate-sections-oracle against its model-manager/app and commit the fixture (its \"services\" field is the commit CI checks out). noevia-rs#282"
+            exit 1
+          }
       - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections -- -D warnings
       - name: Native host differential and synthetic sampler lifecycle
         env:

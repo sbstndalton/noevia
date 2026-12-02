@@ -77,6 +77,12 @@ Python HTTP requests and records 56 JSON cases, including all supported formats 
 `DOCLING_RANGED_MAX_BYTES`, default 96 MiB, streamed to the temp file in 1 MiB chunks; `/health`
 advertises `ranges` and `rangedMaxBytes`).
 
+`/health` also carries the native service's worker heartbeat (noevia#2244), which the recorded
+Python service never had: `"worker": {"active": bool, "idleMs": number | null}`, the milliseconds
+since the active conversion's worker last sent a frame or used CPU (`null` when none is active).
+noevia-server gives up on a request whose worker shows no progress for `DOCLING_STALL_SECONDS`
+(default 300). The goldens and the differential compare `/health` without it.
+
 Beside the recorded goldens, `tests/hostile_differential.rs` runs the retired Python server and
 the native one side by side over a seeded, generated corpus (1,500 well-framed hostile requests:
 Content-Length spellings Python's `int()` does and does not read, Latin-1 and boundary-length
