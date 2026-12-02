@@ -590,10 +590,13 @@ fn expected_ids(policy: &Value) -> (BTreeSet<String>, usize) {
     };
     let mut ids = BTreeSet::new();
     let mut routes = 0;
-    for r in ROUTES
-        .iter()
-        .filter(|r| r.owner == Owner::Rust && !r.catch_all && in_family(r.path))
-    {
+    for r in ROUTES.iter().filter(|r| {
+        r.owner == Owner::Rust
+            && !r.catch_all
+            && in_family(r.path)
+            // S2a Rust-only routes (not in Node's residual-methods-node.json snapshot).
+            && !matches!(r.path, "/api/providers/drivers" | "/api/providers/status")
+    }) {
         routes += 1;
         for (shape, p) in variants(r.path) {
             for m in &methods {
