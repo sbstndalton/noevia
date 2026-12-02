@@ -274,6 +274,11 @@ pub trait Host: Sync {
     fn confirm_call(&self) -> impl Future<Output = bool> + Send {
         async { true }
     }
+    /// #3570: the turn's one timing line (`[stages] ...`, stage names and milliseconds only), when it ends.
+    /// The default writes it to stderr with the server's other `[...]` lines.
+    fn stage_log(&self, line: &str) {
+        eprintln!("{line}");
+    }
     /// Ends the chat's "Allow for this chat" grant (Node's `revokeChatGrant`), before the turn goes on.
     fn revoke_grant(&self, chat_id: Option<&str>) -> impl Future<Output = ()> + Send;
     /// One audit line for the signed-in user (`authService.audit(event, user, user, details)`).
