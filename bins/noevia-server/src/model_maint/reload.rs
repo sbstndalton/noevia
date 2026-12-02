@@ -39,6 +39,14 @@ use std::time::{Duration, Instant};
 /// A lock file older than this belongs to a writer that died.
 pub const LOCK_STALE: Duration = Duration::from_secs(30);
 const LOCK_WAIT: Duration = Duration::from_secs(5);
+/// Core's deadline for one bridge request (`BRIDGE_TIMEOUT_MS` in core `server/preset-reload.cjs`).
+const CORE_BRIDGE_DEADLINE: Duration = Duration::from_secs(5);
+/// The longest a bridge request (Node) waits for its write (noevia#2340). A write can take up to
+/// two lock waits plus a margin (`reply_within`), longer than Core's 5 s deadline, and Core then
+/// logs "did not reach the front" and skips its re-read. So the front answers Node "not saved"
+/// well inside that deadline instead (fails closed, as a timeout did); the write itself stays
+/// queued and the authority's generations still record whether it reached the disk.
+pub const BRIDGE_REPLY: Duration = Duration::from_secs(4);
 
 const LOADED: &str = "A model is loaded. Unload it to apply the new settings.";
 const IN_PROGRESS: &str = "Requests are in progress. Try again when chats finish.";
@@ -198,6 +206,8 @@ pub struct Timing {
     pub heal_tries: u32,
     /// How long a write waits for another writer's live lock.
     pub lock_wait: Duration,
+    /// The most a bridge request (Node) waits for its write: [`BRIDGE_REPLY`].
+    pub bridge_reply: Duration,
 }
 
 impl Default for Timing {
@@ -207,6 +217,7 @@ impl Default for Timing {
             heal_every: Duration::from_secs(1),
             heal_tries: 60,
             lock_wait: LOCK_WAIT,
+            bridge_reply: BRIDGE_REPLY,
         }
     }
 }
@@ -363,14 +374,21 @@ impl Shared {
     /// How long a waiter waits for its write: every write queued up to and including its own, plus
     /// the one (or a heal try) in progress, at the lock wait each, and a margin. Past that it counts
     /// as not saved, so a stuck writer can never hold a caller (or the maintenance hold) forever.
-    fn reply_within(&self, st: &State) -> Duration {
+    /// A bridge request (`node`) is capped at `bridge_reply`, inside Core's deadline (#2340).
+    fn reply_within(&self, st: &State, node: bool) -> Duration {
         let writes = u32::try_from(st.queue.len())
             .unwrap_or(u32::MAX)
             .saturating_add(1);
-        self.timing
+        let within = self
+            .timing
             .lock_wait
             .saturating_mul(writes)
-            .saturating_add(Duration::from_secs(1))
+            .saturating_add(Duration::from_secs(1));
+        if node {
+            within.min(self.timing.bridge_reply)
+        } else {
+            within
+        }
     }
 }
 
@@ -643,8 +661,9 @@ impl Guard {
         let (gen, within) = {
             let mut st = self.shared.lock();
             self.shared.sweep(&mut st);
+            let node = who.node;
             let gen = self.shared.push(&mut st, body, who, node_session, Some(tx));
-            (gen, self.shared.reply_within(&st))
+            (gen, self.shared.reply_within(&st, node))
         };
         Saved {
             gen,
@@ -736,6 +755,8 @@ impl Guard {
 
     fn settle_as(&self, ticket: &str, outcome: Settle, stale: Who) -> Result<Saved, Saved> {
         let (tx, rx) = sync_channel(1);
+        // Asked over the bridge: the bridge passes a Node `stale`, the front's own settle a Rust one.
+        let node = stale.node;
         let (gen, known, within) = {
             let mut st = self.shared.lock();
             self.shared.sweep(&mut st);
@@ -745,7 +766,7 @@ impl Guard {
                     let gen = self
                         .shared
                         .push(&mut st, TOMBSTONE.into(), stale, session, Some(tx));
-                    (gen, false, self.shared.reply_within(&st))
+                    (gen, false, self.shared.reply_within(&st, node))
                 }
                 Some(t) => {
                     let body = match outcome {
@@ -761,7 +782,7 @@ impl Guard {
                     let gen = self
                         .shared
                         .push(&mut st, body, t.who, t.node_session, Some(tx));
-                    (gen, true, self.shared.reply_within(&st))
+                    (gen, true, self.shared.reply_within(&st, node))
                 }
             }
         };
@@ -1610,6 +1631,7 @@ mod tests {
             heal_every: Duration::from_millis(30),
             heal_tries,
             lock_wait: Duration::from_millis(150),
+            bridge_reply: BRIDGE_REPLY,
         }
     }
 
@@ -2060,6 +2082,63 @@ mod tests {
         assert!(s.saved);
         assert_eq!(disk(&file), "{}");
         assert!(!g.known());
+    }
+
+    /// noevia#2340: the cap leaves Core time to read the answer before its own deadline.
+    #[test]
+    fn the_bridge_reply_fits_inside_cores_deadline() {
+        assert!(BRIDGE_REPLY + Duration::from_secs(1) <= CORE_BRIDGE_DEADLINE);
+        assert_eq!(Timing::default().bridge_reply, BRIDGE_REPLY);
+        // Without the cap one write behind a busy lock can take longer than Core waits.
+        assert!(LOCK_WAIT * 2 + Duration::from_secs(1) > CORE_BRIDGE_DEADLINE);
+    }
+
+    /// noevia#2340: a bridge request behind a busy lock is answered "not saved" within
+    /// `bridge_reply`, not after the full lock waits; the front's own callers keep their bound.
+    #[test]
+    fn a_bridge_write_behind_a_busy_lock_is_answered_within_the_bridge_bound() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("native-preset-reload-x.json");
+        let g = Guard::with(
+            Some(file.clone()),
+            "",
+            Timing {
+                lock_wait: Duration::from_millis(800),
+                bridge_reply: Duration::from_millis(200),
+                ..timing(0, Duration::from_secs(30))
+            },
+        );
+        assert_eq!(
+            g.bridge("session", &js(r#"{"nodeBoot":"boot-1","protocol":1}"#))
+                .0,
+            200
+        );
+        std::fs::write(lock_path(&file), "another-writer").unwrap();
+        let started = Instant::now();
+        let (status, answer) = g.bridge("invalidate", &js(r#"{"origin":"calibration"}"#));
+        let took = started.elapsed();
+        assert_eq!(status, 200);
+        assert_eq!(answer.get("saved"), &JValue::Bool(false));
+        assert!(took < Duration::from_millis(700), "Node waited {took:?}");
+        // The same through a ticket settle.
+        let (_, begun) = g.bridge("begin", &js(r#"{"origin":"node"}"#));
+        let ticket = begun.get("ticket").as_str().unwrap().to_owned();
+        let started = Instant::now();
+        let (status, _) = g.bridge(
+            "settle",
+            &js(&format!(r#"{{"ticket":"{ticket}","outcome":"forget"}}"#)),
+        );
+        let took = started.elapsed();
+        assert_eq!(status, 200);
+        assert!(took < Duration::from_millis(700), "Node waited {took:?}");
+        // The front's own caller still waits its whole bound (at least one lock wait).
+        wait_for("the queued writes to be tried", || {
+            g.shared.lock().queue.is_empty()
+        });
+        let started = Instant::now();
+        assert!(!g.forget());
+        assert!(started.elapsed() >= Duration::from_millis(800));
+        std::fs::remove_file(lock_path(&file)).unwrap();
     }
 
     #[test]

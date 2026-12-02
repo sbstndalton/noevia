@@ -227,14 +227,24 @@ pub async fn engine(ini: PathBuf) -> Arc<Engine> {
                         return reply(502, json!({}));
                     }
                     let v = status.lock().unwrap().clone();
+                    // noevia#2432: a failed load is reported the way the llama.cpp router and
+                    // autotune read it: `unloaded` with `failed` and the exit code. No router
+                    // reports a `failed` value.
+                    let state = if v == "failed" {
+                        json!({"value": "unloaded", "failed": true, "exit_code": 1})
+                    } else {
+                        json!({"value": v})
+                    };
                     let native = e.native.load(Ordering::Acquire);
                     let args = if e.no_args.load(Ordering::Acquire) {
                         json!([])
                     } else {
                         json!(["--model", format!("/models/{FILE}")])
                     };
+                    let mut status_row = state;
+                    status_row["args"] = args;
                     let mut rows = vec![
-                        json!({"id": MODEL, "status": {"value": v, "args": args}, "meta": {"n_ctx_train": native}}),
+                        json!({"id": MODEL, "status": status_row, "meta": {"n_ctx_train": native}}),
                         json!({"id": "laya-mini", "status": {"value": "unloaded", "args": ["--model", "/models/laya-mini.gguf"]}}),
                     ];
                     rows.extend((0..e.extra_live.load(Ordering::Acquire)).map(
