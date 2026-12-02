@@ -282,19 +282,21 @@ fn every_native_replay_invocation_requires_a_persisted_proof_including_negative_
                     && (c.contains("--state-out ") || c.contains("--expect-state "))
             })
     }
+    let ci_workflow = include_str!("../../../.github/workflows/ci.yml");
     let sources = [
-        include_str!("../../../.github/workflows/ci.yml"),
-        include_str!("../../../.github/workflows/chatgpt-status.yml"),
-        include_str!("../../../.github/workflows/export.yml"),
-        include_str!("../../../.github/workflows/project-writes.yml"),
-        include_str!("../../../.github/workflows/stats.yml"),
-        include_str!("../../../.github/workflows/storage-reads.yml"),
+        ci_workflow,
         include_str!("../../front/reasoning-contracts.sh"),
     ];
     for source in sources {
         assert!(valid(source));
     }
-    let stats = include_str!("../../../.github/workflows/stats.yml");
+    let stats = ci_workflow
+        .split_once("\n  stats-native:\n")
+        .unwrap()
+        .1
+        .split_once("\n  storage-reads-native:\n")
+        .unwrap()
+        .0;
     assert!(!valid(&stats.replace(
         "--state-out \"$RUNNER_TEMP/stats-proof-state.json\"",
         ""
@@ -310,7 +312,13 @@ fn every_native_replay_invocation_requires_a_persisted_proof_including_negative_
 
 #[test]
 fn deliberate_stats_difference_cannot_mask_missing_or_invalid_native_proof() {
-    let workflow = include_str!("../../../.github/workflows/stats.yml");
+    let workflow = include_str!("../../../.github/workflows/ci.yml")
+        .split_once("\n  stats-native:\n")
+        .unwrap()
+        .1
+        .split_once("\n  storage-reads-native:\n")
+        .unwrap()
+        .0;
     let after=workflow.split("python3 - \"$RUNNER_TEMP/stats-proof.json\" \"$RUNNER_TEMP/stats-proof-state.json\" <<'PY'\n").nth(1).unwrap();
     let verifier = after
         .split("\n          PY")

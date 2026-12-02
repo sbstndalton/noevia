@@ -1,19 +1,15 @@
 name: Detect changed areas
-# Called as jobs.changes by every workflow here. On a pull request, tools/ci/changed_areas.py
-# decides from the files it changes whether the heavy jobs run (full=true) or only the
-# workspace-wide fmt/clippy/test job does (full=false: only leaf crates nobody depends on or
-# names, plus docs). Any other event, a base other than main and any error give full=true; if
-# this job fails, the callers' gates run everything too. No concurrency group here:
-# a called workflow shares its caller's, which would cancel the caller.
+# Called as jobs.changes by ci.yml. On a pull request whose changed files are all markdown
+# (*.md) or under docs/, full=false and the heavy jobs are skipped; every other change, any other
+# event, a base other than main and any error give full=true; if this job fails, the callers'
+# gates run everything too. No concurrency group here: a called workflow shares its caller's,
+# which would cancel the caller.
 on:
   workflow_call:
     outputs:
       full:
-        description: "'true' unless the pull request only changes leaf crates and docs"
+        description: "'false' only when the pull request changes nothing but markdown and docs/"
         value: ${{ jobs.changes.outputs.full }}
-      runners:
-        description: "JSON object from job id to runs-on labels for the self-hosted runners; '{}' means GitHub-hosted for all"
-        value: ${{ jobs.changes.outputs.runners || '{}' }}
 
 permissions:
   contents: read
@@ -21,49 +17,12 @@ permissions:
 jobs:
   changes:
     name: Detect changed areas
-    # This job's own runner. The hosted queue held it for hours, and every heavy job waits on it, so it
-    # runs on the self-hosted PC runners under the same rule as the heavy jobs (Choose runners below):
-    # a pull request from a branch of this repository or a manual dispatch on a branch other than main,
-    # and only when the repository variable CI_CHANGES_RUNNER is exactly dapc. An expression cannot catch
-    # a fromJSON error, so the variable is a fixed name, never labels parsed here; any other value, unset
-    # included, and every other event run GitHub-hosted. The job reads no secrets, saves and restores
-    # no caches, and leaves no token on the runner (persist-credentials: false).
-    runs-on: ${{ (((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && github.ref != 'refs/heads/main')) && vars.CI_CHANGES_RUNNER == 'dapc') && fromJSON('["self-hosted","Linux","X64","dapc"]') || 'ubuntu-latest' }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
     timeout-minutes: 10
     outputs:
       full: ${{ steps.decide.outputs.full || 'true' }}
-      runners: ${{ steps.runners.outputs.runners || '{}' }}
     steps:
-      # The one place that decides whether a caller's heavy jobs may use the self-hosted runners; each
-      # heavy job reads its labels from this output and runs GitHub-hosted when its id is absent.
-      # Self-hosted only for a pull request from a branch of this repository and a manual dispatch on a
-      # branch other than main. A job's cache token can write to its run's ref scope whether or not a
-      # cache step runs, and every pull request restores main's caches, so nothing that runs on main
-      # (pushes, dispatches) goes self-hosted; a pull request's own scope is read only by that pull
-      # request. Any other event, and a CI_RUNNER_HEAVY that is unset, malformed, not exactly one JSON
-      # object, or not shaped as job id to a label or a non-empty list of labels (e.g.
-      # {"rust":["self-hosted","dapc"]}), gives '{}'. Fork pull requests also bring their own workflow
-      # files, so what really keeps them off those runners is the repository's fork-run approval policy
-      # (all external contributors).
-      - name: Choose runners
-        id: runners
-        env:
-          ELIGIBLE: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && github.ref != 'refs/heads/main') }}
-          CI_RUNNER_HEAVY: ${{ vars.CI_RUNNER_HEAVY }}
-        run: |
-          set -uo pipefail
-          runners='{}'
-          if [ "$ELIGIBLE" = true ] && [ -n "$CI_RUNNER_HEAVY" ]; then
-            # --slurp reads every JSON document in the value: exactly one, an object of the right shape.
-            if checked=$(printf '%s' "$CI_RUNNER_HEAVY" | jq -cse 'if length == 1 and (.[0] | type == "object" and all(.[]; (type == "string" and length > 0) or (type == "array" and length > 0 and all(.[]; type == "string" and length > 0)))) then .[0] else error("bad shape") end' 2>/dev/null) \
-              && [ "$(printf '%s\n' "$checked" | wc -l)" -eq 1 ]; then
-              runners=$checked
-            else
-              echo "::warning::CI_RUNNER_HEAVY is not one JSON object from job id to runner labels: every job runs GitHub-hosted."
-            fi
-          fi
-          echo "runners=$runners" >> "$GITHUB_OUTPUT"
-          echo "Runners: $runners"
       # The pull request's merge commit; its first parent is the base it was merged onto.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -85,4 +44,25 @@ jobs:
             echo "Base $GITHUB_BASE_REF is not main: everything runs."
             exit 0
           fi
-          python3 tools/ci/changed_areas.py --base HEAD^1 --head HEAD
+          # Docs-only: every changed file is markdown or under docs/. No changed files, or any other
+          # file, runs everything. The merge commit's first parent is the base.
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          if [ -z "$changed" ]; then
+            echo "full=true" >> "$GITHUB_OUTPUT"
+            echo "No changed files: everything runs."
+            exit 0
+          fi
+          docs_only=true
+          while IFS= read -r file; do
+            case "$file" in
+              docs/*|*.md) ;;
+              *) docs_only=false; echo "Changed outside docs: $file" ;;
+            esac
+          done <<< "$changed"
+          if [ "$docs_only" = true ]; then
+            echo "full=false" >> "$GITHUB_OUTPUT"
+            echo "Docs-only pull request: heavy jobs skipped."
+          else
+            echo "full=true" >> "$GITHUB_OUTPUT"
+            echo "Code changed: everything runs."
+          fi

@@ -243,6 +243,7 @@ class WorkflowCachePolicy(unittest.TestCase):
         # cancelling (main runs are never replaced); the others still share one group per branch.
         # A group per bare commit (github.sha) stays refused either way.
         per_run = "format('run-{0}', github.run_id) }}"
+        folded_ci = "format('ci-run-{0}', github.run_id) }}"
         for f, text in self._workflows():
             if "concurrency:" not in text:
                 continue
@@ -250,6 +251,9 @@ class WorkflowCachePolicy(unittest.TestCase):
             if per_run in text:
                 self.assertIn("github.event.pull_request.head.sha", text, f)
                 self.assertIn("cancel-in-progress: false", text, f)
+            elif folded_ci in text:
+                self.assertIn("format('ci-{0}', github.ref)", text, f)
+                self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text, f)
             else:
                 self.assertIn("|| github.ref }}", text, f)
 
