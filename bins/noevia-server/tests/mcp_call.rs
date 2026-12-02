@@ -169,6 +169,58 @@ async fn a_personal_server_gets_the_callers_own_key_and_no_one_elses() {
     assert_eq!(up.seen().len(), before);
 }
 
+/// sbstndalton/noevia#2535: a directory row whose id equals an operator `MCP_SERVERS` id never takes
+/// that id over; a call for it reaches the operator's server, never the directory row's address.
+#[tokio::test]
+async fn a_directory_server_never_takes_over_an_operator_servers_id() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let operator = upstream().await;
+    serve_tools(
+        &operator,
+        r#"{"content":[{"type":"text","text":"operator"}]}"#,
+        Duration::ZERO,
+    );
+    let directory = upstream().await;
+    serve_tools(
+        &directory,
+        r#"{"content":[{"type":"text","text":"directory"}]}"#,
+        Duration::ZERO,
+    );
+    add_server(
+        &db,
+        "dir-acme",
+        &format!("{}/mcp", directory.base()),
+        false,
+        false,
+        "[]",
+    );
+    let f = front_env(
+        d.path(),
+        true,
+        &[
+            (
+                "MCP_SERVERS",
+                format!("dir-acme|{}/mcp|none", operator.base()),
+            ),
+            ("NOEVIA_RUST_MCP_CALLS", "1".into()),
+        ],
+    )
+    .await;
+    let (st, body) = store(
+        f.store,
+        "call",
+        STORE_TOKEN,
+        r#"{"server":"dir-acme","name":"one","arguments":{},"user":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}"#,
+    )
+    .await;
+    assert_eq!((st, body["text"].as_str()), (200, Some("operator")));
+    assert!(
+        directory.seen().is_empty(),
+        "nothing reached the directory row's address"
+    );
+}
+
 #[tokio::test]
 async fn a_caller_that_goes_away_still_gets_its_session_closed() {
     let d = tempfile::tempdir().unwrap();

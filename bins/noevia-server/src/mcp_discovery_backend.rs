@@ -104,7 +104,7 @@ fn units_of(value: &Option<String>) -> Option<Vec<u16>> {
 }
 
 /// The operator's servers (`parseMcpServers(env)`); a list the parser will not judge configures none.
-fn operator_servers(settings: &crate::mcp_broker::Settings) -> Vec<ServerSpec> {
+pub(crate) fn operator_servers(settings: &crate::mcp_broker::Settings) -> Vec<ServerSpec> {
     let list = units_of(&settings.servers);
     let single = units_of(&settings.server_url);
     let Ok(parsed) = mcp_servers::parse_servers(list.as_deref(), single.as_deref()) else {
@@ -275,6 +275,15 @@ fn signal_of(rows: Option<&[crate::mcp_directory::Row]>) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The operator's servers, then the directory's. A directory server never takes an operator server's
+/// id (sbstndalton/noevia#2535): a row with one (added before the add refused it, or the operator's
+/// list changed since) is left out, so a call for that id always reaches the operator's server.
+fn with_directory(mut operator: Vec<ServerSpec>, directory: Vec<ServerSpec>) -> Vec<ServerSpec> {
+    let taken: std::collections::HashSet<String> = operator.iter().map(|s| s.id.clone()).collect();
+    operator.extend(directory.into_iter().filter(|s| !taken.contains(&s.id)));
+    operator
+}
+
 /// The directory's servers in `MCP_SERVERS` shape (core `directoryMcp.asServers()`).
 fn specs_of(mcp: &Mcp, rows: &[crate::mcp_directory::Row]) -> Vec<ServerSpec> {
     rows.iter()
@@ -346,7 +355,7 @@ pub(crate) fn sign_token(key: &[u8], payload: &str) -> String {
 /// that cannot be read is no directory servers (core `directory-mcp.cjs` fails closed the same way), and
 /// the operator's servers stay.
 pub(crate) async fn server_specs(app: &Arc<App>) -> Vec<ServerSpec> {
-    let mut out = operator_servers(&app.config.mcp);
+    let out = operator_servers(&app.config.mcp);
     let Some(mcp) = app.mcp.as_ref().map(Arc::clone) else {
         return out;
     };
@@ -357,8 +366,7 @@ pub(crate) async fn server_specs(app: &Arc<App>) -> Vec<ServerSpec> {
     .await
     .ok()
     .flatten();
-    out.extend(specs.unwrap_or_default());
-    out
+    with_directory(out, specs.unwrap_or_default())
 }
 
 /// The capability-token key (`derive('mcp-internal-token')`), as discovery derives it.
@@ -447,7 +455,7 @@ impl Backend for AppBackend {
     }
 
     async fn servers(&self) -> Vec<ServerSpec> {
-        let mut out = self.operator.clone();
+        let out = self.operator.clone();
         let Some((app, mcp)) = self.mcp() else {
             return out;
         };
@@ -458,12 +466,11 @@ impl Backend for AppBackend {
         .await
         .ok()
         .flatten();
-        out.extend(specs.unwrap_or_default());
-        out
+        with_directory(out, specs.unwrap_or_default())
     }
 
     async fn configuration(&self) -> Option<(String, Vec<ServerSpec>)> {
-        let mut servers = self.operator.clone();
+        let servers = self.operator.clone();
         let Some((app, mcp)) = self.mcp() else {
             return Some(("unreadable".into(), servers));
         };
@@ -479,8 +486,7 @@ impl Backend for AppBackend {
         })
         .await
         .ok()?;
-        servers.extend(observed.1);
-        Some((observed.0, servers))
+        Some((observed.0, with_directory(servers, observed.1)))
     }
 
     async fn directory_signal(&self) -> String {
