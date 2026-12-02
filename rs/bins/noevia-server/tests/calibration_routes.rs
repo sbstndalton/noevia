@@ -71,6 +71,46 @@ async fn settled(f: &Front) -> Value {
     panic!("the job never settled")
 }
 
+/// noevia#2432: a load the router reports as failed ends the step at once. The fixture fails every
+/// load over 16,384 tokens and its model's native context is 32,768, so the ladder (8,192, 16,384,
+/// then 32,768 and 24,576) fails at 32,768. The fixture used to report that as a `failed` status
+/// value, a shape no router sends, which the worker polled for the whole 10-minute load limit (that
+/// step stayed `running`); it now answers the router's real shape (`unloaded`, `failed`, exit code).
+/// The run goes on to a long prompt that waits for the cancel, so it is cancelled once the step is
+/// read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_load_the_router_reports_as_failed_fails_the_step_at_once() {
+    let (_d, f, _up, e) = rig().await;
+    assert_eq!(write(f.addr, "POST", PATH, ADMIN, ASK).await.0, 202);
+    let mut seen = Value::Null;
+    let mut step = Value::Null;
+    for _ in 0..200 {
+        let (_, v) = get(f.addr, PATH, ADMIN).await;
+        seen = v["job"].clone();
+        step = seen["steps"]
+            .as_array()
+            .and_then(|all| {
+                all.iter()
+                    .find(|s| s["kind"] == "load" && s["ctx"] == 32768)
+            })
+            .cloned()
+            .unwrap_or(Value::Null);
+        if step["status"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        step["status"], "failed",
+        "the 32,768 step never failed: {seen}"
+    );
+    assert_eq!(step["cause"], "load", "{step}");
+    assert!(e.count("POST /models/load") >= 1);
+    let (s, _) = write(f.addr, "POST", "/api/models/calibration/cancel", ADMIN, "").await;
+    assert_eq!(s, 202);
+    settled(&f).await;
+}
+
 /// Completion is a public persistence/admission boundary, including when the last save fails.
 /// A directory at the state-file destination deterministically refuses the final atomic rename.
 ///
@@ -84,8 +124,7 @@ async fn settled(f: &Front) -> Value {
 async fn finished_status_has_a_final_saved_record_and_admits_the_next_start() {
     let (d, f, _up, e) = rig().await;
     // Every ladder size loads, so the run reaches its long prompt (which stays pending until the
-    // cancel). The fixture marks a load over 16,384 tokens `failed`, a status the worker keeps
-    // polling for the whole load limit, so at the default 32,768 the run never gets there.
+    // cancel) with no failed step on the way.
     e.native.store(16384, Ordering::Release);
     assert_eq!(write(f.addr, "POST", PATH, ADMIN, ASK).await.0, 202);
     let path = cal::state_file(d.path(), &e);
