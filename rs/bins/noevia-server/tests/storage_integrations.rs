@@ -1784,6 +1784,80 @@ async fn provider_test_probes_with_node_rules() {
     f.stop().await;
 }
 
+// sbstndalton/noevia#2996 stage A: the provider test route (and the chat key read, through the same
+// `find_row`) opens a key bound to its own row and never a copy of it.
+#[tokio::test]
+async fn provider_test_sends_a_bound_key_and_never_a_copied_one() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let up = upstream(false).await;
+    let base = up.base("http");
+    let f = front(d.path()).await;
+    let addr = f.addr;
+    up.set(|_: &Seen| now(reply("200 OK", "", r#"{"data":[]}"#)));
+    let bound = |owner: Option<&str>, row: &str, plain: &str, n: u8| {
+        let who = match owner {
+            Some(a) => secret_envelope::Owner::Account(a),
+            None => secret_envelope::Owner::Shared,
+        };
+        let b = secret_envelope::Binding::provider_key(who, row).unwrap();
+        secret_envelope::seal_bound(&KEY, &[n; 12], plain.as_bytes(), &b).unwrap()
+    };
+    let mine = bound(Some(A), "prov-1", "sk-qa-bound-private", 1);
+    let team = bound(None, "prov-s", "sk-qa-bound-shared", 2);
+    std::fs::create_dir_all(d.path().join("users").join(A)).unwrap();
+    std::fs::write(
+        d.path().join("users").join(A).join("providers.json"),
+        serde_json::json!({"providers":[
+            {"id":"prov-1","label":"P","baseUrl":base.clone(),"apiKey":mine},
+            {"id":"prov-2","label":"Moved","baseUrl":base.clone(),"apiKey":mine},
+            {"id":"prov-3","label":"From shared","baseUrl":base.clone(),"apiKey":team},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        d.path().join("shared-providers.json"),
+        serde_json::json!({"providers":[
+            {"id":"prov-s","label":"S","baseUrl":base.clone(),"apiKey":team,"shared":true},
+            {"id":"prov-c","label":"Copy","baseUrl":base.clone(),"apiKey":mine,"shared":true},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let auth_for = |provider: &str| {
+        let provider = provider.to_string();
+        let (up, base) = (up.clone(), base.clone());
+        async move {
+            up.clear();
+            let (status, _) = call(
+                addr,
+                PROVIDER_TEST,
+                ADMIN,
+                &format!(r#"{{"baseUrl":"{base}","providerId":"{provider}"}}"#),
+            )
+            .await;
+            assert_eq!(status, 200, "{provider}");
+            let h = up.seen().last().unwrap().headers.clone();
+            h.lines()
+                .find(|l| l.starts_with("authorization:"))
+                .map(str::to_string)
+        }
+    };
+    assert_eq!(
+        auth_for("prov-1").await.as_deref(),
+        Some("authorization: bearer sk-qa-bound-private")
+    );
+    assert_eq!(
+        auth_for("prov-s").await.as_deref(),
+        Some("authorization: bearer sk-qa-bound-shared")
+    );
+    for copy in ["prov-2", "prov-3", "prov-c"] {
+        assert_eq!(auth_for(copy).await, None, "{copy}");
+    }
+    f.stop().await;
+}
+
 // Track S1 (sbstndalton/noevia#2751): a files address on a server whose login check names the space
 // it is in (`<oc:spaceid>`) is saved as that space's address, where the storage client checks first;
 // an address on a server that names none is saved as typed.

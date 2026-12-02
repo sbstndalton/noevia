@@ -166,6 +166,8 @@ pub mod project_store;
 pub mod provider_deployment;
 pub mod provider_files;
 #[cfg(feature = "rust-storage-reads")]
+pub mod provider_key;
+#[cfg(feature = "rust-storage-reads")]
 pub mod provider_models_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_reseal;

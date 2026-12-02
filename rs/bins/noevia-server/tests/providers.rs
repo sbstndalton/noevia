@@ -1957,3 +1957,272 @@ async fn a_member_listing_never_shows_the_engine_or_a_shared_endpoint() {
         assert!(web_parses_providers(&admin));
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// sbstndalton/noevia#2996 stage A: every reader opens a key bound to its own row
+// (`bind1|provider-api-key|account:<id>|row:<id>` / `...|shared|row:<id>`), and none opens a copy.
+
+/// A synthetic key sealed `enc:v2` to the row `row` of account `owner`'s file (`None`: the shared
+/// file), under the current key or `key`.
+fn seal_bound_with(key: &[u8; 32], owner: Option<&str>, row: &str, plain: &str, n: u8) -> String {
+    let who = match owner {
+        Some(a) => secret_envelope::Owner::Account(a),
+        None => secret_envelope::Owner::Shared,
+    };
+    let b = secret_envelope::Binding::provider_key(who, row).unwrap();
+    secret_envelope::seal_bound(key, &[n; 12], plain.as_bytes(), &b).unwrap()
+}
+
+fn seal_bound(owner: Option<&str>, row: &str, plain: &str, n: u8) -> String {
+    seal_bound_with(&KEY, owner, row, plain, n)
+}
+
+fn open_bound(owner: Option<&str>, row: &str, value: &str) -> Option<String> {
+    let who = match owner {
+        Some(a) => secret_envelope::Owner::Account(a),
+        None => secret_envelope::Owner::Shared,
+    };
+    let b = secret_envelope::Binding::provider_key(who, row).unwrap();
+    let units: Vec<u16> = value.encode_utf16().collect();
+    secret_envelope::open_bound(&KEY, None, &units, Some(&b))
+        .ok()
+        .map(|(_, p)| String::from_utf8(p.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn bound_private_and_shared_keys_are_listed_and_opened() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let f = front(d.path(), "0").await;
+    write_rows(
+        &shared_path(&f),
+        &serde_json::json!([
+            {"id":"prov-s","label":"Team","baseUrl":"http://127.0.0.1:1/v1","apiKey":seal_bound(None, "prov-s", "sk-qa-shared-5678", 1),"shared":true},
+        ]),
+    );
+    write_rows(
+        &private_path(&f, A),
+        &serde_json::json!([
+            {"id":"prov-1","label":"Mine","baseUrl":"http://127.0.0.1:2/v1","apiKey":seal_bound(Some(A), "prov-1", "sk-qa-private-1234", 2),"shared":false},
+        ]),
+    );
+    let (status, list) = call(f.addr, "GET", "/api/providers", ADMIN, "").await;
+    assert_eq!(status, 200, "{list}");
+    let mine = find(&list, "prov-1");
+    assert_eq!(mine["apiKeyMasked"], "…1234", "{mine}");
+    assert!(mine.get("keyUnreadable").is_none(), "{mine}");
+    let team = find(&list, "prov-s");
+    assert_eq!(team["apiKeyMasked"], "…5678", "{team}");
+    assert!(team.get("keyUnreadable").is_none(), "{team}");
+    let text = list.to_string();
+    assert!(!text.contains("sk-qa") && !text.contains("enc:v"), "{text}");
+}
+
+#[tokio::test]
+async fn a_copied_bound_key_does_not_open() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let f = front(d.path(), "0").await;
+    let a_key = seal_bound(Some(A), "prov-1", "sk-qa-private-1234", 3);
+    let shared_key = seal_bound(None, "prov-s", "sk-qa-shared-5678", 4);
+    // A's key copied into B's file, into A's other row, and into the shared file; the shared key
+    // copied into A's file.
+    write_rows(
+        &private_path(&f, B),
+        &serde_json::json!([{"id":"prov-1","label":"Copy","baseUrl":"http://127.0.0.1:2/v1","apiKey":a_key,"shared":false}]),
+    );
+    write_rows(
+        &private_path(&f, A),
+        &serde_json::json!([
+            {"id":"prov-2","label":"Moved","baseUrl":"http://127.0.0.1:2/v1","apiKey":a_key,"shared":false},
+            {"id":"prov-s","label":"From shared","baseUrl":"http://127.0.0.1:3/v1","apiKey":shared_key,"shared":false},
+        ]),
+    );
+    write_rows(
+        &shared_path(&f),
+        &serde_json::json!([{"id":"prov-1","label":"Shared copy","baseUrl":"http://127.0.0.1:4/v1","apiKey":a_key,"shared":true}]),
+    );
+    let before: Vec<Vec<u8>> = [private_path(&f, A), private_path(&f, B), shared_path(&f)]
+        .iter()
+        .map(|p| std::fs::read(p).unwrap())
+        .collect();
+    let (_, admin) = call(f.addr, "GET", "/api/providers", ADMIN, "").await;
+    let (_, member) = call(f.addr, "GET", "/api/providers", MEMBER, "").await;
+    let mut seen = 0;
+    for list in [&admin, &member] {
+        for row in list["providers"].as_array().unwrap() {
+            if !row["id"].as_str().unwrap().starts_with("prov-") {
+                continue;
+            }
+            seen += 1;
+            assert_eq!(row["keyUnreadable"], true, "{row}");
+            assert!(row["apiKeyMasked"].is_null(), "{row}");
+        }
+    }
+    // Admin: the shared copy, A's moved row and A's copy of the shared key; member: the shared
+    // copy and B's copy of A's key.
+    assert_eq!(seen, 5, "{admin} {member}");
+    // A label edit keeps an unreadable ciphertext as it was (#782).
+    let (status, _) = call(
+        f.addr,
+        "PUT",
+        "/api/providers/prov-2",
+        ADMIN,
+        r#"{"label":"Still moved"}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(read_rows(&private_path(&f, A))[0]["apiKey"], a_key.as_str());
+    // Nothing was rewritten by reading.
+    let after: Vec<Vec<u8>> = [private_path(&f, B), shared_path(&f)]
+        .iter()
+        .map(|p| std::fs::read(p).unwrap())
+        .collect();
+    assert_eq!(after[..], before[1..]);
+}
+
+#[tokio::test]
+async fn edit_keeps_a_bound_key_bound() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let f = front(d.path(), "0").await;
+    let stored = seal_bound(Some(A), "prov-1", "sk-qa-private-1234", 5);
+    write_rows(
+        &private_path(&f, A),
+        &serde_json::json!([{"id":"prov-1","label":"Mine","baseUrl":"http://127.0.0.1:2/v1","apiKey":stored,"shared":false}]),
+    );
+    // A label edit at the same origin: the stored value is byte for byte the same, and the answer
+    // shows the key opened.
+    let (status, row) = call(
+        f.addr,
+        "PUT",
+        "/api/providers/prov-1",
+        ADMIN,
+        r#"{"label":"Renamed"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "{row}");
+    assert_eq!(row["apiKeyMasked"], "…1234", "{row}");
+    assert!(row.get("keyUnreadable").is_none(), "{row}");
+    let rows = read_rows(&private_path(&f, A));
+    assert_eq!(rows[0]["apiKey"], stored.as_str());
+    assert_eq!(rows[0]["label"], "Renamed");
+    // Moving it without a key is refused: proof the stored key was read (an unreadable one would be
+    // forgotten instead).
+    let (status, body) = call(
+        f.addr,
+        "PUT",
+        "/api/providers/prov-1",
+        ADMIN,
+        r#"{"baseUrl":"http://127.0.0.1:99/v1"}"#,
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (
+            400,
+            j(
+                r#"{"error":"Enter the API key again when moving a provider to a different address."}"#
+            )
+        )
+    );
+    assert_eq!(
+        read_rows(&private_path(&f, A))[0]["apiKey"],
+        stored.as_str()
+    );
+}
+
+#[tokio::test]
+async fn a_save_reseals_a_bound_key_under_the_previous_key_bound() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    std::fs::write(d.path().join("secrets.key.previous"), PREVIOUS_KEY).unwrap();
+    let f = front(d.path(), "0").await;
+    let old = seal_bound_with(&PREVIOUS_KEY, Some(A), "prov-old", "sk-qa-old-9999", 6);
+    write_rows(
+        &private_path(&f, A),
+        &serde_json::json!([
+            {"id":"prov-1","label":"Mine","baseUrl":"http://127.0.0.1:2/v1","apiKey":seal_v1("sk-qa-v1-0000", 7),"shared":false},
+            {"id":"prov-old","label":"Old","baseUrl":"http://127.0.0.1:3/v1","apiKey":old,"shared":false},
+        ]),
+    );
+    let (status, _) = call(
+        f.addr,
+        "PUT",
+        "/api/providers/prov-1",
+        ADMIN,
+        r#"{"label":"Touch"}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let rows = read_rows(&private_path(&f, A));
+    let resealed = rows[1]["apiKey"].as_str().unwrap();
+    assert!(resealed.starts_with("enc:v2:"), "still bound");
+    assert_ne!(resealed, old);
+    assert_eq!(
+        open_bound(Some(A), "prov-old", resealed).as_deref(),
+        Some("sk-qa-old-9999")
+    );
+}
+
+#[tokio::test]
+async fn m1_the_reseal_rotates_bound_keys_and_keeps_them_bound() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    std::fs::write(d.path().join("secrets.key.previous"), PREVIOUS_KEY).unwrap();
+    let f = front(d.path(), "0").await;
+    let cur = seal_bound(Some(A), "cur", "sk-qa-cur", 8);
+    let other_account = seal_bound(Some(B), "far", "sk-qa-far", 10);
+    let account_only =
+        secret_envelope::seal(&KEY, &[11; 12], b"sk-qa-acct", Some(A.as_bytes())).unwrap();
+    write_rows(
+        &private_path(&f, A),
+        &serde_json::json!([
+            {"id":"cur","label":"Cur","baseUrl":"http://127.0.0.1:1","apiKey":cur,"shared":false},
+            {"id":"old","label":"Old","baseUrl":"http://127.0.0.1:2","apiKey":seal_bound_with(&PREVIOUS_KEY, Some(A), "old", "sk-qa-old", 9),"shared":false},
+            {"id":"far","label":"Far","baseUrl":"http://127.0.0.1:3","apiKey":other_account,"shared":false},
+            {"id":"acct","label":"Acct","baseUrl":"http://127.0.0.1:4","apiKey":account_only,"shared":false},
+        ]),
+    );
+    write_rows(
+        &shared_path(&f),
+        &serde_json::json!([
+            {"id":"team","label":"Team","baseUrl":"http://127.0.0.1:5","apiKey":seal_bound_with(&PREVIOUS_KEY, None, "team", "sk-qa-team", 12),"shared":true},
+        ]),
+    );
+    let (status, report) = store(f.store, "providers/reseal", r#"{"scope":"all"}"#).await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(
+        report["tables"][format!("user_providers:{A}")],
+        j(r#"{"current":1,"rotated":1,"upgraded":0,"empty":0,"failed":2}"#)
+    );
+    assert_eq!(
+        report["tables"]["shared_providers"],
+        j(r#"{"current":0,"rotated":1,"upgraded":0,"empty":0,"failed":0}"#)
+    );
+    let failures = report["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2, "{report}");
+    for x in failures {
+        assert_eq!(x["error"], "no available key opens it", "{report}");
+    }
+    let rows = read_rows(&private_path(&f, A));
+    assert_eq!(rows[0]["apiKey"], cur.as_str());
+    let old = rows[1]["apiKey"].as_str().unwrap();
+    assert!(old.starts_with("enc:v2:"));
+    assert_eq!(
+        open_bound(Some(A), "old", old).as_deref(),
+        Some("sk-qa-old")
+    );
+    assert_eq!(rows[2]["apiKey"], other_account.as_str());
+    assert_eq!(rows[3]["apiKey"], account_only.as_str());
+    let team = read_rows(&shared_path(&f))[0]["apiKey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        open_bound(None, "team", &team).as_deref(),
+        Some("sk-qa-team")
+    );
+    let text = report.to_string();
+    assert!(!text.contains("sk-qa") && !text.contains("enc:v"), "{text}");
+}
