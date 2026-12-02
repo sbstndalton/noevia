@@ -8,8 +8,15 @@
 //! core keeps every provider row's turn in Node, so nothing here runs. On, the caps name
 //! `providers` ([`crate::chat_native::PROVIDERS_CAP`]) and core (rust-chat-native.cjs
 //! `plainProviderRow`) hands off a plain provider row's turn: non-default, no Inference machine,
-//! not external, not the sign-in provider, no route target. Every other row, and the default row's
-//! deployment key, stays in Node whatever the switch says.
+//! not external, not the sign-in provider, no route target. External rows and route-target turns
+//! stay in Node whatever the switch says (their tool rules are core's: noevia#2731 item 5).
+//!
+//! noevia#2996 R2: with the switch on, a turn on the default row whose deployment has a key (core's
+//! `provider-key` refusal) is prepared here too (chat_prepare_native.rs no longer defers it, see
+//! [`default_key_served`]) and runs on the front's own host with that key as its bearer
+//! ([`DefaultKey`], read through [`crate::provider_key::chat_row_key`]). The deployment key is
+//! never a sealed row value (core's workspace puts the environment's in place of any stored default
+//! row), so Node's `openProviderKey` never read it either.
 //!
 //! What a provider-row turn gets here, as chat.cjs does for a non-default row:
 //! - [`plan`] at the cut: the row looked up as the signed-in account now (the merged view, exact
@@ -167,6 +174,109 @@ pub fn external_row(row: &JValue) -> bool {
         label: Vec::new(),
     };
     provider_egress::external_strict(Some(&provider))
+}
+
+/// noevia#2996 R2: whether this front prepares and runs a turn on the default row whose deployment has
+/// a key, which core keeps in Node (`provider-key`). Only with the switch on (`on`); only a deployment
+/// that is not external ([`external_row`] of core's default row: an external row's tool rules are
+/// core's, noevia#2731 item 5); and only when the engine address the turn goes to (`engine_base`, the
+/// model router's when there is one) is the deployment's own `baseUrl`, so the key goes nowhere Node
+/// would not send it. Without a key (unset or `local`) there is nothing to lift: `false`.
+pub fn default_key_served(
+    on: bool,
+    engine_base: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> bool {
+    if !on {
+        return false;
+    }
+    let deployment = crate::provider_deployment::deployment_from(env);
+    if deployment.key.is_empty() || deployment.key.as_str() == "local" {
+        return false;
+    }
+    !external_row(&deployment.row()) && same_base(engine_base, &deployment.base_url)
+}
+
+/// The deployment key a request of a default-row turn to the engine at `engine_base` carries, read
+/// through [`crate::provider_key::chat_row_key_in`] (the default row's read touches no file and no
+/// account): `None` unless [`default_key_served`]. For the native classifier call (core auto-router.cjs
+/// sends `headers(defaultProvider)`) and [`DefaultKey`].
+pub fn default_key_for(
+    on: bool,
+    engine_base: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<zeroize::Zeroizing<String>> {
+    if !default_key_served(on, engine_base, &env) {
+        return None;
+    }
+    let id = crate::provider_deployment::deployment_from(&env).id;
+    crate::provider_key::chat_row_key_in(Path::new(""), None, "", &id, &env)
+}
+
+/// An engine address without a trailing `/` or `/v1` (chat_prepare_native.rs `base_trimmed`).
+fn base_of(url: &str) -> &str {
+    let t = url.trim_end_matches('/');
+    t.strip_suffix("/v1").unwrap_or(t)
+}
+
+fn same_base(a: &str, b: &str) -> bool {
+    !base_of(a).is_empty() && base_of(a) == base_of(b)
+}
+
+/// The path chat_prepare_native.rs puts after the engine base for a turn's rounds (`upstreamUrl`).
+const COMPLETIONS: &str = "/v1/chat/completions";
+
+/// noevia#2996 R2: the bearer of a turn on the default row whose deployment has a key, as core
+/// providers.cjs `providerHeaders` sends it (`Authorization: Bearer <key>`), only on the turn's own
+/// `upstreamUrl` (every round, the fallback, the summary and the title go there).
+pub struct DefaultKey {
+    url: String,
+    key: zeroize::Zeroizing<String>,
+}
+
+impl DefaultKey {
+    /// The default row's key for the frame `p`, read through
+    /// [`crate::provider_key::chat_row_key`]; `None` with the switch off (`on`), on another row, or
+    /// where [`default_key_served`] says the turn is not this front's.
+    pub fn for_turn(on: bool, p: &Prepared) -> Option<Self> {
+        Self::for_turn_in(on, p, |k| std::env::var(k).ok())
+    }
+
+    /// [`Self::for_turn`] over any environment lookup.
+    pub fn for_turn_in(
+        on: bool,
+        p: &Prepared,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
+        if !on || p.provider.id != crate::provider_deployment::deployment_from(&env).id {
+            return None;
+        }
+        let base = p.upstream_url.strip_suffix(COMPLETIONS)?;
+        let key = default_key_for(on, base, &env)?;
+        Some(Self {
+            url: p.upstream_url.clone(),
+            key,
+        })
+    }
+
+    /// The `Authorization` value for a request to `url` (marked sensitive), `None` for any other address.
+    pub fn header(&self, url: &str) -> Option<reqwest::header::HeaderValue> {
+        if url != self.url {
+            return None;
+        }
+        let text = zeroize::Zeroizing::new(format!("Bearer {}", self.key.as_str()));
+        let mut value = reqwest::header::HeaderValue::from_str(&text).ok()?;
+        value.set_sensitive(true);
+        Some(value)
+    }
+}
+
+impl std::fmt::Debug for DefaultKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefaultKey")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How chat_native.rs runs a handed-off frame ([`setup`]).

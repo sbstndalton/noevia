@@ -362,7 +362,7 @@ async fn run_native(case: &JValue) -> NativeOut {
             if let Some(cause) = admit {
                 return (Role::Fast, Some(classify::skipped_entry(&cause)));
             }
-            let (r, _) = classify::ask(&url, roles.get("fast"), message, with_code).await;
+            let (r, _) = classify::ask(&url, roles.get("fast"), message, with_code, None).await;
             (r, None)
         }
     };
