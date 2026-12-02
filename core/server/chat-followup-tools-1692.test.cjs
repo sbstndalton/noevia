@@ -333,10 +333,11 @@ test('#1704: an applied entry under an unknown tool name sends no name to the cl
 // ── #3570 ───────────────────────────────────────────────────────────────────
 
 test('#3570: the thinking cap is for the whole reply: each tool round gets what is left, and the last is cut to a forced answer', async (t) => {
-  // A search turn: three model rounds, each thinking ~250 tokens (5 x 200 chars + the call frame) before a tool call.
-  // Low effort caps thinking at 512 tokens per reply. Before #3570 every round started again from 512 (three rounds
-  // thought 3 x 252 tokens uncut); now round 2 asks for 512 - 252 = 260 and round 3 for the floor, and is cut.
-  const think = () => Array.from({ length: 5 }, () => reasoning('x'.repeat(200)));
+  // A search turn: three model rounds, each thinking 700 chars (5 x 140) before a tool call. Low effort caps thinking at
+  // 512 tokens per reply. What a round spent is counted at 4 chars a token (as noevia-rs does), the cap's cut at
+  // CHARS_PER_TOKEN. Before #3570 every round asked for 512; now round 2 asks for 335 (512 less the 177 tokens of
+  // the 708 chars round 1 wrote: the helper's call frame adds 8), round 3 for 158 and is cut after two chunks.
+  const think = () => Array.from({ length: 5 }, () => reasoning('x'.repeat(140)));
   const replies = [
     [...think(), callFrame('tavily_search', 'c1', { query: 'a' })],
     [...think(), callFrame('tavily_search', 'c2', { query: 'b' })],
@@ -345,10 +346,10 @@ test('#3570: the thinking cap is for the whole reply: each tool round gets what 
   ];
   const project = { ...AUTO_PROJECT, reasoningEffort: 'low' };
   const r = await run(t, { message: FIRST, route: 'smart', project, gateOn: false, replies });
-  const caps = r.events.filter((e) => e.type === 'meta').map((e) => e.thinkingCap);
-  assert.deepEqual(caps, [512, 260, 64], 'the cap shrinks by what the earlier rounds wrote, down to the floor');
+  const caps = r.events.filter((e) => e.type === 'meta' && e.thinkingCap !== undefined).map((e) => e.thinkingCap);
+  assert.deepEqual(caps, [512, 335, 158], 'the cap shrinks by what the earlier rounds wrote');
   const thoughtChars = r.events.filter((e) => e.type === 'reasoning').reduce((n, e) => n + e.text.length, 0);
-  assert.ok(thoughtChars < 2500, `the third round was cut: ${thoughtChars} reasoning chars reached the client (3,024 uncut)`);
+  assert.ok(thoughtChars < 1800, `the third round was cut: ${thoughtChars} reasoning chars reached the client (2,100 uncut)`);
   assert.equal(r.requests.length, 4, 'three model rounds, then the forced answer');
   const forced = r.requests[3].body;
   assert.equal(forced.tools, undefined, 'the forced answer drops the tools');
@@ -365,6 +366,6 @@ test('#3570: a reply that stays inside its cap across rounds is not cut or chang
   const project = { ...AUTO_PROJECT, reasoningEffort: 'low' };
   const r = await run(t, { message: FIRST, route: 'smart', project, gateOn: false, replies });
   assert.equal(r.requests.length, 2);
-  assert.deepEqual(r.events.filter((e) => e.type === 'meta').map((e) => e.thinkingCap), [512, 460]);
+  assert.deepEqual(r.events.filter((e) => e.type === 'meta' && e.thinkingCap !== undefined).map((e) => e.thinkingCap), [512, 460]);
   assert.match(r.events.filter((e) => e.type === 'delta').map((e) => e.text).join(''), /Answer\./);
 });

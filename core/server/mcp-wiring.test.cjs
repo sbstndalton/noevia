@@ -496,3 +496,23 @@ test('the probe and the admin routes\' pending keys are gone: this client only c
   const code = require('node:fs').readFileSync(require('node:path').join(__dirname, 'mcp-wiring.cjs'), 'utf8').split('\n').filter((l) => !/^\s*(\/\/|\*)/.test(l)).join('\n');
   assert.doesNotMatch(code, /pendingHeaders|probeMcpAuth/);
 });
+
+test('#3570: the session close does not hold the tool result (it is this call\'s own session, closed in the background)', async () => {
+  const servers = [{ id: 'nc', url: 'http://nc/mcp', auth: 'bearer', tokenEnv: 'NC_TOKEN' }];
+  const mcpOverride = fakeMcp({ 'http://nc/mcp': [rawTool('nc_read', true)] });
+  let release; const held = new Promise((resolve) => { release = resolve; });
+  let closed = false;
+  const { wiring, scope } = build({ servers, env: { NC_TOKEN: 't' }, manifest: [{ id: 'nc-box', server: 'nc' }], mcp: mcpOverride });
+  await wiring.discoverMcpTools();
+  mcpOverride.disconnect = async (_url, session) => { await held; closed = true; mcpOverride.sessions[session].open = false; }; // after discovery, which does wait for its own closes
+  const out = await asUser(scope, 'alice', () => wiring.executeMcpToolCall('nc_read', { q: 1 }));
+  assert.equal(out, 'nc_read:{"q":1}', 'the result came back while the close is still pending');
+  assert.equal(closed, false);
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(closed, true, 'the close still runs');
+  // A close that throws never becomes a tool error or an unhandled rejection.
+  mcpOverride.disconnect = async () => { throw new Error('synthetic close failure'); };
+  assert.equal(await asUser(scope, 'alice', () => wiring.executeMcpToolCall('nc_read', { q: 2 })), 'nc_read:{"q":2}');
+  await new Promise((resolve) => setImmediate(resolve));
+});

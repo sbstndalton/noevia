@@ -1934,7 +1934,13 @@ function createChatHandler({
       if (also.length) console.log(`[chat] native executor would also need: ${also.join(', ')}`);
       handoffCounts.note(why, also);
     } else handoffCounts.note('not-requested');
-    const runTool = createToolExchange({ allowed: allowedToolNames, isWrite: isWriteTool, signal: chatSignal.signal });
+    const runToolRaw = createToolExchange({ allowed: allowedToolNames, isWrite: isWriteTool, signal: chatSignal.signal });
+    // #3570: where the reply's time goes (stage-timing.cjs): names and milliseconds, logged once when the reply is done.
+    const stages = require('./stage-timing.cjs').createStages();
+    const runTool = async (call, execute) => {
+      const startedAt = Date.now();
+      try { return await runToolRaw(call, execute); } finally { stages.add(`tool.${call.name}`, Date.now() - startedAt); }
+    };
     // In-flight revocation (#272): the loaded skills against the project as stored now. Once revoked
     // it stays revoked for the rest of the exchange: no further tool runs and no further model round
     // starts, and a round already streaming is cut off at its next check (at most once a second).
@@ -1965,6 +1971,7 @@ function createChatHandler({
     // (the account asks before this tool, the tool failed, or the chat was cancelled).
     // #3494: the client's copy of each tool result, bounded per result and per reply (tool-result-client.cjs).
     const clientToolText = require('./tool-result-client.cjs').createClientResultBudget();
+    let prefetchEmpty = false; // #3570: the gate's prefetch ran and its result was empty
     async function prefetchTool({ tool, args }) {
       // The policy is read for the signed-in account (chatUser, the same one whose blocked tools
       // were hidden above). The request's workspace is that account's own (index.cjs builds it
@@ -1981,15 +1988,18 @@ function createChatHandler({
       // the model makes itself (search-query.cjs), so "... Cite your sources." never reaches the search engine.
       const call = { id: `gate-${crypto.randomUUID()}`, name: tool, args: require('./search-query.cjs').cleanSearchArgs(tool, JSON.stringify(args), { anyTool: true }) };
       const index = toolOffset;
+      // #3570 (noevia-web#245): a search takes seconds; say so before it starts. The next status or the first text replaces it.
+      if (/search/i.test(call.name)) send({ type: 'status', id: 'searching', text: 'Searching\u2026' });
       send({ type: 'tool', index, name: call.name, args: call.args });
       const outcome = { failed: false };
-      const result = String(await runTool(call, async () => {
+      const result = String(await runToolRaw(call, async () => {
         const out = await executeToolCall(project, call.name, call.args, allowedToolNames, chatSignal.signal, outcome, { chatKey, exchangeKey, routes: toolRoutes });
         recordToolUse(chatWorkspace, call.name);
         return out;
       }));
       send({ type: 'tool_result', index, name: call.name, text: clientToolText(result) });
       toolOffset = index + 1;
+      prefetchEmpty = result.trim() === ''; // #3570
       const framed = frameUntrusted('tool result', call.name, reduceToolResult(result, { maxChars: TOOL_RESULT_CAP }).text);
       if (outcome.failed === true || /^ERROR\b/.test(result)) return null;
       if (holdForCloud(call.name, result)) return null;
@@ -2236,20 +2246,35 @@ function createChatHandler({
     // The gate's enforcement. prefetch: run the read now and hand the model its result as an
     // ordinary tool exchange; if it cannot run, fall through to require. require: force that
     // function on the first model turn only (tool_choice), retry once on a miss, then carry on.
+    const answerFromPrefetch = require('./answer-from-prefetch.cjs');
+    let toolRounds = answerFromPrefetch.MAX_TOOL_ROUNDS; // #3570: model rounds that may end in a tool call
+    let finalPass = false; // #1693: see below
+    stages.add('prepare', Date.now() - exchangeStartedAt);
     if (gate && gate.decision !== 'none' && allowedToolNames.has(gate.decision.tool) && !isWriteTool(gate.decision.tool)) {
       forcedTool = gate.decision.tool;
       if (gate.decision.mode === 'prefetch' && gate.decision.args) {
+        const prefetchStartedAt = Date.now();
         const fetched = await prefetchTool(gate.decision);
+        stages.add('prefetch', Date.now() - prefetchStartedAt);
         if (fetched) { roundMessages = fetched; forcedTool = null; }
         else toolGate.record('prefetch.failed', { tool: gate.decision.tool });
+        // #3570: the prefetch already ran the search (answer-from-prefetch.cjs): the model answers from a usable
+        // result, or gets one tool round after an empty or failed one; a turn with a write tool keeps its action round.
+        const afterPrefetch = answerFromPrefetch.plan({ tool: gate.decision.tool, prefetched: !!fetched, empty: prefetchEmpty,
+          writesOffered: activeTools.some((t) => isWriteTool(t.function?.name)) });
+        if (afterPrefetch.skipped) {
+          toolRounds = afterPrefetch.toolRounds;
+          if (afterPrefetch.finalPass) finalPass = true;
+          if (afterPrefetch.dropSearchTools) activeTools = activeTools.filter((t) => !answerFromPrefetch.searchesOrExtracts(t.function?.name));
+          stages.add('rounds.skipped', afterPrefetch.skipped);
+        }
       }
     }
     let announcedRetried = false; // #1552: one retry per reply for an announced but uncalled tool
     // #1693: tools ran but the reply has no answer yet (the last round spent on a tool call, or a round after tool
     // results that wrote only reasoning). One more round, with no tools, asks for the final answer.
-    let finalPass = false;
     const gatheredSources = []; // #1693: links from successful tool results, for the fallback when no answer comes
-    for (let round = 0; round < (finalPass ? 4 : 3) && !chatSignal.signal.aborted && !cloudHold; round++) {
+    for (let round = 0; round < (finalPass ? toolRounds + 1 : toolRounds) && !chatSignal.signal.aborted && !cloudHold; round++) {
       if (nextToolRoutes) { toolRoutes = new Map([...toolRoutes, ...nextToolRoutes]); nextToolRoutes = null; }
       if (revokedSkills()) break; // a loaded skill was disabled or changed: no further model round
       // #546: a Skill disabled while this request was being prepared (routing, RAG, vision,
@@ -2494,7 +2519,7 @@ function createChatHandler({
 
       // #1552: tools were offered and the reply ended on a promise ("I will read the full file...") with no
       // call. One more try, with what it wrote kept as narration and a note that nothing was read.
-      if (!forceChoice(round).tool_choice && toolCalls.size === 0 && sawAnything && !announcedRetried && round < 2
+      if (!forceChoice(round).tool_choice && toolCalls.size === 0 && sawAnything && !announcedRetried && round < toolRounds - 1
         && requestTools().tools && !chatSignal.signal.aborted && announcedAction.announcesToolAction(roundContent)) {
         announcedRetried = true;
         send({ type: 'preamble', text: roundContent });
@@ -2517,6 +2542,9 @@ function createChatHandler({
       // result ever arriving. After the last round the loop ends (the results
       // cannot be fed back to the model), but they are still streamed to the
       // user instead of dangling.
+      // #3570: where this round's time went (first output, then the whole round up to its tool calls).
+      if (roundFirstTokenMs !== null) stages.add(`round${round}.first`, roundFirstTokenMs);
+      stages.add(`round${round}`, Date.now() - roundStartedAt);
       if (toolCalls.size > 0) {
         // #1523: a search query is the question, not the request wrapper around it.
         for (const tc of toolCalls.values()) tc.args = tc.tooLarge ? '{}' : require('./search-query.cjs').cleanSearchArgs(tc.name, tc.args);
@@ -2891,13 +2919,13 @@ function createChatHandler({
       if (cloudHold) break; // #779 F2: a held tool result never goes on to the cloud model
       // #1693: tool results came back, but no answer: the last round was spent on a tool call, or a round after
       // the results wrote only reasoning. One bounded no-tools round asks for the final answer from them.
-      if (!finalPass && !chatSignal.signal.aborted && finalAnswer.needsFinalPass({ round, toolCalls: toolCalls.size, hasContent: roundHasContent })) {
+      if (!finalPass && !chatSignal.signal.aborted && finalAnswer.needsFinalPass({ round, toolCalls: toolCalls.size, hasContent: roundHasContent, lastToolRound: toolRounds - 1 })) {
         finalPass = true;
         roundMessages = [...roundMessages, { role: 'user', content: finalAnswer.FINAL_ANSWER_NOTE }];
         roundHasContent = false; roundContent = '';
         continue;
       }
-      if (finalPass || round === 2 || toolCalls.size === 0) break; // last round or no tools requested
+      if (finalPass || round === toolRounds - 1 || toolCalls.size === 0) break; // last round or no tools requested
       if (skillRevocation) break; // revoked during this round's tools: no supervisor call, one error
       const supervised = await require('./step-supervision.cjs').superviseNextStep(
         spaceId?.startsWith('diary') ? null : stepSupervision,
@@ -2951,6 +2979,8 @@ function createChatHandler({
       } }
       catch { /* a trace never changes the reply */ }
     }
+    if (exchangeFirstTokenMs !== null) stages.add('first', exchangeFirstTokenMs);
+    { const stageLine = stages.line(); if (stageLine) console.log(stageLine); } // #3570
     send({ type: 'done', model });
     // #1785: after a chat's first reply, a short title from the local model that just answered. Never on an off-box
     // turn (offBoxTurn): the message and the reply go nowhere for it. Saved only over the title derived from the first
