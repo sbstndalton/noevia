@@ -140,7 +140,7 @@ impl Verdicts {
         if arch.is_empty() {
             return false;
         }
-        if self.configured.iter().any(|a| *a == arch) {
+        if self.configured.contains(&arch) {
             return true;
         }
         self.learned
