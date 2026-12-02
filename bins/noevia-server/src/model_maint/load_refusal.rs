@@ -178,6 +178,13 @@ pub trait LoadFacts {
     }
     /// A refusal the shadow mode would have given (numbers and a model id only).
     fn shadow_note(&mut self, _line: &str) {}
+    /// Whether the preset keeps its KV cache in RAM (`no-kv-offload`, or `kv-offload` false, in its
+    /// own section or the global one). The front's preset reader keeps only the options it edits, so
+    /// this reads the models file's lines itself. A flag given to the router's command line or
+    /// environment is not visible.
+    fn kv_in_ram(&mut self, _model: &str) -> bool {
+        false
+    }
 }
 
 /// The engine machine's memory as a load sees it (the model manager's `GET /api/v1/host`).
@@ -283,34 +290,6 @@ fn ram_part(est: &JValue, vram_gib: f64, kv_in_ram: bool) -> Option<f64> {
     Some(kv + (total - kv - vram_gib).max(0.0))
 }
 
-/// Whether a preset keeps its KV cache in RAM: `no-kv-offload` set or bare, or `kv-offload` set
-/// false (`0`, `off`, `no`; the spelling `-kvo` maps to). The options are the preset's own over the
-/// global `[*]` section's, as the router reads them; if the two keys disagree the KV is taken as in
-/// RAM (the check then looks at more, never less). A flag given to the router's command line or
-/// environment (not the models file) is not visible here.
-fn kv_in_ram_of(profiled: &Profiled) -> bool {
-    let Profiled::Profile(p) = profiled else {
-        return false;
-    };
-    let truthy = |v: &str| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "" | "true" | "1" | "on" | "yes"
-        )
-    };
-    let falsy = |v: &str| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "false" | "0" | "off" | "no"
-        )
-    };
-    p.effective().iter().any(|(k, v)| match k.as_str() {
-        "no-kv-offload" => truthy(v),
-        "kv-offload" => falsy(v),
-        _ => false,
-    })
-}
-
 /// The preset revision a decision was made under (`None`: no presets).
 fn revision_of(profiled: &Profiled) -> Option<String> {
     match profiled {
@@ -332,7 +311,7 @@ fn freed_by_residents<H: LoadFacts, S: StateAccess + ?Sized>(
     for other in residents.iter().filter(|r| r.as_str() != model) {
         let profiled = host.profile(other);
         let est = footprint(host, state, other, &profiled).ok()??;
-        freed += ram_part(&est, vram_gib, kv_in_ram_of(&profiled))?;
+        freed += ram_part(&est, vram_gib, host.kv_in_ram(other))?;
     }
     Some(freed)
 }
@@ -362,7 +341,7 @@ fn machine_verdict<H: LoadFacts, S: StateAccess + ?Sized>(
     };
     // Whether the KV cache is in RAM is known before the machine is read: a preset that keeps it
     // there is checked even when its estimate fits the cards.
-    let kv_in_ram = kv_in_ram_of(&profiled);
+    let kv_in_ram = host.kv_in_ram(model);
     let Some(machine) = host.machine_ram(total, kv_in_ram) else {
         return Decision::Proceed;
     };
@@ -1236,6 +1215,12 @@ impl<L: FnMut() -> Read2> LoadFacts for FrontFacts<L> {
     }
     fn shadow_note(&mut self, line: &str) {
         eprintln!("{line}");
+    }
+    fn kv_in_ram(&mut self, model: &str) -> bool {
+        match &self.presets {
+            Some(Ok(p)) => p.kv_in_ram(model),
+            _ => false,
+        }
     }
 }
 

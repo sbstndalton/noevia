@@ -32,6 +32,8 @@ struct Host {
     fresh_fails: bool,
     /// Per-model profiles (the others get `profile`).
     profiles: Vec<(String, Profiled)>,
+    /// The models whose preset keeps the KV cache in RAM.
+    kv_models: Vec<String>,
     /// The cards' VRAM as the front last read it (`None`: never).
     known_vram: Option<f64>,
     /// How many times each fact was asked for.
@@ -62,6 +64,7 @@ impl Host {
             fresh_fails: false,
             known_vram: None,
             profiles: Vec::new(),
+            kv_models: Vec::new(),
             machine_calls: 0,
             fresh_calls: 0,
             resident_calls: 0,
@@ -129,6 +132,9 @@ impl LoadFacts for Host {
     }
     fn shadow_note(&mut self, line: &str) {
         self.notes.push(line.to_owned());
+    }
+    fn kv_in_ram(&mut self, model: &str) -> bool {
+        self.kv_models.iter().any(|m| m == model)
     }
 }
 
@@ -1571,14 +1577,6 @@ fn est_kv(total: f64, kv: f64) -> JValue {
     e
 }
 
-fn no_kv_offload() -> Profiled {
-    Profiled::Profile(profile(
-        Some(REV_A),
-        &[("ctx-size", "8192")],
-        &[("no-kv-offload", "true")],
-    ))
-}
-
 fn decide_at(h: &mut Host, state: &mut LoadState, now: f64) -> Decision {
     h.now = now;
     over_budget(h, state, "m")
@@ -1684,7 +1682,7 @@ fn a_swap_credits_the_kv_of_a_resident_no_kv_offload_preset() {
     // A resident with its KV on the cards frees nothing by estimate: refused.
     assert_eq!(code(&decide(&mut h)), "inference_budget");
     // The same resident as a `no-kv-offload` preset holds 18 GiB of RAM: 30 + 18 - 4 = 44 >= 30.2.
-    h.profiles = vec![("a".to_owned(), no_kv_offload())];
+    h.kv_models = vec!["a".to_owned()];
     assert_eq!(decide(&mut h), Decision::Proceed);
     // Credit is only what it holds: a smaller KV is not enough.
     h.estimates_by_model = vec![("a".to_owned(), Ok(est_kv(28.0, 2.0)))];
@@ -1705,23 +1703,12 @@ fn a_no_kv_offload_preset_is_checked_for_its_kv_in_ram() {
     // On the cards entirely: needs no RAM.
     assert_eq!(decide(&mut h), Decision::Proceed);
     // Its KV in RAM: 12 GiB needed, 8 - 4 = 4 free.
-    h.profile = no_kv_offload();
+    h.kv_models = vec!["m".to_owned()];
     let d = decide(&mut h);
     assert_eq!(
         refused(&d).get("machine").get("neededGib").as_num(),
         Some(12.0)
     );
-    // Bare flag spellings count too, and `false` does not.
-    for (v, refuses) in [
-        ("1", true),
-        ("", true),
-        ("TRUE", true),
-        ("false", false),
-        ("0", false),
-    ] {
-        h.profile = Profiled::Profile(profile(Some(REV_A), &[], &[("no-kv-offload", v)]));
-        assert_eq!(decide(&mut h) != Decision::Proceed, refuses, "{v:?}");
-    }
 }
 
 // ── Review of #800: F1, F2, F4, F6 ────────────────────────────────────────────────────────────
@@ -1739,7 +1726,7 @@ fn a_no_kv_offload_preset_that_fits_the_cards_is_still_read_and_checked() {
     assert_eq!(decide(&mut h), Decision::Proceed);
     assert_eq!(h.machine_calls, 0);
     // KV in RAM: the machine is read and 12 GiB > 8 - 4 refuses.
-    h.profile = no_kv_offload();
+    h.kv_models = vec!["m".to_owned()];
     let d = decide(&mut h);
     assert_eq!(h.machine_calls, 1);
     assert_eq!(
@@ -1824,37 +1811,4 @@ fn shadow_compares_whole_gib() {
     });
     decide_at(&mut h, &mut state, T0);
     assert_eq!(h.notes.len(), 2);
-}
-
-/// F6: the KV is in RAM for `no-kv-offload` in the preset or in the global section, unless the
-/// preset says otherwise, and for `kv-offload` set false.
-#[test]
-fn the_kv_flag_is_read_from_both_spellings_and_the_global_section() {
-    let kv = |defaults: &[(&str, &str)], options: &[(&str, &str)]| {
-        kv_in_ram_of(&Profiled::Profile(profile(Some(REV_A), defaults, options)))
-    };
-    assert!(!kv(&[], &[]));
-    // The global `[*]` section (the defaults) holds it for every preset.
-    assert!(kv(&[("no-kv-offload", "true")], &[]));
-    // The preset's own value wins over the global one.
-    assert!(!kv(
-        &[("no-kv-offload", "true")],
-        &[("no-kv-offload", "false")]
-    ));
-    assert!(kv(&[], &[("no-kv-offload", "")]));
-    // The other spelling.
-    for v in ["false", "0", "off", "no", "FALSE"] {
-        assert!(kv(&[], &[("kv-offload", v)]), "{v}");
-    }
-    for v in ["true", "1", "on"] {
-        assert!(!kv(&[], &[("kv-offload", v)]), "{v}");
-    }
-    // Both given and disagreeing: the check looks at more, not less.
-    assert!(kv(
-        &[],
-        &[("no-kv-offload", "true"), ("kv-offload", "true")]
-    ));
-    assert!(kv(&[("kv-offload", "false")], &[]));
-    // No presets: nothing to read.
-    assert!(!kv_in_ram_of(&Profiled::NoPresets));
 }
