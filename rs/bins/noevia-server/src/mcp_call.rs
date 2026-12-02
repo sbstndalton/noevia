@@ -420,7 +420,8 @@ fn limited<T>(limits: &Mutex<RateLimit>, f: impl FnOnce(&mut RateLimit) -> T) ->
 /// core `executeMcpToolCall(name, args, signal, serverId)` from the routed server on (see the module docs).
 pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request) -> Answer {
     let name = req.name.as_str();
-    // core `new Map(MCP_SERVERS.map(...))`: of two servers with one id, the later (the directory's) wins.
+    // core `new Map(MCP_SERVERS.map(...))`: of two servers with one id, the later wins. The live list never
+    // holds two (a directory server cannot take an operator server's id, #2535: `with_directory`).
     let servers = b.servers().await;
     let Some(server) = servers.iter().rev().find(|s| s.id == req.server).cloned() else {
         return Answer::plain(format!(
