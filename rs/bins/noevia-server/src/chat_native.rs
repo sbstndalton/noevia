@@ -509,17 +509,63 @@ pub(crate) fn strip_client_header(headers: &mut axum::http::HeaderMap) {
 /// The headers that ask core for the hand-off: the secret, and what this executor runs (core keeps a turn
 /// needing anything it does not name, such as instruction skills, in Node). With [`RoutedLocal::On`] the caps
 /// also name [`ROUTED_LOCAL_CAP`].
+///
+/// With [`ChatProviders::On`] the caps also name [`PROVIDERS_CAP`] (after everything else), so core hands
+/// off a plain provider row's turn, which chat_provider.rs runs (noevia#2996 stage A2). Off, the value is
+/// exactly what it was.
 pub(crate) fn handoff_headers(
     token: HeaderValue,
     routed_local: RoutedLocal,
+    providers: ChatProviders,
 ) -> [(&'static str, HeaderValue); 2] {
+    let caps = match providers {
+        ChatProviders::Off => HeaderValue::from_static(routed_local.caps()),
+        ChatProviders::On => {
+            HeaderValue::from_str(&format!("{},{PROVIDERS_CAP}", routed_local.caps()))
+                .unwrap_or_else(|_| HeaderValue::from_static(routed_local.caps()))
+        }
+    };
     [
         (HANDOFF_HEADER, token),
-        (
-            chat_turn::handoff::HANDOFF_CAPS_HEADER,
-            HeaderValue::from_static(routed_local.caps()),
-        ),
+        (chat_turn::handoff::HANDOFF_CAPS_HEADER, caps),
     ]
+}
+
+/// The caps token of a front that runs a plain provider row's turn itself (core rust-chat-native.cjs
+/// `plainProviderRow`; chat-upstream `refusal::CAP` predicts core's answer with it).
+pub const PROVIDERS_CAP: &str = chat_upstream::refusal::CAP;
+
+/// The switch for [`PROVIDERS_CAP`].
+pub const PROVIDERS_SWITCH: &str = "NOEVIA_RUST_CHAT_PROVIDERS";
+
+/// Whether the hand-off names [`PROVIDERS_CAP`] (`NOEVIA_RUST_CHAT_PROVIDERS`, config.rs; noevia#2996 stage A2).
+///
+/// Named, core hands off a plain provider row's turn (non-default, no Inference machine, not external, not
+/// the sign-in provider, no route target) and this executor calls the row itself over chat-upstream's
+/// provider host, its key read only through provider_key.rs `chat_row_key` (bound keys open only on their
+/// own row). Off (the default), every provider row's turn stays in Node, as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatProviders {
+    /// Not named (the default).
+    #[default]
+    Off,
+    /// Named.
+    On,
+}
+
+impl ChatProviders {
+    /// `NOEVIA_RUST_CHAT_PROVIDERS`: unset, empty or `0` is off; `1` is on; anything else refuses startup,
+    /// and so does `1` in a build without the provider store (`rust-storage-reads`).
+    pub fn parse(value: Option<&str>) -> Result<ChatProviders, String> {
+        match value.map(str::trim).unwrap_or("") {
+            "" | "0" => Ok(ChatProviders::Off),
+            "1" if cfg!(feature = "rust-storage-reads") => Ok(ChatProviders::On),
+            "1" => Err(format!(
+                "{PROVIDERS_SWITCH}=1 needs a build with the provider store (rust-storage-reads)"
+            )),
+            _ => Err(format!("{PROVIDERS_SWITCH} must be unset, 0 or 1")),
+        }
+    }
 }
 
 /// The caps token for a turn routing modes kept local (core rust-chat-native.cjs `ROUTED_LOCAL_CAP`;
@@ -690,6 +736,31 @@ async fn drive_prepared(
     if let Some(body) = shadow {
         crate::chat_prepare_shadow::spawn(Arc::clone(&app), user_dir.clone(), body, frame);
     }
+    // noevia#2996 stage A2: a plain provider row's turn (chat_provider.rs), only from a front that named
+    // `providers` (NOEVIA_RUST_CHAT_PROVIDERS); every other frame runs on the front's host as before.
+    #[cfg(feature = "rust-storage-reads")]
+    let provider = {
+        let offered = app.config.chat_providers == ChatProviders::On;
+        match crate::chat_provider::setup(&app, offered, &data_dir, &user, &p).await {
+            crate::chat_provider::Setup::Plain => None,
+            crate::chat_provider::Setup::Refused => {
+                Journal::fail(&app, &user, p.diary_journal.clone());
+                let e = js::obj([
+                    ("type", js::s("error")),
+                    ("text", js::s(native::FAILED_TEXT)),
+                ]);
+                let _ = tx.send(Bytes::from(format!("{}\n", js::stringify(&e))));
+                return;
+            }
+            crate::chat_provider::Setup::Provider(turn) => Some(turn),
+        }
+    };
+    #[cfg(feature = "rust-storage-reads")]
+    let client = provider
+        .as_ref()
+        .map_or_else(engine_client, |turn| turn.client());
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let client = engine_client();
     // #2936: where this turn's user message sits in the transcript when the turn starts; a card answered
     // after the client left runs only while the transcript still ends there (same length, same entry).
     let answers = match p
@@ -722,7 +793,7 @@ async fn drive_prepared(
         lease_token: Mutex::new(None),
         lease_model: Mutex::new(None),
         approvals,
-        client: engine_client(),
+        client,
         hold: tokio::sync::watch::Sender::new(false),
         answers,
         turn_fence: p.turn_fence.clone(),
@@ -758,6 +829,23 @@ async fn drive_prepared(
     };
     let process = process();
     let helpers = helpers();
+    #[cfg(feature = "rust-storage-reads")]
+    let ended = match provider {
+        None => native::run(&*host, process, &helpers, &p).await,
+        Some(turn) => match (*turn).run(&*host, process, &helpers, &p).await {
+            Ok(ended) => ended,
+            Err(e) => {
+                // plan() only cuts what ProviderHost takes; refused all the same if they ever differ.
+                eprintln!("chat native: provider turn not run: {e:?}");
+                host.emit(&js::obj([
+                    ("type", js::s("error")),
+                    ("text", js::s(native::FAILED_TEXT)),
+                ]));
+                native::Ended::Error
+            }
+        },
+    };
+    #[cfg(not(feature = "rust-storage-reads"))]
     let ended = native::run(&*host, process, &helpers, &p).await;
     ticks.abort();
     // A tick already writing may outlive the abort: the gate holds the turn's end until it is done (review F1).
@@ -2965,11 +3053,64 @@ mod tests {
             (RoutedLocal::On, HANDOFF_CAPS_ROUTED_LOCAL.as_str()),
         ] {
             let [(secret_name, secret), (caps_name, value)] =
-                handoff_headers(token.clone(), switch);
+                handoff_headers(token.clone(), switch, ChatProviders::Off);
             assert_eq!(secret_name, HANDOFF_HEADER);
             assert_eq!(secret, token);
             assert_eq!(caps_name, chat_turn::handoff::HANDOFF_CAPS_HEADER);
             assert_eq!(value.to_str().unwrap(), caps);
+        }
+    }
+
+    /// noevia#2996 stage A2: `NOEVIA_RUST_CHAT_PROVIDERS` names `providers` only when on, after every
+    /// other token (the routed-local one included); off, the header is today's byte for byte.
+    #[test]
+    fn chat_providers_reads_unset_0_and_1_and_names_the_token_only_when_on() {
+        assert_eq!(ChatProviders::parse(None), Ok(ChatProviders::Off));
+        assert_eq!(ChatProviders::parse(Some("")), Ok(ChatProviders::Off));
+        assert_eq!(ChatProviders::parse(Some(" 0 ")), Ok(ChatProviders::Off));
+        assert_eq!(ChatProviders::parse(Some(" 1 ")), Ok(ChatProviders::On));
+        for bad in ["true", "on", "yes", "2", "providers", "1,1"] {
+            assert!(ChatProviders::parse(Some(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(ChatProviders::default(), ChatProviders::Off);
+        assert_eq!(PROVIDERS_CAP, "providers");
+        assert!(!chat_turn::handoff::HANDOFF_CAPS
+            .split(',')
+            .any(|t| t == PROVIDERS_CAP));
+        let token = HeaderValue::from_static("qa-secret");
+        for (routed, providers, caps) in [
+            (
+                RoutedLocal::Off,
+                ChatProviders::Off,
+                chat_turn::handoff::HANDOFF_CAPS.to_string(),
+            ),
+            (
+                RoutedLocal::On,
+                ChatProviders::Off,
+                HANDOFF_CAPS_ROUTED_LOCAL.to_string(),
+            ),
+            (
+                RoutedLocal::Off,
+                ChatProviders::On,
+                format!("{},providers", chat_turn::handoff::HANDOFF_CAPS),
+            ),
+            (
+                RoutedLocal::On,
+                ChatProviders::On,
+                format!("{},providers", HANDOFF_CAPS_ROUTED_LOCAL.as_str()),
+            ),
+        ] {
+            let [(_, secret), (caps_name, value)] =
+                handoff_headers(token.clone(), routed, providers);
+            assert_eq!(secret, token);
+            assert_eq!(caps_name, chat_turn::handoff::HANDOFF_CAPS_HEADER);
+            assert_eq!(value.to_str().unwrap(), caps, "{routed:?} {providers:?}");
+            // What core reads from it (chat-upstream's mirror of its caps parsing).
+            let named = chat_upstream::refusal::caps(value.to_str().unwrap());
+            assert_eq!(
+                named.contains(&PROVIDERS_CAP),
+                providers == ChatProviders::On
+            );
         }
     }
 

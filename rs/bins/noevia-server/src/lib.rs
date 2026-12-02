@@ -37,6 +37,9 @@ pub mod chat_mirror;
 pub mod chat_native;
 pub mod chat_prepare_native;
 pub mod chat_prepare_shadow;
+// noevia#2996 stage A2: a plain provider row's turn on the native executor (NOEVIA_RUST_CHAT_PROVIDERS).
+#[cfg(feature = "rust-storage-reads")]
+pub mod chat_provider;
 pub mod chat_saves;
 pub mod chat_tool_move_native;
 pub mod chat_turn;

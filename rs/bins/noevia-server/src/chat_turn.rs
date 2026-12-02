@@ -304,6 +304,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 extra.extend(crate::chat_native::handoff_headers(
                     handoff,
                     app.config.chat_routed_local,
+                    app.config.chat_providers,
                 ));
                 app.proxy
                     .relay(conn.peer, req, target, &extra, RELAY_LIMIT)

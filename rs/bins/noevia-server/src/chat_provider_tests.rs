@@ -1,0 +1,576 @@
+//! chat_provider.rs tests (noevia#2996 stage A2). Synthetic keys and QA rows only.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::*;
+use chat_upstream::binding::{recheck, Binding, Now, Recheck};
+use chat_upstream::host::Rows;
+use std::sync::Mutex;
+
+const USER: &str = "00000000-0000-4000-8000-0000000000aa";
+const OTHER: &str = "00000000-0000-4000-8000-0000000000bb";
+const URL: &str = "https://qa-provider.example/v1/chat/completions";
+
+/// An account store from a script: the account's state as of each read.
+struct Script(Mutex<Option<User>>);
+
+impl Script {
+    fn member() -> Script {
+        Script(Mutex::new(Some(member())))
+    }
+    fn admin() -> Script {
+        Script(Mutex::new(Some(User {
+            id: Some(USER.into()),
+            admin: true,
+        })))
+    }
+    fn set(&self, u: Option<User>) {
+        *self.0.lock().unwrap() = u;
+    }
+}
+
+impl Accounts for &Script {
+    fn active(&self, _id: &str) -> Option<User> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+fn keys() -> SecretKeys {
+    SecretKeys::from_existing_bytes(zeroize::Zeroizing::new(vec![7u8; 32]), None).unwrap()
+}
+
+/// `enc:v1` (no binding).
+fn sealed(k: &SecretKeys, plain: &str) -> String {
+    k.seal(plain, None, &[1u8; 12]).unwrap()
+}
+
+/// `enc:v2` bound to `owner`'s file (`None`: the shared file) and row `row`.
+fn bound(k: &SecretKeys, owner: Option<&str>, row: &str, plain: &str) -> String {
+    let who = match owner {
+        Some(a) => secret_envelope::Owner::Account(a),
+        None => secret_envelope::Owner::Shared,
+    };
+    let b = secret_envelope::Binding::provider_key(who, row).unwrap();
+    k.seal_bound(plain, &b, &[2u8; 12]).unwrap()
+}
+
+fn write_rows(dir: &Path, shared: bool, rows: &str) {
+    let file = if shared {
+        dir.join("shared-providers.json")
+    } else {
+        let d = dir.join("users").join(USER);
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("providers.json")
+    };
+    std::fs::write(file, format!(r#"{{"providers":[{rows}]}}"#)).unwrap();
+}
+
+fn row_with(id: &str, key: &str, base: &str, extra: &str) -> String {
+    format!(r#"{{"id":"{id}","label":"QA provider","baseUrl":"{base}","apiKey":"{key}"{extra}}}"#)
+}
+
+fn own_row(key: &str, base: &str, extra: &str) -> String {
+    row_with("qa-provider", key, base, extra)
+}
+
+fn frame(extra: &str) -> Prepared {
+    let f = js_json::parse(&format!(
+        r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"qa-provider","label":"QA provider","localEngine":false,"capabilities":null}},
+"upstreamUrl":"{URL}","limitScope":"qa","messages":[],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"qa-chat","key":"qa-chat","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"qa-chat","firstMessage":"QA","enabled":false}}}},
+"turn":{{"message":"QA","streamIdleMs":0}}{extra}}}"#
+    ))
+    .unwrap();
+    Prepared::read(&f).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+const HOSTED: &str = r#","runtimeLimit":{"tokens":32768,"source":"Default for hosted providers"}"#;
+
+fn row(json: &str) -> JValue {
+    js_json::parse(json).unwrap()
+}
+
+fn facts<'a>(user: Option<&'a User>, row: Option<&'a JValue>, origins: &'a str) -> Facts<'a> {
+    Facts {
+        offered: true,
+        default_id: "default",
+        user,
+        row,
+        member_origins: origins,
+        now_ms: 1_000.0,
+    }
+}
+
+fn member() -> User {
+    User {
+        id: Some(USER.into()),
+        admin: false,
+    }
+}
+
+fn front_rows<'a>(script: &'a Script, dir: &Path, k: Option<SecretKeys>) -> FrontRows<&'a Script> {
+    FrontRows::new(script, dir.to_path_buf(), USER.into(), "default".into(), k)
+}
+
+#[test]
+fn without_the_offer_or_on_the_default_row_the_turn_runs_as_before() {
+    let u = member();
+    let r = row(&own_row("", "https://qa-provider.example/v1", ""));
+    let mut f = facts(Some(&u), Some(&r), "https://qa-provider.example");
+    f.offered = false;
+    // Switch off: today's path, whatever the frame says (core never hands such a turn off then).
+    assert_eq!(plan(&frame(HOSTED), &f), Plan::Plain);
+    assert_eq!(plan(&frame(""), &f), Plan::Plain);
+    // The default row: today's path with the switch on too (its deployment key stays core's).
+    f.offered = true;
+    let mut local = frame("");
+    local.provider.id = "default".into();
+    assert_eq!(plan(&local, &f), Plan::Plain);
+}
+
+#[test]
+fn a_member_own_row_is_cut_and_bound_to_the_frame() {
+    let u = member();
+    let r = row(&own_row("", "https://qa-provider.example/v1/", ""));
+    let p = frame(HOSTED);
+    let Plan::Provider(c) = plan(
+        &p,
+        &facts(Some(&u), Some(&r), "https://qa-provider.example"),
+    ) else {
+        panic!("not cut")
+    };
+    assert_eq!(c.target.url, URL);
+    assert_eq!(c.binding.user, USER);
+    assert_eq!(c.binding.provider_id, "qa-provider");
+    assert_eq!(c.binding.model, "qa-model");
+    assert_eq!(c.binding.chat_key.as_deref(), Some("qa-chat"));
+    assert!((c.binding.expires_ms - (1_000.0 + BINDING_MS)).abs() < f64::EPSILON);
+    // A stated context is the limit the frame must carry.
+    let r = row(&own_row(
+        "",
+        "https://qa-provider.example",
+        r#","contextTokens":65536"#,
+    ));
+    let f = facts(Some(&u), Some(&r), "https://qa-provider.example");
+    assert_eq!(plan(&p, &f), Plan::Refuse(LIMIT));
+    let stated = frame(r#","runtimeLimit":{"tokens":65536,"source":"Provider setting"}"#);
+    assert!(matches!(plan(&stated, &f), Plan::Provider(_)));
+}
+
+#[test]
+fn a_frame_that_disagrees_with_the_row_is_refused() {
+    let u = member();
+    let r = row(&own_row("", "https://qa-provider.example/v1", ""));
+    let f = facts(Some(&u), Some(&r), "https://qa-provider.example");
+    assert_eq!(plan(&frame(""), &f), Plan::Refuse(LIMIT), "no runtimeLimit");
+    let mut leased = frame(HOSTED);
+    leased.model_lease = true;
+    assert_eq!(plan(&leased, &f), Plan::Refuse(LOCAL_ENGINE));
+    let mut titled = frame(HOSTED);
+    titled.title.enabled = true;
+    assert_eq!(plan(&titled, &f), Plan::Refuse(LOCAL_ENGINE));
+    let mut managed = frame(HOSTED);
+    managed.manager_enabled = true;
+    assert_eq!(plan(&managed, &f), Plan::Refuse(LOCAL_ENGINE));
+    let mut moved = frame(HOSTED);
+    moved.upstream_url = "https://elsewhere.example/v1/chat/completions".into();
+    assert_eq!(plan(&moved, &f), Plan::Refuse(ADDRESS));
+    let r2 = row(&own_row("", "https://qa-provider.example/other", ""));
+    let f2 = facts(Some(&u), Some(&r2), "https://qa-provider.example");
+    assert_eq!(plan(&frame(HOSTED), &f2), Plan::Refuse(ADDRESS));
+}
+
+#[test]
+fn node_refusals_and_missing_facts_are_refused() {
+    let u = member();
+    let r = row(&own_row("", "https://qa-provider.example/v1", ""));
+    // A member's own row whose origin is not approved: Node answers 400.
+    assert_eq!(
+        plan(&frame(HOSTED), &facts(Some(&u), Some(&r), "")),
+        Plan::Refuse(NODE_REFUSES)
+    );
+    // An administrator's turn is not held to the member list.
+    let admin = User {
+        id: Some(USER.into()),
+        admin: true,
+    };
+    assert!(matches!(
+        plan(&frame(HOSTED), &facts(Some(&admin), Some(&r), "")),
+        Plan::Provider(_)
+    ));
+    // A shared row is not the member's own: no origin check.
+    let shared = row(&own_row(
+        "",
+        "https://qa-provider.example/v1",
+        r#","shared":true"#,
+    ));
+    assert!(matches!(
+        plan(&frame(HOSTED), &facts(Some(&u), Some(&shared), "")),
+        Plan::Provider(_)
+    ));
+    let origins = "https://qa-provider.example";
+    assert_eq!(
+        plan(&frame(HOSTED), &facts(None, Some(&r), origins)),
+        Plan::Refuse(NO_ACCOUNT)
+    );
+    assert_eq!(
+        plan(&frame(HOSTED), &facts(Some(&u), None, origins)),
+        Plan::Refuse(ROW_MISSING)
+    );
+    let no_base = row(r#"{"id":"qa-provider","label":"QA provider","baseUrl":7}"#);
+    assert_eq!(
+        plan(&frame(HOSTED), &facts(Some(&u), Some(&no_base), origins)),
+        Plan::Refuse(NODE_THROWS)
+    );
+    // The sign-in provider is never this front's (read as turned off: Node's own 409).
+    let sign_in = row(
+        r#"{"id":"qa-provider","kind":"chatgpt-oauth","label":"QA","baseUrl":"https://qa-provider.example"}"#,
+    );
+    assert_eq!(
+        plan(&frame(HOSTED), &facts(Some(&u), Some(&sign_in), origins)),
+        Plan::Refuse(NODE_REFUSES)
+    );
+}
+
+#[test]
+fn an_external_row_is_refused_as_core_refuses_it() {
+    let u = member();
+    let origins = "https://qa-provider.example";
+    // Flagged external by the server (a route target's row).
+    let flagged = row(&own_row(
+        "",
+        "https://qa-provider.example/v1",
+        r#","external":true"#,
+    ));
+    assert_eq!(
+        plan(&frame(HOSTED), &facts(Some(&u), Some(&flagged), origins)),
+        Plan::Refuse(EXTERNAL)
+    );
+    // Only `true` flags it (provider-egress.cjs reads `external === true`).
+    for not_flagged in [
+        r#","external":"yes""#,
+        r#","external":1"#,
+        r#","external":false"#,
+    ] {
+        let r = row(&own_row("", "https://qa-provider.example/v1", not_flagged));
+        assert!(
+            matches!(
+                plan(&frame(HOSTED), &facts(Some(&u), Some(&r), origins)),
+                Plan::Provider(_)
+            ),
+            "{not_flagged}"
+        );
+    }
+    // A trial-terms host, also behind user information and in another case.
+    for base in [
+        "https://qa.nvidia.com/v1",
+        "https://NVIDIA.com/v1",
+        "https://qa:secret@qa.nvidia.com/v1",
+    ] {
+        assert!(external_row(&row(&own_row("", base, ""))), "{base}");
+    }
+    assert!(!external_row(&row(&own_row(
+        "",
+        "https://notnvidia.com/v1",
+        ""
+    ))));
+    assert!(!external_row(&row(&own_row(
+        "",
+        "https://qa-provider.example/v1",
+        ""
+    ))));
+    // An address the rules cannot be sure about counts as external.
+    assert!(external_row(&row(&own_row(
+        "",
+        "https://xn--qa-provider.example/v1",
+        ""
+    ))));
+    // The sign-in kind is external too.
+    assert!(external_row(&row(
+        r#"{"id":"qa-provider","kind":"chatgpt-oauth","baseUrl":"https://qa-provider.example"}"#
+    )));
+}
+
+fn rechecked(rows: &FrontRows<&Script>, b: &Binding) -> Recheck {
+    let n = rows.now(b);
+    recheck(
+        b,
+        &Now {
+            user: &n.user,
+            user_active: n.user_active,
+            row: n.row.as_ref(),
+            member_own: n.member_own,
+            origin_approved: n.origin_approved,
+        },
+    )
+}
+
+/// The re-check over the real provider files: passes as cut; a moved address, a deleted row, a
+/// disabled account each fail it; the key is opened per request (rotation picked up; unreadable or
+/// empty: none).
+#[test]
+fn front_rows_read_the_files_as_they_are_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = keys();
+    write_rows(
+        dir.path(),
+        false,
+        &own_row(
+            &sealed(&k, "qa-key-1"),
+            "https://qa-provider.example/v1",
+            "",
+        ),
+    );
+    let script = Script::admin();
+    let admin = script.0.lock().unwrap().clone().unwrap();
+    let found = row_of(dir.path(), USER, "qa-provider", "default").expect("own row");
+    let Plan::Provider(c) = plan(&frame(HOSTED), &facts(Some(&admin), Some(&found), "")) else {
+        panic!("not cut")
+    };
+    let rows = front_rows(&script, dir.path(), Some(keys()));
+    assert_eq!(rechecked(&rows, &c.binding), Recheck::Ok);
+    assert_eq!(rows.key("qa-provider").as_deref(), Some("qa-key-1"));
+    assert_eq!(
+        rows.key("default"),
+        None,
+        "the default row's key is never read here"
+    );
+
+    // Key rotated: the next request reads the new one; the binding still holds.
+    write_rows(
+        dir.path(),
+        false,
+        &own_row(
+            &sealed(&k, "qa-key-2"),
+            "https://qa-provider.example/v1",
+            "",
+        ),
+    );
+    assert_eq!(rechecked(&rows, &c.binding), Recheck::Ok);
+    assert_eq!(rows.key("qa-provider").as_deref(), Some("qa-key-2"));
+
+    // Sealed under another key: unreadable, so no bearer (openProviderKey gives '').
+    let other =
+        SecretKeys::from_existing_bytes(zeroize::Zeroizing::new(vec![9u8; 32]), None).unwrap();
+    write_rows(
+        dir.path(),
+        false,
+        &own_row(
+            &sealed(&other, "qa-key-3"),
+            "https://qa-provider.example/v1",
+            "",
+        ),
+    );
+    assert_eq!(rows.key("qa-provider"), None);
+    write_rows(
+        dir.path(),
+        false,
+        &own_row("", "https://qa-provider.example/v1", ""),
+    );
+    assert_eq!(rows.key("qa-provider"), None);
+    assert_eq!(
+        front_rows(&script, dir.path(), None).key("qa-provider"),
+        None
+    );
+
+    // The address moved: the settings changed during this reply.
+    write_rows(
+        dir.path(),
+        false,
+        &own_row("", "https://qa-moved.example/v1", ""),
+    );
+    assert_ne!(rechecked(&rows, &c.binding), Recheck::Ok);
+    // The row deleted.
+    write_rows(dir.path(), false, "");
+    assert_eq!(rechecked(&rows, &c.binding), Recheck::RowGone);
+    // Back, then the account disabled.
+    write_rows(
+        dir.path(),
+        false,
+        &own_row("", "https://qa-provider.example/v1", ""),
+    );
+    assert_eq!(rechecked(&rows, &c.binding), Recheck::Ok);
+    script.set(None);
+    assert_eq!(rechecked(&rows, &c.binding), Recheck::UserChanged);
+}
+
+/// noevia#2996: the chat turn's key read opens a key bound to its own row (the account's file or the
+/// shared file) and an unbound `enc:v1` key, and never a bound key copied to another row, another
+/// account's binding or the other file: those send no bearer.
+#[test]
+fn front_rows_open_bound_keys_only_on_their_own_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = keys();
+    let base = "https://qa-provider.example/v1";
+    let mine = bound(&k, Some(USER), "qa-provider", "sk-qa-bound-private");
+    let team = bound(&k, None, "qa-shared", "sk-qa-bound-shared");
+    let elsewhere = bound(&k, Some(OTHER), "qa-foreign", "sk-qa-other-account");
+    write_rows(
+        dir.path(),
+        false,
+        &[
+            own_row(&mine, base, ""),
+            row_with("qa-unbound", &sealed(&k, "sk-qa-unbound"), base, ""),
+            // The same ciphertext on another row of the same file.
+            row_with("qa-moved", &mine, base, ""),
+            // The shared file's key copied into the account's file.
+            row_with("qa-shared-copy", &team, base, ""),
+            // Another account's bound key, under the row id it was bound to.
+            row_with("qa-foreign", &elsewhere, base, ""),
+        ]
+        .join(","),
+    );
+    std::fs::write(
+        dir.path().join("shared-providers.json"),
+        format!(
+            r#"{{"providers":[{},{}]}}"#,
+            row_with("qa-shared", &team, base, ""),
+            // The account's key copied into the shared file under its own row id.
+            row_with("qa-provider-shared", &mine, base, ""),
+        ),
+    )
+    .unwrap();
+    let script = Script::admin();
+    let rows = front_rows(&script, dir.path(), Some(keys()));
+    assert_eq!(
+        rows.key("qa-provider").as_deref(),
+        Some("sk-qa-bound-private")
+    );
+    assert_eq!(rows.key("qa-shared").as_deref(), Some("sk-qa-bound-shared"));
+    assert_eq!(rows.key("qa-unbound").as_deref(), Some("sk-qa-unbound"));
+    for copy in [
+        "qa-moved",
+        "qa-shared-copy",
+        "qa-foreign",
+        "qa-provider-shared",
+    ] {
+        assert_eq!(rows.key(copy), None, "{copy}");
+    }
+    // The same account file read as another account finds nothing of this one's.
+    let as_other = FrontRows::new(
+        &script,
+        dir.path().to_path_buf(),
+        OTHER.into(),
+        "default".into(),
+        Some(keys()),
+    );
+    assert_eq!(as_other.key("qa-provider"), None);
+}
+
+/// A shared row is found in the shared file and reads as shared; the account's own row with the
+/// same id does not shadow it, and the default id is never a row here.
+#[test]
+fn shared_rows_and_the_default_id() {
+    let dir = tempfile::tempdir().unwrap();
+    write_rows(
+        dir.path(),
+        true,
+        r#"{"id":"qa-provider","label":"QA shared","baseUrl":"https://qa-shared.example"}"#,
+    );
+    write_rows(
+        dir.path(),
+        false,
+        &own_row("", "https://qa-own.example", ""),
+    );
+    let r = row_of(dir.path(), USER, "qa-provider", "default").unwrap();
+    assert_eq!(r.get("baseUrl").as_str(), Some("https://qa-shared.example"));
+    assert!(r.get("shared").truthy());
+    assert_eq!(row_of(dir.path(), USER, "default", "default"), None);
+    assert_eq!(row_of(dir.path(), USER, "qa-missing", "default"), None);
+    let script = Script::member();
+    let (account, row) = read_facts(&&script, dir.path(), USER, "qa-provider", "default");
+    assert_eq!(account, Some(member()));
+    assert!(row.is_some());
+    script.set(None);
+    assert_eq!(
+        read_facts(&&script, dir.path(), USER, "qa-provider", "default"),
+        (None, None),
+        "no row is read for an inactive account"
+    );
+}
+
+mod client {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// A one-answer-per-connection HTTP stub on loopback: counts the requests it got, answers `reply`.
+    async fn stub(reply: String) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&hits);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    return;
+                };
+                counted.fetch_add(1, Ordering::SeqCst);
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16 * 1024];
+                    let mut got = Vec::new();
+                    loop {
+                        let Ok(n) = s.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        got.extend_from_slice(buf.get(..n).unwrap_or_default());
+                        let text = String::from_utf8_lossy(&got);
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let len = text
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                                })
+                                .unwrap_or(0);
+                            if got.len() >= end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    let _ = s.write_all(reply.as_bytes()).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        (format!("http://{addr}"), hits)
+    }
+
+    /// Node's fetch with `redirect: 'error'`: every redirect status comes back as the answer and its
+    /// Location is never asked (ProviderHost then ends the request with `fetch failed`).
+    #[tokio::test]
+    async fn the_provider_client_follows_no_redirect() {
+        let (elsewhere, elsewhere_hits) =
+            stub("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok".into())
+                .await;
+        let client = provider_client().unwrap();
+        for status in [301u16, 302, 303, 307, 308] {
+            let (base, hits) = stub(format!(
+                "HTTP/1.1 {status} Moved\r\nlocation: {elsewhere}/v1/chat/completions\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            ))
+            .await;
+            let answer = client
+                .post(format!("{base}/v1/chat/completions"))
+                .header("content-type", "application/json")
+                .body(r#"{"model":"qa-model"}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status().as_u16(), status);
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(
+            elsewhere_hits.load(Ordering::SeqCst),
+            0,
+            "a redirect was followed"
+        );
+    }
+}

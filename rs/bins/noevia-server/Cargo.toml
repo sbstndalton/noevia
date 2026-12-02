@@ -64,6 +64,9 @@ embedding-migration = { path = "../../crates/embedding-migration" }
 context-fit = { path = "../../crates/context-fit" }
 current-time = { path = "../../crates/current-time" }
 chat-turn = { path = "../../crates/chat-turn" }
+# noevia#2996 stage A2: the provider call path of a native turn (chat_provider.rs; behind
+# NOEVIA_RUST_CHAT_PROVIDERS, off by default).
+chat-upstream = { path = "../../crates/chat-upstream" }
 # Track R8 P7a: the native preparation in shadow (chat_prepare_shadow.rs; workspace crate).
 chat-prepare = { path = "../../crates/chat-prepare" }
 chat-template-caps = { path = "../../crates/chat-template-caps" }

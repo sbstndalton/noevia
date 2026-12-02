@@ -2580,6 +2580,7 @@ dependencies = [
  "chat-prepare",
  "chat-template-caps",
  "chat-turn",
+ "chat-upstream",
  "code-acp",
  "code-engine-relay",
  "code-harness",
