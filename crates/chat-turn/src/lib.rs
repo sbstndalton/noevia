@@ -44,6 +44,7 @@ pub mod sink;
 pub mod skills;
 pub mod sources;
 pub mod sse;
+pub mod stages;
 pub mod taint;
 pub mod title;
 
