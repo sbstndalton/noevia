@@ -2198,9 +2198,7 @@ fn read_alternates(
     use rustix::fs::{fstat, openat, FileType, Mode, OFlags};
     use std::io::Read;
     let refused = || {
-        format!(
-            "the clone\u{2019}s {shown} is not a plain file of at most {ALTERNATES_MAX} bytes"
-        )
+        format!("the clone\u{2019}s {shown} is not a plain file of at most {ALTERNATES_MAX} bytes")
     };
     // O_NONBLOCK: an entry swapped for a fifo must not hang the release; it fails the check below.
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;

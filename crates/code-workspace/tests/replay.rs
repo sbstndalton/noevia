@@ -1330,7 +1330,10 @@ fn a_clone_whose_alternates_name_another_repository_is_not_released() {
     )
     .unwrap();
     commit_naming(&tree, &blob);
-    stuck_with(&release_n(&ws, 1), ".git/objects/info/alternates names objects");
+    stuck_with(
+        &release_n(&ws, 1),
+        ".git/objects/info/alternates names objects",
+    );
     assert!(tree.exists(), "the tree is kept for inspection");
     assert!(!in_source(&run, &blob));
     let tree = claim_n(&ws, &run, 2);
@@ -1358,14 +1361,20 @@ fn an_alternates_line_other_than_the_one_clone_wrote_is_refused() {
     assert!(tree
         .join(".git/objects/../../../../repos/qa-repo/.git/objects")
         .is_dir());
-    stuck_with(&release_n(&ws, 1), ".git/objects/info/alternates names objects");
+    stuck_with(
+        &release_n(&ws, 1),
+        ".git/objects/info/alternates names objects",
+    );
     let tree = claim_n(&ws, &run, 2);
     fs::write(
         tree.join(".git/objects/info/alternates"),
         format!("\"{source_objects}\"\n"),
     )
     .unwrap();
-    stuck_with(&release_n(&ws, 2), ".git/objects/info/alternates names objects");
+    stuck_with(
+        &release_n(&ws, 2),
+        ".git/objects/info/alternates names objects",
+    );
 }
 
 /// A hard link to the alternates file: the seal leaves it the harness's to rewrite after the check.
@@ -1421,8 +1430,7 @@ fn a_link_to_another_repositorys_pack_is_refused() {
         let name = entry.file_name().unwrap().to_owned();
         let shown = name.to_string_lossy().into_owned();
         if shown.ends_with(".pack") || shown.ends_with(".idx") {
-            std::os::unix::fs::symlink(&entry, tree.join(".git/objects/pack").join(&name))
-                .unwrap();
+            std::os::unix::fs::symlink(&entry, tree.join(".git/objects/pack").join(&name)).unwrap();
         }
     }
     commit_naming(&tree, &blob);
