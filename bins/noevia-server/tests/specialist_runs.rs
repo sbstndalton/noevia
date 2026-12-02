@@ -235,9 +235,16 @@ fn seed(dir: &Path) {
 }
 
 struct Rig {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
     _dir: tempfile::TempDir,
     addr: SocketAddr,
     engine: Arc<MockEngine>,
+}
+
+fn engine_lock() -> Arc<tokio::sync::Mutex<()>> {
+    static LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
 }
 
 fn shared_engine() -> Arc<MockEngine> {
@@ -266,10 +273,10 @@ fn shared_engine() -> Arc<MockEngine> {
 }
 
 async fn rig() -> Rig {
-    rig_with_engine(shared_engine()).await
-}
-
-async fn rig_with_engine(engine: Arc<MockEngine>) -> Rig {
+    let guard = engine_lock().lock_owned().await;
+    let engine = shared_engine();
+    engine.hold_stream.store(false, Ordering::SeqCst);
+    engine.hold_models.store(false, Ordering::SeqCst);
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
     let node_addr = dead_node().await;
@@ -313,6 +320,7 @@ async fn rig_with_engine(engine: Arc<MockEngine>) -> Rig {
         std::future::pending(),
     ));
     Rig {
+        _guard: guard,
         _dir: dir,
         addr,
         engine,
@@ -805,9 +813,9 @@ async fn auth_csrf_and_cross_account_ownership() {
 
 #[tokio::test]
 async fn pre_commit_cancel_race_returns_409_and_no_run_started_after_terminal() {
-    let engine = mock_engine().await;
+    let r = rig().await;
+    let engine = Arc::clone(&r.engine);
     engine.hold_models.store(true, Ordering::SeqCst);
-    let r = rig_with_engine(Arc::clone(&engine)).await;
     let spec_id = create_specialist(r.addr, COOKIE_A).await;
     let run_id = "00000000-0000-4000-8000-000000000777";
 
