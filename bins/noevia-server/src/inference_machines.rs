@@ -986,10 +986,10 @@ pub fn apply_host_identity(mut view: Value, state: &Value, id: &HostIdentity) ->
     let added_machines: Vec<Value> = state["machines"].as_array().cloned().unwrap_or_default();
     for m in &added_machines {
         let mut m = m.clone();
-        let m_id = m["id"].as_str().unwrap_or_default();
+        let m_id = m["id"].as_str().unwrap_or_default().to_owned();
         m["kind"] = Value::String("engine".to_owned());
         m["services"] = json!([]);
-        if merged_id.as_deref() == Some(m_id) {
+        if merged_id.as_deref() == Some(m_id.as_str()) {
             m["builtIn"] = Value::Bool(true);
             m["engineHost"] = Value::Bool(true);
             if let Some(lh) = &id.loader_hostname {

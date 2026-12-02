@@ -352,8 +352,7 @@ pub(crate) fn native_labels(row: &Value) -> Vec<&'static str> {
 
 /// `chatCapable` of an installed row: derived strictly as `kind in {chat, vision}` from GGUF
 /// header/architecture, flags and system role, never from model or file names (noevia-rs#802).
-#[cfg(test)]
-pub(crate) fn chat_capable(system: bool, labels: &[&str], arch: Option<&str>) -> bool {
+pub fn chat_capable(system: bool, labels: &[&str], arch: Option<&str>) -> bool {
     crate::model_header_kind::resolve_kind(&crate::model_header_kind::KindInputs {
         system,
         section_role: None,

@@ -96,7 +96,7 @@ pub fn effective_env(app: &App) -> Result<std::collections::HashMap<String, Stri
 }
 
 pub(crate) fn effective_env_from(
-    identity: &crate::identity::Layer,
+    identity: &crate::identity::IdentityLayer,
     env: &Environment,
 ) -> Result<std::collections::HashMap<String, String>, StoreError> {
     identity.store_blocking()?.read(|r| {

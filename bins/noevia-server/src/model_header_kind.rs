@@ -356,7 +356,7 @@ pub struct SidecarSources {
     pub data_dir: Option<PathBuf>,
     pub reranker_env: crate::reranker_settings::Environment,
     pub host_identity_env: crate::inference_machines::HostIdentityEnv,
-    pub identity: Arc<crate::identity::Layer>,
+    pub identity: Arc<crate::identity::IdentityLayer>,
 }
 
 impl SidecarSources {
