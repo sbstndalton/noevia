@@ -26,6 +26,9 @@ pub(crate) const PENDING_NATIVE: &str =
 const EDIT_QUEUED: &str =
     "Correction is queued but could not be saved yet. It will retry when storage is available.";
 const MALFORMED: &str = "The entry cannot be edited safely: malformed or missing block";
+/// Why a write whose journal entry was quarantined was not saved (sbstndalton/noevia#2377),
+/// Python's `CorpusError` text: the append's 503 and the chat exchange's "error" outcome.
+pub(crate) const QUARANTINED: &str = "The entry could not be saved and was set aside";
 
 /// What a write route needs of the tenant.
 pub struct Ctx<'a> {
@@ -209,8 +212,11 @@ pub fn directory_create(c: &Ctx<'_>, body: &Map<String, Value>) -> Reply {
 // ------------------------------------------------------------------ journal application
 
 /// One journal entry this call enqueued, applied as CorpusStore.apply_pending would (the tenant
-/// had nothing else pending, or the request was declined). Ok(true) when applied.
-pub(crate) fn apply_entry(
+/// had nothing else pending, or the request was declined). Ok(true) when applied, Ok(false) when it
+/// stays pending; an entry quarantined on the way (in this apply or in the recovery pass before it)
+/// is an [`write::Error::is_quarantined`] error: never written, so never a save
+/// (sbstndalton/noevia#2377). The row stays `applied`, so replay skips it.
+pub fn apply_entry(
     c: &Ctx<'_>,
     id: &str,
     apply: impl FnOnce() -> Result<(), WriteFailure>,
@@ -221,6 +227,11 @@ pub(crate) fn apply_entry(
         .is_some_and(|entry| entry.id != id)
     {
         crate::recovery::apply_pending(c, 100)?;
+        if c.journal.is_quarantined(id)? {
+            return Err(write::Error::quarantined(
+                "the journal entry was quarantined".to_string(),
+            ));
+        }
         return c.journal.is_applied(id);
     }
     match apply() {
@@ -229,11 +240,10 @@ pub(crate) fn apply_entry(
             Ok(true)
         }
         Err(WriteFailure::Permanent(msg)) => {
-            // Quarantined (nothing later is pending for this tenant). journal.is_applied is true
-            // for a quarantined row, so Python reports it as applied: kept for parity (filed as
-            // a Python bug in the D5 design note).
+            // Quarantined (nothing later is pending for this tenant): the row is `applied` so
+            // replay skips it, but nothing was written.
             c.journal.quarantine(id, &format!("quarantined: {msg}"))?;
-            Ok(true)
+            Err(write::Error::quarantined(format!("quarantined: {msg}")))
         }
         Err(WriteFailure::Infra(e) | WriteFailure::Transient(e)) => {
             c.journal.mark_failed(id, e.message())?;
@@ -588,6 +598,8 @@ pub fn append(c: &Ctx<'_>, req: &AppendReq) -> Reply {
         Ok(true) => {}
         // NativeWriteUnavailable: 503 {"error": ...}.
         Ok(false) => return error(503, PENDING_NATIVE),
+        // Set aside, never written: not "queued" (sbstndalton/noevia#2377).
+        Err(e) if e.is_quarantined() => return error(503, QUARANTINED),
         // Row durable, its put/mark refused by the known intent: Python's log_exchange answers
         // writer_busy after the same journal commit. The row is not marked failed and replays
         // once after settlement; other failures stay 500.
@@ -920,6 +932,8 @@ pub fn edit(c: &Ctx<'_>, req: &EditReq) -> Reply {
     match applied {
         Ok(true) => {}
         Ok(false) => return error(503, EDIT_QUEUED),
+        // Its block vanished or is malformed: nothing was written (sbstndalton/noevia#2377).
+        Err(e) if e.is_quarantined() => return error(404, MALFORMED),
         Err(_) => return error(502, "edit failed"),
     }
     json_reply(

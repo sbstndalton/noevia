@@ -657,6 +657,13 @@ async fn ready_reports_node_readiness_and_the_served_version() {
     ] {
         assert_eq!(h[k], v, "{k}");
     }
+    assert!(
+        !h["permissions-policy"]
+            .to_str()
+            .unwrap()
+            .contains("bluetooth"),
+        "native permissions-policy must not contain bluetooth"
+    );
     std::fs::remove_file(dist.join("version.json")).unwrap();
     let front = start_front(up_addr, &dist, false).await;
     let (res, _c) = call(front, "GET", "/api/ready", &[], b"").await;

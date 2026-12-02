@@ -1,0 +1,117 @@
+{
+  "about": "Provider-key binding contexts (sbstndalton/noevia#2996). Synthetic key: 32 bytes of 3; nonce: 12 bytes of `nonce`; synthetic plaintexts only. context null = unbindable (stays enc:v1). Sealed with Node crypto (AES-256-GCM, AAD noevia:user:<context>).",
+  "key_byte": 3,
+  "cases": [
+    {
+      "name": "private",
+      "owner": {
+        "account": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      },
+      "row": "prov-1700000000000-abc123",
+      "context": "bind1|provider-api-key|account:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|row:prov-1700000000000-abc123",
+      "plain": "sk-qa-2996-1",
+      "nonce": 1,
+      "sealed": "enc:v2:AQEBAQEBAQEBAQEBEkMUTV2gMxUmd58tDyewaO_ZHO_uHm17IJWZLA"
+    },
+    {
+      "name": "shared",
+      "owner": "shared",
+      "row": "prov-1700000000000-abc123",
+      "context": "bind1|provider-api-key|shared|row:prov-1700000000000-abc123",
+      "plain": "sk-qa-2996-2",
+      "nonce": 2,
+      "sealed": "enc:v2:AgICAgICAgICAgICyjrZUEZBlwvEwC8hjI0K0TE9SqEY0MQchiMm-A"
+    },
+    {
+      "name": "upper-case account",
+      "owner": {
+        "account": "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
+      },
+      "row": "prov-1",
+      "context": "bind1|provider-api-key|account:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|row:prov-1",
+      "plain": "sk-qa-2996-3",
+      "nonce": 3,
+      "sealed": "enc:v2:AwMDAwMDAwMDAwMD90YkCuEp0eMeiFPSe0tmPIZdYrmWqszhtPP2Qg"
+    },
+    {
+      "name": "every allowed row character",
+      "owner": {
+        "account": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      },
+      "row": "Team.key:01_x-y",
+      "context": "bind1|provider-api-key|account:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|row:Team.key:01_x-y",
+      "plain": "sk-qa-2996-4",
+      "nonce": 4,
+      "sealed": "enc:v2:BAQEBAQEBAQEBAQE3J3xmjA461drZrouilqdUTNMPrzMszUnoCKtag"
+    },
+    {
+      "name": "longest row id",
+      "owner": "shared",
+      "row": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "context": "bind1|provider-api-key|shared|row:rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "plain": "sk-qa-2996-5",
+      "nonce": 5,
+      "sealed": "enc:v2:BQUFBQUFBQUFBQUFpkeXCWX7HlNFA9eBFMseIGVJ8hXT8SV4kzjnNg"
+    },
+    {
+      "name": "account id not a uuid",
+      "owner": {
+        "account": "not-a-uuid"
+      },
+      "row": "prov-1",
+      "context": null
+    },
+    {
+      "name": "account id with a non-hex letter",
+      "owner": {
+        "account": "gaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      },
+      "row": "prov-1",
+      "context": null
+    },
+    {
+      "name": "account id with a bar",
+      "owner": {
+        "account": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa|"
+      },
+      "row": "prov-1",
+      "context": null
+    },
+    {
+      "name": "empty row id",
+      "owner": {
+        "account": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      },
+      "row": "",
+      "context": null
+    },
+    {
+      "name": "row id over 128 bytes",
+      "owner": "shared",
+      "row": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "context": null
+    },
+    {
+      "name": "row id with a bar",
+      "owner": {
+        "account": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      },
+      "row": "a|b",
+      "context": null
+    },
+    {
+      "name": "non-ASCII row id",
+      "owner": {
+        "account": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      },
+      "row": "prov-é",
+      "context": null
+    },
+    {
+      "name": "row id with a space",
+      "owner": "shared",
+      "row": "prov 1",
+      "context": null
+    }
+  ]
+}

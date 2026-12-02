@@ -42,6 +42,7 @@
 
 use crate::provider_deployment::{deployment_from, load_keys, nonce, Deployment};
 use crate::provider_files::{self, CHATGPT_ID, CHATGPT_KIND};
+use crate::provider_key::{self as provider_key, KeyFile};
 use crate::provider_test_routes::{
     endpoint_approved, http_prefixed, or_empty, origin_of, read_body, trimmed_address, BodyError,
 };
@@ -314,12 +315,19 @@ struct ViewRow {
 }
 
 /// core workspace.cjs `openProviderKey`: the opened key, and whether it could not be opened.
-fn open_key(raw: &JValue, keys: Option<&SecretKeys>) -> (Zeroizing<String>, bool) {
+/// `row_id` is the row's id as stored in `file` (before the view's `lemonade` rename): a bound key
+/// opens only with the binding of that file and id (noevia#2996, [`provider_key`]).
+fn open_key(
+    raw: &JValue,
+    row_id: &JValue,
+    keys: Option<&SecretKeys>,
+    file: KeyFile<'_>,
+) -> (Zeroizing<String>, bool) {
     let stored = or_empty(raw.get("apiKey"));
     match keys {
-        Some(k) => match k.open(&stored, None) {
-            Ok((plain, _)) => (plain, false),
-            Err(_) => (Zeroizing::new(String::new()), true),
+        Some(k) => match provider_key::open_stored(k, file, row_id, &stored) {
+            Some((plain, _, _)) => (plain, false),
+            None => (Zeroizing::new(String::new()), true),
         },
         None => (Zeroizing::new(String::new()), false),
     }
@@ -348,7 +356,7 @@ fn view(data_dir: &Path, user: &str, keys: Option<&SecretKeys>, dep: &Deployment
         if has_string_id(&raw, &dep.id) {
             continue;
         }
-        let (key, unreadable) = open_key(&raw, keys);
+        let (key, unreadable) = open_key(&raw, raw.get("id"), keys, KeyFile::Shared);
         out.push(ViewRow {
             raw,
             key,
@@ -359,6 +367,8 @@ fn view(data_dir: &Path, user: &str, keys: Option<&SecretKeys>, dep: &Deployment
     if let Some(dir) = user_dir_of(data_dir, user) {
         let mut seen: Vec<JValue> = Vec::new();
         for mut raw in provider_rows::read_user(&dir).unwrap_or_default() {
+            // The key is bound to the id as stored, not the view's rename.
+            let stored_id = raw.get("id").clone();
             if has_string_id(&raw, "lemonade") {
                 if let JValue::Obj(items) = &mut raw {
                     put(items, "id", JValue::Str(dep.id.clone()));
@@ -373,7 +383,7 @@ fn view(data_dir: &Path, user: &str, keys: Option<&SecretKeys>, dep: &Deployment
             if raw.get("shared").truthy() || has_string_id(&raw, &dep.id) {
                 continue;
             }
-            let (key, unreadable) = open_key(&raw, keys);
+            let (key, unreadable) = open_key(&raw, &stored_id, keys, KeyFile::User(user));
             out.push(ViewRow {
                 raw,
                 key,
@@ -466,12 +476,14 @@ fn seal_key(keys: Option<&SecretKeys>, plain: &str) -> Result<String, ()> {
     keys.ok_or(())?.seal(plain, None, &nonce()).map_err(|_| ())
 }
 
-/// core workspace.cjs `sealProviderRow` for every row of a save: a plaintext key, or one sealed
-/// under the retired key, is sealed under the current one; a key that opens under the current
-/// key, and one that cannot be opened (kept as it was, #782), are left as they are.
-fn normalise_keys(rows: &mut [JValue], keys: Option<&SecretKeys>) {
+/// core workspace.cjs `sealProviderRow` for every row of a save of `file`: a plaintext key, or one
+/// sealed under the retired key, is sealed under the current one in the form it had (a bound key
+/// stays bound to its own row, noevia#2996; anything else `enc:v1`); a key that opens under the
+/// current key, and one that cannot be opened (kept as it was, #782), are left as they are.
+fn normalise_keys(rows: &mut [JValue], keys: Option<&SecretKeys>, file: KeyFile<'_>) {
     let Some(keys) = keys else { return };
     for row in rows {
+        let row_id = row.get("id").clone();
         let JValue::Obj(items) = row else { continue };
         let Some(stored) = items
             .iter()
@@ -482,9 +494,11 @@ fn normalise_keys(rows: &mut [JValue], keys: Option<&SecretKeys>) {
         else {
             continue;
         };
-        if let Ok((plain, used)) = keys.open(&stored, None) {
+        if let Some((plain, used, form)) = provider_key::open_stored(keys, file, &row_id, &stored) {
             if used.tag() != 1 {
-                if let Ok(sealed) = keys.seal(&plain, None, &nonce()) {
+                if let Some(sealed) =
+                    provider_key::seal_like(keys, file, &row_id, form, &plain, &nonce())
+                {
                     put(items, "apiKey", JValue::Str(sealed));
                 }
             }
@@ -861,9 +875,14 @@ async fn create(data_dir: PathBuf, who: Who, body: Body) -> Response<Body> {
                 row.push(("capabilities".into(), c));
             }
             let row = JValue::Obj(row);
+            let file = if shared {
+                KeyFile::Shared
+            } else {
+                KeyFile::User(&who.user)
+            };
             let change = |rows: &mut Vec<JValue>| {
                 rows.push(row);
-                normalise_keys(rows, keys.as_ref());
+                normalise_keys(rows, keys.as_ref(), file);
                 ((), true)
             };
             let saved = if shared {
@@ -978,7 +997,12 @@ fn edit_rows(
     if base_url != *row.get("baseUrl") && !endpoint_approved(who.admin, &base_text) {
         return refuse(400, NOT_APPROVED);
     }
-    let (stored_key, unreadable) = open_key(&row, keys);
+    let file = if from_shared_file {
+        KeyFile::Shared
+    } else {
+        KeyFile::User(&who.user)
+    };
+    let (stored_key, unreadable) = open_key(&row, row.get("id"), keys, file);
     let same_origin = {
         let new_origin = origin_of(&base_text);
         let old_origin = row.get("baseUrl").as_str().and_then(origin_of);
@@ -1045,7 +1069,7 @@ fn edit_rows(
     } else {
         items.retain(|(k, _)| k != "capabilities");
     }
-    normalise_keys(rows, keys);
+    normalise_keys(rows, keys, file);
     let Some(edited) = rows.get(at).cloned() else {
         return refuse(404, "no such provider");
     };

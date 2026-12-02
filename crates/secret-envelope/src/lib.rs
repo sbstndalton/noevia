@@ -4,7 +4,9 @@
 //! Formats (the text after the prefix is base64url of `iv(12) | tag(16) | body`):
 //! - `enc:v1:` AES-256-GCM with no associated data (legacy, still opens);
 //! - `enc:v2:` AES-256-GCM with AAD `noevia:user:<userId>`, so a value copied to another account
-//!   fails to open.
+//!   fails to open. The user field may instead be a [`Binding`] context (`bind1|...`, built only
+//!   by [`Binding::provider_key`]; noevia#2996): the value then opens only for that account's (or
+//!   the shared file's) row with that id, read with [`open_bound`] and written with [`seal_bound`].
 //!
 //! Key derivation and storage stay in Node: every call takes the key bytes (and, for [`seal`], the
 //! 12-byte nonce from Node's `crypto.randomBytes`), so this crate needs no RNG and the WebAssembly
@@ -250,7 +252,22 @@ pub fn open(
 
 /// JS `encrypt` after its empty-value check: `enc:v2:` (AAD bound to `user`) when `user` is
 /// `Some`, else `enc:v1:`. `nonce` must be 12 fresh random bytes from the caller's CSPRNG.
+///
+/// A `user` that starts with [`BIND_PREFIX`] is refused ([`Error::Input`]): a binding context is
+/// built only by [`Binding`] and sealed only by [`seal_bound`], so no account id can forge one.
 pub fn seal(key: &[u8], nonce: &[u8], plain: &[u8], user: Option<&[u8]>) -> Result<String, Error> {
+    if user.is_some_and(is_binding_context) {
+        return Err(Error::Input);
+    }
+    seal_unchecked(key, nonce, plain, user)
+}
+
+fn seal_unchecked(
+    key: &[u8],
+    nonce: &[u8],
+    plain: &[u8],
+    user: Option<&[u8]>,
+) -> Result<String, Error> {
     if plain.len() > MAX_PLAIN_BYTES || user.is_some_and(|u| u.len() > MAX_USER_BYTES) {
         return Err(Error::TooLarge);
     }
@@ -272,6 +289,118 @@ pub fn seal(key: &[u8], nonce: &[u8], plain: &[u8], user: Option<&[u8]>) -> Resu
         slot.copy_from_slice(&tag);
     }
     Ok(format!("enc:v{version}:{}", encode_base64url(&raw)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bindings (sbstndalton/noevia#2996): a sealed value bound to where it lives, not only to an account.
+
+/// The start of every binding context. No account id (`^[0-9a-f-]{36}$`) can start with it, so a
+/// binding never equals an account-only `enc:v2` user, in either direction.
+pub const BIND_PREFIX: &[u8] = b"bind1|";
+/// Largest row id a binding names (bytes).
+pub const MAX_ROW_ID_BYTES: usize = 128;
+
+/// Where a sealed value lives; the only way to build a `bind1|` context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner<'a> {
+    /// An account's own file (`users/<id>/...`): the account id, any ASCII case.
+    Account(&'a str),
+    /// The shared file every account reads.
+    Shared,
+}
+
+/// A binding context: the bytes used as the `enc:v2` user field (AAD `noevia:user:<context>`).
+/// Not secret (an account id and a row id), but wiped on drop like every AAD here.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Binding(Zeroizing<Vec<u8>>);
+
+impl fmt::Debug for Binding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Binding")
+            .field(&String::from_utf8_lossy(&self.0))
+            .finish()
+    }
+}
+
+/// `^[0-9a-f-]{36}$` after ASCII lower-casing, lower-cased.
+fn account_id(id: &str) -> Option<String> {
+    let lower = id.to_ascii_lowercase();
+    (lower.len() == 36 && lower.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        .then_some(lower)
+}
+
+/// `^[A-Za-z0-9._:-]{1,128}$`.
+fn row_id_ok(id: &str) -> bool {
+    (1..=MAX_ROW_ID_BYTES).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+impl Binding {
+    /// A provider API key's binding:
+    /// `bind1|provider-api-key|account:<accountId>|row:<rowId>` for an account's file,
+    /// `bind1|provider-api-key|shared|row:<rowId>` for the shared file. [`Error::Input`] when the
+    /// account id or the row id is outside the rules (the caller keeps such a row `enc:v1`).
+    pub fn provider_key(owner: Owner<'_>, row_id: &str) -> Result<Binding, Error> {
+        if !row_id_ok(row_id) {
+            return Err(Error::Input);
+        }
+        let scope = match owner {
+            Owner::Account(id) => format!("account:{}", account_id(id).ok_or(Error::Input)?),
+            Owner::Shared => "shared".to_owned(),
+        };
+        let mut ctx = Zeroizing::new(Vec::with_capacity(64 + row_id.len()));
+        ctx.extend_from_slice(BIND_PREFIX);
+        ctx.extend_from_slice(b"provider-api-key|");
+        ctx.extend_from_slice(scope.as_bytes());
+        ctx.extend_from_slice(b"|row:");
+        ctx.extend_from_slice(row_id.as_bytes());
+        Ok(Binding(ctx))
+    }
+
+    /// The context bytes (the `enc:v2` user field).
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Whether an account-only `user` would forge a binding (it starts with [`BIND_PREFIX`]).
+pub fn is_binding_context(user: &[u8]) -> bool {
+    user.starts_with(BIND_PREFIX)
+}
+
+/// Version-dispatched open of a value that may be bound: `enc:v1` opens with no AAD (the binding
+/// is ignored), `enc:v2` opens only with exactly `binding` (`None`: [`Error::Bound`]), anything
+/// else is not an envelope ([`KeyUsed::None`], empty plaintext). Current key first, then previous.
+pub fn open_bound(
+    current: &[u8],
+    previous: Option<&[u8]>,
+    units: &[u16],
+    binding: Option<&Binding>,
+) -> Result<(KeyUsed, Zeroizing<Vec<u8>>), Error> {
+    match version_of(units) {
+        2 => match binding {
+            Some(b) => open(current, previous, units, Some(b.as_bytes())),
+            None => {
+                if units.len() > MAX_ENVELOPE_UNITS {
+                    return Err(Error::TooLarge);
+                }
+                Err(Error::Bound)
+            }
+        },
+        _ => open(current, previous, units, None),
+    }
+}
+
+/// `enc:v2` sealed to `binding` (AAD `noevia:user:<context>`).
+pub fn seal_bound(
+    key: &[u8],
+    nonce: &[u8],
+    plain: &[u8],
+    binding: &Binding,
+) -> Result<String, Error> {
+    seal_unchecked(key, nonce, plain, Some(binding.as_bytes()))
 }
 
 /// UTF-16LE bytes to units (the wire form of a JS string); `None` for an odd length.
