@@ -727,3 +727,156 @@ async fn a_nextcloud_box_is_offered_only_while_the_accounts_own_connection_is_us
     assert_eq!(state(&body).1.as_deref(), Some("connect"));
     assert!(!body.to_string().contains("app-password"));
 }
+
+fn nc_box(id: &str, server: &str) -> chat_prepare::toolboxes::Toolbox {
+    chat_prepare::toolboxes::Toolbox {
+        id: id.into(),
+        label: id.into(),
+        source: "mcp".into(),
+        in_app: true,
+        server: Some(server.into()),
+        tools: Vec::new(),
+        reads: Vec::new(),
+    }
+}
+
+fn identity_of(user: &str, role: server_auth::Role) -> server_auth::Identity {
+    server_auth::Identity {
+        user: server_auth::PublicUser {
+            id: user.to_owned(),
+            username: String::new(),
+            display_name: String::new(),
+            role,
+            disabled: false,
+            diary_enabled: false,
+            onboarded: true,
+        },
+        account_role: role,
+        credential: server_auth::Credential::Legacy,
+    }
+}
+
+/// #3492 through the native chat prepare's own functions (rs#769 review F1/F2): a real stored connection decides
+/// whether `toolbox_ready` keeps the account's Nextcloud box (missing, then an allowed origin, then an origin the
+/// operator did not declare), and a turn that can offer no Nextcloud box never opens the credential.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_chat_prepare_reads_the_stored_nextcloud_connection_only_when_a_box_could_be_offered(
+) {
+    use js_json::JValue;
+    use noevia_server::chat_prepare_native::{
+        nextcloud_usable_for, nextcloud_wanted, toolbox_ready, FullCatalogue, NEXTCLOUD_READS,
+    };
+    use std::sync::atomic::Ordering::Relaxed;
+    let (_d, db, f) = rig().await;
+    let nc = nc_box("nextcloud-notes", "nextcloud");
+    let cat = FullCatalogue {
+        boxes: vec![nc.clone(), nc_box("dir-x", "dir-x")],
+        writes: Default::default(),
+        oauth_ids: Vec::new(),
+        nextcloud_origins: vec!["https://cloud.example.test".into()],
+    };
+    let admin = identity_of(A, server_auth::Role::Admin);
+    let member = identity_of(B, server_auth::Role::Member);
+    let ready = |usable: bool| toolbox_ready(&nc, &[], usable);
+
+    // The administrator's connection is at the declared origin: the box stays.
+    let before = NEXTCLOUD_READS.load(Relaxed);
+    let usable = nextcloud_usable_for(&f.app, &admin, &cat, true).await;
+    assert!(usable, "a stored connection at a declared origin is usable");
+    assert!(ready(usable));
+    assert_eq!(NEXTCLOUD_READS.load(Relaxed), before + 1);
+    // The member has no connection: the box goes.
+    let usable = nextcloud_usable_for(&f.app, &member, &cat, true).await;
+    assert!(!usable && !ready(usable));
+    // A connection at an origin the operator did not declare is not usable.
+    storage(
+        &db,
+        B,
+        "nextcloud",
+        "https://elsewhere.example.test/remote.php/dav",
+        "bea",
+        &seal("app-password", Some(B), 5),
+    );
+    let usable = nextcloud_usable_for(&f.app, &member, &cat, true).await;
+    assert!(!usable && !ready(usable));
+    // The same connection at a declared origin is usable.
+    storage(
+        &db,
+        B,
+        "nextcloud",
+        "https://cloud.example.test/remote.php/dav",
+        "bea",
+        &seal("app-password", Some(B), 6),
+    );
+    let usable = nextcloud_usable_for(&f.app, &member, &cat, true).await;
+    assert!(usable && ready(usable));
+
+    // A turn that cannot offer a Nextcloud box never reads the credential.
+    let manual_none = json_obj(&[("toolsMode", "manual")], &[("toolboxes", vec!["core"])]);
+    let manual_nc = json_obj(
+        &[("toolsMode", "manual")],
+        &[("toolboxes", vec!["nextcloud-notes"])],
+    );
+    let auto = json_obj(&[("toolsMode", "auto")], &[]);
+    let none = JValue::Undefined;
+    assert!(
+        !nextcloud_wanted(&cat, &manual_none, &none, false),
+        "tool-free turn"
+    );
+    assert!(!nextcloud_wanted(&cat, &auto, &none, true), "Compact turn");
+    assert!(
+        !nextcloud_wanted(&cat, &manual_nc, &none, true),
+        "Compact turn"
+    );
+    let no_nc = FullCatalogue {
+        boxes: vec![nc_box("dir-x", "dir-x")],
+        writes: Default::default(),
+        oauth_ids: Vec::new(),
+        nextcloud_origins: Vec::new(),
+    };
+    assert!(
+        !nextcloud_wanted(&no_nc, &auto, &none, false),
+        "no Nextcloud box"
+    );
+    assert!(
+        nextcloud_wanted(&cat, &auto, &none, false),
+        "Automatic may add one"
+    );
+    assert!(
+        nextcloud_wanted(&cat, &manual_nc, &none, false),
+        "hand-picked"
+    );
+    let picked = JValue::Arr(vec![JValue::Str("nextcloud-notes".into())]);
+    assert!(
+        nextcloud_wanted(&cat, &manual_none, &picked, false),
+        "composer pick"
+    );
+
+    let before = NEXTCLOUD_READS.load(Relaxed);
+    for wanted in [
+        nextcloud_wanted(&cat, &manual_none, &none, false),
+        nextcloud_wanted(&cat, &auto, &none, true),
+    ] {
+        assert!(!nextcloud_usable_for(&f.app, &admin, &cat, wanted).await);
+    }
+    assert_eq!(
+        NEXTCLOUD_READS.load(Relaxed),
+        before,
+        "no read for a turn with no Nextcloud candidate"
+    );
+}
+
+fn json_obj(strs: &[(&str, &str)], lists: &[(&str, Vec<&str>)]) -> js_json::JValue {
+    use js_json::JValue;
+    let mut fields: Vec<(String, JValue)> = strs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), JValue::Str((*v).to_owned())))
+        .collect();
+    for (k, ids) in lists {
+        fields.push((
+            (*k).to_owned(),
+            JValue::Arr(ids.iter().map(|i| JValue::Str((*i).to_owned())).collect()),
+        ));
+    }
+    JValue::Obj(fields)
+}

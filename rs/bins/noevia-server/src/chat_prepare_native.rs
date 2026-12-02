@@ -625,16 +625,31 @@ pub struct FullCatalogue {
 /// for a box on an OAuth server: whether a turn may be offered this box. A box on the Nextcloud MCP server needs the
 /// account's own Nextcloud connection to be usable (`nextcloud_usable`, #3492); the box's tools could only fail
 /// otherwise, whichever way the box was chosen.
-fn toolbox_ready(b: &Toolbox, oauth_ids: &[String], nextcloud_usable: bool) -> bool {
+/// Difference from Node (rs#769 review F3): this also applies to every hand-picked box, so a hand-picked box on a
+/// non-directory OAuth server whose box id differs from its server id is dropped here; Node keeps it. Conservative.
+pub fn toolbox_ready(b: &Toolbox, oauth_ids: &[String], nextcloud_usable: bool) -> bool {
     let server = b.server.as_deref();
     (b.source == "builtin" || server.is_none_or(|s| !oauth_ids.iter().any(|o| o == s)))
         && (server != Some("nextcloud") || nextcloud_usable)
 }
 
-/// Whether the account's Nextcloud connection is usable now, read only when a Nextcloud box is in the catalogue (it
-/// opens the account's stored credential, a blocking read).
-#[cfg(feature = "rust-storage-reads")]
-async fn nextcloud_usable_for(app: &Arc<App>, authn: &Identity, cat: &FullCatalogue) -> bool {
+/// How many times a turn has opened the account's stored Nextcloud credential (a blocking key-file, database and
+/// decrypt read). A test reads it to prove that a turn which cannot offer a Nextcloud box never pays for the check.
+pub static NEXTCLOUD_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether this turn could be offered a Nextcloud box at all, so the credential check is worth making (Node tests it
+/// only when a Nextcloud box is actually a candidate): never on a Compact turn (no tools, no additions), never when the
+/// catalogue holds no box on the Nextcloud server, and otherwise only when Automatic may add one, the project's own
+/// list names one, or the composer's per-turn pick names one.
+pub fn nextcloud_wanted(
+    cat: &FullCatalogue,
+    project: &JValue,
+    turn_toolboxes: &JValue,
+    compact: bool,
+) -> bool {
+    if compact {
+        return false;
+    }
     if !cat
         .boxes
         .iter()
@@ -642,6 +657,33 @@ async fn nextcloud_usable_for(app: &Arc<App>, authn: &Identity, cat: &FullCatalo
     {
         return false;
     }
+    let is_nextcloud = |id: &str| {
+        cat.boxes
+            .iter()
+            .any(|b| b.id == id && b.server.as_deref() == Some("nextcloud"))
+    };
+    let names = |v: &JValue| match v {
+        JValue::Arr(ids) => ids.iter().filter_map(JValue::as_str).any(is_nextcloud),
+        _ => false,
+    };
+    chat_prepare::tools_mode::automatic(project)
+        || names(project.get("toolboxes"))
+        || names(turn_toolboxes)
+}
+
+/// Whether the account's Nextcloud connection is usable now (`false`, reading nothing, when `wanted` is false: see
+/// [`nextcloud_wanted`]; the read opens the account's stored credential, a blocking read).
+#[cfg(feature = "rust-storage-reads")]
+pub async fn nextcloud_usable_for(
+    app: &Arc<App>,
+    authn: &Identity,
+    cat: &FullCatalogue,
+    wanted: bool,
+) -> bool {
+    if !wanted {
+        return false;
+    }
+    NEXTCLOUD_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (app, identity, origins) = (
         Arc::clone(app),
         authn.clone(),
@@ -655,7 +697,12 @@ async fn nextcloud_usable_for(app: &Arc<App>, authn: &Identity, cat: &FullCatalo
 }
 
 #[cfg(not(feature = "rust-storage-reads"))]
-async fn nextcloud_usable_for(_app: &Arc<App>, _authn: &Identity, _cat: &FullCatalogue) -> bool {
+pub async fn nextcloud_usable_for(
+    _app: &Arc<App>,
+    _authn: &Identity,
+    _cat: &FullCatalogue,
+    _wanted: bool,
+) -> bool {
     false
 }
 
@@ -2044,8 +2091,18 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let Some(cat) = load_full_catalogue(app).await else {
         return Outcome::Defer("catalogue");
     };
-    let connected = connected_boxes(app, authn).await;
-    let nextcloud_usable = nextcloud_usable_for(app, authn, &cat).await;
+    // The Nextcloud credential check runs beside the connected-boxes read, and only when a Nextcloud box could be
+    // offered (#3492; Node tests it only when one is a candidate).
+    let wanted = nextcloud_wanted(
+        &cat,
+        project_for_prep.unwrap_or(&JValue::Null),
+        body.get("turnToolboxes"),
+        compact,
+    );
+    let (connected, nextcloud_usable) = tokio::join!(
+        connected_boxes(app, authn),
+        nextcloud_usable_for(app, authn, &cat, wanted)
+    );
     let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
     let known_tool =
         |name: &str| PRIVATE_CORE_TOOLS.contains(&name) || cat.boxes.iter().any(|b| b.offers(name));
