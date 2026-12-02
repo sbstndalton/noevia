@@ -2344,6 +2344,14 @@ async fn run_case(
             js::stringify(&v)
         })
         .collect();
+    // Named difference (noevia#3570, #795): the thinking cap is one budget for the whole reply, so a later round's
+    // `meta` carries what the earlier rounds left (2040 after a round that thought 8 tokens), where Node at the
+    // recorded pin gave every round the whole cap (2048). The cap's numbers are asserted in chat-turn's #3570 tests
+    // (native_turns.rs); the rest of each `meta` event is compared here.
+    let (got, want): (Vec<String>, Vec<String>) = (
+        got.iter().map(|e| without_round_cap(e)).collect(),
+        want.iter().map(|e| without_round_cap(e)).collect(),
+    );
     if got != want {
         let i = got
             .iter()
@@ -3027,4 +3035,23 @@ async fn approved_after_resend(
         return Err(format!("ran {:?}, errors {:?}", sc.executions, sc.errors));
     }
     Ok(())
+}
+
+/// An event as sent, a `meta` event without its `thinkingCap` (noevia#3570: a round's share of the reply's budget).
+fn without_round_cap(event: &str) -> String {
+    match wtf16::parse(event) {
+        Ok(JValue::Obj(pairs))
+            if pairs
+                .iter()
+                .any(|(k, v)| k == "type" && v.as_str() == Some("meta")) =>
+        {
+            js::stringify(&JValue::Obj(
+                pairs
+                    .into_iter()
+                    .filter(|(k, _)| k != "thinkingCap")
+                    .collect(),
+            ))
+        }
+        _ => event.to_string(),
+    }
 }
