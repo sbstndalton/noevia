@@ -1169,7 +1169,6 @@ enum InterruptRequest {
         tool_call_id: String,
         approved: bool,
         #[serde(default)]
-        #[allow(dead_code)]
         answer: Option<Value>,
     },
 }
@@ -1180,47 +1179,123 @@ enum ApprovalResolveError {
     Unavailable,
 }
 
-async fn resolve_approval(
-    app: &Arc<App>,
+fn resolve_approval_sync(
+    app: &App,
     user_id: &str,
     approval_id: &str,
     approved: bool,
 ) -> Result<(), ApprovalResolveError> {
     use crate::approval_registry::DecideError;
-    let app = Arc::clone(app);
-    let user = user_id.to_owned();
-    let id = approval_id.to_owned();
     let decision = if approved { "approve" } else { "deny" };
-    match tokio::task::spawn_blocking(move || -> Result<(), ApprovalResolveError> {
-        let writer = app
-            .writes
-            .writer()
-            .map_err(|_| ApprovalResolveError::Unavailable)?;
-        writer
-            .write(|tx| {
-                let active = tx.reader().row(
-                    "SELECT id FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
-                    [&user],
-                    |row| row.get::<_, String>(0),
-                )?;
-                if active.is_none() {
-                    return Ok(Err(ApprovalResolveError::Missing));
-                }
-                Ok(
-                    match app.approvals.decide(&user, &id, decision, false, None) {
-                        Ok(()) => Ok(()),
-                        Err(DecideError::Missing) => Err(ApprovalResolveError::Missing),
-                        Err(DecideError::Choice) => Err(ApprovalResolveError::Choice),
-                        Err(DecideError::Unavailable) => Err(ApprovalResolveError::Unavailable),
-                    },
-                )
-            })
-            .map_err(|_| ApprovalResolveError::Unavailable)?
+    let writer = app
+        .writes
+        .writer()
+        .map_err(|_| ApprovalResolveError::Unavailable)?;
+    writer
+        .write(|tx| {
+            let active = tx.reader().row(
+                "SELECT id FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
+                [user_id],
+                |row| row.get::<_, String>(0),
+            )?;
+            if active.is_none() {
+                return Ok(Err(ApprovalResolveError::Missing));
+            }
+            Ok(
+                match app
+                    .approvals
+                    .decide(user_id, approval_id, decision, false, None)
+                {
+                    Ok(()) => Ok(()),
+                    Err(DecideError::Missing) => Err(ApprovalResolveError::Missing),
+                    Err(DecideError::Choice) => Err(ApprovalResolveError::Choice),
+                    Err(DecideError::Unavailable) => Err(ApprovalResolveError::Unavailable),
+                },
+            )
+        })
+        .map_err(|_| ApprovalResolveError::Unavailable)?
+}
+
+struct ResumeInFlightGuard<'a> {
+    runs: &'a crate::specialist_runs::RunRegistry,
+    user_id: &'a str,
+    spec_id: &'a str,
+    run_id: &'a str,
+    interrupt_id: &'a str,
+    tool_call_id: &'a str,
+    armed: bool,
+}
+
+impl Drop for ResumeInFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.runs.finish_resume(
+                self.user_id,
+                self.spec_id,
+                self.run_id,
+                self.interrupt_id,
+                self.tool_call_id,
+                false,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_and_finish_resume(
+    app: &Arc<App>,
+    user_id: &str,
+    spec_id: &str,
+    run_id: &str,
+    interrupt_id: &str,
+    tool_call_id: &str,
+    approval_id: &str,
+    approved: bool,
+) -> (
+    Result<(), ApprovalResolveError>,
+    Option<crate::specialist_runs::RunStatus>,
+) {
+    let app_task = Arc::clone(app);
+    let user = user_id.to_owned();
+    let spec = spec_id.to_owned();
+    let run = run_id.to_owned();
+    let int_id = interrupt_id.to_owned();
+    let call_id = tool_call_id.to_owned();
+    let app_id = approval_id.to_owned();
+    // Run decide and finish_resume together inside spawn_blocking so an HTTP client disconnect
+    // (dropping the handler future) cannot leave PendingState::InFlight wedged.
+    match tokio::task::spawn_blocking(move || {
+        let mut guard = ResumeInFlightGuard {
+            runs: &app_task.specialist_runs,
+            user_id: &user,
+            spec_id: &spec,
+            run_id: &run,
+            interrupt_id: &int_id,
+            tool_call_id: &call_id,
+            armed: true,
+        };
+        let res = resolve_approval_sync(&app_task, &user, &app_id, approved);
+        let resolved = matches!(res, Ok(()) | Err(ApprovalResolveError::Missing));
+        guard.armed = false;
+        let status = app_task
+            .specialist_runs
+            .finish_resume(&user, &spec, &run, &int_id, &call_id, resolved);
+        (res, status)
     })
     .await
     {
-        Ok(res) => res,
-        Err(_) => Err(ApprovalResolveError::Unavailable),
+        Ok(out) => out,
+        Err(_) => {
+            app.specialist_runs.finish_resume(
+                user_id,
+                spec_id,
+                run_id,
+                interrupt_id,
+                tool_call_id,
+                false,
+            );
+            (Err(ApprovalResolveError::Unavailable), None)
+        }
     }
 }
 
@@ -1258,10 +1333,13 @@ async fn interrupt_run(
             interrupt_id,
             tool_call_id,
             approved,
-            answer: _,
+            answer,
         } => {
             if interrupt_id.trim().is_empty() || tool_call_id.trim().is_empty() {
                 return invalid("interruptId and toolCallId are required");
+            }
+            if answer.is_some() {
+                return invalid("answer is not supported yet");
             }
             let approval_id = match app.specialist_runs.prepare_resume(
                 user_id,
@@ -1290,11 +1368,27 @@ async fn interrupt_run(
                 }
                 crate::specialist_runs::PrepareResumeOutcome::Ready { approval_id } => approval_id,
             };
-            match resolve_approval(app, user_id, &approval_id, approved).await {
-                Ok(()) => ok(
-                    StatusCode::OK,
-                    &json!({ "ok": true, "runId": run_id, "status": "running" }),
-                ),
+            let (res, status) = resolve_and_finish_resume(
+                app,
+                user_id,
+                &spec_id,
+                &run_id,
+                &interrupt_id,
+                &tool_call_id,
+                &approval_id,
+                approved,
+            )
+            .await;
+            match res {
+                Ok(()) => {
+                    // Active runs are never evicted; None only occurs if a terminal run expired
+                    // and was evicted while decide ran, so Finished is the safe fallback.
+                    let status = status.unwrap_or(crate::specialist_runs::RunStatus::Finished);
+                    ok(
+                        StatusCode::OK,
+                        &json!({ "ok": true, "runId": run_id, "status": status }),
+                    )
+                }
                 Err(ApprovalResolveError::Missing) => failure(
                     StatusCode::CONFLICT,
                     "Approval is no longer pending",
