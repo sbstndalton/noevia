@@ -205,12 +205,17 @@ pub fn provider(
 ) -> Result<Option<JValue>, Unholdable> {
     let default_id = JValue::Str(defaults.id.clone());
     let mut view = vec![defaults.row()];
+    let is_enabled = |p: &JValue| !matches!(p.get("enabled"), JValue::Bool(false));
     view.extend(
         shared_rows(shared)?
             .into_iter()
-            .filter(|p| !strict_eq(p.get("id"), &default_id)),
+            .filter(|p| !strict_eq(p.get("id"), &default_id) && is_enabled(p)),
     );
-    view.extend(private_rows(private, defaults)?);
+    view.extend(
+        private_rows(private, defaults)?
+            .into_iter()
+            .filter(is_enabled),
+    );
     let normalized = if id.as_str() == Some("lemonade") {
         &default_id
     } else {

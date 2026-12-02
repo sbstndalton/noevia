@@ -26,6 +26,7 @@ pub struct ModelStatus {
 pub struct CachedStatus {
     pub id: String,
     pub status: &'static str,
+    pub reason: Option<&'static str>,
     pub checked_at: u64,
     pub version: Option<String>,
     pub models: Vec<ModelStatus>,
@@ -52,6 +53,9 @@ impl CachedStatus {
         ];
         if let Some(v) = &self.version {
             items.push(("version".to_owned(), JValue::Str(v.clone())));
+        }
+        if let Some(r) = self.reason {
+            items.push(("reason".to_owned(), JValue::Str(r.into())));
         }
         if let Some(e) = &self.error {
             items.push(("error".to_owned(), JValue::Str(e.clone())));
@@ -103,7 +107,7 @@ fn non_engine_model_kind(item: &JValue) -> &'static str {
     "chat"
 }
 
-fn extract_models(body: &JValue, is_engine: bool) -> Vec<ModelStatus> {
+pub(crate) fn extract_models(body: &JValue, is_engine: bool) -> Vec<ModelStatus> {
     let JValue::Arr(rows) = body.get("data") else {
         return Vec::new();
     };
@@ -173,6 +177,7 @@ async fn probe_row(
         return CachedStatus {
             id,
             status: if connected { "ready" } else { "warning" },
+            reason: (!connected).then_some("unauthenticated"),
             checked_at,
             version: None,
             models: Vec::new(),
@@ -187,6 +192,7 @@ async fn probe_row(
             CachedStatus {
                 id,
                 status: "ready",
+                reason: None,
                 checked_at,
                 version,
                 models,
@@ -196,6 +202,7 @@ async fn probe_row(
         Err(ProbeModelsError::InvalidUrl(msg)) => CachedStatus {
             id,
             status: "error",
+            reason: Some("invalid_url"),
             checked_at,
             version: None,
             models: Vec::new(),
@@ -204,22 +211,32 @@ async fn probe_row(
         Err(ProbeModelsError::NotApproved) => CachedStatus {
             id,
             status: "error",
+            reason: Some("not_approved"),
             checked_at,
             version: None,
             models: Vec::new(),
             error: Some(provider_test_routes::NOT_APPROVED.to_owned()),
         },
-        Err(ProbeModelsError::ProviderStatus(status)) => CachedStatus {
-            id,
-            status: "error",
-            checked_at,
-            version: None,
-            models: Vec::new(),
-            error: Some(format!("provider returned {status}")),
-        },
+        Err(ProbeModelsError::ProviderStatus(status)) => {
+            let reason = match status {
+                404 => "not_found",
+                401 | 403 => "unauthenticated",
+                _ => "unavailable",
+            };
+            CachedStatus {
+                id,
+                status: "error",
+                reason: Some(reason),
+                checked_at,
+                version: None,
+                models: Vec::new(),
+                error: Some(format!("provider returned {status}")),
+            }
+        }
         Err(ProbeModelsError::Thrown(msg)) => CachedStatus {
             id,
             status: "error",
+            reason: Some("unavailable"),
             checked_at,
             version: None,
             models: Vec::new(),
@@ -257,6 +274,22 @@ pub async fn status_for_caller(
     for row in rows {
         let id = or_empty(row.raw.get("id"));
         let is_default = id == default_id;
+        if !is_default && !provider_routes::is_enabled(&row.raw) {
+            let checked_at = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+            out.push(
+                CachedStatus {
+                    id,
+                    status: "disabled",
+                    reason: Some("disabled"),
+                    checked_at,
+                    version: None,
+                    models: Vec::new(),
+                    error: None,
+                }
+                .to_json(),
+            );
+            continue;
+        }
         let shared = is_default || provider_routes::is_shared(&row);
         let owner_key = if shared { None } else { Some(user) };
         if let Some(cached) = app.provider_status.get(owner_key, &id) {
@@ -327,6 +360,9 @@ pub async fn refresh_all(app: &Arc<App>) {
 
     let Ok(items) = targets else { return };
     for (owner, owner_admin, is_default, row) in items {
+        if !is_default && !provider_routes::is_enabled(&row.raw) {
+            continue;
+        }
         let id = or_empty(row.raw.get("id"));
         let probed = probe_row(app, owner.as_deref(), owner_admin, &row, is_default).await;
         app.provider_status.insert(owner.as_deref(), &id, probed);

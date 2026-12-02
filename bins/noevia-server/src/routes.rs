@@ -169,6 +169,7 @@ const PROVIDER_TEST: &str = "/api/providers/test";
 pub(crate) const PROVIDERS_LIST: &str = "/api/providers";
 pub(crate) const PROVIDERS_DRIVERS: &str = "/api/providers/drivers";
 pub(crate) const PROVIDERS_STATUS: &str = "/api/providers/status";
+pub(crate) const PROVIDERS_DISCOVER: &str = "/api/providers/discover";
 pub(crate) const PROVIDER_ONE: &str = "/api/providers/{id}";
 
 /// The routes [`Native::McpCredentials`] implements (sbstndalton/noevia#2202; routes.toml gives
@@ -463,6 +464,7 @@ fn compiled(route: &Route) -> bool {
             PROVIDER_ONE,
             PROVIDERS_DRIVERS,
             PROVIDERS_STATUS,
+            PROVIDERS_DISCOVER,
         ]
         .contains(&route.path)
             || cfg!(feature = "rust-storage-reads"))
@@ -532,7 +534,10 @@ pub fn native_for(route: &Route) -> Option<Native> {
         p if auth && crate::connector_routes::ROUTES.contains(&p) => {
             return Some(Native::Connectors)
         }
-        PROVIDERS_LIST | PROVIDER_ONE | PROVIDERS_DRIVERS | PROVIDERS_STATUS if auth => {
+        PROVIDERS_LIST | PROVIDER_ONE | PROVIDERS_DRIVERS | PROVIDERS_STATUS
+        | PROVIDERS_DISCOVER
+            if auth =>
+        {
             return Some(Native::Providers)
         }
         p if auth && MCP_CREDENTIALS.contains(&p) => return Some(Native::McpCredentials),

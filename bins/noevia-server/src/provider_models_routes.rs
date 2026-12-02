@@ -202,6 +202,9 @@ pub async fn serve(
     .flatten();
     let chatgpt_row = |raw: &JValue| raw.get("kind").as_str() == Some(CHATGPT_KIND);
     match &found {
+        Some((raw, _)) if !crate::provider_routes::is_enabled(raw) => {
+            return error(404, "no such provider");
+        }
         Some((raw, _)) if chatgpt_row(raw) => {
             return chatgpt(app, &user, raw.get("shared").truthy(), refresh).await
         }

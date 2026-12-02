@@ -1096,6 +1096,11 @@ path = "/api/providers/status"
 owner = "rust"
 
 [[route]]
+# S2b (aiProviders): admin-only local provider discovery.
+path = "/api/providers/discover"
+owner = "rust"
+
+[[route]]
 # sbstndalton/noevia#2190 round 6 (rust-providers): edit and remove one row.
 path = "/api/providers/{id}"
 owner = "rust"

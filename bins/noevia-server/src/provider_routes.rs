@@ -418,7 +418,7 @@ pub(crate) fn is_shared(row: &ViewRow) -> bool {
 /// gets the row with an empty `baseUrl`: the key stays, because the web parses every listing row
 /// and rejects one without a string `baseUrl` (Integrations -> AI services would not load for any
 /// member), and a member cannot edit those rows anyway. A member's own row keeps its address.
-fn read_machines_state(app: &App) -> serde_json::Value {
+pub(crate) fn read_machines_state(app: &App) -> serde_json::Value {
     let raw = app.identity.store_blocking().ok().and_then(|s| {
         s.read(|r| {
             r.row(
@@ -464,6 +464,11 @@ fn effective_driver(raw: &JValue, is_default: bool) -> &'static str {
         }
     }
     crate::provider_drivers::infer_driver(is_default, is_chatgpt(raw))
+}
+
+/// Whether a provider row is enabled (default `true`; legacy rows without `enabled` read as `true`).
+pub(crate) fn is_enabled(raw: &JValue) -> bool {
+    !matches!(raw.get("enabled"), JValue::Bool(false))
 }
 
 fn effective_machine_id(raw: &JValue, driver: &str, engine_host_id: &str) -> JValue {
@@ -545,6 +550,7 @@ fn list_row(
             "machineId",
             effective_machine_id(raw, drv, engine_host_id),
         );
+        put(&mut out, "enabled", JValue::Bool(is_enabled(raw)));
     }
     JValue::Obj(out)
 }
@@ -668,6 +674,7 @@ enum Target {
     Create,
     Drivers,
     Status,
+    Discover,
     Edit(String),
     Remove(String),
     /// `DELETE /api/providers/chatgpt`.
@@ -690,6 +697,9 @@ fn classify(method: &Method, path: &str) -> Option<Target> {
     if path == crate::routes::PROVIDERS_STATUS {
         return (*method == Method::GET).then_some(Target::Status);
     }
+    if path == crate::routes::PROVIDERS_DISCOVER {
+        return (*method == Method::POST).then_some(Target::Discover);
+    }
     let segment = path
         .strip_prefix("/api/providers/")
         .filter(|s| !s.is_empty() && !s.contains('/'))?;
@@ -706,11 +716,11 @@ struct Who {
     admin: bool,
 }
 
-fn method_not_allowed_get() -> Response<Body> {
+fn method_not_allowed(allow: &'static str) -> Response<Body> {
     let mut res = error(405, "Method not allowed");
     res.headers_mut().insert(
         axum::http::header::ALLOW,
-        axum::http::HeaderValue::from_static("GET"),
+        axum::http::HeaderValue::from_static(allow),
     );
     res
 }
@@ -726,7 +736,15 @@ pub async fn serve(
             return error(404, "not found");
         }
         if req.method() != Method::GET {
-            return method_not_allowed_get();
+            return method_not_allowed("GET");
+        }
+    }
+    if path == crate::routes::PROVIDERS_DISCOVER {
+        if !app.config.ai_providers {
+            return error(404, "not found");
+        }
+        if req.method() != Method::POST {
+            return method_not_allowed("POST");
         }
     }
     let Some(target) = classify(req.method(), &path) else {
@@ -756,7 +774,10 @@ pub async fn serve(
     // was; the stores here never do, so a new account's first provider write would find none
     // (503 "still being set up"). Every change makes it first, with the legacy claim and the second
     // gate the project routes use (#2026), before the body is read. A listing needs none.
-    if !matches!(target, Target::List | Target::Drivers | Target::Status) {
+    if !matches!(
+        target,
+        Target::List | Target::Drivers | Target::Status | Target::Discover
+    ) {
         if let Err(response) = crate::project_routes::ensure_account(
             app,
             &data_dir,
@@ -778,6 +799,13 @@ pub async fn serve(
             let body =
                 crate::provider_status::status_for_caller(app, data_dir, &who.user, who.admin)
                     .await;
+            answer(200, &body)
+        }
+        Target::Discover => {
+            if !who.admin {
+                return error(403, "administrator required");
+            }
+            let body = crate::provider_discover::discover(app, data_dir).await;
             answer(200, &body)
         }
         Target::Create => create(app, data_dir, who, body).await,
@@ -825,6 +853,17 @@ pub mod hooks {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
     }
+
+    type DiscoverPortsEntry = (PathBuf, Vec<(&'static str, u16)>);
+    type DiscoverResolverEntry = (PathBuf, Vec<(String, Vec<std::net::IpAddr>)>);
+
+    /// Test-only port overrides for `POST /api/providers/discover`, keyed by `data_dir`.
+    /// Each entry maps `(driver_id, port)` so mock servers on ephemeral ports can be probed.
+    pub static DISCOVER_PORTS: Mutex<Vec<DiscoverPortsEntry>> = Mutex::new(Vec::new());
+
+    /// Test-only DNS resolver seam for `POST /api/providers/discover`, keyed by `data_dir`.
+    /// Each entry maps `(hostname, resolved_ips)` to test public-IP rejection deterministically.
+    pub static DISCOVER_RESOLVER: Mutex<Vec<DiscoverResolverEntry>> = Mutex::new(Vec::new());
 }
 
 /// Runs `work` to completion even if the client leaves, and awaits it.
@@ -968,7 +1007,7 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
         },
     };
     let ai_providers = app.config.ai_providers;
-    let (driver, machine_id) = if ai_providers {
+    let (driver, machine_id, enabled) = if ai_providers {
         let drv = match body.get("driver") {
             JValue::Undefined | JValue::Null => None,
             JValue::Str(v) => {
@@ -998,9 +1037,14 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
             }
             _ => return error(400, "machineId must be a string"),
         };
-        (drv, mid)
+        let en = match body.get("enabled") {
+            JValue::Undefined => true,
+            JValue::Bool(b) => *b,
+            _ => return error(400, "enabled must be a boolean"),
+        };
+        (drv, mid, en)
     } else {
-        (None, None)
+        (None, None, true)
     };
     let id = format!("prov-{}-{}", identity::now_ms(), base36(6));
     let masked = mask_key(&api_key);
@@ -1027,6 +1071,7 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
                 None => JValue::Null,
             };
             items.push(("machineId".into(), eff_machine));
+            items.push(("enabled".into(), JValue::Bool(enabled)));
         }
         JValue::Obj(items)
     };
@@ -1056,6 +1101,9 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
             }
             if let Some(m) = machine_id {
                 row.push(("machineId".into(), JValue::Str(m)));
+            }
+            if ai_providers {
+                row.push(("enabled".into(), JValue::Bool(enabled)));
             }
             let row = JValue::Obj(row);
             let file = if shared {
@@ -1222,7 +1270,7 @@ fn edit_rows(
             Err(e) => return refuse(400, &e),
         },
     };
-    let (driver_update, machine_update) = if let Some(mstate) = machines_state {
+    let (driver_update, machine_update, enabled_update) = if let Some(mstate) = machines_state {
         let d = match body.get("driver") {
             JValue::Undefined => None,
             JValue::Null => Some(None),
@@ -1247,9 +1295,14 @@ fn edit_rows(
             }
             _ => return refuse(400, "machineId must be a string"),
         };
-        (d, m)
+        let en = match body.get("enabled") {
+            JValue::Undefined => None,
+            JValue::Bool(b) => Some(*b),
+            _ => return refuse(400, "enabled must be a boolean"),
+        };
+        (d, m, en)
     } else {
-        (None, None)
+        (None, None, None)
     };
     // Validated in full before anything changes. A key that could not be opened is kept for its
     // own origin only: moving the row without a new key forgets it.
@@ -1291,6 +1344,9 @@ fn edit_rows(
         Some(Some(m)) => put(items, "machineId", JValue::Str(m)),
         Some(None) => items.retain(|(k, _)| k != "machineId"),
         None => {}
+    }
+    if let Some(en) = enabled_update {
+        put(items, "enabled", JValue::Bool(en));
     }
     normalise_keys(rows, keys, file);
     let Some(edited) = rows.get(at).cloned() else {
