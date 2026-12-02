@@ -149,6 +149,10 @@ fn store_failure(e: &store::StoreError) -> Reply {
     }
 }
 
+/// The 400 reason for a save body this port cannot hold: a code point above U+10F800, or JSON
+/// nested deeper than the reader allows.
+const UNSUPPORTED_BODY: &str = "This chat has content that cannot be saved.";
+
 /// POST /api/chats/{chatId}/history: `body` was read up to [`BODY_LIMIT`] (`over` when longer);
 /// `start_id` as for [`get`]. Node's answers, in Node's order:
 ///
@@ -170,6 +174,8 @@ fn store_failure(e: &store::StoreError) -> Reply {
 ///   transcript, erasing the chat.
 /// - A store failure is answered as one (410 for a removed account, 503 busy, 500), not as Node's
 ///   400 `invalid JSON`.
+/// - A body this port cannot hold (see `UNSUPPORTED_BODY`) is 400 with that reason
+///   (sbstndalton/noevia#2156), not a 500.
 pub fn post(ctx: Ctx<'_>, raw_chat: &str, body: &[u8], over: bool, start_id: &str) -> Reply {
     let Some(id) = js::decode_uri_component(raw_chat) else {
         return Reply::error(400, "invalid chat id");
@@ -196,8 +202,9 @@ pub fn post(ctx: Ctx<'_>, raw_chat: &str, body: &[u8], over: bool, start_id: &st
     let parsed = match wtf16::parse(&String::from_utf8_lossy(body)) {
         Ok(v) => v,
         Err(wtf16::Refusal::Invalid) => return Reply::error(400, "invalid JSON"),
-        // JSON.parse would take it; this port cannot hold it (see the module).
-        Err(wtf16::Refusal::Unsupported) => return Reply::internal(),
+        // JSON.parse would take it; this port cannot hold it (see the module). That is the
+        // caller's body, not a server fault (sbstndalton/noevia#2156): a clear 4xx the client can show.
+        Err(wtf16::Refusal::Unsupported) => return Reply::error(400, UNSUPPORTED_BODY),
     };
     if !matches!(parsed, JValue::Obj(_)) {
         return Reply::error(400, "request body must be a JSON object");
@@ -612,6 +619,24 @@ mod tests {
             save(root.path(), "c1", r#"{"history":[3],"baseRevision":5}"#),
             saved("[3]")
         );
+    }
+
+    #[test]
+    fn a_body_this_port_cannot_hold_is_a_400_not_a_500() {
+        let (root, _dir) = setup();
+        // U+10F800 is outside the reader's range; depth past the reader's limit likewise.
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        for body in [
+            "{\"history\":[{\"role\":\"user\",\"content\":\"\u{10F800}\"}]}".to_string(),
+            format!("{{\"history\":[{deep}]}}"),
+        ] {
+            assert_eq!(
+                save(root.path(), "c1", &body),
+                Reply::error(400, "This chat has content that cannot be saved.")
+            );
+        }
+        // Nothing was written for the refused saves.
+        assert_eq!(call(root.path(), "c1"), empty());
     }
 
     #[test]
