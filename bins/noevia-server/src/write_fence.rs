@@ -6,6 +6,10 @@
 //! (`POST /internal/chat/tools/fence {id}` -> `{open}`) right before every effect it performs, each retry
 //! included, and performs it only on `open: true`. A write refused that way answers 409 `{fenced: true}`
 //! ([`FENCED_STATUS`]), which core reads as the fence's refusal: not run.
+//!
+//! noevia#3059: this front lists `rust-write-fence-v1` in `--features` ([`crate::FEATURES`]); the web supervisor
+//! confirms it to core (`NOEVIA_FRONT_WRITE_FENCE=1`), and core delegates a write only to a front so confirmed
+//! (tool-write-fence.cjs `delegate`), because an older front would ignore the lease and run the write.
 
 use js_json::JValue;
 use std::future::Future;
