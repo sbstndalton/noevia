@@ -740,9 +740,7 @@ pub(crate) async fn loader_hostname(app: &Arc<App>) -> Option<String> {
         return None;
     }
     let host_url = format!("{}/api/v1/host", raw.trim_end_matches('/'));
-    let Some(client) = probe_client(false, LOADER_HOST_TIMEOUT) else {
-        return None;
-    };
+    let client = probe_client(false, LOADER_HOST_TIMEOUT)?;
     let mut req = client.get(&host_url);
     if let Some(tok) = app
         .config

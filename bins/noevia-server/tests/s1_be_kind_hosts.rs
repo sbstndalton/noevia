@@ -285,6 +285,7 @@ model = /models/chat-gemma.gguf
 async fn manual_chat_pick_of_unlabelled_draft_model_is_refused_with_409_chat_model_not_chat() {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
+    std::fs::create_dir_all(server_projects::store::user_dir(dir.path(), A).unwrap()).unwrap();
     let models_dir = dir.path().join("models");
     let cfg_dir = dir.path().join("config");
     std::fs::create_dir_all(&models_dir).unwrap();
@@ -425,11 +426,14 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
     std::fs::write(
         dir.path().join("embedding-config.json"),
         json!({
+            "version": 1,
             "active": {
                 "baseUrl": "http://10.69.0.133:18080/v1",
                 "model": "embeddinggemma-2-Q8_0",
                 "profile": "embeddinggemma-2"
-            }
+            },
+            "next": null,
+            "coverage": {}
         })
         .to_string(),
     )
