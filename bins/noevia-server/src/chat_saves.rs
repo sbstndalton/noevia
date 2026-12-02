@@ -157,10 +157,23 @@ pub fn auto_named(
     }
     match chat_meta::meta(ctx(data_dir, user), List::of(list), chat) {
         Ok(None) => true,
-        Ok(Some(meta)) => is_derived_title(meta.get("title"), first_message),
+        Ok(Some(meta)) => replaceable_title(meta.get("title"), first_message, list),
         // core's try/catch: autoNamed false.
         Err(()) => false,
     }
+}
+
+/// The title the native chat preparation gives a project chat it creates itself
+/// (`server_projects::chats::create_project_chat`, core `chat.cjs` `saveChats`): a placeholder, not a
+/// name anybody gave and not derived from the first message, so the generated title may replace it (#3418).
+const PROJECT_CHAT_PLACEHOLDER: &str = "New task";
+
+/// Whether a generated title may replace the stored one: it is still derived from the first message (or
+/// missing), or it is the placeholder of a project chat the server created. A free chat never carries the
+/// placeholder; its title is only ever replaced when derived.
+fn replaceable_title(title: &JValue, first_message: &str, list: Option<&str>) -> bool {
+    is_derived_title(title, first_message)
+        || (list.is_some() && title.as_str() == Some(PROJECT_CHAT_PLACEHOLDER))
 }
 
 /// `title.trim().slice(0, TITLE_MAX)` (JS trim, UTF-16 units).
@@ -189,7 +202,7 @@ pub fn save_title(
     }
     let value = stored_title(title);
     let change = |meta: &mut JValue| {
-        if !is_derived_title(meta.get("title"), first_message) {
+        if !replaceable_title(meta.get("title"), first_message, list) {
             return false;
         }
         server_projects::store::set(meta, "title", JValue::Str(value.clone()));
