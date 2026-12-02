@@ -1,7 +1,12 @@
 //! Provider-key bindings (sbstndalton/noevia#2996): the exact `bind1|` context strings, the
 //! sealed samples Node made with them (`fixtures/provider-key-binding.v1.json`, synthetic key and
 //! plaintexts), the forge guard, and that a bound value opens under its own context only.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use proptest::prelude::*;
 use secret_envelope::{

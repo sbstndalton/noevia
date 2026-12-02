@@ -139,7 +139,8 @@ fn pass(
             failures.push((at, NOT_TEXT));
             continue;
         };
-        let Ok((plain, used, form)) = provider_key::open_stored(keys, file, &row_id, stored) else {
+        let Some((plain, used, form)) = provider_key::open_stored(keys, file, &row_id, stored)
+        else {
             counts.failed += 1;
             failures.push((at, NO_KEY_OPENS));
             continue;
@@ -154,7 +155,7 @@ fn pass(
             continue;
         }
         match provider_key::seal_like(keys, file, &row_id, form, &plain, &nonce()) {
-            Ok(sealed) if !sealed.is_empty() => {
+            Some(sealed) if !sealed.is_empty() => {
                 *slot = JValue::Str(sealed);
                 changed = true;
                 if used.tag() == 2 {

@@ -67,22 +67,22 @@ pub fn binding(file: KeyFile<'_>, row_id: &JValue) -> Option<Binding> {
 
 /// Opens `stored` (`String(apiKey || '')` of the row whose stored id is `row_id`, read from
 /// `file`): the plaintext (the value itself when it is not an envelope), which key opened it, and
-/// its form. `Err` when no key opens it: wrong key, or a bound value whose context is not this
+/// its form. `None` when no key opens it: wrong key, or a bound value whose context is not this
 /// row's (copied from another account, row or file).
 pub fn open_stored(
     keys: &SecretKeys,
     file: KeyFile<'_>,
     row_id: &JValue,
     stored: &str,
-) -> Result<(Zeroizing<String>, KeyUsed, Form), ()> {
+) -> Option<(Zeroizing<String>, KeyUsed, Form)> {
     let form = form_of(stored);
     let bound = match form {
         Form::Bound => binding(file, row_id),
         _ => None,
     };
     keys.open_bound(stored, bound.as_ref())
+        .ok()
         .map(|(plain, used)| (plain, used, form))
-        .map_err(|_| ())
 }
 
 /// [`open_stored`] of a row's own `apiKey` and `id`.
@@ -90,12 +90,13 @@ pub fn open_row_key(
     keys: &SecretKeys,
     file: KeyFile<'_>,
     row: &JValue,
-) -> Result<(Zeroizing<String>, KeyUsed, Form), ()> {
+) -> Option<(Zeroizing<String>, KeyUsed, Form)> {
     open_stored(keys, file, row.get("id"), &or_empty(row.get("apiKey")))
 }
 
 /// Re-seals an opened key under the current key in the form it was stored in: [`Form::Bound`] with
-/// the row's own binding, anything else `enc:v1`. '' for an empty key.
+/// the row's own binding, anything else `enc:v1`. '' for an empty key; `None` when it cannot be
+/// sealed (a bound form on an unbindable row is never downgraded to `enc:v1`).
 pub fn seal_like(
     keys: &SecretKeys,
     file: KeyFile<'_>,
@@ -103,13 +104,13 @@ pub fn seal_like(
     form: Form,
     plain: &str,
     nonce: &[u8; secret_envelope::NONCE_BYTES],
-) -> Result<String, ()> {
+) -> Option<String> {
     match form {
         Form::Bound => {
-            let bound = binding(file, row_id).ok_or(())?;
-            keys.seal_bound(plain, &bound, nonce).map_err(|_| ())
+            let bound = binding(file, row_id)?;
+            keys.seal_bound(plain, &bound, nonce).ok()
         }
-        Form::Unbound | Form::Plain => keys.seal(plain, None, nonce).map_err(|_| ()),
+        Form::Unbound | Form::Plain => keys.seal(plain, None, nonce).ok(),
     }
 }
 
@@ -174,20 +175,20 @@ mod tests {
         );
         // The account id's case does not matter (the context lower-cases it).
         let upper = A.to_ascii_uppercase();
-        assert!(open_stored(&k, KeyFile::User(&upper), &id("prov-1"), &mine).is_ok());
+        assert!(open_stored(&k, KeyFile::User(&upper), &id("prov-1"), &mine).is_some());
         for (file, row) in [
             (KeyFile::User(B), "prov-1"),
             (KeyFile::User(A), "prov-2"),
             (KeyFile::Shared, "prov-1"),
         ] {
             assert!(
-                open_stored(&k, file, &id(row), &mine).is_err(),
+                open_stored(&k, file, &id(row), &mine).is_none(),
                 "{file:?} {row}"
             );
         }
         // An unbindable id never opens a bound value, and still opens enc:v1 / plaintext.
         for odd in [JValue::Null, JValue::Num(1.0), id("a|b"), id("")] {
-            assert!(open_stored(&k, KeyFile::User(A), &odd, &mine).is_err());
+            assert!(open_stored(&k, KeyFile::User(A), &odd, &mine).is_none());
         }
         let v1 = k.seal("sk-qa-v1", None, &[2; 12]).unwrap();
         let got = open_stored(&k, KeyFile::Shared, &id("a|b"), &v1).unwrap();
@@ -212,13 +213,13 @@ mod tests {
                 .as_str(),
             "sk-qa"
         );
-        assert!(open_stored(&k, KeyFile::User(A), &row, &again).is_err());
+        assert!(open_stored(&k, KeyFile::User(A), &row, &again).is_none());
         for form in [Form::Unbound, Form::Plain] {
             let v1 = seal_like(&k, KeyFile::User(A), &row, form, "sk-qa", &[4; 12]).unwrap();
             assert_eq!(form_of(&v1), Form::Unbound);
         }
         // A bound form on an unbindable row cannot be re-sealed bound: refused, never downgraded.
-        assert!(seal_like(&k, KeyFile::Shared, &id("a|b"), Form::Bound, "sk", &[5; 12]).is_err());
+        assert!(seal_like(&k, KeyFile::Shared, &id("a|b"), Form::Bound, "sk", &[5; 12]).is_none());
     }
 
     #[test]

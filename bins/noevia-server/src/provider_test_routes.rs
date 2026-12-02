@@ -156,7 +156,7 @@ fn read_rows(
             let key = match keys {
                 Some(k) => crate::provider_key::open_row_key(k, key_file, &raw)
                     .map(|(plain, _, _)| plain)
-                    .unwrap_or_else(|()| Zeroizing::new(String::new())),
+                    .unwrap_or_else(|| Zeroizing::new(String::new())),
                 None => Zeroizing::new(String::new()),
             };
             Row {

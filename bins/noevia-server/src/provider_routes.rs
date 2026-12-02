@@ -324,8 +324,8 @@ fn open_key(
     let stored = or_empty(raw.get("apiKey"));
     match keys {
         Some(k) => match provider_key::open_stored(k, file, row_id, &stored) {
-            Ok((plain, _, _)) => (plain, false),
-            Err(()) => (Zeroizing::new(String::new()), true),
+            Some((plain, _, _)) => (plain, false),
+            None => (Zeroizing::new(String::new()), true),
         },
         None => (Zeroizing::new(String::new()), false),
     }
@@ -492,9 +492,9 @@ fn normalise_keys(rows: &mut [JValue], keys: Option<&SecretKeys>, file: KeyFile<
         else {
             continue;
         };
-        if let Ok((plain, used, form)) = provider_key::open_stored(keys, file, &row_id, &stored) {
+        if let Some((plain, used, form)) = provider_key::open_stored(keys, file, &row_id, &stored) {
             if used.tag() != 1 {
-                if let Ok(sealed) =
+                if let Some(sealed) =
                     provider_key::seal_like(keys, file, &row_id, form, &plain, &nonce())
                 {
                     put(items, "apiKey", JValue::Str(sealed));
