@@ -49,6 +49,10 @@ pub struct EngineFacts {
     pub engine_mem_limit_gb: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub other_services_gb: Option<f64>,
+    /// Seconds since the newest `current` sample, by the manager's clock (set when the answer is
+    /// made; a consumer treats a free-memory figure older than 10 s as unknown).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sampled_ago_s: Option<f64>,
 }
 
 /// The size of PCI BAR2 in MiB from a sysfs `resource` file (`start end flags` per line, hex).
@@ -366,6 +370,7 @@ mod sampler {
                     docker_read: last.is_some(),
                     engine_mem_limit_gb: last.and_then(|f| f.engine_limit_gb),
                     other_services_gb: last.map(|f| f.other_services_gb),
+                    sampled_ago_s: None,
                 });
             }
         })
@@ -534,6 +539,7 @@ mod tests {
             }]),
             engine_mem_limit_gb: Some(40.0),
             other_services_gb: Some(10.5),
+            sampled_ago_s: None,
         };
         assert_eq!(
             serde_json::to_value(&facts).unwrap(),

@@ -26,6 +26,7 @@
 
 pub mod after;
 pub mod cap;
+pub mod client_result;
 pub mod effort;
 pub mod event;
 pub mod gate;
@@ -43,6 +44,7 @@ pub mod sink;
 pub mod skills;
 pub mod sources;
 pub mod sse;
+pub mod stages;
 pub mod taint;
 pub mod title;
 

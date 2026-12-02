@@ -4,7 +4,8 @@
 //! Load, in Core's order: the body (400), management disabled (404), the system-model and sidecar refusals (409),
 //! a preset whose file is gone (409, #545), speculative decoding asked for (400), then the work. The work is: the
 //! budget decision (Core's own, `loadRefusal`, over the fence of the memory watchdog; a refusal is a 409 whose text
-//! the route does not pass on, so it answers 502 `load failed: 409`), a lease from the gate (the one-model-at-a-time
+//! the route does not pass on, so it answers 502 `load failed: 409`; except the machine's own refusal, `reason:
+//! machineRam` (not enough real free memory), which is a 409 with its `error`, `code`, `reason` and `machine`), a lease from the gate (the one-model-at-a-time
 //! queue; a refusal of the gate is passed on as it is), the router's listing (a sleeping model is left to wake on
 //! its next request), the router's load under that lease, and the wait for the model to become ready. The router's
 //! own fence ([`crate::model_maint::router::Router`]) stands under every native load, so a model the watchdog
@@ -36,6 +37,7 @@ const SYSTEM_MODEL_LOAD_REASON: &str =
 const SIDECAR_MODEL_LOAD_REASON: &str = "A running sidecar (embedding or reranking) manages this model — it is not loaded or unloaded here";
 const MISSING_MODEL_FILE_REASON: &str =
     "This preset points at a model file that is not in the models folder — it cannot be loaded";
+const PROJECTOR_MISMATCH_REASON: &str = "This model's projector file does not fit its text model (different embedding sizes) - it cannot be loaded until its preset points at the right projector";
 const LOAD_UNCHECKED: &str = "The load could not be checked against the inference memory budget.";
 const START_WAIT: Duration = Duration::from_secs(120);
 const READY_WAIT: Duration = Duration::from_secs(120);
@@ -110,12 +112,16 @@ pub async fn run(app: &Arc<App>, verb: Verb, raw: &str) -> Answer {
     if verb == Verb::Load {
         // #545: a preset whose file is gone can only fail to load; an unreadable list skips the check.
         if let Ok(list) = crate::model_state_routes::installed_cached(app).await {
-            if list
-                .iter()
-                .find(|m| m.get("name").as_str() == Some(name))
-                .is_some_and(|m| m.get("missingFile").as_bool() == Some(true))
-            {
+            let row = list.iter().find(|m| m.get("name").as_str() == Some(name));
+            if row.is_some_and(|m| m.get("missingFile").as_bool() == Some(true)) {
                 return refuse(409, MISSING_MODEL_FILE_REASON);
+            }
+            // noevia#3551: the projector file cannot go with this text model; loading would evict the
+            // resident model and then fail.
+            if row.is_some_and(|m| {
+                m.get("loadProblem").as_str() == Some(crate::model_files_fit::PROJECTOR_MISMATCH)
+            }) {
+                return refuse(409, PROJECTOR_MISMATCH_REASON);
             }
         }
         if body.get("mtp").is_some() {
@@ -167,7 +173,10 @@ async fn unload(app: &Arc<App>, router: &Router, name: &str, force: bool) -> Ans
             )
             .await
         {
-            Ok(r) if r.ok => answer(200, &[("ok", json!(true)), ("forced", json!(true))]),
+            Ok(r) if r.ok => {
+                app.config.maint.loads.forget_held(name);
+                answer(200, &[("ok", json!(true)), ("forced", json!(true))])
+            }
             Ok(r) => refused(r.status, &r.body, &[])
                 .unwrap_or_else(|| refuse(502, &format!("unload failed: {}", r.status))),
             Err(_) => internal(500),
@@ -183,7 +192,10 @@ async fn unload(app: &Arc<App>, router: &Router, name: &str, force: bool) -> Ans
         )
         .await
     {
-        Ok(r) if r.ok => answer(200, &[("ok", json!(true))]),
+        Ok(r) if r.ok => {
+            app.config.maint.loads.forget_held(name);
+            answer(200, &[("ok", json!(true))])
+        }
         Ok(r) => {
             let can_force = json!(has_admin);
             let extra: Vec<(&str, Value)> = match refusal_of(r.status, &r.body) {
@@ -202,7 +214,26 @@ async fn load(app: &Arc<App>, router: &Router, name: &str) -> Answer {
     // it nothing loads unchecked).
     match maint.load_decision(name, None).await {
         crate::model_maint::node_lease::LoadDecision::Proceed => {}
-        crate::model_maint::node_lease::LoadDecision::Refused(_) => return failed(Verb::Load, 409),
+        crate::model_maint::node_lease::LoadDecision::Refused(body) => {
+            // The machine's own refusal (not enough real free memory, whatever the budget says) is
+            // passed on with its words and numbers: a named difference from Core, whose budget
+            // refusal the route never passed on (the budget the owner set explains that one).
+            if body.get("reason").and_then(Value::as_str)
+                == Some(crate::model_maint::load_refusal::MACHINE_RAM)
+            {
+                let pick = |k: &str| body.get(k).cloned().unwrap_or(Value::Null);
+                return answer(
+                    409,
+                    &[
+                        ("error", pick("error")),
+                        ("code", pick("code")),
+                        ("reason", pick("reason")),
+                        ("machine", pick("machine")),
+                    ],
+                );
+            }
+            return failed(Verb::Load, 409);
+        }
         crate::model_maint::node_lease::LoadDecision::Unavailable => {
             return refuse(503, LOAD_UNCHECKED)
         }

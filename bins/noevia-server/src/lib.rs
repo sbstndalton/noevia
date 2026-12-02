@@ -114,6 +114,19 @@ pub mod model_decider;
 pub mod model_downloads_native;
 pub mod model_downloads_read;
 pub mod model_facts_native;
+pub(crate) mod model_files_fit;
+/// Seams for the integration tests of noevia#3551 only.
+#[doc(hidden)]
+pub mod model_files_fit_testing {
+    /// What the installed list's last request cached for `model` (a map lookup).
+    pub fn cached_mismatch(model: &str) -> bool {
+        crate::model_files_fit::cached_mismatch(model)
+    }
+    /// Cache a Mismatch for `model`, as the installed list does when its projector does not fit.
+    pub fn seed_mismatch(model: &str) {
+        crate::model_files_fit::seed_mismatch(model);
+    }
+}
 pub mod model_kind;
 pub mod model_maint;
 pub mod model_manager_routes;
@@ -866,6 +879,24 @@ impl App {
         let version = health::local_version(&config.dist, config.stamp_version.as_deref());
         let identity = Arc::new(identity::IdentityLayer::new(&config));
         let writes = Arc::new(upkeep::WriterLayer::new(&config));
+        // The Automatic budget row follows Auto (core's own readers see a current figure).
+        if let Some((_, reader)) = config.inference_budget.as_ref() {
+            let writes = Arc::clone(&writes);
+            reader.set_row_sink(Arc::new(move |was, gib| {
+                writes
+                    .writer()
+                    .and_then(|w| {
+                        w.write(|tx| {
+                            tx.set_inference_budget_if(
+                                server_store::RustInferenceBudget::owned(),
+                                was,
+                                &model_writes::budget_auto::row_auto(gib),
+                            )
+                        })
+                    })
+                    .is_ok_and(|changed| changed > 0)
+            }));
+        }
         let accounts = Arc::new(account_routes::AccountLayer::new(&config));
         let feature_context = feature_context::Layer::new(&config, Arc::clone(&writes));
         let routing_files = config.rust_routing_mode.map(|_| {

@@ -321,13 +321,18 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             let long_loaded = long_variant
                 .as_deref()
                 .is_some_and(|lv| router_loaded.contains(lv));
+            // noevia#3551: a row whose projector does not fit its text model can only fail to load. The
+            // list request's cached answer (a map lookup, no file read) makes Auto and a chat's saved
+            // choice fall back with the existing "model gone" note instead of failing the turn.
+            let failed = crate::model_state_routes::router_failed(row)
+                || crate::model_files_fit::cached_mismatch(&id);
             let preset =
                 crate::model_state_routes::string_at(row, "source").as_deref() == Some("preset");
             let model_path =
                 crate::model_state_routes::model_path(&crate::model_state_routes::args_of(row))
                     .map(str::to_owned);
             out.push(CatalogueRow {
-                failed: crate::model_state_routes::router_failed(row),
+                failed,
                 // Set by `mark_missing_file`, and only for a model a turn names: the scan is never
                 // on the hot path of a turn.
                 missing_file: false,
@@ -612,6 +617,93 @@ pub struct FullCatalogue {
     pub boxes: Vec<Toolbox>,
     pub writes: HashSet<String>,
     pub oauth_ids: Vec<String>,
+    /// `MCP_NEXTCLOUD_ORIGINS` as the operator declared them: a Nextcloud credential goes only to one of them (#3492).
+    pub nextcloud_origins: Vec<String>,
+}
+
+/// chat.cjs `automaticToolsReady(chatUser)(box)` (tools-mode.cjs `createAutomaticToolsReady`) and the sign-in rule
+/// for a box on an OAuth server: whether a turn may be offered this box. A box on the Nextcloud MCP server needs the
+/// account's own Nextcloud connection to be usable (`nextcloud_usable`, #3492); the box's tools could only fail
+/// otherwise, whichever way the box was chosen.
+/// Difference from Node (rs#769 review F3): this also applies to every hand-picked box, so a hand-picked box on a
+/// non-directory OAuth server whose box id differs from its server id is dropped here; Node keeps it. Conservative.
+pub fn toolbox_ready(b: &Toolbox, oauth_ids: &[String], nextcloud_usable: bool) -> bool {
+    let server = b.server.as_deref();
+    (b.source == "builtin" || server.is_none_or(|s| !oauth_ids.iter().any(|o| o == s)))
+        && (server != Some("nextcloud") || nextcloud_usable)
+}
+
+/// How many times a turn has opened the account's stored Nextcloud credential (a blocking key-file, database and
+/// decrypt read). A test reads it to prove that a turn which cannot offer a Nextcloud box never pays for the check.
+pub static NEXTCLOUD_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether this turn could be offered a Nextcloud box at all, so the credential check is worth making (Node tests it
+/// only when a Nextcloud box is actually a candidate): never on a Compact turn (no tools, no additions), never when the
+/// catalogue holds no box on the Nextcloud server, and otherwise only when Automatic may add one, the project's own
+/// list names one, or the composer's per-turn pick names one.
+pub fn nextcloud_wanted(
+    cat: &FullCatalogue,
+    project: &JValue,
+    turn_toolboxes: &JValue,
+    compact: bool,
+) -> bool {
+    if compact {
+        return false;
+    }
+    if !cat
+        .boxes
+        .iter()
+        .any(|b| b.server.as_deref() == Some("nextcloud"))
+    {
+        return false;
+    }
+    let is_nextcloud = |id: &str| {
+        cat.boxes
+            .iter()
+            .any(|b| b.id == id && b.server.as_deref() == Some("nextcloud"))
+    };
+    let names = |v: &JValue| match v {
+        JValue::Arr(ids) => ids.iter().filter_map(JValue::as_str).any(is_nextcloud),
+        _ => false,
+    };
+    chat_prepare::tools_mode::automatic(project)
+        || names(project.get("toolboxes"))
+        || names(turn_toolboxes)
+}
+
+/// Whether the account's Nextcloud connection is usable now (`false`, reading nothing, when `wanted` is false: see
+/// [`nextcloud_wanted`]; the read opens the account's stored credential, a blocking read).
+#[cfg(feature = "rust-storage-reads")]
+pub async fn nextcloud_usable_for(
+    app: &Arc<App>,
+    authn: &Identity,
+    cat: &FullCatalogue,
+    wanted: bool,
+) -> bool {
+    if !wanted {
+        return false;
+    }
+    NEXTCLOUD_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (app, identity, origins) = (
+        Arc::clone(app),
+        authn.clone(),
+        cat.nextcloud_origins.clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        crate::nextcloud_routes::nextcloud_usable(&app, &identity, &origins)
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[cfg(not(feature = "rust-storage-reads"))]
+pub async fn nextcloud_usable_for(
+    _app: &Arc<App>,
+    _authn: &Identity,
+    _cat: &FullCatalogue,
+    _wanted: bool,
+) -> bool {
+    false
 }
 
 #[cfg(feature = "rust-storage-reads")]
@@ -716,6 +808,9 @@ async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
         boxes,
         writes,
         oauth_ids,
+        nextcloud_origins: handle
+            .map(|h| h.nextcloud_origins.clone())
+            .unwrap_or_default(),
     })
 }
 
@@ -1996,7 +2091,18 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let Some(cat) = load_full_catalogue(app).await else {
         return Outcome::Defer("catalogue");
     };
-    let connected = connected_boxes(app, authn).await;
+    // The Nextcloud credential check runs beside the connected-boxes read, and only when a Nextcloud box could be
+    // offered (#3492; Node tests it only when one is a candidate).
+    let wanted = nextcloud_wanted(
+        &cat,
+        project_for_prep.unwrap_or(&JValue::Null),
+        body.get("turnToolboxes"),
+        compact,
+    );
+    let (connected, nextcloud_usable) = tokio::join!(
+        connected_boxes(app, authn),
+        nextcloud_usable_for(app, authn, &cat, wanted)
+    );
     let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
     let known_tool =
         |name: &str| PRIVATE_CORE_TOOLS.contains(&name) || cat.boxes.iter().any(|b| b.offers(name));
@@ -2012,12 +2118,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let offer_for = |model: &str| {
         let writes_ctx = Writes::new(&cat.boxes, &is_write);
         let account_ready = |_id: &str| false;
-        let automatic_ready = |b: &Toolbox| {
-            b.source == "builtin"
-                || b.server
-                    .as_deref()
-                    .is_none_or(|s| !cat.oauth_ids.iter().any(|o| o == s))
-        };
+        let automatic_ready = |b: &Toolbox| toolbox_ready(b, &cat.oauth_ids, nextcloud_usable);
         let tool_turn = ToolTurn {
             project: project_for_prep.unwrap_or(&JValue::Null),
             diary_extras_id: Some(retrieval::DIARY_EXTRAS_PROJECT),
@@ -3360,5 +3461,49 @@ mod tests {
         assert!(template_allows_tools(&name));
         mark_tools_unsupported(&name);
         assert!(!template_allows_tools(&name));
+    }
+}
+
+#[cfg(test)]
+mod toolbox_ready_tests {
+    use super::*;
+
+    fn tb(source: &str, server: Option<&str>) -> Toolbox {
+        Toolbox {
+            id: "qa-box".into(),
+            label: "qa-box".into(),
+            source: source.into(),
+            in_app: false,
+            server: server.map(Into::into),
+            tools: Vec::new(),
+            reads: Vec::new(),
+        }
+    }
+
+    /// #3492: the rule the native prepare's `automatic_ready` applies (core's `automaticToolsReady` + the sign-in rule).
+    #[test]
+    fn a_nextcloud_box_needs_a_usable_nextcloud_connection() {
+        let nc = tb("mcp", Some("nextcloud"));
+        assert!(!toolbox_ready(&nc, &[], false));
+        assert!(toolbox_ready(&nc, &[], true));
+    }
+
+    #[test]
+    fn other_boxes_do_not_depend_on_the_nextcloud_connection() {
+        for usable in [false, true] {
+            assert!(toolbox_ready(&tb("builtin", None), &[], usable));
+            assert!(toolbox_ready(&tb("mcp", Some("web")), &[], usable));
+        }
+    }
+
+    #[test]
+    fn a_box_on_an_oauth_server_is_not_ready_without_a_sign_in_rule_pass() {
+        let oauth = vec!["files-oauth".to_string()];
+        assert!(!toolbox_ready(
+            &tb("mcp", Some("files-oauth")),
+            &oauth,
+            true
+        ));
+        assert!(toolbox_ready(&tb("builtin", None), &oauth, false));
     }
 }

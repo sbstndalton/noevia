@@ -34,6 +34,7 @@ use std::sync::Mutex;
 
 use js_json::JValue;
 
+use crate::cap::remaining_cap;
 use crate::effort::Rejected;
 use crate::gate::{Call, RecentWrites, Tools};
 use crate::host::Host;
@@ -42,6 +43,7 @@ use crate::prepared::Prepared;
 use crate::round::{Exchange, Round, Slot};
 use crate::skills::Skills;
 use crate::sse::Utf8Stream;
+use crate::stages::Stages;
 use crate::taint::Taint;
 use crate::title::{self, AskFacts, AttemptCounter};
 use context::Fit;
@@ -139,6 +141,8 @@ pub(crate) struct Turn<'a, H: Host> {
     exchange_key: String,
     /// The turn's instruction skills (#272, #546).
     skills: &'a Skills,
+    /// #3570: the stages' milliseconds, logged as one line when the turn ends.
+    stages: Stages,
 }
 
 /// What index.cjs writes when a turn's handler throws after the stream began (a state file that cannot
@@ -163,6 +167,7 @@ pub async fn run<H: Host>(
         decoder: Utf8Stream::new(),
         exchange_key: host.uuid(),
         skills: &skills,
+        stages: Stages::default(),
     };
     let ended = match t.prepare().await {
         // chat.cjs: a compaction-only turn ends after its meter, with no round and no title.
@@ -173,8 +178,20 @@ pub async fn run<H: Host>(
         Ok(fit) => t.rounds(fit).await,
         Err(ended) => ended,
     };
+    if let Some(first) = t.exchange.first_token_ms {
+        t.stages.add("first", first);
+    }
+    if let Some(line) = t.stages.line() {
+        host.stage_log(&line);
+    }
     host.release_lease();
     ended
+}
+
+/// #3570: a tool whose name says it searches or extracts (the same rule as the "Searching" status).
+fn searches_or_extracts(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.contains("search") || name.contains("extract")
 }
 
 /// `Math.max(...keys) + 1` of a round's calls.
@@ -245,6 +262,12 @@ struct Rounds {
     round_wrote: bool,
     /// The tool gate's one retry of a missed required tool was spent (chat.cjs `gateRetried`).
     gate_retried: bool,
+    /// #3570: the most rounds that may end in a model-chosen tool call before the answer is asked for.
+    tool_rounds: i32,
+    /// #3570: the gate's prefetch ran but its result was empty.
+    prefetch_empty: bool,
+    /// #3570: reasoning (UTF-16 units) the earlier rounds of this reply wrote: the thinking budget they used.
+    spent_chars: u64,
     /// The gate's prefetch ran: nothing is forced (chat.cjs `forcedTool = null`).
     prefetched: bool,
     /// #740 chat.cjs `reasonerTrace`: the trace of a packet the reasoner handed on, and when (`handedAt`).
@@ -418,6 +441,15 @@ impl<H: Host> Turn<'_, H> {
         body
     }
 
+    /// #3570: a write or action tool is on offer (the project's writes and edits among the offered tools).
+    fn offers_writes(&self, s: &Rounds) -> bool {
+        s.tools.iter().any(|t| {
+            t.get("function").get("name").as_str().is_some_and(|n| {
+                self.p.writes.iter().any(|w| w == n) || self.p.edit_tools.iter().any(|w| w == n)
+            })
+        })
+    }
+
     /// chat.cjs `requestTools().tools`.
     fn offers_tools(&self, s: &Rounds) -> bool {
         !s.tools_off && !s.tools.is_empty()
@@ -426,7 +458,11 @@ impl<H: Host> Turn<'_, H> {
     async fn rounds(&mut self, fit: Fit) -> Ended {
         let host = self.host;
         let p = self.p;
-        let cap = (!p.thinking_off)
+        // #3570: everything before the first model step: admission, the route decision, the context.
+        self.stages
+            .add("prepare", host.now_ms() - self.exchange.started_ms);
+        // #3570: one thinking budget for the whole reply; each round asks for what the earlier rounds left.
+        let reply_cap = (!p.thinking_off)
             .then(|| context_fit::thinking::thinking_cap(&p.effort, fit.max_tokens));
         let mut s = Rounds {
             messages: fit.messages.clone(),
@@ -434,6 +470,9 @@ impl<H: Host> Turn<'_, H> {
             widened: false,
             round_wrote: false,
             gate_retried: false,
+            spent_chars: 0,
+            tool_rounds: 3,
+            prefetch_empty: false,
             prefetched: false,
             reasoner_trace: None,
             next_routes: None,
@@ -501,6 +540,32 @@ impl<H: Host> Turn<'_, H> {
             } else {
                 host.gate_record("prefetch.failed", tool);
             }
+            // #3570: the prefetch already ran the search. With a usable result the model answers from it: no
+            // tools are offered and no model-chosen search or extract round follows (the round that would
+            // write one is the answer). With nothing, or an error, it gets one tool round, then the answer.
+            // Only for the gate's search or extract tools: any other read (a file, a calendar) is followed by
+            // whatever the person asked next. And a turn that offers a write or action tool keeps its action
+            // round: the search and extract tools are taken away, the rest is offered as before.
+            if host.answer_from_prefetch() && searches_or_extracts(tool) {
+                let writes = self.offers_writes(&s);
+                if s.prefetched && !s.prefetch_empty {
+                    if writes {
+                        s.tools.retain(|t| {
+                            !t.get("function")
+                                .get("name")
+                                .as_str()
+                                .is_some_and(searches_or_extracts)
+                        });
+                        s.tool_rounds = 2;
+                    } else {
+                        s.final_pass = true;
+                    }
+                    self.stages.add("rounds.skipped", 3.0);
+                } else if !writes {
+                    s.tool_rounds = 1;
+                    self.stages.add("rounds.skipped", 2.0);
+                }
+            }
         }
         let mut round: i32 = 0;
         loop {
@@ -538,6 +603,8 @@ impl<H: Host> Turn<'_, H> {
                 taint.ingest(&s.messages);
             }
             let mut body = self.body_for(&s, &fit, round);
+            // #3570: this round's share of the reply's thinking budget.
+            let cap = remaining_cap(reply_cap, s.spent_chars);
             // chat.cjs takes the round's start before its request (the prefill sample's clock).
             let started = host.now_ms();
             let offered = !s.final_pass && self.offers_tools(&s);
@@ -687,6 +754,13 @@ impl<H: Host> Turn<'_, H> {
                 )
                 .await;
             }
+            // #3570: what this round thought comes off the reply's budget; and where its time went.
+            s.spent_chars += js::len(&current.reasoning) as u64;
+            if let Some(first) = current.first_token_ms {
+                self.stages.add(&format!("round{round}.first"), first);
+            }
+            self.stages
+                .add(&format!("round{round}"), host.now_ms() - started);
             // The gate required a tool and the model answered without one: one retry of this turn (what it streamed
             // becomes narration), then whatever the second try gives is kept.
             if let Some(tool) = self.forced(&s, round) {
@@ -714,7 +788,7 @@ impl<H: Host> Turn<'_, H> {
                 && current.tool_calls.is_empty()
                 && current.saw_anything
                 && !s.announced_retried
-                && round < 2
+                && round < s.tool_rounds - 1
                 && self.offers_tools(&s)
                 && !host.left()
                 && (self.helpers.announces_tool_action)(&current.content)
@@ -770,7 +844,7 @@ impl<H: Host> Turn<'_, H> {
                 break;
             }
             let needs_final = if calls > 0 {
-                round >= 2
+                round >= s.tool_rounds - 1
             } else {
                 round > 0 && !current.has_content
             };
@@ -787,7 +861,7 @@ impl<H: Host> Turn<'_, H> {
                 continue;
             }
             s.last = current;
-            if s.final_pass || round == 2 || calls == 0 {
+            if s.final_pass || round == s.tool_rounds - 1 || calls == 0 {
                 break;
             }
             if p.supervise {
@@ -978,7 +1052,7 @@ impl<H: Host> Turn<'_, H> {
                         vec![
                             ("index", js::n(self.exchange.tool_offset + i)),
                             ("name", js::s(c.name.clone())),
-                            ("text", js::s(js::slice(&reply, 300))),
+                            ("text", js::s(gate.client_text(&reply))),
                         ],
                     ));
                     s.messages.push(js::obj([
@@ -996,7 +1070,10 @@ impl<H: Host> Turn<'_, H> {
                 args: c.args.clone(),
                 too_large: c.too_large,
             };
+            let tool_started = host.now_ms();
             let outcome = gate.call(host, &call, self.exchange.tool_offset).await;
+            self.stages
+                .add(&format!("tool.{}", c.name), host.now_ms() - tool_started);
             s.round_wrote |= outcome.wrote;
             host.emit(&outcome.event);
             s.messages.push(outcome.message);
@@ -1041,14 +1118,22 @@ impl<H: Host> Turn<'_, H> {
         {
             return false;
         }
+        // #3494: the gate builds a search query from the whole message; it goes through the cleaner a search the
+        // model makes itself goes through, so "... Cite your sources." never reaches the search engine. Any prefetched
+        // tool that carries a `query` is cleaned, whatever its name.
         let call = Call {
             index: 0.0,
             id: js::s(format!("gate-{}", host.uuid())),
             name: tool.to_string(),
-            args: js::stringify(args),
+            args: crate::helpers::clean_prefetch_args(tool, &js::stringify(args)).into_owned(),
             too_large: false,
         };
         let index = self.exchange.tool_offset;
+        // #3570 (noevia-web#245): a search takes seconds; say so before it starts. The next status or the first
+        // text replaces it in the client.
+        if call.name.to_lowercase().contains("search") {
+            host.emit(&status("Searching\u{2026}", "searching", None));
+        }
         host.emit(&event(
             "tool",
             vec![
@@ -1057,13 +1142,17 @@ impl<H: Host> Turn<'_, H> {
                 ("args", js::s(call.args.clone())),
             ],
         ));
+        let prefetch_started = host.now_ms();
         let (result, failed) = gate.prefetch(host, &call).await;
+        s.prefetch_empty = !js::has_text(&result);
+        self.stages
+            .add("prefetch", host.now_ms() - prefetch_started);
         host.emit(&event(
             "tool_result",
             vec![
                 ("index", js::n(index)),
                 ("name", js::s(call.name.clone())),
-                ("text", js::s(js::slice(&result, 300))),
+                ("text", js::s(gate.client_text(&result))),
             ],
         ));
         self.exchange.tool_offset = index + 1.0;

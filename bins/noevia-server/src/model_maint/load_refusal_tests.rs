@@ -25,6 +25,26 @@ struct Host {
     now: f64,
     reads: usize,
     estimates: Vec<Vec<(String, String)>>,
+    machine: Option<MachineRam>,
+    /// What a re-read before a refusal gives (`None`: the same as the cached reading).
+    fresh: Option<MachineRam>,
+    /// The re-read before a refusal fails (unknown).
+    fresh_fails: bool,
+    /// Per-model profiles (the others get `profile`).
+    profiles: Vec<(String, Profiled)>,
+    /// The models whose preset keeps the KV cache in RAM.
+    kv_models: Vec<String>,
+    /// The cards' VRAM as the front last read it (`None`: never).
+    known_vram: Option<f64>,
+    /// How many times each fact was asked for.
+    machine_calls: usize,
+    fresh_calls: usize,
+    resident_calls: usize,
+    /// The engine's loaded or loading models (`None`: not known).
+    residents: Option<Vec<String>>,
+    /// Per-model estimates (the others answer `estimate`).
+    estimates_by_model: Vec<(String, Result<JValue, EstimateFault>)>,
+    notes: Vec<String>,
 }
 
 impl Host {
@@ -39,14 +59,29 @@ impl Host {
             now: T0,
             reads: 0,
             estimates: Vec::new(),
+            machine: None,
+            fresh: None,
+            fresh_fails: false,
+            known_vram: None,
+            profiles: Vec::new(),
+            kv_models: Vec::new(),
+            machine_calls: 0,
+            fresh_calls: 0,
+            resident_calls: 0,
+            residents: Some(Vec::new()),
+            estimates_by_model: Vec::new(),
+            notes: Vec::new(),
         }
     }
 }
 
 impl LoadFacts for Host {
     type Read = ();
-    fn profile(&mut self, _model: &str) -> Profiled {
-        self.profile.clone()
+    fn profile(&mut self, model: &str) -> Profiled {
+        match self.profiles.iter().find(|(m, _)| m == model) {
+            Some((_, p)) => p.clone(),
+            None => self.profile.clone(),
+        }
     }
     fn budget_gib(&mut self) -> f64 {
         self.budget
@@ -65,13 +100,41 @@ impl LoadFacts for Host {
         &mut self,
         _read: &(),
         options: &[(String, String)],
-        _model: &str,
+        model: &str,
     ) -> Result<JValue, EstimateFault> {
         self.estimates.push(options.to_vec());
-        self.estimate.clone()
+        match self.estimates_by_model.iter().find(|(m, _)| m == model) {
+            Some((_, e)) => e.clone(),
+            None => self.estimate.clone(),
+        }
     }
     fn now_ms(&self) -> f64 {
         self.now
+    }
+    fn machine_ram(&mut self, total_gib: f64, kv_in_ram: bool) -> Option<MachineRam> {
+        // As the front: a model that fits the cards (as last read) with its KV on them needs no read.
+        if !needs_machine_read(self.known_vram, total_gib, kv_in_ram) {
+            return None;
+        }
+        self.machine_calls += 1;
+        self.machine
+    }
+    fn machine_ram_fresh(&mut self) -> Option<MachineRam> {
+        self.fresh_calls += 1;
+        if self.fresh_fails {
+            return None;
+        }
+        self.fresh.or(self.machine)
+    }
+    fn residents(&mut self) -> Option<Vec<String>> {
+        self.resident_calls += 1;
+        self.residents.clone()
+    }
+    fn shadow_note(&mut self, line: &str) {
+        self.notes.push(line.to_owned());
+    }
+    fn kv_in_ram(&mut self, model: &str) -> bool {
+        self.kv_models.iter().any(|m| m == model)
     }
 }
 
@@ -1312,4 +1375,440 @@ async fn switched_on_with_no_budget_the_load_is_unchecked() {
         maint.load_decision("m", None).await,
         LoadDecision::Proceed
     ));
+}
+
+// ── The always-on real-free-RAM check ────────────────────────────────────────────────────────
+
+/// MS02 (2026-12-01): two 16 GiB cards, 44 GiB of RAM free, a 4 GiB floor.
+fn ms02_ram(available_gib: f64) -> MachineRam {
+    MachineRam {
+        available_gib,
+        floor_gib: 4.0,
+        vram_gib: 31.8,
+        evicts_resident: true,
+        enforce: true,
+    }
+}
+
+#[test]
+fn a_load_that_fits_the_machines_real_free_memory_proceeds() {
+    let mut h = Host::new();
+    // 50 GiB total: 18.2 spill past the cards; 44 - 4 = 40 free.
+    h.estimate = Ok(est(50.0, 8192.0));
+    h.budget = 100_000.0;
+    h.machine = Some(ms02_ram(44.0));
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    // A model that fits the cards needs no RAM, however little is free.
+    h.estimate = Ok(est(20.0, 8192.0));
+    h.machine = Some(ms02_ram(1.0));
+    assert_eq!(decide(&mut h), Decision::Proceed);
+}
+
+#[test]
+fn a_load_past_the_real_free_memory_is_refused_whatever_the_budget() {
+    let mut h = Host::new();
+    // An administrator typed 100000 GiB: the budget passes everything; the machine does not.
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    h.machine = Some(ms02_ram(30.0));
+    let d = decide(&mut h);
+    let body = refused(&d);
+    assert_eq!(body.get("code").as_str(), Some("inference_budget"));
+    assert_eq!(body.get("reason").as_str(), Some(MACHINE_RAM));
+    assert_eq!(body.get("budgetGib").as_num(), Some(100_000.0));
+    assert_eq!(body.get("estimate").get("totalGib").as_num(), Some(80.0));
+    // 80 - 31.8 = 48.2 needed, 30 free, 4 kept.
+    assert_eq!(body.get("machine").get("neededGib").as_num(), Some(48.2));
+    assert_eq!(body.get("machine").get("freeGib").as_num(), Some(30.0));
+    assert_eq!(body.get("machine").get("floorGib").as_num(), Some(4.0));
+    let text = body.get("error").as_str().unwrap();
+    assert!(
+        text.starts_with("m was not loaded: it needs about 48.2 GiB of system memory"),
+        "{text}"
+    );
+    // Just inside the room (26 GiB) it proceeds; just over refuses.
+    h.estimate = Ok(est(31.8 + 25.95, 8192.0));
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    h.estimate = Ok(est(31.8 + 26.05, 8192.0));
+    assert_eq!(code(&decide(&mut h)), "inference_budget");
+}
+
+#[test]
+fn the_budgets_own_refusal_is_unchanged_and_comes_first() {
+    let mut h = Host::new();
+    h.budget = 16.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    h.machine = Some(ms02_ram(1.0));
+    let d = decide(&mut h);
+    // Over budget: today's body, with no `reason` and no `machine`.
+    let body = refused(&d);
+    assert_eq!(body.get("code").as_str(), Some("inference_budget"));
+    assert!(matches!(body.get("reason"), JValue::Undefined));
+    assert!(matches!(body.get("machine"), JValue::Undefined));
+}
+
+#[test]
+fn an_unknown_machine_never_refuses() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    h.machine = None;
+    assert_eq!(decide(&mut h), Decision::Proceed);
+}
+
+// ── B1: a model the engine holds is never refused for its own memory; a swap counts what it frees ─
+
+#[test]
+fn a_model_the_engine_already_holds_is_never_refused_for_memory() {
+    // Loaded with a 56.8 GiB estimate (25 GiB past the cards); the reading taken after it loaded has
+    // only 10 GiB free. Every chat turn asks for a load decision of it: it must proceed.
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(56.8, 8192.0));
+    h.machine = Some(ms02_ram(10.0));
+    h.residents = Some(vec!["m".to_owned()]);
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    // The same reading and a different model asked for while another is held: refused only if the
+    // held one's memory does not make room (below).
+    h.residents = Some(Vec::new());
+    assert_eq!(code(&decide(&mut h)), "inference_budget");
+}
+
+#[test]
+fn a_swap_counts_the_memory_the_engine_frees_by_unloading_the_held_model() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    // `m` needs 25 GiB past the cards; `a` is held and holds 20 GiB past them; 10 GiB are free.
+    h.estimate = Ok(est(56.8, 8192.0));
+    h.estimates_by_model = vec![("a".to_owned(), Ok(est(51.8, 8192.0)))];
+    h.machine = Some(ms02_ram(10.0));
+    h.residents = Some(vec!["a".to_owned()]);
+    // 10 + 20 - 4 = 26 >= 25: it proceeds.
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    // Less held than needed: refused, with what the swap frees on the body and in the words.
+    h.estimates_by_model = vec![("a".to_owned(), Ok(est(41.8, 8192.0)))];
+    let d = decide(&mut h);
+    let body = refused(&d);
+    assert_eq!(body.get("reason").as_str(), Some(MACHINE_RAM));
+    assert_eq!(body.get("machine").get("freedGib").as_num(), Some(10.0));
+    assert_eq!(body.get("machine").get("neededGib").as_num(), Some(25.0));
+    assert!(body
+        .get("error")
+        .as_str()
+        .unwrap()
+        .contains("counting the 10 GiB the model it replaces frees"));
+    // An engine that keeps several models unloads nothing for this one: no credit.
+    h.estimates_by_model = vec![("a".to_owned(), Ok(est(51.8, 8192.0)))];
+    h.machine = Some(MachineRam {
+        evicts_resident: false,
+        ..ms02_ram(10.0)
+    });
+    assert_eq!(code(&decide(&mut h)), "inference_budget");
+    // A held model that cannot be estimated: unknown, so the check does not apply.
+    h.machine = Some(ms02_ram(10.0));
+    h.estimates_by_model = vec![("a".to_owned(), Err(EstimateFault::Other))];
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    // The held set is not known: the check does not apply.
+    h.residents = None;
+    assert_eq!(decide(&mut h), Decision::Proceed);
+}
+
+#[test]
+fn a_refusal_rests_on_a_fresh_reading_not_a_cached_one() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(56.8, 8192.0));
+    // The cached reading still has the model that was just unloaded in it; the fresh one does not.
+    h.machine = Some(ms02_ram(10.0));
+    h.fresh = Some(ms02_ram(40.0));
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    h.fresh = Some(ms02_ram(5.0));
+    assert_eq!(code(&decide(&mut h)), "inference_budget");
+}
+
+// ── B2: the shadow mode logs and refuses nothing ──────────────────────────────────────────────
+
+#[test]
+fn shadow_logs_the_refusal_it_would_give_and_refuses_nothing() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    h.machine = Some(MachineRam {
+        enforce: false,
+        ..ms02_ram(30.0)
+    });
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    assert_eq!(
+        h.notes,
+        ["[inference-budget] free-RAM check (shadow): would refuse m: needs 48.2 GiB, 30 GiB free, 4 GiB spare"]
+    );
+    // Enforcing: the same inputs refuse, and nothing is logged as shadow.
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    h.machine = Some(ms02_ram(30.0));
+    assert_eq!(code(&decide(&mut h)), "inference_budget");
+    assert!(h.notes.is_empty());
+}
+
+#[test]
+fn the_refusal_text_does_not_tell_a_single_model_engine_to_unload_something() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    h.machine = Some(ms02_ram(30.0));
+    let d = decide(&mut h);
+    let text = error(&d);
+    assert!(!text.contains("Unload"), "{text}");
+    assert!(text.contains("has only 30 GiB free and keeps 4 GiB spare. Close other programs on the inference machine"), "{text}");
+}
+
+// ── C1-C3, C6: the follow-up to the review of #788 ────────────────────────────────────────────
+
+fn est_kv(total: f64, kv: f64) -> JValue {
+    let mut e = est(total, 8192.0);
+    if let JValue::Obj(items) = &mut e {
+        for (k, v) in items.iter_mut() {
+            if k == "kvGib" {
+                *v = JValue::Num(kv);
+            }
+        }
+    }
+    e
+}
+
+fn decide_at(h: &mut Host, state: &mut LoadState, now: f64) -> Decision {
+    h.now = now;
+    over_budget(h, state, "m")
+}
+
+/// C3: a model the engine already holds settles the decision from what is loaded, and is then
+/// remembered for a few seconds: no fresh machine read, and no machine read or router listing at all.
+#[test]
+fn a_resident_model_costs_no_fresh_read_and_then_no_read_at_all() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(56.8, 8192.0));
+    h.machine = Some(ms02_ram(10.0));
+    h.residents = Some(vec!["m".to_owned()]);
+    let mut state = LoadState::default();
+    assert_eq!(decide_at(&mut h, &mut state, T0), Decision::Proceed);
+    // The first decision looked at what is loaded, and did not read the machine again.
+    assert_eq!(
+        (h.machine_calls, h.fresh_calls, h.resident_calls),
+        (1, 0, 1)
+    );
+    // Several more in the same chat turn: nothing is asked of the machine or the router.
+    for k in 1..=5 {
+        assert_eq!(
+            decide_at(&mut h, &mut state, T0 + f64::from(k) * 500.0),
+            Decision::Proceed
+        );
+    }
+    assert_eq!(
+        (h.machine_calls, h.fresh_calls, h.resident_calls),
+        (1, 0, 1)
+    );
+    // Past the few seconds it is looked at once more.
+    assert_eq!(
+        decide_at(&mut h, &mut state, T0 + 6_000.0),
+        Decision::Proceed
+    );
+    assert_eq!(
+        (h.machine_calls, h.fresh_calls, h.resident_calls),
+        (2, 0, 2)
+    );
+    // A different model is not covered by it (and costs the fresh read it needs).
+    h.residents = Some(Vec::new());
+    let mut other = LoadState::default();
+    other
+        .residency
+        .mark_held("elsewhere", Some(REV_A.to_owned()), T0);
+    assert_eq!(code(&decide_at(&mut h, &mut other, T0)), "inference_budget");
+    assert_eq!(h.fresh_calls, 1);
+}
+
+/// C2: a refusal never rests on the cached reading: when the fresh read fails, the load proceeds.
+#[test]
+fn a_failed_fresh_read_is_unknown_not_a_refusal_on_the_cached_reading() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(56.8, 8192.0));
+    h.machine = Some(ms02_ram(10.0));
+    assert_eq!(code(&decide(&mut h)), "inference_budget");
+    h.fresh_fails = true;
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    assert_eq!(h.fresh_calls, 2);
+}
+
+/// C6: a shadow line is logged when its numbers change, not at every decision.
+#[test]
+fn shadow_logs_only_when_the_numbers_change() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    h.machine = Some(MachineRam {
+        enforce: false,
+        ..ms02_ram(30.0)
+    });
+    let mut state = LoadState::default();
+    for k in 0..4 {
+        decide_at(&mut h, &mut state, T0 + f64::from(k));
+    }
+    assert_eq!(h.notes.len(), 1, "{:?}", h.notes);
+    // The free memory moves: a new line.
+    h.machine = Some(MachineRam {
+        enforce: false,
+        ..ms02_ram(25.0)
+    });
+    decide_at(&mut h, &mut state, T0 + 10.0);
+    decide_at(&mut h, &mut state, T0 + 11.0);
+    assert_eq!(h.notes.len(), 2, "{:?}", h.notes);
+    assert!(h.notes[1].contains("25 GiB free"));
+}
+
+/// C1: a preset with `no-kv-offload` keeps its KV in RAM: when it is the resident one, the swap
+/// credits it (its estimate fits the cards, so its RAM part by estimate alone is 0).
+#[test]
+fn a_swap_credits_the_kv_of_a_resident_no_kv_offload_preset() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    // `m` needs 30.2 GiB past the cards (62 total); 30 free, 4 kept: room 26, refused without credit.
+    h.estimate = Ok(est(62.0, 8192.0));
+    // `a` is resident: 28 GiB in all (it fits the cards), 18 of it KV.
+    h.estimates_by_model = vec![("a".to_owned(), Ok(est_kv(28.0, 18.0)))];
+    h.machine = Some(ms02_ram(30.0));
+    h.residents = Some(vec!["a".to_owned()]);
+    // A resident with its KV on the cards frees nothing by estimate: refused.
+    assert_eq!(code(&decide(&mut h)), "inference_budget");
+    // The same resident as a `no-kv-offload` preset holds 18 GiB of RAM: 30 + 18 - 4 = 44 >= 30.2.
+    h.kv_models = vec!["a".to_owned()];
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    // Credit is only what it holds: a smaller KV is not enough.
+    h.estimates_by_model = vec![("a".to_owned(), Ok(est_kv(28.0, 2.0)))];
+    let d = decide(&mut h);
+    assert_eq!(
+        refused(&d).get("machine").get("freedGib").as_num(),
+        Some(2.0)
+    );
+}
+
+/// C1, the requested side: a `no-kv-offload` preset that fits the cards still puts its KV in RAM.
+#[test]
+fn a_no_kv_offload_preset_is_checked_for_its_kv_in_ram() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est_kv(30.0, 12.0));
+    h.machine = Some(ms02_ram(8.0));
+    // On the cards entirely: needs no RAM.
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    // Its KV in RAM: 12 GiB needed, 8 - 4 = 4 free.
+    h.kv_models = vec!["m".to_owned()];
+    let d = decide(&mut h);
+    assert_eq!(
+        refused(&d).get("machine").get("neededGib").as_num(),
+        Some(12.0)
+    );
+}
+
+// ── Review of #800: F1, F2, F4, F6 ────────────────────────────────────────────────────────────
+
+/// F1: with the cards known, a `no-kv-offload` preset that fits them is still checked for its KV
+/// in RAM (the shortcut "fits the cards, no read" does not apply to it).
+#[test]
+fn a_no_kv_offload_preset_that_fits_the_cards_is_still_read_and_checked() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est_kv(30.0, 12.0));
+    h.machine = Some(ms02_ram(8.0));
+    h.known_vram = Some(31.8);
+    // KV on the cards: no read at all.
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    assert_eq!(h.machine_calls, 0);
+    // KV in RAM: the machine is read and 12 GiB > 8 - 4 refuses.
+    h.kv_models = vec!["m".to_owned()];
+    let d = decide(&mut h);
+    assert_eq!(h.machine_calls, 1);
+    assert_eq!(
+        refused(&d).get("machine").get("neededGib").as_num(),
+        Some(12.0)
+    );
+}
+
+/// F2: what is remembered as held is keyed on the preset revision, and cleared when the engine
+/// evicts it for another model or the model is unloaded.
+#[test]
+fn the_held_memory_is_keyed_on_the_revision_and_cleared_by_eviction_and_unload() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(56.8, 8192.0));
+    h.machine = Some(ms02_ram(10.0));
+    h.residents = Some(vec!["m".to_owned()]);
+    let mut state = LoadState::default();
+    assert_eq!(decide_at(&mut h, &mut state, T0), Decision::Proceed);
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 100.0), Decision::Proceed);
+    assert_eq!(h.machine_calls, 1);
+    // The preset was edited (a new revision): not the model that was seen to be held.
+    h.profile = Profiled::Profile(profile(Some(REV_B), &[("ctx-size", "8192")], &[]));
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 200.0), Decision::Proceed);
+    assert_eq!(h.machine_calls, 2);
+    // Held again under the new revision; then a decision for another model proceeds and the engine
+    // (it evicts) unloads `m`: `m` is no longer held.
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 300.0), Decision::Proceed);
+    assert_eq!(h.machine_calls, 2);
+    h.residents = Some(Vec::new());
+    h.now = T0 + 400.0;
+    let _ = over_budget(&mut h, &mut state, "other");
+    h.residents = Some(vec!["m".to_owned()]);
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 500.0), Decision::Proceed);
+    assert!(
+        h.machine_calls >= 4,
+        "the eviction cleared `m`: {}",
+        h.machine_calls
+    );
+    // The front's own unload forgets it as well.
+    let calls = h.machine_calls;
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 600.0), Decision::Proceed);
+    assert_eq!(h.machine_calls, calls, "held again");
+    state.residency.forget("m");
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 700.0), Decision::Proceed);
+    assert_eq!(h.machine_calls, calls + 1, "forgotten by the unload");
+    // An engine that keeps several models evicts nothing: the others stay held.
+    let mut multi = Host::new();
+    multi.budget = 100_000.0;
+    multi.estimate = Ok(est(56.8, 8192.0));
+    multi.machine = Some(MachineRam {
+        evicts_resident: false,
+        ..ms02_ram(10.0)
+    });
+    multi.residents = Some(vec!["m".to_owned()]);
+    let mut keep = LoadState::default();
+    keep.residency
+        .mark_held("elsewhere", Some(REV_A.to_owned()), T0);
+    multi.now = T0;
+    let _ = over_budget(&mut multi, &mut keep, "m");
+    assert!(keep.residency.held_recently("elsewhere", Some(REV_A), T0));
+}
+
+/// F4: the shadow numbers are compared in whole GiB (free memory moves by more than a tenth).
+#[test]
+fn shadow_compares_whole_gib() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    let mut state = LoadState::default();
+    for free in [30.0, 29.8, 30.3, 29.6] {
+        h.machine = Some(MachineRam {
+            enforce: false,
+            ..ms02_ram(free)
+        });
+        decide_at(&mut h, &mut state, T0);
+    }
+    assert_eq!(h.notes.len(), 1, "{:?}", h.notes);
+    h.machine = Some(MachineRam {
+        enforce: false,
+        ..ms02_ram(28.0)
+    });
+    decide_at(&mut h, &mut state, T0);
+    assert_eq!(h.notes.len(), 2);
 }

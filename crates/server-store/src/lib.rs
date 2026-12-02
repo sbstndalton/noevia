@@ -1291,6 +1291,27 @@ impl WriteTx<'_> {
         )?)
     }
 
+    /// [`WriteTx::set_inference_budget`] only if the row is still exactly `was` (a compare-and-set,
+    /// so a save made since `was` was read is never overwritten). The number of rows written (0: the
+    /// row changed).
+    pub fn set_inference_budget_if(
+        &self,
+        _owner: RustInferenceBudget,
+        was: &str,
+        value: &str,
+    ) -> Result<usize, StoreError> {
+        self.settings_open.store(true, Ordering::SeqCst);
+        let _close = SettingsWindow(self.settings_open);
+        // The settings grant is Insert and Delete only (an UPDATE is refused), so the compare-and-set
+        // is a REPLACE that selects its row only while the old text is still there; the writer's
+        // transaction is IMMEDIATE, so nothing can change the row between the check and the write.
+        Ok(self.conn.execute(
+            "INSERT OR REPLACE INTO settings(key,value) SELECT 'inference:memory-budget', ?1 \
+             WHERE EXISTS (SELECT 1 FROM settings WHERE key='inference:memory-budget' AND value=?2)",
+            [value, was],
+        )?)
+    }
+
     /// The machine registry's sole writer; no arbitrary settings capability.
     pub fn set_inference_machines(
         &self,
