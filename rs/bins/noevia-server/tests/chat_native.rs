@@ -1976,6 +1976,11 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         {
             failures.push(e);
         }
+        if let Err(e) =
+            gate_require_request_body_narrows_to_required_tool(&fixture, &cases, &current).await
+        {
+            failures.push(e);
+        }
     }
     eprintln!("ran and matched ({}): {ran:?}", ran.len());
     assert!(
@@ -2385,6 +2390,10 @@ async fn run_case(
             let tools = fixture.get("tools").get(key).clone();
             js::set(&mut want, "tools", tools);
         }
+        // Named difference (noevia#3567): on a gate-required round, Rust narrows `tools` to only the required
+        // tool and sends `tool_choice: "required"`, where Node at the recorded pin sent all offered tools
+        // with an object `tool_choice` (silently downgraded to `"auto"` by llama-server).
+        narrow_recorded_forced_choice(&mut want);
         let want = gate_ids(&js::stringify(&want));
         let sent = gate_ids(sent);
         if sent != want {
@@ -3054,4 +3063,83 @@ fn without_round_cap(event: &str) -> String {
         }
         _ => event.to_string(),
     }
+}
+
+/// Named difference (noevia#3567): mirror `narrow_recorded_forced_choice` from `chat-turn` native_turns.
+fn narrow_recorded_forced_choice(body: &mut JValue) {
+    let tool = body
+        .get("tool_choice")
+        .get("function")
+        .get("name")
+        .as_str()
+        .filter(|_| body.get("tool_choice").get("type").as_str() == Some("function"))
+        .map(str::to_string);
+    if let Some(tool) = tool {
+        if let JValue::Arr(tools) = body.get("tools").clone() {
+            let only: Vec<JValue> = tools
+                .into_iter()
+                .filter(|t| t.get("function").get("name").as_str() == Some(tool.as_str()))
+                .collect();
+            js::set(body, "tools", JValue::Arr(only));
+        }
+        js::set(body, "tool_choice", js::s("required"));
+    }
+}
+
+/// noevia#3567: verify through the full HTTP front that a gate-required turn sends only the required tool
+/// with string `tool_choice: "required"` on round 0 and restores all offered tools without `tool_choice` on round 1.
+async fn gate_require_request_body_narrows_to_required_tool(
+    fixture: &JValue,
+    cases: &[JValue],
+    current: &Arc<Mutex<Option<Shared>>>,
+) -> Result<(), String> {
+    let case = cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("gate_require_called"))
+        .ok_or("gate_require_called missing from fixture")?;
+    run_case(fixture, case, current, None, false, false).await?;
+    let bodies: Vec<String> = {
+        let cur = current.lock().unwrap();
+        let sc = cur.as_ref().unwrap().lock().unwrap();
+        sc.engine_bodies.clone()
+    };
+    if bodies.len() != 2 {
+        return Err(format!(
+            "gate_require_request_body_narrows_to_required_tool: expected 2 engine requests, got {}",
+            bodies.len()
+        ));
+    }
+    let req0 = wtf16::parse(&bodies[0]).map_err(|e| format!("req0 json: {e:?}"))?;
+    let req1 = wtf16::parse(&bodies[1]).map_err(|e| format!("req1 json: {e:?}"))?;
+    let names = |v: &JValue| -> Vec<String> {
+        arr(v.get("tools"))
+            .into_iter()
+            .filter_map(|t| t.get("function").get("name").as_str().map(str::to_string))
+            .collect()
+    };
+    let names0 = names(&req0);
+    if names0.as_slice() != ["drive_read_file"] {
+        return Err(format!(
+            "gate_require_request_body_narrows_to_required_tool: round 0 tools = {names0:?}, want [\"drive_read_file\"]"
+        ));
+    }
+    if req0.get("tool_choice").as_str() != Some("required") {
+        return Err(format!(
+            "gate_require_request_body_narrows_to_required_tool: round 0 tool_choice = {}, want \"required\"",
+            js::stringify(req0.get("tool_choice"))
+        ));
+    }
+    let names1 = names(&req1);
+    if names1.len() <= 1 || !names1.iter().any(|n| n == "get_current_time") {
+        return Err(format!(
+            "gate_require_request_body_narrows_to_required_tool: round 1 tools = {names1:?}, expected full list"
+        ));
+    }
+    if req1.get("tool_choice") != &JValue::Undefined {
+        return Err(format!(
+            "gate_require_request_body_narrows_to_required_tool: round 1 tool_choice = {}, want absent",
+            js::stringify(req1.get("tool_choice"))
+        ));
+    }
+    Ok(())
 }
