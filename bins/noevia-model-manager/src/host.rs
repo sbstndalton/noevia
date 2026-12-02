@@ -12,6 +12,8 @@ pub const RESPONSE_CAP: usize = 180;
 pub const PROC_CAP: usize = 64 * 1024;
 const INTEGER_CAP: i64 = 1 << 53;
 const READ_TIMEOUT: Duration = Duration::from_millis(250);
+/// After a /proc read that timed out, sampling waits this long before the next attempt.
+const STALL_BACKOFF: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct HostPoint {
@@ -29,11 +31,16 @@ pub struct HostPoint {
 pub struct HostResponse {
     pub current: Option<HostPoint>,
     pub history: Vec<HostPoint>,
+    /// The engine machine's GPUs, engine container limit and other services' memory (additive:
+    /// nothing is added until the sampler has published a reading).
+    #[serde(flatten)]
+    pub engine: Option<crate::engine_facts::EngineFacts>,
 }
 #[derive(Default)]
 pub struct HostHistory {
     last_cpu: Option<(i64, i64)>,
     points: VecDeque<HostPoint>,
+    engine: Option<crate::engine_facts::EngineFacts>,
 }
 fn integer(raw: &str) -> Result<i64, &'static str> {
     if raw.len() > 18 || !raw.is_ascii() {
@@ -151,6 +158,10 @@ impl HostHistory {
             point.gtt_used_gb = rounded(bytes as f64 / 1024.0 / 1024.0 / 1024.0, 2).ok();
         }
     }
+    /// Publishes the engine machine's facts (the sampler's reading).
+    pub fn set_engine(&mut self, facts: crate::engine_facts::EngineFacts) {
+        self.engine = Some(facts);
+    }
     pub fn response(&self) -> HostResponse {
         HostResponse {
             current: self.points.back().cloned(),
@@ -160,6 +171,17 @@ impl HostHistory {
                 .skip(self.points.len().saturating_sub(RESPONSE_CAP))
                 .cloned()
                 .collect(),
+            engine: self.engine.clone().map(|mut facts| {
+                // How old the newest sample is, by this clock: a consumer treats a stale free-memory
+                // figure as unknown (the sampler may have stalled).
+                facts.sampled_ago_s = self.points.back().and_then(|p| {
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .ok()
+                        .map(|now| (now.as_secs_f64() - p.ts).max(0.0))
+                });
+                facts
+            }),
         }
     }
     pub fn retained(&self) -> usize {
@@ -308,7 +330,11 @@ impl HostSampler {
             loop {
                 interval.tick().await;
                 let Ok((stat, mem)) = tokio::time::timeout(READ_TIMEOUT, read()).await else {
-                    return;
+                    // A slow /proc read (heavy I/O) no longer ends sampling for good: wait out a
+                    // backoff and try again (one attempt at a time), so a frozen reading cannot
+                    // go on deciding loads. The age of the newest sample is on the answer.
+                    tokio::time::sleep(STALL_BACKOFF).await;
+                    continue;
                 };
                 let Ok(ts) = SystemTime::now().duration_since(UNIX_EPOCH) else {
                     continue;

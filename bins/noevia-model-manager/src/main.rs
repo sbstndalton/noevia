@@ -341,6 +341,22 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
             noevia_model_manager::host::HostHistory::default(),
         ))
     });
+    // The engine machine's GPUs, engine container limit and other services' memory, published on
+    // `GET /api/v1/host` for the automatic memory budget (read-only: sysfs and allowlisted Docker GETs).
+    #[cfg(feature = "native-backends")]
+    let engine_facts = host.as_ref().map(|history| {
+        noevia_model_manager::engine_facts::spawn(
+            Arc::clone(history),
+            docker.clone(),
+            configured.clone(),
+            noevia_model_manager::backend_stats::DRM_ROOT.into(),
+            std::env::var("INFERENCE_GPU_VRAM_MIB")
+                .ok()
+                .filter(|v| !v.is_empty()),
+        )
+    });
+    #[cfg(not(feature = "native-backends"))]
+    let engine_facts: Option<tokio::task::JoinHandle<()>> = None;
     #[cfg(feature = "native-settings")]
     let settings = settings_root.as_deref().map(|root| {
         Arc::new(noevia_model_manager::settings::Settings::new(
@@ -716,6 +732,11 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 drop(backend_sampler);
                 drop(host_sampler);
+                // The engine-facts sampler is process-tracked work that never ends by itself: it must
+                // be stopped here or the drain after SIGTERM waits for it forever (#793).
+                if let Some(sampler) = engine_facts {
+                    sampler.abort();
+                }
             },
         )
         .await

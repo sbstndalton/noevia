@@ -922,3 +922,42 @@ async fn a_node_owned_request_never_carries_a_client_named_lease() {
         assert!(!f.core.seen.lock().unwrap().headers.contains_key(LEASE));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chat_choice_header_is_the_fronts_alone() {
+    // `x-noevia-chat-choice` tells Core to honour a turn's `routing` / `model` (core
+    // rust-chat-turn.cjs). Only the front sets it, only on a turn and only with the switch on; a
+    // client's copy never reaches Core (the Cowork relay is the unit test in chat_turn.rs: a Cowork
+    // start is the front's own Code service's here).
+    const HEADER: &str = "x-noevia-chat-choice";
+    let turn_body = br#"{"message":"hi","model":"alt"}"#;
+    for (switch, set_on_turn) in [("1", true), ("0", false)] {
+        let f = front(&[("NOEVIA_FEATURE_PER_CHAT_MODEL", switch)]).await;
+        f.account(Account {
+            admin: false,
+            diary: false,
+            harness: false,
+        });
+        for spoof in [None, Some("spoof"), Some("1")] {
+            let extra: Vec<(&str, &str)> = spoof.map(|v| (HEADER, v)).into_iter().collect();
+            f.clear();
+            let got = send_with(
+                &f,
+                "POST",
+                "/api/chat",
+                turn_body.to_vec(),
+                Who::SignedIn,
+                &extra,
+            )
+            .await;
+            assert_eq!(got.status, 200, "switch {switch}: {}", got.text());
+            assert_eq!(got.json()["at"], "/internal/chat/turn");
+            let seen = f.core.seen.lock().unwrap().headers.get(HEADER).cloned();
+            assert_eq!(
+                seen.as_deref(),
+                set_on_turn.then_some("1"),
+                "turn, switch {switch}, client sent {spoof:?}"
+            );
+        }
+    }
+}

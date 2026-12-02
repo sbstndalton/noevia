@@ -249,9 +249,9 @@ async fn call(
 }
 
 /// The one intended difference from the Node oracle (noevia#3480, commit c5d9f5c4). A member's
-/// `GET /api/providers` omits `baseUrl` on the engine row (`default`) and on shared rows, on
+/// `GET /api/providers` blanks `baseUrl` (an empty string, so the web can still parse the row) on the engine row (`default`) and on shared rows, on
 /// purpose: non-admins must not see internal endpoints. The Node oracle still returns it, so this
-/// one case expects the oracle body minus exactly that field on exactly those rows. A member's own
+/// one case expects the oracle body with exactly that field emptied on exactly those rows. A member's own
 /// non-shared rows keep `baseUrl`, administrators see every address, and every other case, row and
 /// field is compared exactly as before.
 fn intended_difference(id: &str, expected: &Value) -> Value {
@@ -259,11 +259,14 @@ fn intended_difference(id: &str, expected: &Value) -> Value {
     if id != "GET /api/providers member" {
         return body;
     }
-    if let Some(rows) = body.pointer_mut("/json/providers").and_then(Value::as_array_mut) {
+    if let Some(rows) = body
+        .pointer_mut("/json/providers")
+        .and_then(Value::as_array_mut)
+    {
         for row in rows.iter_mut() {
             if row["id"] == "default" || row["shared"] == true {
                 if let Some(fields) = row.as_object_mut() {
-                    fields.remove("baseUrl");
+                    fields.insert("baseUrl".into(), Value::String(String::new()));
                 }
             }
         }

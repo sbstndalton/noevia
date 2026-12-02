@@ -16,7 +16,181 @@ use tokio::{
     time::{timeout, timeout_at, Instant},
 };
 
-#[derive(Clone, Debug)]
+/// Shared bearer key material (#3096). Redacted in `Debug` and compared in constant time.
+#[derive(Clone)]
+pub struct Secret(String);
+
+impl Secret {
+    /// Validate a bearer key: 1 to 256 printable ASCII bytes without whitespace.
+    pub fn new(raw: &str) -> Result<Self, &'static str> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 256
+            || !trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        {
+            return Err(
+                "NOEVIA_SYSTEM_ONE_API_KEY (or the old LAYA_API_KEY) must be 1 to 256 printable ASCII characters without spaces",
+            );
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    /// Constant-time comparison against a caller-supplied bearer token.
+    pub fn matches(&self, candidate: &str) -> bool {
+        let a = self.0.as_bytes();
+        let b = candidate.as_bytes();
+        let max = a.len().max(b.len());
+        let mut diff = a.len() ^ b.len();
+        for i in 0..max {
+            let x = a.get(i).copied().unwrap_or(0);
+            let y = b.get(i).copied().unwrap_or(0);
+            diff |= usize::from(std::hint::black_box(x ^ y));
+        }
+        std::hint::black_box(diff) == 0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// The system-one key, new name (noevia#3096).
+pub const API_KEY_ENV: &str = "NOEVIA_SYSTEM_ONE_API_KEY";
+/// The system-one key, old name: read when the new one is unset or blank.
+pub const API_KEY_ENV_OLD: &str = "LAYA_API_KEY";
+/// The Host allow-list, new name.
+pub const ALLOWED_HOSTS_ENV: &str = "NOEVIA_SYSTEM_ONE_ALLOWED_HOSTS";
+/// The Host allow-list, old name: read when the new one is unset or blank.
+pub const ALLOWED_HOSTS_ENV_OLD: &str = "LAYA_ALLOWED_HOSTS";
+
+/// The new name's value, else the old name's. A blank (or all-whitespace) new value counts as
+/// unset, so an empty `NOEVIA_*` can never hide a real old setting; a non-UTF-8 new value is a
+/// value (it then fails closed in the parser) rather than silently falling back.
+fn first_set(
+    get: &impl Fn(&str) -> Option<std::ffi::OsString>,
+    new: &str,
+    old: &str,
+) -> Option<std::ffi::OsString> {
+    get(new)
+        .filter(|v| !v.to_str().is_some_and(|s| s.trim().is_empty()))
+        .or_else(|| get(old))
+}
+
+/// The bearer key from the environment: `NOEVIA_SYSTEM_ONE_API_KEY`, else the old `LAYA_API_KEY`.
+pub fn api_key_from_lookup(
+    get: &impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Secret>, &'static str> {
+    parse_api_key(first_set(get, API_KEY_ENV, API_KEY_ENV_OLD))
+}
+
+/// The Host allow-list from the environment: `NOEVIA_SYSTEM_ONE_ALLOWED_HOSTS`, else the old
+/// `LAYA_ALLOWED_HOSTS`.
+pub fn allowed_hosts_from_lookup(
+    get: &impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Vec<String>>, &'static str> {
+    parse_allowed_hosts(first_set(get, ALLOWED_HOSTS_ENV, ALLOWED_HOSTS_ENV_OLD))
+}
+
+/// Default Host allow-list for the internal system-one container (its compose service name, new
+/// or old) and local health probes (#3096).
+pub fn default_allowed_hosts() -> Vec<String> {
+    vec![
+        "system-one".into(),
+        "laya".into(),
+        "localhost".into(),
+        "127.0.0.1".into(),
+        "[::1]".into(),
+    ]
+}
+
+/// Parse an optional system-one key value (`NOEVIA_SYSTEM_ONE_API_KEY` / `LAYA_API_KEY`). Unset or blank disables bearer auth
+/// (for local/dev/rolling-upgrade compatibility); non-UTF-8 or malformed values fail closed
+/// without echoing the value.
+pub fn parse_api_key(raw: Option<std::ffi::OsString>) -> Result<Option<Secret>, &'static str> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let text = raw
+        .into_string()
+        .map_err(|_| "NOEVIA_SYSTEM_ONE_API_KEY (or the old LAYA_API_KEY) must be valid UTF-8")?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    Secret::new(&text).map(Some)
+}
+
+fn normalize_allowed_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 255
+        || !trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        || trimmed.contains(['/', '\\', '@', '?', '#'])
+    {
+        return None;
+    }
+    if trimmed.starts_with('[') {
+        if !trimmed.ends_with(']') || trimmed.len() <= 2 {
+            return None;
+        }
+        let inner = trimmed.get(1..trimmed.len() - 1)?;
+        if inner.contains(['[', ']'])
+            || !inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return None;
+        }
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    if trimmed.contains(['[', ']']) {
+        return None;
+    }
+    if trimmed.contains(':') {
+        return trimmed
+            .parse::<std::net::Ipv6Addr>()
+            .ok()
+            .map(|_| format!("[{}]", trimmed.to_ascii_lowercase()));
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+/// Parse an optional comma-separated allow-list (`NOEVIA_SYSTEM_ONE_ALLOWED_HOSTS` /
+/// `LAYA_ALLOWED_HOSTS`, #3096).
+/// Unset or blank leaves host allow-list enforcement off (for rolling upgrades across multi-host
+/// deployments; missing, empty, duplicate, and malformed `Host` headers are still rejected).
+/// Non-empty values are enforced strictly on every route including `/health`.
+pub fn parse_allowed_hosts(
+    raw: Option<std::ffi::OsString>,
+) -> Result<Option<Vec<String>>, &'static str> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let text = raw.into_string().map_err(|_| {
+        "NOEVIA_SYSTEM_ONE_ALLOWED_HOSTS (or the old LAYA_ALLOWED_HOSTS) must be valid UTF-8"
+    })?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut hosts = Vec::new();
+    for entry in text.split(',') {
+        if entry.trim().is_empty() {
+            continue;
+        }
+        let host = normalize_allowed_host(entry)
+            .ok_or("NOEVIA_SYSTEM_ONE_ALLOWED_HOSTS (or the old LAYA_ALLOWED_HOSTS) contains an invalid host entry")?;
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    if hosts.is_empty() {
+        return Err("NOEVIA_SYSTEM_ONE_ALLOWED_HOSTS (or the old LAYA_ALLOWED_HOSTS) contains an invalid host entry");
+    }
+    Ok(Some(hosts))
+}
+
+#[derive(Clone)]
 pub struct Config {
     pub python: PathBuf,
     pub script: PathBuf,
@@ -26,6 +200,29 @@ pub struct Config {
     pub queue: Duration,
     pub late_grace: Duration,
     pub retries: [Duration; 3],
+    /// #3096: optional shared bearer key checked on non-health requests in constant time.
+    pub api_key: Option<Secret>,
+    /// #3096: optional lowercase hostnames/IPs accepted in the HTTP `Host` header
+    /// (DNS-rebinding defense). `None` skips allow-list matching while still requiring a single
+    /// syntactically valid `Host` header.
+    pub allowed_hosts: Option<Vec<String>>,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("python", &self.python)
+            .field("script", &self.script)
+            .field("size", &self.size)
+            .field("startup", &self.startup)
+            .field("decision", &self.decision)
+            .field("queue", &self.queue)
+            .field("late_grace", &self.late_grace)
+            .field("retries", &self.retries)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("allowed_hosts", &self.allowed_hosts)
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -364,6 +561,12 @@ impl Pool {
             fatal,
         }))
     }
+    pub(crate) fn api_key(&self) -> Option<&Secret> {
+        self.config.api_key.as_ref()
+    }
+    pub(crate) fn allowed_hosts(&self) -> Option<&[String]> {
+        self.config.allowed_hosts.as_deref()
+    }
     pub fn ready(&self) -> bool {
         !*self.stop.borrow() && self.slots.iter().any(|s| s.ready.load(Ordering::Acquire))
     }
@@ -582,4 +785,115 @@ async fn actor(
     }
     ready.store(false, Ordering::Release);
     process.stop().await;
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod env_names_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| OsString::from(*v))
+        }
+    }
+
+    fn key_matches(pairs: &[(&str, &str)], candidate: &str) -> Option<bool> {
+        api_key_from_lookup(&lookup(pairs))
+            .unwrap()
+            .map(|s| s.matches(candidate))
+    }
+
+    #[test]
+    fn the_key_reads_the_new_name_then_the_old_one() {
+        // Neither name set: no bearer auth.
+        assert!(api_key_from_lookup(&lookup(&[])).unwrap().is_none());
+        // Each spelling alone works.
+        assert_eq!(
+            key_matches(&[(API_KEY_ENV, "syn-new")], "syn-new"),
+            Some(true)
+        );
+        assert_eq!(
+            key_matches(&[(API_KEY_ENV_OLD, "syn-old")], "syn-old"),
+            Some(true)
+        );
+        // The new name wins over the old one.
+        let both = [(API_KEY_ENV, "syn-new"), (API_KEY_ENV_OLD, "syn-old")];
+        assert_eq!(key_matches(&both, "syn-new"), Some(true));
+        assert_eq!(key_matches(&both, "syn-old"), Some(false));
+        // A blank new name counts as unset and never hides the real old one.
+        for blank in ["", "   ", "\t"] {
+            let pairs = [(API_KEY_ENV, blank), (API_KEY_ENV_OLD, "syn-old")];
+            assert_eq!(key_matches(&pairs, "syn-old"), Some(true), "{blank:?}");
+        }
+        // Blank new name and nothing old: still no auth, not an error.
+        assert!(api_key_from_lookup(&lookup(&[(API_KEY_ENV, " ")]))
+            .unwrap()
+            .is_none());
+        // A malformed new key fails closed; it does not fall back to the old one.
+        let err = api_key_from_lookup(&lookup(&[
+            (API_KEY_ENV, "has space"),
+            (API_KEY_ENV_OLD, "syn-old"),
+        ]))
+        .unwrap_err();
+        assert!(
+            !err.contains("has space") && !err.contains("syn-old"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_allow_list_reads_the_new_name_then_the_old_one() {
+        let hosts = |pairs: &[(&str, &str)]| allowed_hosts_from_lookup(&lookup(pairs)).unwrap();
+        assert!(hosts(&[]).is_none());
+        assert_eq!(
+            hosts(&[(ALLOWED_HOSTS_ENV, "system-one,localhost")]),
+            Some(vec!["system-one".into(), "localhost".into()])
+        );
+        assert_eq!(
+            hosts(&[(ALLOWED_HOSTS_ENV_OLD, "laya,Localhost")]),
+            Some(vec!["laya".into(), "localhost".into()])
+        );
+        // The new name wins.
+        assert_eq!(
+            hosts(&[
+                (ALLOWED_HOSTS_ENV, "system-one"),
+                (ALLOWED_HOSTS_ENV_OLD, "laya")
+            ]),
+            Some(vec!["system-one".into()])
+        );
+        // A blank new name falls through to the old one.
+        assert_eq!(
+            hosts(&[(ALLOWED_HOSTS_ENV, "  "), (ALLOWED_HOSTS_ENV_OLD, "laya")]),
+            Some(vec!["laya".into()])
+        );
+        // A bad new entry fails closed (no fallback to the old list).
+        assert!(allowed_hosts_from_lookup(&lookup(&[
+            (ALLOWED_HOSTS_ENV, "bad/host"),
+            (ALLOWED_HOSTS_ENV_OLD, "laya"),
+        ]))
+        .is_err());
+    }
+
+    #[test]
+    fn a_non_utf8_new_value_fails_closed_instead_of_falling_back() {
+        use std::os::unix::ffi::OsStringExt;
+        let get = |k: &str| match k {
+            API_KEY_ENV => Some(OsString::from_vec(vec![0xff, 0xfe])),
+            API_KEY_ENV_OLD => Some(OsString::from("syn-old")),
+            _ => None,
+        };
+        assert!(api_key_from_lookup(&get).is_err());
+    }
+
+    #[test]
+    fn the_default_allow_list_has_both_service_names() {
+        let hosts = default_allowed_hosts();
+        assert!(hosts.iter().any(|h| h == "system-one"));
+        assert!(hosts.iter().any(|h| h == "laya"));
+    }
 }

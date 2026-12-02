@@ -80,6 +80,15 @@ fn not_published() -> Reply {
     )
 }
 
+/// The model a project holds as its manual pick: none while its routing is `auto`. The picker's Auto
+/// leaves the old model stored, and Auto never uses it, so every reader of a project's model asks here.
+pub fn manual_model(project: &JValue) -> Option<&str> {
+    if project.get("routing").as_str() == Some("auto") {
+        return None;
+    }
+    project.get("model").as_str().filter(|m| !m.is_empty())
+}
+
 fn typed_str(v: &JValue) -> Option<&str> {
     v.as_str()
 }
@@ -445,6 +454,11 @@ fn patch_project(
             ));
         }
         put(&mut project, "model", JValue::Str(model.to_string()));
+    }
+    // `model: null` clears the project's model (the picker's Auto sends `{routing:"auto", model:null}`);
+    // a missing `model`, or an empty one, leaves it as it is.
+    if lifecycle::has_own(patch, "model") && patch.get("model") == &JValue::Null {
+        remove(&mut project, "model");
     }
     // Picking a model is a manual choice even when only `model` was sent (#384).
     if model.is_some() && !matches!(patch.get("routing"), JValue::Str(_)) {
@@ -1024,6 +1038,54 @@ mod tests {
             400
         );
         assert_eq!(run(&f, r#"{"provider":"lemonade"}"#).0, 200);
+    }
+
+    #[test]
+    fn a_null_model_clears_it_and_a_missing_or_empty_one_keeps_it() {
+        let f = Fixture::new(BASE);
+        assert_eq!(run(&f, r#"{"model":"chat-1"}"#).0, 200);
+        assert_eq!(f.project().get("model").as_str(), Some("chat-1"));
+        // A field the patch does not carry is unchanged: Auto without a model leaves the old one.
+        assert_eq!(run(&f, r#"{"routing":"auto"}"#).0, 200);
+        let p = f.project();
+        assert_eq!(p.get("routing").as_str(), Some("auto"));
+        assert_eq!(p.get("model").as_str(), Some("chat-1"));
+        // An empty model is no pick, as before: nothing changes.
+        assert_eq!(run(&f, r#"{"model":""}"#).0, 200);
+        assert_eq!(f.project().get("model").as_str(), Some("chat-1"));
+        // `null` clears it (what the picker's Auto sends), and routing stays what was sent.
+        assert_eq!(run(&f, r#"{"routing":"auto","model":null}"#).0, 200);
+        let p = f.project();
+        assert_eq!(p.get("routing").as_str(), Some("auto"));
+        assert!(!lifecycle::has_own(&p, "model"), "{p:?}");
+        // A null on a project with no model is fine, and does not make the project manual.
+        assert_eq!(run(&f, r#"{"model":null}"#).0, 200);
+        assert_eq!(f.project().get("routing").as_str(), Some("auto"));
+        // On its own, null clears a manual project's model and leaves it manual.
+        assert_eq!(run(&f, r#"{"model":"chat-2"}"#).0, 200);
+        assert_eq!(run(&f, r#"{"model":null}"#).0, 200);
+        let p = f.project();
+        assert!(!lifecycle::has_own(&p, "model"), "{p:?}");
+        assert_eq!(p.get("routing").as_str(), Some("manual"));
+    }
+
+    #[test]
+    fn a_project_on_auto_holds_no_manual_model() {
+        let p = |t: &str| wtf16::parse(t).unwrap();
+        assert_eq!(
+            manual_model(&p(r#"{"routing":"manual","model":"m"}"#)),
+            Some("m")
+        );
+        // No routing field is a manual project, as everywhere else.
+        assert_eq!(manual_model(&p(r#"{"model":"m"}"#)), Some("m"));
+        // Auto leaves the old model stored, and never uses it.
+        assert_eq!(
+            manual_model(&p(r#"{"routing":"auto","model":"old"}"#)),
+            None
+        );
+        assert_eq!(manual_model(&p(r#"{"routing":"manual","model":""}"#)), None);
+        assert_eq!(manual_model(&p(r#"{"routing":"manual"}"#)), None);
+        assert_eq!(manual_model(&p(r#"{"routing":"manual","model":5}"#)), None);
     }
 
     #[test]

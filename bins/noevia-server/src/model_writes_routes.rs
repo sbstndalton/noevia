@@ -185,7 +185,32 @@ pub async fn serve(
                 .as_deref()
                 .map_err(|_| ()),
         );
-        let Some(put) = budget::put(admin, within, default, host) else {
+        // Auto (`NOEVIA_RUST_BUDGET_AUTO`): with the switch on an administrator may hand the figure
+        // back to Automatic; with it off or at shadow the request is `put`'s, as ever.
+        let auto_reader = app
+            .config
+            .inference_budget
+            .as_ref()
+            .map(|(_, reader)| Arc::clone(reader))
+            .filter(|reader| reader.auto_switch() != model_writes::budget_auto::Switch::Off);
+        // Only an administrator's request may cost a read of the machine (a member's gets its 403).
+        if let (true, Some(reader)) = (admin, &auto_reader) {
+            reader.refresh_auto().await;
+        }
+        let auto_figure = auto_reader.as_ref().and_then(|reader| reader.auto_figure());
+        let auto_put = auto_reader
+            .as_ref()
+            .filter(|reader| reader.auto_switch() == model_writes::budget_auto::Switch::On)
+            .and_then(|_| {
+                budget::put_auto(
+                    admin,
+                    within,
+                    default,
+                    host,
+                    auto_figure.as_ref().map(|a| a.gib),
+                )
+            });
+        let Some(put) = auto_put.or_else(|| budget::put(admin, within, default, host)) else {
             if native_budget {
                 return answer(
                     503,
@@ -199,13 +224,18 @@ pub async fn serve(
         };
         if let Some(n) = put.save {
             let (store, actor) = (Arc::clone(app), id.user.id.clone());
+            let (row, detail) = if put.auto {
+                (
+                    model_writes::budget_auto::row_auto(n),
+                    model_writes::budget_auto::audit_detail_auto(n),
+                )
+            } else {
+                (budget::row(n), budget::audit_detail(n))
+            };
             let saved = tokio::task::spawn_blocking(move || {
                 store.writes.writer()?.write(|tx| {
-                    tx.set_inference_budget(
-                        server_store::RustInferenceBudget::owned(),
-                        &budget::row(n),
-                    )?;
-                    audit(tx, &actor, budget::AUDIT, &budget::audit_detail(n))
+                    tx.set_inference_budget(server_store::RustInferenceBudget::owned(), &row)?;
+                    audit(tx, &actor, budget::AUDIT, &detail)
                 })
             })
             .await;
@@ -222,6 +252,25 @@ pub async fn serve(
             // Only logs: the answer does not wait for it.
             let app = Arc::clone(app);
             tokio::spawn(async move { core_sees(&app, n).await });
+        }
+        // With Auto at shadow or on, the answer says what is enforced and what Auto holds, as GET does.
+        if auto_reader.is_some() && put.status == 200 {
+            if let Some(n) = put.save {
+                let choice = model_writes::budget_auto::Choice {
+                    gib: n,
+                    mode: if put.auto {
+                        model_writes::budget_auto::MODE_AUTO
+                    } else {
+                        model_writes::budget_auto::MODE_ADMIN
+                    },
+                };
+                let body = model_writes::budget_auto::extend(
+                    put.body.clone(),
+                    &choice,
+                    auto_figure.as_ref(),
+                );
+                return answer(put.status, &body);
+            }
         }
         return answer(put.status, &put.body);
     }

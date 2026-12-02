@@ -108,6 +108,8 @@ struct Script {
     busy_yields: bool,
     /// The model the model manager reports loaded, when not the case's (an empty model: noevia#2591).
     serving: Option<String>,
+    /// #3570: the turn's timing lines.
+    stage_lines: Mutex<Vec<String>>,
 }
 
 /// One `Pending` before `Ready`: an await point a second turn can run in.
@@ -221,6 +223,7 @@ impl Script {
             revoked_answers: Mutex::new(0),
             busy_yields: false,
             serving: None,
+            stage_lines: Mutex::new(Vec::new()),
         }
     }
 
@@ -338,6 +341,10 @@ impl Host for Script {
 
     fn now_ms(&self) -> f64 {
         FIXED_NOW + *self.clock.lock().unwrap()
+    }
+
+    fn stage_log(&self, line: &str) {
+        self.stage_lines.lock().unwrap().push(line.to_string());
     }
 
     async fn lease(&self, model: &str) -> Result<Option<Vec<(String, String)>>, GateRefusal> {
@@ -1081,6 +1088,26 @@ fn headers_json(h: &[(String, String)]) -> String {
     ))
 }
 
+/// An event as sent, a `meta` event without its `thinkingCap` (noevia#3570: a round's share of the reply's budget).
+fn without_round_cap(event: &str) -> String {
+    let parsed = wtf16::parse(event).unwrap();
+    match parsed {
+        JValue::Obj(pairs)
+            if pairs
+                .iter()
+                .any(|(k, v)| k == "type" && v.as_str() == Some("meta")) =>
+        {
+            js::stringify(&JValue::Obj(
+                pairs
+                    .into_iter()
+                    .filter(|(k, _)| k != "thinkingCap")
+                    .collect(),
+            ))
+        }
+        _ => event.to_string(),
+    }
+}
+
 fn replay(f: &JValue, case: &JValue) -> (Script, Ended) {
     replay_with(f, case, &[])
 }
@@ -1218,8 +1245,20 @@ fn the_native_continuation_is_node_after_the_cut() {
             panic!()
         };
         let before = c.get("handoff").get("before").as_num().unwrap() as usize;
-        let want: Vec<String> = events[before..].iter().map(js::stringify).collect();
-        let got = script.events.lock().unwrap().clone();
+        // Named difference (noevia#3570): the thinking cap is one budget for the whole reply, so a later round's
+        // `meta` carries what the earlier rounds left; Node at the recorded pin gave every round the whole cap.
+        // The cap's own numbers are asserted in the #3570 tests below; the rest of the event is compared here.
+        let want: Vec<String> = events[before..]
+            .iter()
+            .map(|e| without_round_cap(&js::stringify(e)))
+            .collect();
+        let got: Vec<String> = script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| without_round_cap(e))
+            .collect();
         let kinds = |list: &[String]| {
             list.iter()
                 .map(|e| {
@@ -1983,4 +2022,133 @@ fn an_engine_that_never_answers_ends_the_turn_at_the_deadline() {
             assert_eq!(r.timeout_ms, None, "{down}");
         }
     }
+}
+
+// ── #3570 ───────────────────────────────────────────────────────────────────
+
+fn case_named(f: &JValue, name: &str) -> JValue {
+    let JValue::Arr(cases) = f.get("cases") else {
+        panic!()
+    };
+    cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some(name))
+        .unwrap()
+        .clone()
+}
+
+fn field_mut<'a>(v: &'a mut JValue, key: &str) -> &'a mut JValue {
+    let JValue::Obj(pairs) = v else { panic!() };
+    &mut pairs.iter_mut().find(|(k, _)| k == key).unwrap().1
+}
+
+/// The events a replayed turn sent, parsed.
+fn sent(script: &Script) -> Vec<JValue> {
+    script
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::parse(e).unwrap())
+        .collect()
+}
+
+/// A recorded turn with `chars` of reasoning streamed ahead of each engine round's own bytes.
+fn thinking_each_round(case: &JValue, chars: usize) -> JValue {
+    let think = format!(
+        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"reasoning_content\":\"{}\"}}}}]}}\n\n",
+        "x".repeat(chars)
+    );
+    let mut c = case.clone();
+    let JValue::Arr(rounds) = field_mut(field_mut(&mut c, "input"), "chunks") else {
+        panic!()
+    };
+    for round in rounds.iter_mut() {
+        let JValue::Arr(chunks) = round else { panic!() };
+        chunks.insert(0, js::obj([("text", js::s(think.clone()))]));
+    }
+    c
+}
+
+/// noevia#3570: three tool rounds and the final answer, each thinking 300 tokens, ask for what is left of the one
+/// budget, not for the whole cap each (recorded: 2048 four times before). The turn logs where its time went.
+#[test]
+fn the_rounds_of_a_reply_share_one_thinking_budget_and_the_turn_logs_its_stages() {
+    let f = fixture();
+    let case = thinking_each_round(&case_named(&f, "final_pass"), 1200);
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let caps: Vec<f64> = sent(&script)
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("meta"))
+        .map(|e| e.get("thinkingCap").as_num().unwrap())
+        .collect();
+    assert_eq!(caps, [2048.0, 1748.0, 1448.0, 1148.0]);
+    let lines = script.stage_lines.lock().unwrap();
+    assert_eq!(lines.len(), 1, "one line per turn: {lines:?}");
+    let line = &lines[0];
+    assert!(line.starts_with("[stages] prepare="), "{line}");
+    for stage in [
+        "round0.first=",
+        "round0=",
+        "round3=",
+        "tool.drive_read_file=",
+        " first=",
+    ] {
+        assert!(line.contains(stage), "{stage} in {line}");
+    }
+    assert!(
+        !line.contains("Final answer") && !line.contains("qa-"),
+        "names and milliseconds only: {line}"
+    );
+}
+
+/// A turn with one round (or no tools) asks for the whole cap, as before.
+#[test]
+fn a_reply_with_one_round_keeps_the_whole_cap() {
+    let f = fixture();
+    let case = thinking_each_round(&case_named(&f, "plain"), 4000);
+    let (script, _) = replay(&f, &case);
+    let caps: Vec<f64> = sent(&script)
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("meta"))
+        .filter_map(|e| e.get("thinkingCap").as_num())
+        .collect();
+    assert_eq!(caps, [2048.0]);
+}
+
+/// noevia-web#245: a search takes seconds, so the client is told before the prefetch starts.
+#[test]
+fn a_prefetched_search_says_so_before_it_starts() {
+    let f = fixture();
+    let case = case_named(&f, "gate_prefetch");
+    let renamed =
+        wtf16::parse(&js::stringify(&case).replace("drive_read_file", "drive_search_files"))
+            .unwrap();
+    let (script, _) = replay(&f, &renamed);
+    let events = sent(&script);
+    let at = |kind: &str| {
+        events
+            .iter()
+            .position(|e| e.get("type").as_str() == Some(kind))
+    };
+    let searching = events
+        .iter()
+        .position(|e| e.get("id").as_str() == Some("searching"))
+        .expect("the searching status");
+    assert!(
+        searching < at("tool").unwrap(),
+        "before the prefetch's tool event"
+    );
+    assert_eq!(events[searching].get("type").as_str(), Some("status"));
+    assert_eq!(
+        events[searching].get("text").as_str(),
+        Some("Searching\u{2026}")
+    );
+    assert!(script.stage_lines.lock().unwrap()[0].contains(" prefetch="));
+    // A read that is not a search says nothing.
+    let (script, _) = replay(&f, &case);
+    assert!(!sent(&script)
+        .iter()
+        .any(|e| e.get("id").as_str() == Some("searching")));
 }

@@ -223,7 +223,10 @@ fn number_is_javascripts() {
 fn the_figure_is_held_to_the_range() {
     let r = budget::range(Some(64.0));
     let f = budget::figure(Some(f64::INFINITY), 16.0, r);
-    assert_eq!((f.budget_gib, f.admin, f.limited), (60.0, true, true));
+    assert_eq!(
+        (f.budget_gib, f.admin, f.limited),
+        (1_000_000.0, true, true)
+    );
     let f = budget::figure(None, 16.0, r);
     assert_eq!((f.budget_gib, f.admin, f.limited), (16.0, false, false));
     let f = budget::figure(Some(0.5), 16.0, r);
@@ -233,7 +236,7 @@ fn the_figure_is_held_to_the_range() {
     assert_eq!((f.budget_gib, f.limited), (500.0, false));
     assert_eq!(
         show(&f.to_json()),
-        r#"{"budgetGib":500,"source":"admin","defaultGib":16,"minGib":2,"maxGib":1024,"hostRamGib":null,"limited":false}"#
+        r#"{"budgetGib":500,"source":"admin","defaultGib":16,"minGib":2,"maxGib":1000000,"hostRamGib":null,"limited":false}"#
     );
 }
 
@@ -304,4 +307,19 @@ fn core_answers_every_case_the_same() {
     }
     eprintln!("{equal} answers equal to core's");
     assert!(equal >= 60);
+}
+
+/// Owner 2026-12-01: the host's RAM (29.7 GiB here) no longer caps the budget.
+#[test]
+fn the_host_ram_does_not_cap_the_budget() {
+    let r = budget::range(Some(29.7));
+    assert_eq!(r.host_ram_gib, Some(29.7));
+    let f = budget::figure(Some(100_000.0), 16.0, r);
+    assert_eq!((f.budget_gib, f.limited), (100_000.0, false));
+    let put = budget::put(true, Some(br#"{"budgetGib":100000}"#), 16.0, Some(29.7)).unwrap();
+    assert_eq!((put.status, put.save), (200, Some(100_000.0)));
+    let put = budget::put(true, Some(br#"{"budgetGib":64.5}"#), 16.0, Some(29.7)).unwrap();
+    assert_eq!((put.status, put.save), (200, Some(64.5)));
+    let put = budget::put(true, Some(br#"{"budgetGib":1.9}"#), 16.0, Some(29.7)).unwrap();
+    assert_eq!(put.status, 400);
 }

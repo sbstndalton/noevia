@@ -29,7 +29,8 @@ use tokio::time::Instant;
 
 /// sbstndalton/noevia#3332 (strict `^1$`, off by default): start the Node-absence sampler eagerly at
 /// server startup so the settle clock finishes before the first revoke, and attach `Retry-After: 3`
-/// on pending-revocation 503 responses while absence is not yet proven.
+/// on pending-revocation 503 responses while absence is not yet proven. Inert unless
+/// `NOEVIA_RUST_APPROVAL_REVOKE` or `NOEVIA_RUST_EMBEDDING_OWNER` reads the proof (#3346).
 pub const EAGER_SWITCH: &str = "NOEVIA_RUST_NODE_PRESENCE_EAGER";
 /// Printed once at startup when [`EAGER_SWITCH`] is on (no secrets).
 pub const EAGER_STARTUP_LOG: &str = "noevia-server: Node-absence sampler starts eagerly at boot and pending revocations send Retry-After: 3 (NOEVIA_RUST_NODE_PRESENCE_EAGER=1)";
@@ -123,10 +124,7 @@ impl Shared {
 
     /// Whether the refusals seen so far were continuous (no look more than [`GAP`] apart), the latest one is
     /// fresh, and they have lasted the settle time.
-    fn absent_now(&self) -> bool {
-        let Ok(clock) = self.clock.lock() else {
-            return false;
-        };
+    fn is_absent(&self, clock: &Clock) -> bool {
         let now = Instant::now();
         match (clock.last_look, clock.since, clock.last) {
             (Some(Look::Refused), Some(since), Some(last)) => {
@@ -134,6 +132,21 @@ impl Shared {
             }
             _ => false,
         }
+    }
+
+    fn absent_now(&self) -> bool {
+        let Ok(clock) = self.clock.lock() else {
+            return false;
+        };
+        self.is_absent(&clock)
+    }
+
+    /// Not proven absent, and the latest look did not see Node answering.
+    fn absence_unproven(&self) -> bool {
+        let Ok(clock) = self.clock.lock() else {
+            return false;
+        };
+        !self.is_absent(&clock) && clock.last_look != Some(Look::Present)
     }
 
     /// `Some(false)` when Node answered (or the look proved nothing): waiting for refusals is pointless.
@@ -210,6 +223,14 @@ impl NodePresence {
                 tokio::time::sleep(POLL).await;
             }
         });
+    }
+
+    /// Whether absence is still unproven but may yet be proven: not proven absent, and the latest look did not
+    /// see Node answering (nothing looked yet, a refusal run still settling, or a look that proved nothing).
+    /// `false` once Node answered: a pending revocation then waits on Node itself, not on the settle clock, so a
+    /// `Retry-After` would promise a retry that is no likelier to succeed (sbstndalton/noevia#3346).
+    pub fn absence_unproven(&self) -> bool {
+        self.shared.absence_unproven()
     }
 
     /// Starts the background sampler eagerly (inside a Tokio runtime). Idempotent: safe to call at boot
@@ -469,6 +490,32 @@ mod tests {
         assert!(
             eager.proven_absent().await,
             "first check after SETTLE must be absent when eagerly started"
+        );
+    }
+
+    /// #3346: `absence_unproven` (the Retry-After decision) holds only while absence may still be proven.
+    #[tokio::test]
+    async fn absence_is_unproven_only_until_proven_or_node_answers() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let p = NodePresence::manual(&addr, FAST);
+        assert!(p.absence_unproven(), "nothing looked yet");
+        p.sample_once().await;
+        assert!(!p.absence_unproven(), "Node answered: not pending absence");
+        drop(l);
+        p.sample_once().await;
+        assert!(p.absence_unproven(), "refusals are still settling");
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            p.sample_once().await;
+        }
+        assert!(p.reading());
+        assert!(!p.absence_unproven(), "proven absent: nothing pending");
+        let q = NodePresence::manual("not an address", FAST);
+        q.sample_once().await;
+        assert!(
+            q.absence_unproven(),
+            "a look that proved nothing leaves it unproven"
         );
     }
 

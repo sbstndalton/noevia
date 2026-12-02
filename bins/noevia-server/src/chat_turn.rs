@@ -31,7 +31,7 @@
 //! the client gets the frame index.cjs writes for a handler that throws mid-stream, and the end:
 //! `data: {"type":"error","text":"The request could not be completed. Please retry."}`, never half
 //! a frame.
-use crate::{chat_admission, chat_edge, chat_wire, identity, reply, serve::Conn, App};
+use crate::{chat_admission, chat_edge, chat_model, chat_wire, identity, reply, serve::Conn, App};
 use axum::{
     body::Body,
     http::{header, HeaderValue, Request, Response, StatusCode},
@@ -136,6 +136,14 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         chat_edge::Verdict::Cowork => chat_edge::COWORK_PATH,
         chat_edge::Verdict::Refuse(status, text) => return reply::json_text(status, text, true),
     };
+    // Per-chat model choice (`perChatModel`, chat_model.rs): a turn's `routing` / `model` are checked
+    // here, before any path answers, so an invalid one is a 400 whoever would have prepared the turn.
+    // Off, the fields are not read at all.
+    if target == TURN_PATH && app.config.per_chat_model {
+        if let Err(chat_model::Invalid) = chat_model::from_bytes(&bytes) {
+            return chat_model::invalid_response();
+        }
+    }
     // Track R7 leftover (council p1, noevia#2671): with core saying the front owns Code, the Cowork
     // start is the front's own Code service's (code_routes.rs `cowork`); otherwise it goes to Core,
     // which refuses it (409) since it runs no Code tasks.
@@ -226,6 +234,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // (`chat_admission`, `chat_edge`, `code_routes::cowork`, `chat_prepare_native`) serve in
     // Node-free boot without needing `NOEVIA_PROJECT_STORE_TOKEN`, while still failing closed 502
     // whenever a turn defers to Node.
+    // A turn that goes to Node carries the chat's choice with it: the body already holds `routing` /
+    // `model`, and the choice header below tells Node to read them (chat_model.rs). Nothing is
+    // refused here for a choice.
     if app.config.front_only {
         return unavailable();
     }
@@ -244,6 +255,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         (native && crate::chat_prepare_shadow::wanted(app, &authn.user.id)).then(|| bytes.clone());
     crate::chat_native::strip_client_header(&mut parts.headers);
     parts.headers.remove(header::TRANSFER_ENCODING);
+    set_choice_header(&mut parts.headers, target, app.config.per_chat_model);
     // The wire is the front's to ask for: a turn gets NDJSON (chat_wire.rs), anything else nothing.
     parts.headers.remove(chat_wire::WIRE_HEADER);
     // Only this front names a lease.
@@ -317,6 +329,19 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     }
 }
 
+/// Only this front tells Node to honour a model choice (chat_model.rs): a client's copy is always
+/// removed, on the turn relay and the Cowork relay alike and whatever the switch, and a turn (not a
+/// Cowork start) carries the header only with the switch on. Off, Node reads no choice, as before.
+fn set_choice_header(headers: &mut axum::http::HeaderMap, target: &str, per_chat_model: bool) {
+    headers.remove(chat_model::CHOICE_HEADER);
+    if target == TURN_PATH && per_chat_model {
+        headers.insert(
+            chat_model::CHOICE_HEADER,
+            HeaderValue::from_static(chat_model::CHOICE_HEADER_VALUE),
+        );
+    }
+}
+
 /// Whether a Cowork start may be the front's own (noevia#2675 item 2): only a start to Cowork whose
 /// harness flag was read as on. An unread flag (`None`) or an off one leaves the start to Core.
 fn front_cowork(target: &str, harness: Option<bool>) -> bool {
@@ -324,6 +349,7 @@ fn front_cowork(target: &str, harness: Option<bool>) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod front_cowork_tests {
     use super::*;
 
@@ -334,5 +360,30 @@ mod front_cowork_tests {
         assert!(!front_cowork(chat_edge::COWORK_PATH, None));
         assert!(!front_cowork(chat_edge::COWORK_PATH, Some(false)));
         assert!(!front_cowork(TURN_PATH, Some(true)));
+    }
+
+    #[test]
+    fn the_choice_header_is_the_fronts_alone() {
+        for target in [TURN_PATH, chat_edge::COWORK_PATH] {
+            for switch in [true, false] {
+                for client in [None, Some("1"), Some("spoof")] {
+                    let mut headers = axum::http::HeaderMap::new();
+                    if let Some(v) = client {
+                        headers.insert(chat_model::CHOICE_HEADER, HeaderValue::from_static(v));
+                    }
+                    set_choice_header(&mut headers, target, switch);
+                    let sent = headers
+                        .get(chat_model::CHOICE_HEADER)
+                        .map(|v| v.to_str().unwrap());
+                    // Set only on a turn, only with the switch on; a client's copy never survives.
+                    let expect = (target == TURN_PATH && switch).then_some("1");
+                    assert_eq!(sent, expect, "{target} switch {switch} client {client:?}");
+                    assert_eq!(
+                        headers.get_all(chat_model::CHOICE_HEADER).iter().count(),
+                        usize::from(expect.is_some())
+                    );
+                }
+            }
+        }
     }
 }
