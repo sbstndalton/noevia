@@ -843,7 +843,7 @@ impl Backend for AppBackend {
     }
     async fn token(&self, user: &User, rejected: Option<&str>) -> Result<Session, Refusal> {
         let slot = self.slot(user).map_err(|e| refusal_of(&e))?;
-        match self.drive.token_for_user(&slot, rejected).await {
+        match self.drive.token_for_user(&user.id, &slot, rejected).await {
             Ok((access, _, generation)) => Ok(Session {
                 access: access.to_string(),
                 generation,
