@@ -131,6 +131,9 @@ pub fn chat_row_key(
     }
     let keys = keys?;
     let row = find_row(data_dir, user, provider_id, Some(keys))?;
+    if !crate::provider_routes::is_enabled(&row.raw) {
+        return None;
+    }
     Some(row.key).filter(|k| !k.is_empty())
 }
 

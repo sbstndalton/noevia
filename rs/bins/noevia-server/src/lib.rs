@@ -167,6 +167,8 @@ pub mod project_routes;
 pub mod project_storage_io;
 pub mod project_store;
 pub mod provider_deployment;
+#[cfg(feature = "rust-storage-reads")]
+pub mod provider_discover;
 pub mod provider_drivers;
 pub mod provider_files;
 #[cfg(feature = "rust-storage-reads")]

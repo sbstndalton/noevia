@@ -72,7 +72,9 @@ fn model_of(bytes: &[u8]) -> Option<String> {
 /// Whether a provider row of this id is registered for the account (a shared row, or one of the
 /// account's own that is not a shared copy).
 fn provider_registered(data_dir: &std::path::Path, user: &str, id: &str) -> bool {
-    let named = |row: &js_json::JValue| row.get("id").as_str() == Some(id);
+    let enabled =
+        |row: &js_json::JValue| !matches!(row.get("enabled"), js_json::JValue::Bool(false));
+    let named = |row: &js_json::JValue| row.get("id").as_str() == Some(id) && enabled(row);
     let shared = provider_rows::read_shared(data_dir)
         .map(|rows| rows.iter().any(named))
         .unwrap_or(false);
