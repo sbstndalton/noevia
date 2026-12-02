@@ -230,10 +230,35 @@ struct Rig {
     engine: Arc<MockEngine>,
 }
 
+fn shared_engine() -> Arc<MockEngine> {
+    static ENGINE: std::sync::OnceLock<Arc<MockEngine>> = std::sync::OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("specialist-runs-mock-engine".into())
+                .spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    rt.block_on(async move {
+                        let eng = mock_engine().await;
+                        tx.send(Arc::clone(&eng)).unwrap();
+                        let _keep = eng;
+                        std::future::pending::<()>().await;
+                    });
+                })
+                .unwrap();
+            rx.recv().unwrap()
+        })
+        .clone()
+}
+
 async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
-    let engine = mock_engine().await;
+    let engine = shared_engine();
     let node_addr = dead_node().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

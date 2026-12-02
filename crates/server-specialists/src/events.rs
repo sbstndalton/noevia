@@ -689,10 +689,22 @@ mod live_tests {
     fn live_translator_maps_thinking_tools_page_save_and_done() {
         let mut tr = LiveTranslator::new("spec-1", "run-1");
         let mut all = vec![tr.start_event()];
+        let page_json = serde_json::json!({
+            "type": "tool_result",
+            "index": 0,
+            "name": "space_page_save",
+            "text": serde_json::json!({
+                "pageId": "p1",
+                "spaceId": "s1",
+                "title": "T",
+                "link": "/spaces/s1/p1"
+            }).to_string()
+        })
+        .to_string();
         let lines = [
             r#"{"type":"reasoning","text":"Plan "}"#,
             r#"{"type":"tool","index":0,"name":"space_page_save","args":{"title":"T","content":"C"}}"#,
-            r#"{"type":"tool_result","index":0,"name":"space_page_save","text":"{"pageId":"p1","spaceId":"s1","title":"T","link":"/spaces/s1/p1"}"}"#,
+            page_json.as_str(),
             r#"{"type":"delta","text":"Saved."}"#,
             r#"{"type":"done","model":"m"}"#,
         ];
