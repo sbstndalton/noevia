@@ -990,6 +990,7 @@ impl App {
             mcp_discovery: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]
             provider_models: provider_models_routes::Lists::default(),
+            #[cfg(feature = "rust-storage-reads")]
             provider_status: Arc::new(provider_status::StatusCache::default()),
             #[cfg(feature = "rust-storage-reads")]
             storage_metadata: Arc::new(storage_metadata_worker::Worker::default()),

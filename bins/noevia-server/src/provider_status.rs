@@ -138,6 +138,23 @@ fn extract_models(body: &JValue, is_engine: bool) -> Vec<ModelStatus> {
     out
 }
 
+/// An upstream-reported version, as shown to the UI: control characters dropped, trimmed, and at
+/// most [`VERSION_MAX`] characters; empty reads as none.
+const VERSION_MAX: usize = 64;
+
+fn clean_version(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(VERSION_MAX)
+        .collect();
+    let cleaned = cleaned.trim_end().to_owned();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 async fn probe_row(
     app: &Arc<App>,
     owner_user: Option<&str>,
@@ -165,12 +182,7 @@ async fn probe_row(
     let base_url = or_empty(row.raw.get("baseUrl"));
     match probe_models_endpoint(owner_admin, &base_url, &row.key).await {
         Ok(body) => {
-            let version = body
-                .get("version")
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
+            let version = body.get("version").as_str().and_then(clean_version);
             let models = extract_models(&body, is_engine);
             CachedStatus {
                 id,
@@ -360,6 +372,15 @@ pub fn spawn(
 mod tests {
     use super::*;
     use crate::model_header_kind::{remember_row_kind, ModelKind};
+
+    #[test]
+    fn upstream_version_is_trimmed_stripped_of_controls_and_capped() {
+        assert_eq!(clean_version("  b1234\n"), Some("b1234".to_owned()));
+        assert_eq!(clean_version("v1\u{1b}[31m.2"), Some("v1[31m.2".to_owned()));
+        assert_eq!(clean_version(" \t\r "), None);
+        let long = "x".repeat(500);
+        assert_eq!(clean_version(&long).map(|v| v.chars().count()), Some(VERSION_MAX));
+    }
 
     #[test]
     fn model_kind_uses_classifier_for_engine_and_metadata_only_for_others() {
