@@ -35,7 +35,7 @@ use axum::http::{Response, StatusCode};
 use chat_prepare::offer::{self, OfferInput, ToolTurn};
 use chat_prepare::retrieval::{self, Answer as RetrievalAnswer, Loaded};
 use chat_prepare::roles::{
-    chat_model_gone, creative_move_is_free, fall_back_stale_roles, fallbacks_note,
+    chat_model_fallback_why, creative_move_is_free, fall_back_stale_roles, fallbacks_note,
     fallbacks_note_with_chat, is_chat_generation_model, missing_roles, model_text,
     stale_roles_error, Fallback, Role,
 };
@@ -175,8 +175,50 @@ pub struct CatalogueRow {
     pub loaded: bool,
     /// The router reports the model failed to load (#3505: never a stand-in for a gone role).
     pub failed: bool,
+    /// The folder scan holds no file for this preset (core `missingFile`): it serves nothing, so a
+    /// chat that named it falls back to Auto like one that named an unserved model.
+    pub missing_file: bool,
+    /// The row is a preset (its file is the model manager's to scan).
+    pub preset: bool,
+    /// The model path the row's args name (a system model is told apart by it).
+    pub model_path: Option<String>,
     pub long_variant: Option<String>,
     pub long_loaded: bool,
+}
+
+/// Marks `missing_file` on the row of `model` when it is an unloaded preset the cached folder scan
+/// holds no file for (core `missingFile`, the same rule as auto-roles). Never waits: no cached scan (a
+/// cold cache fills in the background) means nothing is missing, as before. `true` when a row changed.
+fn mark_missing_file(app: &App, cat: Option<&mut EngineCatalogue>, model: &str) -> bool {
+    let Some(cat) = cat else {
+        return false;
+    };
+    let Some(row) = cat
+        .rows
+        .iter_mut()
+        .find(|r| r.name == model && r.preset && !r.loaded)
+    else {
+        return false;
+    };
+    let Some(scan) = crate::model_manager_scan::cached_models(app) else {
+        return false;
+    };
+    let Some(dir) = app.config.data_dir.as_deref() else {
+        return false;
+    };
+    let Ok(sidecars) = crate::auto_roles_routes::sidecar_names_native(app, dir) else {
+        return false;
+    };
+    let section_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
+    row.missing_file = crate::model_state_routes::row_missing_file(
+        true,
+        row.model_path.as_deref(),
+        model,
+        Some(&scan),
+        &section_roles,
+        &sidecars,
+    );
+    row.missing_file
 }
 
 /// Native served catalogue snapshot plus the first loaded chat model (for `last_loaded` adoption).
@@ -202,6 +244,9 @@ impl EngineCatalogue {
                     ];
                     if r.failed && !r.loaded {
                         fields.push(("failed".to_string(), JValue::Bool(true)));
+                    }
+                    if r.missing_file {
+                        fields.push(("missingFile".to_string(), JValue::Bool(true)));
                     }
                     if let Some(lv) = &r.long_variant {
                         fields.push(("longVariant".to_string(), JValue::Str(lv.clone())));
@@ -276,8 +321,18 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             let long_loaded = long_variant
                 .as_deref()
                 .is_some_and(|lv| router_loaded.contains(lv));
+            let preset =
+                crate::model_state_routes::string_at(row, "source").as_deref() == Some("preset");
+            let model_path =
+                crate::model_state_routes::model_path(&crate::model_state_routes::args_of(row))
+                    .map(str::to_owned);
             out.push(CatalogueRow {
                 failed: crate::model_state_routes::router_failed(row),
+                // Set by `mark_missing_file`, and only for a model a turn names: the scan is never
+                // on the hot path of a turn.
+                missing_file: false,
+                preset,
+                model_path,
                 name: id,
                 labels,
                 loaded,
@@ -1589,15 +1644,15 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     }
 
     // 3. Model & role selection (Automatic vs Manual).
-    let catalogue = served_catalogue_and_loaded(app).await;
-    let cat_jvalue = catalogue
+    let mut catalogue = served_catalogue_and_loaded(app).await;
+    let mut cat_jvalue = catalogue
         .as_ref()
         .map_or(JValue::Null, EngineCatalogue::as_jvalue);
     // Precedence: the chat's own choice, then the project's, then the account default (Auto for a
     // free chat). `chat_manual` is the model the chat chose and the catalogue serves; `chat_gone` one
     // it chose that is no longer served: Auto answers for it, with a visible note, never a 409.
     let mut chat_manual: Option<String> = None;
-    let mut chat_gone: Option<String> = None;
+    let mut chat_gone: Option<(String, &'static str)> = None;
     let wants_auto = match &choice {
         Choice::Inherit => {
             project_for_prep.is_none_or(|p| p.get("routing").as_str() == Some("auto"))
@@ -1612,8 +1667,15 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             if let Some(refusal) = non_chat_model_refusal(app, catalogue.as_ref(), m) {
                 return Outcome::Response(refusal);
             }
-            if chat_model_gone(&cat_jvalue, m) {
-                chat_gone = Some(m.clone());
+            // Only a chat that names an unloaded preset asks whether its file is there, and only the
+            // cached scan answers (never a wait on the model manager).
+            if mark_missing_file(app, catalogue.as_mut(), m) {
+                cat_jvalue = catalogue
+                    .as_ref()
+                    .map_or(JValue::Null, EngineCatalogue::as_jvalue);
+            }
+            if let Some(why) = chat_model_fallback_why(&cat_jvalue, m) {
+                chat_gone = Some((m.clone(), why));
                 // With Auto not set up, the manual default below answers instead.
                 roles.truthy()
             } else {
@@ -2348,7 +2410,9 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     // 7. Build pre-handoff NDJSON events (exact Core `chat.cjs` order & fields).
     let mut pre_events: Vec<JValue> = Vec::with_capacity(6);
     {
-        let chat_fallback = chat_gone.as_deref().map(|was| (was, model.as_str()));
+        let chat_fallback = chat_gone
+            .as_ref()
+            .map(|(was, why)| (was.as_str(), model.as_str(), *why));
         let fallbacks_out = fallbacks_note_with_chat(&fallbacks, chat_fallback);
         if let (Some(note), Some(_), Some(JValue::Obj(items))) =
             (&fallbacks_out, chat_fallback, routing_decision.as_mut())
@@ -2804,88 +2868,18 @@ fn non_chat_model_refusal(
     {
         return None;
     }
-    Some(json_error(
-        StatusCode::CONFLICT,
-        &format!(
-            "{model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup."
+    // Same body shape as core's 409 `{ error, code }` (the Node path and #3553 carry the code).
+    let body = wtf16::stringify(&JValue::obj([
+        (
+            "error",
+            JValue::Str(format!(
+                "{model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup."
+            )),
         ),
-    ))
-}
-
-/// Whether a turn that the native prepare did not answer (it goes to Node, which ignores `routing` /
-/// `model`) must be refused (409 `chat_model_deferred`) instead of relayed: only when the chat's
-/// choice would change the answer.
-///
-/// - no choice: never;
-/// - a manual model: yes, unless the catalogue no longer serves it (a gone model falls back to Auto,
-///   which is not something Node can do either way, and refusing would brick the chat: it is
-///   relayed and Node answers with the project's or the account's setting);
-/// - Auto: only in a project whose own routing is not auto (a free chat or an Auto project answers
-///   the same with or without the choice). A project that cannot be read refuses (fail closed).
-pub(crate) async fn choice_changes_result(
-    app: &Arc<App>,
-    user_id: &str,
-    bytes: &[u8],
-    choice: &Choice,
-) -> bool {
-    match choice {
-        Choice::Inherit => false,
-        Choice::Manual(model) => {
-            let catalogue = served_catalogue_and_loaded(app).await;
-            let cat = catalogue
-                .as_ref()
-                .map_or(JValue::Null, EngineCatalogue::as_jvalue);
-            !chat_model_gone(&cat, model)
-        }
-        Choice::Auto => {
-            let Some(data_dir) = app.config.data_dir.clone() else {
-                return true;
-            };
-            let user_id = user_id.to_owned();
-            let bytes = bytes.to_vec();
-            tokio::task::spawn_blocking(move || {
-                project_routing_is_not_auto(&data_dir, &user_id, &bytes)
-            })
-            .await
-            .unwrap_or(true)
-        }
-    }
-}
-
-/// True when the turn's project (as `serve` finds it: `projectId`, or a free-space chat id that names
-/// one) is saved with a routing other than `auto`; false with no project. An unreadable store is true.
-fn project_routing_is_not_auto(data_dir: &Path, user_id: &str, bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    let Ok(body) = wtf16::parse(text) else {
-        return false;
-    };
-    let project_id = match body.get("projectId").as_str() {
-        Some(id) => Some(id.to_owned()),
-        None if body.get("spaceId").as_str() == Some("free") => body
-            .get("chatId")
-            .as_str()
-            .and_then(|c| retrieval::chat_project_id(&JValue::Str(c.to_owned()))),
-        None => None,
-    };
-    let Some(project_id) = project_id else {
-        return false;
-    };
-    let Ok(user_dir) = server_projects::store::user_dir(data_dir, user_id) else {
-        return true;
-    };
-    let Ok(doc) =
-        server_projects::store::read_json(&user_dir.join(server_projects::store::PROJECTS_FILE))
-    else {
-        return true;
-    };
-    let Some(JValue::Arr(list)) = doc.as_ref().map(|d| d.get("projects")) else {
-        return false;
-    };
-    list.iter()
-        .find(|p| p.get("id").as_str() == Some(project_id.as_str()))
-        .is_some_and(|p| p.get("routing").as_str() != Some("auto"))
+        ("code", JValue::from(chat_model::NOT_CHAT_CODE)),
+    ]))
+    .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned());
+    Some(reply::json_text(StatusCode::CONFLICT, body, true))
 }
 
 /// What [`substitute_gone_roles`] found.

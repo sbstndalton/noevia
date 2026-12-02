@@ -10,6 +10,10 @@
 //! with uid/gid 0, empty user and group names and one fixed mtime; modes are 0755 for directories and
 //! executables, 0644 for other files, 0777 for symlinks. Names longer than the ustar fields get a pax
 //! `x` record (`path`, `linkpath`, `size`), which GNU tar, bsdtar and Docker all read.
+//!
+//! Ceilings (#3157): the reader holds the whole archive in memory, so [`Limits`] bound the compressed
+//! input, the expanded tar stream, each pax/GNU name record and the member count. Every size is checked
+//! before its buffer is allocated, and an archive over any of them is refused as a whole.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,6 +21,30 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 const BLOCK: usize = 512;
+const BLOCK_U64: u64 = 512;
+
+/// Ceilings on one archive. [`LIMITS`] are the ones a release uses; tests pass smaller ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Bytes of gzip input ([`read_gz_limited`]; [`crate::source`] also checks the downloaded file).
+    pub compressed_bytes: u64,
+    /// Bytes of the expanded tar stream up to its end marker: headers, member data and padding.
+    pub expanded_bytes: u64,
+    /// Bytes of one pax `x`/`g` record or GNU `L`/`K` long name.
+    pub metadata_bytes: u64,
+    /// Members returned (files, directories and symlinks; pax and long-name records are not members).
+    pub members: usize,
+}
+
+/// The release ceilings, the same numbers as `fetch_remote` in deploy/tools/assemble-release.sh. At
+/// c3780c8b the whole monorepo is 52 MB as tar.gz, 428 MB as tar and 8 797 members (rs/ alone: 31 MB,
+/// 313 MB, 5 244), so these leave about 5x room in size and 11x in members.
+pub const LIMITS: Limits = Limits {
+    compressed_bytes: 256 << 20,
+    expanded_bytes: 2048 << 20,
+    metadata_bytes: 1 << 20,
+    members: 100_000,
+};
 
 /// One member as the reader saw it (after pax/GNU names are applied, before strip).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,6 +120,52 @@ fn checksum_ok(h: &[u8; BLOCK]) -> io::Result<bool> {
     Ok(want == unsigned || i64::try_from(want).ok() == Some(signed))
 }
 
+/// What is left of [`Limits::expanded_bytes`]; `take` refuses before anything over it is allocated.
+struct Budget {
+    left: u64,
+}
+
+impl Budget {
+    fn take(&mut self, n: u64) -> io::Result<()> {
+        self.left = self
+            .left
+            .checked_sub(n)
+            .ok_or_else(|| bad("tar: archive is over the expanded size limit"))?;
+        Ok(())
+    }
+}
+
+const OVER_COMPRESSED: &str = "tar: archive is over the compressed size limit";
+
+/// A reader that fails once more than `left` bytes come through it. `tripped` stays set, so the caller
+/// can report the ceiling even where a reader in between rewords the error.
+struct Ceiling<'a> {
+    inner: &'a mut dyn Read,
+    left: u64,
+    tripped: bool,
+}
+
+impl Read for Ceiling<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.tripped {
+            return Err(bad(OVER_COMPRESSED));
+        }
+        // Ask for at most one byte past the ceiling: enough to tell "over" from "exactly at it".
+        let cap = usize::try_from(self.left.saturating_add(1)).unwrap_or(usize::MAX);
+        let want = buf.len().min(cap);
+        let n = self.inner.read(buf.get_mut(..want).unwrap_or_default())?;
+        let got = u64::try_from(n).unwrap_or(u64::MAX);
+        match self.left.checked_sub(got) {
+            Some(left) => self.left = left,
+            None => {
+                self.tripped = true;
+                return Err(bad(OVER_COMPRESSED));
+            }
+        }
+        Ok(n)
+    }
+}
+
 fn read_block(r: &mut dyn Read, buf: &mut [u8; BLOCK]) -> io::Result<bool> {
     let mut got = 0;
     while got < BLOCK {
@@ -107,7 +181,12 @@ fn read_block(r: &mut dyn Read, buf: &mut [u8; BLOCK]) -> io::Result<bool> {
     Ok(true)
 }
 
-fn read_data(r: &mut dyn Read, size: u64) -> io::Result<Vec<u8>> {
+/// One member's data and its padding, charged to `budget` before the buffer is allocated.
+fn read_data(r: &mut dyn Read, size: u64, budget: &mut Budget) -> io::Result<Vec<u8>> {
+    let padded = size
+        .checked_add((BLOCK_U64 - size % BLOCK_U64) % BLOCK_U64)
+        .ok_or_else(|| bad("tar: member too large"))?;
+    budget.take(padded)?;
     let len = usize::try_from(size).map_err(|_| bad("tar: member too large"))?;
     let mut data = vec![0u8; len];
     r.read_exact(&mut data)
@@ -148,8 +227,29 @@ fn pax(data: &[u8]) -> io::Result<BTreeMap<String, Vec<u8>>> {
     Ok(out)
 }
 
-/// Read every member of an uncompressed tar stream.
+/// One pax or long-name record, refused over [`Limits::metadata_bytes`] before it is read.
+fn read_meta(
+    r: &mut dyn Read,
+    size: u64,
+    limits: &Limits,
+    budget: &mut Budget,
+) -> io::Result<Vec<u8>> {
+    if size > limits.metadata_bytes {
+        return Err(bad("tar: pax or long-name record is over the size limit"));
+    }
+    read_data(r, size, budget)
+}
+
+/// Read every member of an uncompressed tar stream, within [`LIMITS`].
 pub fn read_all(r: &mut dyn Read) -> io::Result<Vec<Entry>> {
+    read_all_limited(r, &LIMITS)
+}
+
+/// [`read_all`] within the given ceilings.
+pub fn read_all_limited(r: &mut dyn Read, limits: &Limits) -> io::Result<Vec<Entry>> {
+    let mut budget = Budget {
+        left: limits.expanded_bytes,
+    };
     let mut out = Vec::new();
     let mut h = [0u8; BLOCK];
     let mut long_name: Option<Vec<u8>> = None;
@@ -158,6 +258,7 @@ pub fn read_all(r: &mut dyn Read) -> io::Result<Vec<Entry>> {
     let mut global: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut ended = false;
     while read_block(r, &mut h)? {
+        budget.take(BLOCK_U64)?;
         if h.iter().all(|c| *c == 0) {
             ended = true;
             break;
@@ -175,24 +276,37 @@ pub fn read_all(r: &mut dyn Read) -> io::Result<Vec<Entry>> {
         };
         match typeflag {
             b'x' => {
-                local = pax(&read_data(r, number(field(&h, 124, 12))?)?)?;
+                local = pax(&read_meta(
+                    r,
+                    number(field(&h, 124, 12))?,
+                    limits,
+                    &mut budget,
+                )?)?;
                 continue;
             }
             b'g' => {
-                for (k, v) in pax(&read_data(r, number(field(&h, 124, 12))?)?)? {
+                for (k, v) in pax(&read_meta(
+                    r,
+                    number(field(&h, 124, 12))?,
+                    limits,
+                    &mut budget,
+                )?)? {
                     global.insert(k, v);
                 }
                 continue;
             }
             b'L' => {
-                long_name = Some(cstr(&read_data(r, size)?).to_vec());
+                long_name = Some(cstr(&read_meta(r, size, limits, &mut budget)?).to_vec());
                 continue;
             }
             b'K' => {
-                long_link = Some(cstr(&read_data(r, size)?).to_vec());
+                long_link = Some(cstr(&read_meta(r, size, limits, &mut budget)?).to_vec());
                 continue;
             }
             _ => {}
+        }
+        if out.len() >= limits.members {
+            return Err(bad("tar: archive is over the member count limit"));
         }
         let ustar = field(&h, 257, 5) == b"ustar";
         let mut name = cstr(field(&h, 0, 100)).to_vec();
@@ -223,14 +337,14 @@ pub fn read_all(r: &mut dyn Read) -> io::Result<Vec<Entry>> {
         let kind = match typeflag {
             b'0' | 0 | b'7' => Kind::File {
                 executable: mode & 0o111 != 0,
-                data: read_data(r, size)?,
+                data: read_data(r, size, &mut budget)?,
             },
             b'5' => {
-                read_data(r, size)?;
+                read_data(r, size, &mut budget)?;
                 Kind::Dir
             }
             b'2' => {
-                read_data(r, size)?;
+                read_data(r, size, &mut budget)?;
                 Kind::Symlink { target: link }
             }
             b'1' => return Err(bad("tar: hardlink members are refused")),
@@ -253,10 +367,26 @@ pub fn read_all(r: &mut dyn Read) -> io::Result<Vec<Entry>> {
     Ok(out)
 }
 
-/// Read a gzip-compressed tar stream (`tar -xz`).
+/// Read a gzip-compressed tar stream (`tar -xz`), within [`LIMITS`].
 pub fn read_gz(r: &mut dyn Read) -> io::Result<Vec<Entry>> {
-    let mut gz = flate2::read::MultiGzDecoder::new(r);
-    read_all(&mut gz)
+    read_gz_limited(r, &LIMITS)
+}
+
+/// [`read_gz`] within the given ceilings: the gzip input is cut off past `compressed_bytes`.
+pub fn read_gz_limited(r: &mut dyn Read, limits: &Limits) -> io::Result<Vec<Entry>> {
+    let mut capped = Ceiling {
+        inner: r,
+        left: limits.compressed_bytes,
+        tripped: false,
+    };
+    let read = {
+        let mut gz = flate2::read::MultiGzDecoder::new(&mut capped);
+        read_all_limited(&mut gz, limits)
+    };
+    if capped.tripped {
+        return Err(bad(OVER_COMPRESSED));
+    }
+    read
 }
 
 /// Member name components, refused when absolute, empty or with `..` (GNU tar strips or skips those).
@@ -587,6 +717,142 @@ mod tests {
                 target: vec![b'c'; 120]
             })
         );
+    }
+
+    fn small() -> Limits {
+        Limits {
+            compressed_bytes: 1 << 20,
+            expanded_bytes: 64 << 10,
+            metadata_bytes: 4 << 10,
+            members: 8,
+        }
+    }
+
+    fn tar_of(files: &[(&[u8], usize)]) -> Vec<u8> {
+        let mut w = Writer::new(Vec::new(), 0);
+        for (name, len) in files {
+            w.file(name, false, &vec![b'z'; *len]).ok();
+        }
+        w.finish().unwrap_or_default()
+    }
+
+    fn gz(bytes: &[u8]) -> Vec<u8> {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(bytes).ok();
+        e.finish().unwrap_or_default()
+    }
+
+    fn refusal(r: io::Result<Vec<Entry>>) -> String {
+        match r {
+            Ok(v) => format!("accepted {} entries", v.len()),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[test]
+    fn within_limits_reads_everything() {
+        let bytes = tar_of(&[(b"a", 100), (b"b", 30_000)]);
+        let got = read_all_limited(&mut bytes.as_slice(), &small());
+        assert_eq!(got.map(|v| v.len()).ok(), Some(2));
+        let got = read_gz_limited(&mut gz(&bytes).as_slice(), &small());
+        assert_eq!(got.map(|v| v.len()).ok(), Some(2));
+        // The release limits read the same archives.
+        assert_eq!(
+            read_all(&mut bytes.as_slice()).map(|v| v.len()).ok(),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn exactly_at_the_limits_is_accepted() {
+        let bytes = tar_of(&[(b"a", 10)]);
+        let total = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        // The budget covers the stream up to the end marker (one header, one data block, one zero block).
+        let at = Limits {
+            expanded_bytes: 3 * BLOCK_U64,
+            members: 1,
+            ..small()
+        };
+        assert!(read_all_limited(&mut bytes.as_slice(), &at).is_ok());
+        let z = gz(&bytes);
+        let at = Limits {
+            compressed_bytes: u64::try_from(z.len()).unwrap_or(u64::MAX),
+            ..small()
+        };
+        assert!(read_gz_limited(&mut z.as_slice(), &at).is_ok(), "{total}");
+    }
+
+    #[test]
+    fn refuses_oversized_compressed_input() {
+        let z = gz(&tar_of(&[(b"a", 10)]));
+        let under = Limits {
+            compressed_bytes: u64::try_from(z.len() - 1).unwrap_or(0),
+            ..small()
+        };
+        let got = refusal(read_gz_limited(&mut z.as_slice(), &under));
+        assert!(got.contains("over the compressed size limit"), "{got}");
+    }
+
+    #[test]
+    fn refuses_an_oversized_member_before_allocating_it() {
+        // A header that claims 8 GiB of data, with nothing behind it: refused on the claim, not after an
+        // 8 GiB allocation or a truncated read.
+        let mut w = Writer::new(Vec::new(), 0);
+        w.file(b"big", false, b"").ok();
+        let mut bytes = w.finish().unwrap_or_default();
+        if let Some(h) = bytes.get_mut(..BLOCK) {
+            let mut hdr = [0u8; BLOCK];
+            hdr.copy_from_slice(h);
+            octal(hdr.get_mut(124..136).unwrap_or_default(), (1 << 33) - 1);
+            put(&mut hdr, 148, b"        ");
+            let sum: u64 = hdr.iter().map(|c| u64::from(*c)).sum();
+            put(&mut hdr, 148, format!("{sum:06o}\0 ").as_bytes());
+            h.copy_from_slice(&hdr);
+        }
+        let got = refusal(read_all_limited(&mut bytes.as_slice(), &small()));
+        assert!(got.contains("over the expanded size limit"), "{got}");
+        let got = refusal(read_all(&mut bytes.as_slice()));
+        assert!(got.contains("over the expanded size limit"), "{got}");
+    }
+
+    #[test]
+    fn refuses_oversized_expanded_total() {
+        // Each member fits on its own; together they do not.
+        let bytes = tar_of(&[(b"a", 30_000), (b"b", 30_000), (b"c", 30_000)]);
+        let got = refusal(read_all_limited(&mut bytes.as_slice(), &small()));
+        assert!(got.contains("over the expanded size limit"), "{got}");
+        // A gzip bomb is cut off by the expanded budget too, however small it is compressed.
+        let z = gz(&bytes);
+        assert!(z.len() < 1024, "{}", z.len());
+        let got = refusal(read_gz_limited(&mut z.as_slice(), &small()));
+        assert!(got.contains("over the expanded size limit"), "{got}");
+    }
+
+    #[test]
+    fn refuses_excessive_member_count() {
+        let names: Vec<Vec<u8>> = (0..9).map(|i| format!("m{i}").into_bytes()).collect();
+        let files: Vec<(&[u8], usize)> = names.iter().map(|n| (n.as_slice(), 0)).collect();
+        let bytes = tar_of(&files);
+        let got = refusal(read_all_limited(&mut bytes.as_slice(), &small()));
+        assert!(got.contains("over the member count limit"), "{got}");
+        let eight = tar_of(files.get(..8).unwrap_or_default());
+        assert_eq!(
+            read_all_limited(&mut eight.as_slice(), &small())
+                .map(|v| v.len())
+                .ok(),
+            Some(8)
+        );
+    }
+
+    #[test]
+    fn refuses_oversized_metadata_records() {
+        let long: Vec<u8> = std::iter::repeat_n(b'n', 5000).collect();
+        let mut w = Writer::new(Vec::new(), 0);
+        w.file(&long, false, b"x").ok();
+        let bytes = w.finish().unwrap_or_default();
+        let got = refusal(read_all_limited(&mut bytes.as_slice(), &small()));
+        assert!(got.contains("record is over the size limit"), "{got}");
+        assert!(read_all(&mut bytes.as_slice()).is_ok());
     }
 
     #[test]

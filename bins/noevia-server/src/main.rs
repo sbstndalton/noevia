@@ -426,8 +426,7 @@ async fn server_main() -> ExitCode {
     if app.config.approval_revoke {
         println!("{}", noevia_server::approval_revocation::STARTUP_LOG);
     }
-    if app.config.node_presence_eager {
-        app.start_node_presence();
+    if app.start_node_presence() {
         println!("{}", noevia_server::node_presence::EAGER_STARTUP_LOG);
     }
     if let Some(note) = app.config.tool_exec.startup_note(

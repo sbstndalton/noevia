@@ -821,11 +821,26 @@ pub struct App {
 
 impl App {
     /// sbstndalton/noevia#3332: start the Node-absence sampler eagerly at server startup when
-    /// `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` (must be called inside a Tokio runtime). No-op when off.
-    pub fn start_node_presence(&self) {
-        if self.config.node_presence_eager {
+    /// `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` (must be called inside a Tokio runtime). No-op when off, and also
+    /// when nothing reads the proof: neither `NOEVIA_RUST_APPROVAL_REVOKE` nor `NOEVIA_RUST_EMBEDDING_OWNER`
+    /// is on (sbstndalton/noevia#3346). Returns whether the sampler was started.
+    pub fn start_node_presence(&self) -> bool {
+        let wanted = self.config.node_presence_eager
+            && (self.config.approval_revoke || self.config.embedding_owner);
+        if wanted {
             self.config.node_presence.start();
         }
+        wanted
+    }
+
+    /// Whether a pending-revocation 503 carries `Retry-After` (#3332): only under
+    /// `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` with `NOEVIA_RUST_APPROVAL_REVOKE=1` (the only revoke path that
+    /// reads the proof), and only while Node's absence is still unproven. A Node that answers but failed to
+    /// acknowledge gets no hint (sbstndalton/noevia#3346).
+    pub fn revocation_retry_after(&self) -> bool {
+        self.config.node_presence_eager
+            && self.config.approval_revoke
+            && self.config.node_presence.absence_unproven()
     }
 
     /// `connectorRate.rateLimited(key, limit, 60000)`: counts this call, true when it is over.
@@ -850,19 +865,19 @@ impl App {
         // The Automatic budget row follows Auto (core's own readers see a current figure).
         if let Some((_, reader)) = config.inference_budget.as_ref() {
             let writes = Arc::clone(&writes);
-            reader.set_row_sink(Arc::new(move |gib| {
+            reader.set_row_sink(Arc::new(move |was, gib| {
                 writes
                     .writer()
                     .and_then(|w| {
                         w.write(|tx| {
-                            tx.set_inference_budget(
+                            tx.set_inference_budget_if(
                                 server_store::RustInferenceBudget::owned(),
+                                was,
                                 &model_writes::budget_auto::row_auto(gib),
                             )
-                            .map(|_| ())
                         })
                     })
-                    .is_ok()
+                    .is_ok_and(|changed| changed > 0)
             }));
         }
         let accounts = Arc::new(account_routes::AccountLayer::new(&config));

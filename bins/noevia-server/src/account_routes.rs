@@ -241,8 +241,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     };
     match outcome {
         Outcome::Reply(r) => account_response(crate::chat_model::with_flag(
-            // Only where the native prepare answers turns: otherwise every row would be a 409.
-            crate::chat_model::flag_live(app.config.per_chat_model, app.config.chat_prepare_native),
+            crate::chat_model::flag_live(app.config.per_chat_model),
             &request.method,
             &request.path,
             r,
