@@ -61,6 +61,7 @@ pub mod document_workers;
 pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
+pub mod engine_architectures;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
@@ -125,6 +126,10 @@ pub mod model_files_fit_testing {
     /// Cache a Mismatch for `model`, as the installed list does when its projector does not fit.
     pub fn seed_mismatch(model: &str) {
         crate::model_files_fit::seed_mismatch(model);
+    }
+    /// noevia#3575: remember the architecture a list request or load decision found for `model`.
+    pub fn seed_architecture(model: &str, arch: &str) {
+        crate::model_files_fit::seed_architecture(model, arch);
     }
 }
 pub mod model_header_kind;

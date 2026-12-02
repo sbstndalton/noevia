@@ -123,6 +123,27 @@ pub async fn run(app: &Arc<App>, verb: Verb, raw: &str) -> Answer {
             }) {
                 return refuse(409, PROJECTOR_MISMATCH_REASON);
             }
+            // noevia#3575: the model type is one the engine cannot run (also when Core, not this front,
+            // makes the budget decision): refused before the router is touched.
+            if let Some(arch) = row
+                .filter(|m| {
+                    m.get("loadProblem").as_str() == Some(crate::engine_architectures::LOAD_PROBLEM)
+                })
+                .and_then(|m| m.get("architecture").as_str())
+            {
+                maint.watch_architecture_build();
+                let body = crate::engine_architectures::refusal(name, arch);
+                let pick = |k: &str| body.get(k).cloned().unwrap_or(Value::Null);
+                return answer(
+                    409,
+                    &[
+                        ("error", pick("error")),
+                        ("code", pick("code")),
+                        ("reason", pick("reason")),
+                        ("architecture", pick("architecture")),
+                    ],
+                );
+            }
         }
         if body.get("mtp").is_some() {
             return refuse(
@@ -208,6 +229,16 @@ async fn unload(app: &Arc<App>, router: &Router, name: &str, force: bool) -> Ans
     }
 }
 
+/// noevia#3575: a load failed: if the model's type is one the engine's log says it does not know, the
+/// verdict is kept (in the background; the answer does not wait for it).
+fn look_into_failure(app: &Arc<App>, name: &str) {
+    let Some(arch) = crate::model_files_fit::cached_architecture(name) else {
+        return;
+    };
+    let verdicts = Arc::clone(&app.config.maint.architectures);
+    tokio::spawn(async move { verdicts.observe_failure(&arch).await });
+}
+
 async fn load(app: &Arc<App>, router: &Router, name: &str) -> Answer {
     let maint = Arc::clone(&app.config.maint);
     // #697: the memory budget first, before anything is switched or queued (Core's own decision; with no answer from
@@ -218,6 +249,19 @@ async fn load(app: &Arc<App>, router: &Router, name: &str) -> Answer {
             // The machine's own refusal (not enough real free memory, whatever the budget says) is
             // passed on with its words and numbers: a named difference from Core, whose budget
             // refusal the route never passed on (the budget the owner set explains that one).
+            // noevia#3575: so is the refusal of a model type the engine cannot run (it names the model type).
+            if body.get("code").and_then(Value::as_str) == Some(crate::engine_architectures::CODE) {
+                let pick = |k: &str| body.get(k).cloned().unwrap_or(Value::Null);
+                return answer(
+                    409,
+                    &[
+                        ("error", pick("error")),
+                        ("code", pick("code")),
+                        ("reason", pick("reason")),
+                        ("architecture", pick("architecture")),
+                    ],
+                );
+            }
             if body.get("reason").and_then(Value::as_str)
                 == Some(crate::model_maint::load_refusal::MACHINE_RAM)
             {
@@ -255,7 +299,7 @@ async fn load(app: &Arc<App>, router: &Router, name: &str) -> Answer {
         },
         None => None,
     };
-    let answer = loaded(router, name, lease.as_ref()).await;
+    let answer = loaded(app, router, name, lease.as_ref()).await;
     if let Some(lease) = lease {
         lease.release().await;
     }
@@ -263,6 +307,7 @@ async fn load(app: &Arc<App>, router: &Router, name: &str) -> Answer {
 }
 
 async fn loaded(
+    app: &Arc<App>,
     router: &Router,
     name: &str,
     lease: Option<&crate::model_maint::gate::Lease>,
@@ -306,6 +351,7 @@ async fn loaded(
     };
     // Woke or slept between the listing and the load: the router already runs it.
     if !started.ok && !already_running(started.status, &started.body) {
+        look_into_failure(app, name);
         return refused(started.status, &started.body, &[])
             .unwrap_or_else(|| failed(Verb::Load, started.status));
     }
@@ -334,6 +380,7 @@ async fn loaded(
                     .and_then(|s| s.get("failed"))
                     .is_some_and(|f| !matches!(f, Value::Null | Value::Bool(false)));
                 if failed_flag || value == Some("unloaded") {
+                    look_into_failure(app, name);
                     return failed(Verb::Load, 502);
                 }
             }
