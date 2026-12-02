@@ -195,6 +195,18 @@ pub enum RamCheck {
     On,
 }
 
+/// `INFERENCE_MAX_RESIDENT`: unset or empty is 1; otherwise a whole number of at least 1 (anything
+/// else refuses startup, the value is not echoed: reading a multi-model engine as 1 would credit
+/// evictions it never makes).
+pub fn parse_max_resident(raw: Option<&str>) -> Result<u32, String> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(1),
+        Some(v) => v.parse::<u32>().ok().filter(|n| *n >= 1).ok_or_else(|| {
+            "INFERENCE_MAX_RESIDENT must be unset or a whole number of at least 1".to_owned()
+        }),
+    }
+}
+
 /// `INFERENCE_RAM_CHECK`: unset or empty is `shadow`; `off`, `shadow` and `on` are strict; anything
 /// else refuses startup (the value is not echoed).
 pub fn parse_ram_check(raw: Option<&str>) -> Result<RamCheck, String> {
@@ -779,6 +791,7 @@ pub fn build_source(
     let mode = parse_switch(get(SWITCH).as_deref())?;
     let auto = budget_auto::parse_switch(get(budget_auto::SWITCH).as_deref())?;
     let ram_check = parse_ram_check(get("INFERENCE_RAM_CHECK").as_deref())?;
+    let max_resident = parse_max_resident(get("INFERENCE_MAX_RESIDENT").as_deref())?;
     if mode == Mode::Core {
         return Ok(None);
     }
@@ -791,11 +804,7 @@ pub fn build_source(
             get("INFERENCE_RAM_FLOOR_GIB").as_deref(),
         ))
         .with_ram_check(ram_check)
-        .with_max_resident(
-            get("INFERENCE_MAX_RESIDENT")
-                .and_then(|v| v.trim().parse::<u32>().ok())
-                .unwrap_or(1),
-        )
+        .with_max_resident(max_resident)
         .with_auto(
             auto,
             budget_auto::reserve_gib(get("INFERENCE_SYSTEM_RESERVE_GIB").as_deref()),
@@ -1577,6 +1586,26 @@ mod tests {
     }
 
     #[test]
+    fn max_resident_is_strict() {
+        assert_eq!(parse_max_resident(None), Ok(1));
+        assert_eq!(parse_max_resident(Some("")), Ok(1));
+        assert_eq!(parse_max_resident(Some(" 2 ")), Ok(2));
+        for bad in ["0", "2x", "two", "-1", "1.5", "secret-val"] {
+            let err = parse_max_resident(Some(bad)).unwrap_err();
+            assert!(
+                err.contains("INFERENCE_MAX_RESIDENT") && !err.contains("secret-val"),
+                "{bad}: {err}"
+            );
+        }
+        let bad = |k: &str| match k {
+            "NOEVIA_RUST_INFERENCE_BUDGET" => Some("1".to_owned()),
+            "INFERENCE_MAX_RESIDENT" => Some("two".to_owned()),
+            _ => None,
+        };
+        assert!(build_source(&bad).is_err());
+    }
+
+    #[test]
     fn the_machine_reading_says_whether_it_enforces_and_whether_the_engine_evicts() {
         let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
         let m = futures_block(r.machine_ram()).unwrap();
@@ -1662,21 +1691,13 @@ mod tests {
         futures_block(r.machine_ram());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         let vram = r.known_vram_gib().unwrap();
-        assert!(crate::model_maint::load_refusal::needs_machine_read(
-            Some(vram),
-            vram + 1.0
-        ));
-        assert!(!crate::model_maint::load_refusal::needs_machine_read(
-            Some(vram),
-            vram
-        ));
-        assert!(!crate::model_maint::load_refusal::needs_machine_read(
-            Some(vram),
-            20.0
-        ));
-        assert!(crate::model_maint::load_refusal::needs_machine_read(
-            None, 20.0
-        ));
+        let needs = crate::model_maint::load_refusal::needs_machine_read;
+        assert!(needs(Some(vram), vram + 1.0, false));
+        assert!(!needs(Some(vram), vram, false));
+        assert!(!needs(Some(vram), 20.0, false));
+        assert!(needs(None, 20.0, false));
+        // A preset that keeps its KV in RAM needs the read however small the model is.
+        assert!(needs(Some(vram), 20.0, true));
     }
 
     #[test]

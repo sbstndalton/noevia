@@ -173,7 +173,10 @@ async fn unload(app: &Arc<App>, router: &Router, name: &str, force: bool) -> Ans
             )
             .await
         {
-            Ok(r) if r.ok => answer(200, &[("ok", json!(true)), ("forced", json!(true))]),
+            Ok(r) if r.ok => {
+                app.config.maint.loads.forget_held(name);
+                answer(200, &[("ok", json!(true)), ("forced", json!(true))])
+            }
             Ok(r) => refused(r.status, &r.body, &[])
                 .unwrap_or_else(|| refuse(502, &format!("unload failed: {}", r.status))),
             Err(_) => internal(500),
@@ -189,7 +192,10 @@ async fn unload(app: &Arc<App>, router: &Router, name: &str, force: bool) -> Ans
         )
         .await
     {
-        Ok(r) if r.ok => answer(200, &[("ok", json!(true))]),
+        Ok(r) if r.ok => {
+            app.config.maint.loads.forget_held(name);
+            answer(200, &[("ok", json!(true))])
+        }
         Ok(r) => {
             let can_force = json!(has_admin);
             let extra: Vec<(&str, Value)> = match refusal_of(r.status, &r.body) {
