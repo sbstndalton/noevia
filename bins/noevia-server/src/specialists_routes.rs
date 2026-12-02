@@ -1473,17 +1473,19 @@ mod tests {
             ("NOEVIA_START_ID", "start-test".to_owned()),
             ("NOEVIA_PROJECT_STORE_TOKEN", "tok-test".to_owned()),
         ]);
+        let user_dir = dir.path().join("users").join(user_id);
+        std::fs::create_dir_all(&user_dir).unwrap();
         let app = App::new(crate::config::Config::from_lookup(|k| env.get(k).cloned()).unwrap());
-        let store = Store::open(dir.path(), user_id).unwrap();
-        let spec = store
-            .create(server_specialists::NewSpecialist {
+        let store = Store::new(&user_dir);
+        let (_, spec) = store
+            .create_specialist(server_specialists::NewSpecialist {
                 name: "Test".into(),
-                description: None,
-                system_prompt: None,
-                spaces: vec![],
-                tools: vec![],
-                model: None,
-                avatar_color: None,
+                glyph: None,
+                tint: None,
+                brief: None,
+                spaces: None,
+                default_space: None,
+                toolboxes: None,
             })
             .unwrap();
         let run_id = "00000000-0000-4000-8000-000000000901";
@@ -1523,7 +1525,7 @@ mod tests {
         .to_string();
 
         for attempt in 1..=2 {
-            let store = Store::open(dir.path(), user_id).unwrap();
+            let store = Store::new(&user_dir);
             let resp = interrupt_run(
                 &app,
                 store,
