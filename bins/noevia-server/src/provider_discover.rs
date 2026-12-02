@@ -13,7 +13,7 @@ use crate::provider_test_routes::{probe_with, Probe};
 use crate::App;
 use js_json::JValue;
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +24,13 @@ const CONCURRENCY: usize = 8;
 const PER_TARGET_DEADLINE: Duration = Duration::from_secs(2);
 const OVERALL_CAP: Duration = Duration::from_secs(10);
 
+const METADATA_V4: Ipv4Addr = Ipv4Addr::new(169, 254, 169, 254);
+const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+
 fn is_allowed_ipv4(v4: Ipv4Addr) -> bool {
+    if v4 == METADATA_V4 {
+        return false;
+    }
     v4.is_loopback() || v4.is_private() || v4.is_link_local()
 }
 
@@ -32,6 +38,9 @@ pub fn is_allowed_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_allowed_ipv4(v4),
         IpAddr::V6(v6) => {
+            if v6 == METADATA_V6 {
+                return false;
+            }
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_allowed_ipv4(v4);
             }
@@ -40,9 +49,18 @@ pub fn is_allowed_ip(ip: IpAddr) -> bool {
     }
 }
 
-async fn resolve_domain(data_dir: &Path, domain: &str) -> Vec<IpAddr> {
+async fn resolve_domain_inner(data_dir: &Path, domain: &str) -> Vec<IpAddr> {
     #[cfg(debug_assertions)]
     {
+        let delay = provider_routes::hooks::DISCOVER_RESOLVER_DELAY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .find(|(d, _)| d == data_dir)
+            .map(|(_, dur)| *dur);
+        if let Some(dur) = delay {
+            tokio::time::sleep(dur).await;
+        }
         let guard = provider_routes::hooks::DISCOVER_RESOLVER
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -57,6 +75,12 @@ async fn resolve_domain(data_dir: &Path, domain: &str) -> Vec<IpAddr> {
         Ok(addrs) => addrs.map(|a| a.ip()).collect(),
         Err(_) => Vec::new(),
     }
+}
+
+async fn resolve_domain(data_dir: &Path, domain: &str) -> Vec<IpAddr> {
+    tokio::time::timeout(PER_TARGET_DEADLINE, resolve_domain_inner(data_dir, domain))
+        .await
+        .unwrap_or_default()
 }
 
 fn discover_ports(data_dir: &Path) -> Vec<(&'static str, u16)> {
@@ -166,17 +190,41 @@ pub async fn discover(app: &Arc<App>, data_dir: PathBuf) -> JValue {
         return JValue::Arr(Vec::new());
     }
 
-    let mut targets = Vec::new();
+    let deadline = tokio::time::Instant::now() + OVERALL_CAP;
+    let sem = Arc::new(Semaphore::new(CONCURRENCY));
+
+    let mut val_set = JoinSet::new();
     for (machine_id, address) in machines {
-        if let Some(t) = validate_machine(&data_dir, machine_id, address).await {
-            targets.push(t);
+        let sem = Arc::clone(&sem);
+        let dir = data_dir.clone();
+        val_set.spawn(async move {
+            let Ok(_permit) = sem.acquire().await else {
+                return None;
+            };
+            validate_machine(&dir, machine_id, address).await
+        });
+    }
+
+    let mut targets = Vec::new();
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {
+                val_set.abort_all();
+                break;
+            }
+            next = val_set.join_next() => {
+                match next {
+                    Some(Ok(Some(t))) => targets.push(t),
+                    Some(_) => {}
+                    None => break,
+                }
+            }
         }
     }
     if targets.is_empty() {
         return JValue::Arr(Vec::new());
     }
 
-    let sem = Arc::new(Semaphore::new(CONCURRENCY));
     let mut set = JoinSet::new();
     for target in targets {
         let target = Arc::new(target);
@@ -218,7 +266,6 @@ pub async fn discover(app: &Arc<App>, data_dir: PathBuf) -> JValue {
     }
 
     let mut found = Vec::new();
-    let deadline = tokio::time::Instant::now() + OVERALL_CAP;
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(deadline) => {
@@ -241,7 +288,6 @@ pub async fn discover(app: &Arc<App>, data_dir: PathBuf) -> JValue {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::net::Ipv6Addr;
 
     #[test]
     fn allowed_ip_checks_loopback_rfc1918_and_link_local_only() {
@@ -253,8 +299,25 @@ mod tests {
         assert!(is_allowed_ip(IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1))));
         assert!(is_allowed_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
         assert!(is_allowed_ip(IpAddr::V6("fe80::1".parse().unwrap())));
+        assert!(is_allowed_ip(IpAddr::V6(
+            "::ffff:10.0.0.1".parse().unwrap()
+        )));
 
         assert!(!is_allowed_ip(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert!(!is_allowed_ip(IpAddr::V6(Ipv6Addr::UNSPECIFIED)));
+        assert!(!is_allowed_ip(IpAddr::V4(Ipv4Addr::BROADCAST)));
+        assert!(!is_allowed_ip(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1))));
+        assert!(!is_allowed_ip(IpAddr::V6("ff02::1".parse().unwrap())));
+        assert!(!is_allowed_ip(IpAddr::V4(Ipv4Addr::new(
+            169, 254, 169, 254
+        ))));
+        assert!(!is_allowed_ip(IpAddr::V6("fd00:ec2::254".parse().unwrap())));
+        assert!(!is_allowed_ip(IpAddr::V6(
+            "::ffff:169.254.169.254".parse().unwrap()
+        )));
+        assert!(!is_allowed_ip(IpAddr::V6(
+            "::ffff:8.8.8.8".parse().unwrap()
+        )));
         assert!(!is_allowed_ip(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
         assert!(!is_allowed_ip(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))));
         assert!(!is_allowed_ip(IpAddr::V4(Ipv4Addr::new(172, 32, 0, 1))));

@@ -210,7 +210,7 @@ pub fn default_key_for(
         return None;
     }
     let id = crate::provider_deployment::deployment_from(&env).id;
-    crate::provider_key::chat_row_key_in(Path::new(""), None, "", &id, &env)
+    crate::provider_key::chat_row_key_in(Path::new(""), None, "", &id, true, &env)
 }
 
 /// An engine address without a trailing `/` or `/v1` (chat_prepare_native.rs `base_trimmed`).
@@ -347,6 +347,7 @@ pub async fn setup(
     if p.provider.id == default_id {
         return Setup::Plain;
     }
+    let ai_providers = app.config.ai_providers;
     let (app2, dir, who, id, def) = (
         Arc::clone(app),
         data_dir.to_path_buf(),
@@ -356,7 +357,7 @@ pub async fn setup(
     );
     let read = tokio::task::spawn_blocking(move || {
         let accounts = AppAccounts(app2);
-        let (account, row) = read_facts(&accounts, &dir, &who, &id, &def);
+        let (account, row) = read_facts(&accounts, &dir, &who, &id, &def, ai_providers);
         let keys = row.is_some().then(|| load_keys(&dir)).flatten();
         (account, row, keys)
     })
@@ -393,6 +394,7 @@ pub async fn setup(
                 user.to_string(),
                 default_id.clone(),
                 keys,
+                ai_providers,
             );
             Setup::Provider(Box::new(ProviderTurn {
                 cut: *cut,
@@ -435,12 +437,18 @@ impl Accounts for AppAccounts {
 
 /// The row with `id` as `user` sees it now (provider_test_routes.rs `find_row`: the shared file,
 /// then the account's own rows; the env-derived default row never), without opening any key.
-pub fn row_of(data_dir: &Path, user: &str, id: &str, default_id: &str) -> Option<JValue> {
+pub fn row_of(
+    data_dir: &Path,
+    user: &str,
+    id: &str,
+    default_id: &str,
+    ai_providers: bool,
+) -> Option<JValue> {
     if id == default_id {
         return None;
     }
     crate::provider_test_routes::find_row(data_dir, user, id, None)
-        .filter(|r| crate::provider_routes::is_enabled(&r.raw))
+        .filter(|r| server_reasoning_settings::read::is_provider_enabled(&r.raw, ai_providers))
         .map(|r| r.raw)
 }
 
@@ -452,6 +460,7 @@ pub struct FrontRows<A> {
     user: String,
     default_id: String,
     keys: Option<SecretKeys>,
+    ai_providers: bool,
 }
 
 impl<A: Accounts> FrontRows<A> {
@@ -463,6 +472,7 @@ impl<A: Accounts> FrontRows<A> {
         user: String,
         default_id: String,
         keys: Option<SecretKeys>,
+        ai_providers: bool,
     ) -> Self {
         FrontRows {
             accounts,
@@ -470,6 +480,7 @@ impl<A: Accounts> FrontRows<A> {
             user,
             default_id,
             keys,
+            ai_providers,
         }
     }
 }
@@ -484,6 +495,7 @@ impl<A: Accounts> chat_upstream::host::Rows for FrontRows<A> {
                 &self.user,
                 &binding.provider_id,
                 &self.default_id,
+                self.ai_providers,
             )
         });
         cut::rows_now(
@@ -507,6 +519,7 @@ impl<A: Accounts> chat_upstream::host::Rows for FrontRows<A> {
             self.keys.as_ref(),
             &self.user,
             provider_id,
+            self.ai_providers,
         )
     }
 }
@@ -527,11 +540,12 @@ pub fn read_facts<A: Accounts>(
     user: &str,
     provider_id: &str,
     default_id: &str,
+    ai_providers: bool,
 ) -> (Option<User>, Option<JValue>) {
     let account = accounts.active(user);
     let row = account
         .as_ref()
-        .and_then(|_| row_of(data_dir, user, provider_id, default_id));
+        .and_then(|_| row_of(data_dir, user, provider_id, default_id, ai_providers));
     (account, row)
 }
 

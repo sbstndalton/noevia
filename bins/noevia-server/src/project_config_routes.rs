@@ -71,10 +71,16 @@ fn model_of(bytes: &[u8]) -> Option<String> {
 
 /// Whether a provider row of this id is registered for the account (a shared row, or one of the
 /// account's own that is not a shared copy).
-fn provider_registered(data_dir: &std::path::Path, user: &str, id: &str) -> bool {
-    let enabled =
-        |row: &js_json::JValue| !matches!(row.get("enabled"), js_json::JValue::Bool(false));
-    let named = |row: &js_json::JValue| row.get("id").as_str() == Some(id) && enabled(row);
+fn provider_registered(
+    data_dir: &std::path::Path,
+    user: &str,
+    id: &str,
+    ai_providers: bool,
+) -> bool {
+    let named = |row: &js_json::JValue| {
+        row.get("id").as_str() == Some(id)
+            && server_reasoning_settings::read::is_provider_enabled(row, ai_providers)
+    };
     let shared = provider_rows::read_shared(data_dir)
         .map(|rows| rows.iter().any(named))
         .unwrap_or(false);
@@ -132,6 +138,7 @@ async fn run_config(work: Config) -> Response<Body> {
     } else {
         crate::project_catalogue::Source::get(&app).await
     };
+    let ai_providers = app.config.ai_providers;
     let done = tokio::task::spawn_blocking(move || {
         if let Err(response) = regate.again(&data_dir, &user) {
             return *response;
@@ -142,7 +149,7 @@ async fn run_config(work: Config) -> Response<Body> {
             .ok()
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "default".into());
-        let known = |id: &str| provider_registered(&data_dir, &user, id);
+        let known = |id: &str| provider_registered(&data_dir, &user, id, ai_providers);
         let chat = |name: &str| {
             crate::model_kind::is_chat_generation_model(&roles, name, labels.as_deref())
         };

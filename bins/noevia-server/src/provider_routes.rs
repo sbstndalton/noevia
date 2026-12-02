@@ -466,11 +466,6 @@ fn effective_driver(raw: &JValue, is_default: bool) -> &'static str {
     crate::provider_drivers::infer_driver(is_default, is_chatgpt(raw))
 }
 
-/// Whether a provider row is enabled (default `true`; legacy rows without `enabled` read as `true`).
-pub(crate) fn is_enabled(raw: &JValue) -> bool {
-    !matches!(raw.get("enabled"), JValue::Bool(false))
-}
-
 fn effective_machine_id(raw: &JValue, driver: &str, engine_host_id: &str) -> JValue {
     if let Some(stored) = raw.get("machineId").as_str() {
         if !stored.is_empty() {
@@ -550,7 +545,14 @@ fn list_row(
             "machineId",
             effective_machine_id(raw, drv, engine_host_id),
         );
-        put(&mut out, "enabled", JValue::Bool(is_enabled(raw)));
+        put(
+            &mut out,
+            "enabled",
+            JValue::Bool(server_reasoning_settings::read::is_provider_enabled(
+                raw,
+                ai_providers,
+            )),
+        );
     }
     JValue::Obj(out)
 }
@@ -864,6 +866,11 @@ pub mod hooks {
     /// Test-only DNS resolver seam for `POST /api/providers/discover`, keyed by `data_dir`.
     /// Each entry maps `(hostname, resolved_ips)` to test public-IP rejection deterministically.
     pub static DISCOVER_RESOLVER: Mutex<Vec<DiscoverResolverEntry>> = Mutex::new(Vec::new());
+
+    /// Test-only artificial delay for `DISCOVER_RESOLVER`, keyed by `data_dir`, to test DNS
+    /// timeouts and the overall discovery deadline.
+    pub static DISCOVER_RESOLVER_DELAY: Mutex<Vec<(PathBuf, std::time::Duration)>> =
+        Mutex::new(Vec::new());
 }
 
 /// Runs `work` to completion even if the client leaves, and awaits it.

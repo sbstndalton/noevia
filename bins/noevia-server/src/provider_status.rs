@@ -274,7 +274,12 @@ pub async fn status_for_caller(
     for row in rows {
         let id = or_empty(row.raw.get("id"));
         let is_default = id == default_id;
-        if !is_default && !provider_routes::is_enabled(&row.raw) {
+        if !is_default
+            && !server_reasoning_settings::read::is_provider_enabled(
+                &row.raw,
+                app.config.ai_providers,
+            )
+        {
             let checked_at = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
             out.push(
                 CachedStatus {
@@ -360,7 +365,12 @@ pub async fn refresh_all(app: &Arc<App>) {
 
     let Ok(items) = targets else { return };
     for (owner, owner_admin, is_default, row) in items {
-        if !is_default && !provider_routes::is_enabled(&row.raw) {
+        if !is_default
+            && !server_reasoning_settings::read::is_provider_enabled(
+                &row.raw,
+                app.config.ai_providers,
+            )
+        {
             continue;
         }
         let id = or_empty(row.raw.get("id"));

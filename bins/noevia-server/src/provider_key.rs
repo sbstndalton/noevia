@@ -131,8 +131,11 @@ pub fn chat_row_key(
     keys: Option<&SecretKeys>,
     user: &str,
     provider_id: &str,
+    ai_providers: bool,
 ) -> Option<Zeroizing<String>> {
-    chat_row_key_in(data_dir, keys, user, provider_id, |k| std::env::var(k).ok())
+    chat_row_key_in(data_dir, keys, user, provider_id, ai_providers, |k| {
+        std::env::var(k).ok()
+    })
 }
 
 /// [`chat_row_key`] over any environment lookup (the deployment's id and key).
@@ -141,6 +144,7 @@ pub fn chat_row_key_in(
     keys: Option<&SecretKeys>,
     user: &str,
     provider_id: &str,
+    ai_providers: bool,
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<Zeroizing<String>> {
     let deployment = crate::provider_deployment::deployment_from(env);
@@ -149,7 +153,7 @@ pub fn chat_row_key_in(
     }
     let keys = keys?;
     let row = find_row(data_dir, user, provider_id, Some(keys))?;
-    if !crate::provider_routes::is_enabled(&row.raw) {
+    if !server_reasoning_settings::read::is_provider_enabled(&row.raw, ai_providers) {
         return None;
     }
     Some(row.key).filter(|k| !k.is_empty())
@@ -272,7 +276,7 @@ mod tests {
             ),
         );
         let read = |user: &str, row: &str| {
-            chat_row_key(dir.path(), Some(&k), user, row).map(|s| s.as_str().to_owned())
+            chat_row_key(dir.path(), Some(&k), user, row, true).map(|s| s.as_str().to_owned())
         };
         assert_eq!(read(A, "prov-a").as_deref(), Some("sk-qa-private"));
         assert_eq!(read(A, "prov-s").as_deref(), Some("sk-qa-shared"));
@@ -303,7 +307,8 @@ mod tests {
             }
         };
         let dflt = |key: Option<&'static str>, keys: Option<&SecretKeys>| {
-            chat_row_key_in(dir.path(), keys, A, "dflt", env(key)).map(|s| s.as_str().to_owned())
+            chat_row_key_in(dir.path(), keys, A, "dflt", true, env(key))
+                .map(|s| s.as_str().to_owned())
         };
         assert_eq!(
             dflt(Some("sk-qa-deploy"), Some(&k)).as_deref(),
@@ -318,13 +323,20 @@ mod tests {
         }
         // A row id that is not the deployment's still reads its own row, never the deployment's key.
         assert_eq!(
-            chat_row_key_in(dir.path(), Some(&k), B, "prov-s", env(Some("sk-qa-deploy")))
-                .map(|s| s.as_str().to_owned())
-                .as_deref(),
+            chat_row_key_in(
+                dir.path(),
+                Some(&k),
+                B,
+                "prov-s",
+                true,
+                env(Some("sk-qa-deploy"))
+            )
+            .map(|s| s.as_str().to_owned())
+            .as_deref(),
             Some("sk-qa-shared")
         );
         assert_eq!(
-            chat_row_key(dir.path(), None, A, "prov-a").map(|_| ()),
+            chat_row_key(dir.path(), None, A, "prov-a", true).map(|_| ()),
             None
         );
     }
