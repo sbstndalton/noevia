@@ -670,8 +670,9 @@ impl ExchangeJournal for SlotJournal<'_> {
                 answer_store::log_exchange(&ctx, day, self.now, sub_header, me_text, claude_text)
             })
             .unwrap_or_else(|_| Err((false, "the tenant's writer slot is busy".to_string())));
-        // A row was journaled (applied or pending): the child hears of it as of a native write.
-        if matches!(saved, Ok(_) | Err((true, _))) {
+        // A row was journaled (applied, pending or set aside): the child hears of it as of a
+        // native write.
+        if answer_store::row_journaled(&saved) {
             app.writers.note_native_write(uid);
         }
         saved
