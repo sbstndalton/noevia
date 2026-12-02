@@ -1,7 +1,12 @@
 //! noevia-rs#282: the services commit the sections oracle is recorded against has one source of truth,
 //! the fixture's `"services"` field. CI checks out that commit (read from the fixture) and the generator
 //! labels its output with the checked-out HEAD, so neither carries a copy of the commit to go stale.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 use std::path::Path;
 
 fn read(relative: &str) -> String {
