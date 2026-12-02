@@ -111,6 +111,10 @@ pub struct FakeConfig {
     pub lookup: Lookup,
     /// A stream resume answers with this status and a complete JSON error body.
     pub resume_status: Option<u16>,
+    /// How long a listing read (`GET /models`) takes to answer.
+    pub listing_ms: u64,
+    /// A listing read answers with this status (and no listing).
+    pub listing_status: Option<u16>,
 }
 
 /// How the fake's session lookup answers.
@@ -143,6 +147,8 @@ impl Default for FakeConfig {
             stop_status: None,
             lookup: Lookup::Full,
             resume_status: None,
+            listing_ms: 0,
+            listing_status: None,
         }
     }
 }
@@ -159,6 +165,8 @@ pub struct State {
     pub done_sessions: std::collections::BTreeSet<String>,
     /// Session lookups answered.
     pub lookups: u32,
+    /// Listing reads (`GET /models`, not a reload) received.
+    pub listings: u32,
     /// The most chat models (not small) it ever ran at once.
     pub peak_chat_running: usize,
 }
@@ -205,6 +213,7 @@ impl FakeRouter {
             sessions: BTreeMap::new(),
             done_sessions: Default::default(),
             lookups: 0,
+            listings: 0,
             peak_chat_running: 0,
         }));
         {
@@ -305,6 +314,10 @@ impl FakeRouter {
             .get_mut(model)
             .unwrap()
             .aliases = aliases.iter().map(|a| (*a).to_owned()).collect();
+    }
+
+    pub fn listings(&self) -> u32 {
+        self.state.lock().unwrap().listings
     }
 
     pub fn configure(&self, f: impl FnOnce(&mut FakeConfig)) {
@@ -569,6 +582,17 @@ async fn route(
             json(200, serde_json::json!({ "success": true }))
         }
         ("GET", "/models") => {
+            let (delay, status) = {
+                let mut s = state.lock().unwrap();
+                s.listings += 1;
+                (s.cfg.listing_ms, s.cfg.listing_status)
+            };
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            if let Some(status) = status {
+                return error(status, "synthetic listing failure");
+            }
             let s = state.lock().unwrap();
             json(200, listing(&s))
         }
