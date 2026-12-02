@@ -194,3 +194,43 @@ async fn gtt_reading_reaches_host_points() {
     let json = serde_json::to_value(history.lock().await.response()).unwrap();
     assert_eq!(json["current"]["gtt_used_gb"], 6.6);
 }
+
+/// C5: a /proc read still running on its blocking thread is never joined by another.
+#[tokio::test]
+async fn a_hung_proc_read_is_never_joined_by_another() {
+    use noevia_model_manager::host::guarded;
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let started = Arc::new(AtomicUsize::new(0));
+    let first = {
+        let (busy, started) = (busy.clone(), started.clone());
+        tokio::spawn(async move {
+            guarded(&busy, move || {
+                started.fetch_add(1, Ordering::SeqCst);
+                wait.recv().ok();
+                Ok("late".to_owned())
+            })
+            .await
+        })
+    };
+    while started.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    // The second attempt, while the first is stuck: refused at once, its work never starts.
+    let ran = Arc::new(AtomicUsize::new(0));
+    let ran2 = ran.clone();
+    let second = guarded(&busy, move || {
+        ran2.fetch_add(1, Ordering::SeqCst);
+        Ok("x".to_owned())
+    })
+    .await;
+    assert_eq!(second, Err("proc read still running"));
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    // It ends: the next read runs.
+    release.send(()).unwrap();
+    assert_eq!(first.await.unwrap(), Ok("late".to_owned()));
+    assert_eq!(
+        guarded(&busy, || Ok("y".to_owned())).await,
+        Ok("y".to_owned())
+    );
+}

@@ -464,6 +464,19 @@ async fn a_model_the_engine_already_holds_is_not_refused_for_its_own_memory() {
     let (st, body) = r.load().await;
     assert!(!refused_for_memory(&body), "{st} {body}");
     reached_decision(&r, st, &body);
+    // C3: every chat step asks for this decision. The machine was read once; the model that is
+    // already held then costs no read at all (no fresh read, no second one) for a few seconds.
+    let reads = r.host_reads.load(Ordering::SeqCst);
+    assert_eq!(reads, 1, "one read of the machine for the first decision");
+    for _ in 0..3 {
+        let (st, body) = r.load().await;
+        assert!(!refused_for_memory(&body), "{st} {body}");
+    }
+    assert_eq!(
+        r.host_reads.load(Ordering::SeqCst),
+        reads,
+        "no further read of the machine"
+    );
     r.stop().await;
 }
 
