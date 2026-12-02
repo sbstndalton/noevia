@@ -26,7 +26,9 @@
 //!    - `secret_open()`: input `n(1|2) key*n user value`, where each key is 32 bytes, `user` is
 //!      `0` (no user) or `1 u32le(len) utf8`, and `value` is the stored text as UTF-16LE units; on
 //!      status 0 the reply is NOT JSON but one byte (0 = not an envelope, 1 = opened with the
-//!      first key, 2 = with the second) followed by the plaintext bytes (none for 0).
+//!      first key, 2 = with the second) followed by the plaintext bytes (none for 0). A `user`
+//!      that starts with `bind1|` (a provider-key binding, noevia#2996) is refused
+//!      (`{"error":"unopenable"}`): bound keys open only through the front's `open_bound`.
 //!    - `secret_seal()`: input `key(32) nonce(12) user plaintext`, `user` as above; reply the
 //!      ASCII envelope `enc:v1:…` (no user) or `enc:v2:…`. The nonce comes from the host's CSPRNG.
 //!
@@ -406,6 +408,11 @@ pub fn run_secret_open(input: &[u8]) -> (u32, Vec<u8>) {
     let Some((user, value)) = secret_user(rest) else {
         return shape();
     };
+    // A binding context is opened only through `open_bound` (noevia#2996), as server-auth
+    // `SecretKeys::open` refuses it: a `bind1|` user would otherwise name another row's key.
+    if user.is_some_and(secret_envelope::is_binding_context) {
+        return secret_error(secret_envelope::Error::Unopenable);
+    }
     if value.len() / 2 > secret_envelope::MAX_ENVELOPE_UNITS {
         return secret_error(secret_envelope::Error::TooLarge);
     }
@@ -1388,6 +1395,44 @@ mod tests {
         bad_user.extend_from_slice(&[1, 9, 0, 0, 0, b'a']);
         assert_eq!(run_secret_seal(&bad_user).0, 2);
         assert_eq!(run_secret_seal(&k[..20]).0, 2);
+    }
+
+    /// noevia#2996 review residual 1: a `bind1|` user names a provider-key binding, which only
+    /// `open_bound` may open. The wasm open refuses it as `SecretKeys::open` does, so a Node
+    /// caller cannot open another row's bound key by passing its context as the user.
+    #[test]
+    fn secret_open_refuses_a_binding_context_user() {
+        let k = [3u8; 32];
+        let binding = secret_envelope::Binding::provider_key(
+            secret_envelope::Owner::Account("6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5"),
+            "row-1",
+        )
+        .unwrap();
+        let env = secret_envelope::seal_bound(&k, &[9; 12], b"synthetic-key", &binding).unwrap();
+        assert_eq!(
+            run_secret_open(&secret_input(&[k], Some(binding.as_bytes()), &env)),
+            (1, br#"{"error":"unopenable"}"#.to_vec())
+        );
+        // An `enc:v1` value is refused too: the `bind1|` user alone is the refusal.
+        let mut v1_in = k.to_vec();
+        v1_in.extend_from_slice(&[9; 12]);
+        push_user(&mut v1_in, None);
+        v1_in.extend_from_slice(b"synthetic-key");
+        let v1 = String::from_utf8(run_secret_seal(&v1_in).1).unwrap();
+        assert_eq!(
+            run_secret_open(&secret_input(&[k], Some(b"bind1|x"), &v1)),
+            (1, br#"{"error":"unopenable"}"#.to_vec())
+        );
+        // An account id still opens its own account-only value.
+        let mut seal_in = k.to_vec();
+        seal_in.extend_from_slice(&[9; 12]);
+        push_user(&mut seal_in, Some(b"u1"));
+        seal_in.extend_from_slice(b"synthetic-key");
+        let env2 = String::from_utf8(run_secret_seal(&seal_in).1).unwrap();
+        assert_eq!(
+            run_secret_open(&secret_input(&[k], Some(b"u1"), &env2)),
+            (0, b"\x01synthetic-key".to_vec())
+        );
     }
 
     #[test]
