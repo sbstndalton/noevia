@@ -886,6 +886,7 @@ fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
         mk_box("diary", "diary_read_month"),
     ];
     let project = JValue::obj([
+        ("id", JValue::Str("proj-1".to_string())),
         ("toolsMode", JValue::Str("auto".to_string())),
         (
             "toolboxes",
@@ -901,8 +902,12 @@ fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
     let writes = Writes::new(&boxes, &|_| false);
     let ready = |_: &Toolbox| true;
     let account_ready = |_: &str| true;
-    let turn_toolboxes = JValue::Null;
-    let connected: Vec<String> = Vec::new();
+    let turn_toolboxes = JValue::Arr(vec![
+        JValue::Str("web-search".to_string()),
+        JValue::Str("notes".to_string()),
+        JValue::Str("diary".to_string()),
+    ]);
+    let connected = vec!["gdrive".to_string()];
     let oauth_ids: Vec<String> = Vec::new();
     let turn = ToolTurn {
         project: &project,
