@@ -408,11 +408,8 @@ pub fn run_secret_open(input: &[u8]) -> (u32, Vec<u8>) {
     let Some((user, value)) = secret_user(rest) else {
         return shape();
     };
-    // A binding context is opened only through `open_bound` (noevia#2996), as server-auth
-    // `SecretKeys::open` refuses it: a `bind1|` user would otherwise name another row's key.
-    if user.is_some_and(secret_envelope::is_binding_context) {
-        return secret_error(secret_envelope::Error::Unopenable);
-    }
+    // A `bind1|` user (a provider-key binding, noevia#2996) is refused by `secret_envelope::open`
+    // itself, as `{"error":"unopenable"}`: bound keys open only through the front's `open_bound`.
     if value.len() / 2 > secret_envelope::MAX_ENVELOPE_UNITS {
         return secret_error(secret_envelope::Error::TooLarge);
     }
@@ -1398,8 +1395,8 @@ mod tests {
     }
 
     /// noevia#2996 review residual 1: a `bind1|` user names a provider-key binding, which only
-    /// `open_bound` may open. The wasm open refuses it as `SecretKeys::open` does, so a Node
-    /// caller cannot open another row's bound key by passing its context as the user.
+    /// `open_bound` may open. The wasm open refuses it (secret-envelope's `open` does, R3), so a
+    /// Node caller cannot open another row's bound key by passing its context as the user.
     #[test]
     fn secret_open_refuses_a_binding_context_user() {
         let k = [3u8; 32];
