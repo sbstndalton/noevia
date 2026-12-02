@@ -299,6 +299,7 @@ struct Rig {
     _dir: tempfile::TempDir,
     addr: SocketAddr,
     engine: Arc<MockEngine>,
+    app: Arc<App>,
 }
 
 async fn rig() -> Rig {
@@ -430,7 +431,7 @@ async fn rig() -> Rig {
     });
     tokio::spawn(serve(
         listener,
-        app,
+        Arc::clone(&app),
         Limits::default(),
         std::future::pending(),
     ));
@@ -438,6 +439,7 @@ async fn rig() -> Rig {
         _dir: dir,
         addr,
         engine,
+        app,
     }
 }
 
@@ -1961,17 +1963,27 @@ async fn resume_client_disconnect_mid_decide_rolls_back_and_allows_retry() {
     let locker = Connection::open(server_store::db_path(r._dir.path())).unwrap();
     locker.execute_batch("BEGIN IMMEDIATE").unwrap();
 
-    // Send POST /interrupt over a raw TcpStream and disconnect mid-await.
-    let mut s = TcpStream::connect(r.addr).await.unwrap();
-    let req_bytes = format!(
-        "POST /api/specialists/{spec_id}/runs/{run_id}/interrupt HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nCookie: {COOKIE_A}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nOrigin: http://{}\r\nX-CSRF-Token: csrf\r\n\r\n{body_text}",
-        r.addr,
-        body_text.len(),
-        r.addr
+    // Drive the router in-process and drop the handler future mid-await via timeout.
+    use tower::ServiceExt as _;
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/specialists/{spec_id}/runs/{run_id}/interrupt"
+        ))
+        .header("host", r.addr.to_string())
+        .header("cookie", COOKIE_A)
+        .header("content-type", "application/json")
+        .header("origin", format!("http://{}", r.addr))
+        .header("x-csrf-token", "csrf")
+        .body(axum::body::Body::from(body_text))
+        .unwrap();
+    let fut = noevia_server::router(Arc::clone(&r.app)).oneshot(req);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), fut)
+            .await
+            .is_err(),
+        "expected handler future to be dropped while resolve_approval blocks on SQLite"
     );
-    s.write_all(req_bytes.as_bytes()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    drop(s);
 
     // Wait for spawn_blocking to hit BUSY_TIMEOUT and roll back InFlight -> Pending,
     // then release the SQLite lock and verify retry succeeds (200, not 409).
