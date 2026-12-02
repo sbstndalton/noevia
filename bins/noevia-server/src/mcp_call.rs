@@ -1127,10 +1127,7 @@ pub fn resolve_nextcloud_headers(
     {
         return None;
     }
-    let origin_ok = url::Url::parse(&conn.base_url)
-        .map(|u| u.origin().ascii_serialization())
-        .is_ok_and(|origin| origins.contains(&origin));
-    if !origin_ok {
+    if !crate::nextcloud_routes::origin_allowed(origins, &conn.base_url) {
         eprintln!(
             "[mcp] refusing to forward Nextcloud credentials: origin not in MCP_NEXTCLOUD_ORIGINS"
         );
