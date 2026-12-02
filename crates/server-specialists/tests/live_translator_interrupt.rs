@@ -54,3 +54,31 @@ fn interrupt_closes_open_tool_and_pending_approval_before_run_finished() {
     assert_eq!(int_v2["reason"], "not_run");
     assert_eq!(int_v2["toolCallId"], "run-2-call-0");
 }
+
+#[test]
+fn interrupt_dedups_multi_fragment_streamed_tool_call() {
+    let mut tr = LiveTranslator::new("spec-1", "run-1");
+    for frag in [
+        r#"{"type":"tool","index":0,"name":"space","args":"{\"spaceId\":"}"#,
+        r#"{"type":"tool","index":0,"name":"space_page_save","args":"\"s1\"}"}"#,
+        r#"{"type":"tool","index":0,"name":"space_page_save","args":""}"#,
+    ] {
+        let ev = wtf16::parse(frag).unwrap();
+        assert!(!tr.push(&ev).is_empty());
+    }
+    let out = tr.interrupt();
+    let types: Vec<String> = out
+        .iter()
+        .map(|e| {
+            serde_json::to_value(e).unwrap()["type"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(types, vec!["INTERRUPT", "RUN_FINISHED"]);
+    let int_v = serde_json::to_value(&out[0]).unwrap();
+    assert_eq!(int_v["reason"], "not_run");
+    assert_eq!(int_v["toolCallId"], "run-1-call-0");
+    assert_eq!(int_v["toolCallName"], "space_page_save");
+}

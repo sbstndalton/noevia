@@ -1138,47 +1138,123 @@ enum ApprovalResolveError {
     Unavailable,
 }
 
-async fn resolve_approval(
-    app: &Arc<App>,
+fn resolve_approval_sync(
+    app: &App,
     user_id: &str,
     approval_id: &str,
     approved: bool,
 ) -> Result<(), ApprovalResolveError> {
     use crate::approval_registry::DecideError;
-    let app = Arc::clone(app);
-    let user = user_id.to_owned();
-    let id = approval_id.to_owned();
     let decision = if approved { "approve" } else { "deny" };
-    match tokio::task::spawn_blocking(move || -> Result<(), ApprovalResolveError> {
-        let writer = app
-            .writes
-            .writer()
-            .map_err(|_| ApprovalResolveError::Unavailable)?;
-        writer
-            .write(|tx| {
-                let active = tx.reader().row(
-                    "SELECT id FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
-                    [&user],
-                    |row| row.get::<_, String>(0),
-                )?;
-                if active.is_none() {
-                    return Ok(Err(ApprovalResolveError::Missing));
-                }
-                Ok(
-                    match app.approvals.decide(&user, &id, decision, false, None) {
-                        Ok(()) => Ok(()),
-                        Err(DecideError::Missing) => Err(ApprovalResolveError::Missing),
-                        Err(DecideError::Choice) => Err(ApprovalResolveError::Choice),
-                        Err(DecideError::Unavailable) => Err(ApprovalResolveError::Unavailable),
-                    },
-                )
-            })
-            .map_err(|_| ApprovalResolveError::Unavailable)?
+    let writer = app
+        .writes
+        .writer()
+        .map_err(|_| ApprovalResolveError::Unavailable)?;
+    writer
+        .write(|tx| {
+            let active = tx.reader().row(
+                "SELECT id FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
+                [user_id],
+                |row| row.get::<_, String>(0),
+            )?;
+            if active.is_none() {
+                return Ok(Err(ApprovalResolveError::Missing));
+            }
+            Ok(
+                match app
+                    .approvals
+                    .decide(user_id, approval_id, decision, false, None)
+                {
+                    Ok(()) => Ok(()),
+                    Err(DecideError::Missing) => Err(ApprovalResolveError::Missing),
+                    Err(DecideError::Choice) => Err(ApprovalResolveError::Choice),
+                    Err(DecideError::Unavailable) => Err(ApprovalResolveError::Unavailable),
+                },
+            )
+        })
+        .map_err(|_| ApprovalResolveError::Unavailable)?
+}
+
+struct ResumeInFlightGuard<'a> {
+    runs: &'a crate::specialist_runs::RunRegistry,
+    user_id: &'a str,
+    spec_id: &'a str,
+    run_id: &'a str,
+    interrupt_id: &'a str,
+    tool_call_id: &'a str,
+    armed: bool,
+}
+
+impl Drop for ResumeInFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.runs.finish_resume(
+                self.user_id,
+                self.spec_id,
+                self.run_id,
+                self.interrupt_id,
+                self.tool_call_id,
+                false,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_and_finish_resume(
+    app: &Arc<App>,
+    user_id: &str,
+    spec_id: &str,
+    run_id: &str,
+    interrupt_id: &str,
+    tool_call_id: &str,
+    approval_id: &str,
+    approved: bool,
+) -> (
+    Result<(), ApprovalResolveError>,
+    Option<crate::specialist_runs::RunStatus>,
+) {
+    let app_task = Arc::clone(app);
+    let user = user_id.to_owned();
+    let spec = spec_id.to_owned();
+    let run = run_id.to_owned();
+    let int_id = interrupt_id.to_owned();
+    let call_id = tool_call_id.to_owned();
+    let app_id = approval_id.to_owned();
+    // Run decide and finish_resume together inside spawn_blocking so an HTTP client disconnect
+    // (dropping the handler future) cannot leave PendingState::InFlight wedged.
+    match tokio::task::spawn_blocking(move || {
+        let mut guard = ResumeInFlightGuard {
+            runs: &app_task.specialist_runs,
+            user_id: &user,
+            spec_id: &spec,
+            run_id: &run,
+            interrupt_id: &int_id,
+            tool_call_id: &call_id,
+            armed: true,
+        };
+        let res = resolve_approval_sync(&app_task, &user, &app_id, approved);
+        let resolved = matches!(res, Ok(()) | Err(ApprovalResolveError::Missing));
+        guard.armed = false;
+        let status = app_task
+            .specialist_runs
+            .finish_resume(&user, &spec, &run, &int_id, &call_id, resolved);
+        (res, status)
     })
     .await
     {
-        Ok(res) => res,
-        Err(_) => Err(ApprovalResolveError::Unavailable),
+        Ok(out) => out,
+        Err(_) => {
+            app.specialist_runs.finish_resume(
+                user_id,
+                spec_id,
+                run_id,
+                interrupt_id,
+                tool_call_id,
+                false,
+            );
+            (Err(ApprovalResolveError::Unavailable), None)
+        }
     }
 }
 
@@ -1251,65 +1327,38 @@ async fn interrupt_run(
                 }
                 crate::specialist_runs::PrepareResumeOutcome::Ready { approval_id } => approval_id,
             };
-            match resolve_approval(app, user_id, &approval_id, approved).await {
+            let (res, status) = resolve_and_finish_resume(
+                app,
+                user_id,
+                &spec_id,
+                &run_id,
+                &interrupt_id,
+                &tool_call_id,
+                &approval_id,
+                approved,
+            )
+            .await;
+            match res {
                 Ok(()) => {
-                    let status = app
-                        .specialist_runs
-                        .finish_resume(
-                            user_id,
-                            &spec_id,
-                            &run_id,
-                            &interrupt_id,
-                            &tool_call_id,
-                            true,
-                        )
-                        .unwrap_or(crate::specialist_runs::RunStatus::Running);
+                    // Active runs are never evicted; None only occurs if a terminal run expired
+                    // and was evicted while decide ran, so Finished is the safe fallback.
+                    let status = status.unwrap_or(crate::specialist_runs::RunStatus::Finished);
                     ok(
                         StatusCode::OK,
                         &json!({ "ok": true, "runId": run_id, "status": status }),
                     )
                 }
-                Err(ApprovalResolveError::Missing) => {
-                    app.specialist_runs.finish_resume(
-                        user_id,
-                        &spec_id,
-                        &run_id,
-                        &interrupt_id,
-                        &tool_call_id,
-                        true,
-                    );
-                    failure(
-                        StatusCode::CONFLICT,
-                        "Approval is no longer pending",
-                        "run_conflict",
-                    )
-                }
-                Err(ApprovalResolveError::Choice) => {
-                    app.specialist_runs.finish_resume(
-                        user_id,
-                        &spec_id,
-                        &run_id,
-                        &interrupt_id,
-                        &tool_call_id,
-                        false,
-                    );
-                    invalid("Invalid approval decision")
-                }
-                Err(ApprovalResolveError::Unavailable) => {
-                    app.specialist_runs.finish_resume(
-                        user_id,
-                        &spec_id,
-                        &run_id,
-                        &interrupt_id,
-                        &tool_call_id,
-                        false,
-                    );
-                    failure(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Tool approval state is unavailable right now",
-                        "unavailable",
-                    )
-                }
+                Err(ApprovalResolveError::Missing) => failure(
+                    StatusCode::CONFLICT,
+                    "Approval is no longer pending",
+                    "run_conflict",
+                ),
+                Err(ApprovalResolveError::Choice) => invalid("Invalid approval decision"),
+                Err(ApprovalResolveError::Unavailable) => failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Tool approval state is unavailable right now",
+                    "unavailable",
+                ),
             }
         }
     }
@@ -1396,5 +1445,95 @@ mod tests {
         assert!(ids_ok(&Target::Space(
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()
         )));
+    }
+
+    #[tokio::test]
+    async fn resume_route_kind_approval_returns_400_and_rolls_back() {
+        use crate::approval_registry::{Kind, Question};
+        use crate::specialist_runs::CommitOutcome;
+        use std::collections::HashMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db =
+            server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+        db.execute_batch("CREATE TABLE users(id TEXT PRIMARY KEY, disabled_at INTEGER);")
+            .unwrap();
+        let user_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        db.execute(
+            "INSERT INTO users(id, disabled_at) VALUES(?1, NULL)",
+            [user_id],
+        )
+        .unwrap();
+        drop(db);
+
+        let env = HashMap::from([
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:1".to_owned()),
+            ("UI_DATA_DIR", dir.path().display().to_string()),
+            ("PUBLIC_ORIGIN", "http://127.0.0.1:3000".to_owned()),
+            ("NOEVIA_START_ID", "start-test".to_owned()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", "tok-test".to_owned()),
+        ]);
+        let app = App::new(crate::config::Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+        let store = Store::open(dir.path(), user_id).unwrap();
+        let spec = store
+            .create(server_specialists::NewSpecialist {
+                name: "Test".into(),
+                description: None,
+                system_prompt: None,
+                spaces: vec![],
+                tools: vec![],
+                model: None,
+                avatar_color: None,
+            })
+            .unwrap();
+        let run_id = "00000000-0000-4000-8000-000000000901";
+
+        app.approvals
+            .open(Question {
+                id: "q-route-1".to_owned(),
+                user: user_id.to_owned(),
+                kind: Kind::Route,
+                chat: None,
+                scope: None,
+                binding: None,
+                once: true,
+            })
+            .unwrap();
+
+        let res = app
+            .specialist_runs
+            .reserve(user_id, &spec.id, run_id.to_owned(), "chat-1".to_owned())
+            .expect("reserve");
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let CommitOutcome::Started(handle, _) = res.commit(tx) else {
+            panic!("expected started");
+        };
+        let ev = js_json::wtf16::parse(
+            r#"{"type":"tool_pending","id":"q-route-1","index":0,"name":"route_choice"}"#,
+        )
+        .unwrap();
+        assert!(!handle.push_ndjson_for_test(&ev));
+
+        let payload = json!({
+            "action": "resume",
+            "interruptId": format!("{run_id}-interrupt-0"),
+            "toolCallId": format!("{run_id}-call-0"),
+            "approved": true
+        })
+        .to_string();
+
+        for attempt in 1..=2 {
+            let store = Store::open(dir.path(), user_id).unwrap();
+            let resp = interrupt_run(
+                &app,
+                store,
+                user_id,
+                spec.id.clone(),
+                run_id.to_owned(),
+                Body::from(payload.clone()),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "attempt {attempt}");
+        }
     }
 }

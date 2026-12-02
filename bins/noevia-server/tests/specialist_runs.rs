@@ -1914,3 +1914,97 @@ async fn cross_account_probe_against_live_run_returns_404() {
     r.engine.hold_stream.store(false, Ordering::SeqCst);
     r.engine.release.notify_waiters();
 }
+
+#[tokio::test]
+async fn resume_client_disconnect_mid_decide_rolls_back_and_allows_retry() {
+    let r = rig().await;
+    let (space_id, spec_id) = create_space_and_specialist(r.addr, COOKIE_A).await;
+    *r.engine.tool_call_once.lock().unwrap() = Some((
+        "space_page_save".to_owned(),
+        json!({ "spaceId": space_id, "title": "Disconnect", "content": "Body" }).to_string(),
+    ));
+
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "Save a page", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    let events_so_far = poll_events_until(r.addr, &spec_id, &run_id, COOKIE_A, |evs| {
+        evs.iter()
+            .any(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+    })
+    .await;
+    let int_ev = events_so_far
+        .iter()
+        .find(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+        .unwrap();
+    let interrupt_id = int_ev.1["interruptId"].as_str().unwrap().to_owned();
+    let tool_call_id = int_ev.1["toolCallId"].as_str().unwrap().to_owned();
+
+    let body = json!({
+        "action": "resume",
+        "interruptId": interrupt_id,
+        "toolCallId": tool_call_id,
+        "approved": true
+    });
+    let body_text = body.to_string();
+
+    // Hold SQLite write lock so resolve_approval blocks on BUSY_TIMEOUT (5s).
+    let locker = Connection::open(server_store::db_path(r._dir.path())).unwrap();
+    locker.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    // Send POST /interrupt over a raw TcpStream and disconnect mid-await.
+    let mut s = TcpStream::connect(r.addr).await.unwrap();
+    let req_bytes = format!(
+        "POST /api/specialists/{spec_id}/runs/{run_id}/interrupt HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nCookie: {COOKIE_A}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nOrigin: http://{}\r\nX-CSRF-Token: csrf\r\n\r\n{body_text}",
+        r.addr,
+        body_text.len(),
+        r.addr
+    );
+    s.write_all(req_bytes.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(s);
+
+    // Wait for spawn_blocking to hit BUSY_TIMEOUT and roll back InFlight -> Pending,
+    // then release the SQLite lock and verify retry succeeds (200, not 409).
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    locker.execute_batch("ROLLBACK").unwrap();
+    drop(locker);
+
+    let retry = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&body),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(retry.status, 200, "body={}", retry.body);
+    assert_eq!(retry.json["ok"], true);
+    assert_eq!(retry.json["status"], "running");
+
+    let sse = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(sse.status, 200);
+    let all = parse_sse(&sse.body);
+    assert!(all.iter().any(|(_, v)| v["type"] == "TOOL_CALL_RESULT"));
+    assert_eq!(all.last().unwrap().1["type"], "RUN_FINISHED");
+}

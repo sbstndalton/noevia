@@ -457,6 +457,47 @@ impl LiveTranslator {
         }
     }
 
+    fn upsert_open_tool(
+        &mut self,
+        index: usize,
+        call_id: ToolCallId,
+        name: String,
+        args_ended: bool,
+    ) {
+        if let Some(existing) = self.open_tools.iter_mut().find(|t| t.index == index) {
+            existing.call_id = call_id;
+            if !name.is_empty() {
+                existing.name = name;
+            }
+            existing.args_ended = args_ended;
+        } else {
+            self.open_tools.push(OpenTool {
+                index,
+                call_id,
+                name,
+                args_ended,
+            });
+        }
+    }
+
+    fn close_open_tools(&mut self, out: &mut Vec<Event>) {
+        for tool in self.open_tools.drain(..) {
+            if !tool.args_ended {
+                out.push(Event::ToolCallEnd(ToolCallEndEvent {
+                    base: base(),
+                    tool_call_id: tool.call_id.clone(),
+                }));
+            }
+            push_interrupt(
+                out,
+                format!("{}-interrupt-{}", self.run_id, tool.index),
+                tool.call_id,
+                tool.name,
+                InterruptReason::NotRun,
+            );
+        }
+    }
+
     fn push_thinking(&mut self, out: &mut Vec<Event>, text: &str) {
         self.close_text(out);
         if !self.thinking_open {
@@ -524,12 +565,7 @@ impl LiveTranslator {
                 self.next_tool_index = self.next_tool_index.max(index.saturating_add(1));
                 let call_id = ToolCallId::new(format!("{}-call-{index}", self.run_id));
                 let name = ev.get("name").as_str().unwrap_or("").to_owned();
-                self.open_tools.push(OpenTool {
-                    index,
-                    call_id: call_id.clone(),
-                    name: name.clone(),
-                    args_ended: true,
-                });
+                self.upsert_open_tool(index, call_id.clone(), name.clone(), true);
                 out.push(Event::ToolCallStart(ToolCallStartEvent {
                     base: base(),
                     tool_call_id: call_id.clone(),
@@ -563,6 +599,7 @@ impl LiveTranslator {
                     .map_or(0, |n| n as usize);
                 let call_id = ToolCallId::new(format!("{}-call-{index}", self.run_id));
                 let name = ev.get("name").as_str().unwrap_or("").to_owned();
+                self.upsert_open_tool(index, call_id.clone(), name.clone(), true);
                 push_interrupt(
                     &mut out,
                     format!("{}-interrupt-{index}", self.run_id),
@@ -617,6 +654,7 @@ impl LiveTranslator {
             Some("error") => {
                 self.close_thinking(&mut out);
                 self.close_text(&mut out);
+                self.close_open_tools(&mut out);
                 self.terminal = true;
                 let message = ev
                     .get("text")
@@ -661,21 +699,7 @@ impl LiveTranslator {
         }
         self.close_thinking(&mut out);
         self.close_text(&mut out);
-        for tool in self.open_tools.drain(..) {
-            if !tool.args_ended {
-                out.push(Event::ToolCallEnd(ToolCallEndEvent {
-                    base: base(),
-                    tool_call_id: tool.call_id.clone(),
-                }));
-            }
-            push_interrupt(
-                &mut out,
-                format!("{}-interrupt-{}", self.run_id, tool.index),
-                tool.call_id,
-                tool.name,
-                InterruptReason::NotRun,
-            );
-        }
+        self.close_open_tools(&mut out);
         self.terminal = true;
         let paused = paused_value("stopped", self.applied_count, None);
         out.push(Event::RunFinished(RunFinishedEvent {
@@ -695,6 +719,7 @@ impl LiveTranslator {
         }
         self.close_thinking(&mut out);
         self.close_text(&mut out);
+        self.close_open_tools(&mut out);
         self.terminal = true;
         out.push(Event::RunError(RunErrorEvent {
             base: base(),
@@ -712,6 +737,7 @@ impl LiveTranslator {
         }
         self.close_thinking(&mut out);
         self.close_text(&mut out);
+        self.close_open_tools(&mut out);
         self.terminal = true;
         out.push(Event::RunError(RunErrorEvent {
             base: base(),
