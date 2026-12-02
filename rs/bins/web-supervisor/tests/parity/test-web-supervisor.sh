@@ -21,6 +21,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/web-supervisor-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 fails=0; passes=0
 check() { if eval "$2"; then passes=$((passes+1)); echo "ok - $1"; else fails=$((fails+1)); echo "FAIL - $1"; fi; }
+epoch_us() { local LC_ALL=C; printf '%s\n' "${EPOCHREALTIME/./}"; }
 
 # The features build/web-supervisor.sh requires (FRONT_ROUTE_FEATURES), and a front that has them.
 ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"
@@ -878,9 +879,9 @@ reset
 pid=$!
 wait_log "^front KCONF=" && wait_log "^node KCONF="
 front_child="$(sed -n 's/^front PID=//p' "$work/log")"
-stop_started=${EPOCHREALTIME/./}
+stop_started=$(epoch_us)
 kill -TERM "$pid"; wait "$pid"; rc=$?
-stop_elapsed_us=$((${EPOCHREALTIME/./} - stop_started))
+stop_elapsed_us=$(($(epoch_us) - stop_started))
 check "stuck front is killed and joined before Core shutdown" '[ $rc -eq 0 ] && grep -q "front stop deadline reached" "$work/err" && ! kill -0 "$front_child" 2>/dev/null && awk "/^front TERM$/ { front=1 } /^node TERM$/ { if (!front) exit 1; node=1 } END { if (!node) exit 1 }" "$work/log"'
 check "Core shutdown hooks finish inside the default Docker stop budget" '[ "$stop_elapsed_us" -lt 10000000 ] && grep -q "^node HOOKS-DONE$" "$work/log"'
 
@@ -889,9 +890,9 @@ reset
 (cd "$work" && exec env NOEVIA_FRONT=rust NOEVIA_SERVER_BIN="$work/noevia-server" UI_PORT=8021 STUB_FRONT_SLOW=1 STUB_NODE_DRAIN=1 "${sup_cmd[@]}" >/dev/null 2>"$work/err") &
 pid=$!
 wait_log "^front KCONF=" && wait_log "^node KCONF="
-stop_started=${EPOCHREALTIME/./}
+stop_started=$(epoch_us)
 kill -TERM "$pid"; wait "$pid"; rc=$?
-stop_elapsed_us=$((${EPOCHREALTIME/./} - stop_started))
+stop_elapsed_us=$(($(epoch_us) - stop_started))
 check "a front still draining after its own 5 s is joined, not killed (#2362)" '[ $rc -eq 0 ] && grep -q "^front JOINED$" "$work/log" && ! grep -q "front stop deadline reached" "$work/err" && [ "$stop_elapsed_us" -lt 10000000 ] && grep -q "^node HOOKS-DONE$" "$work/log"'
 
 # Dedicated sharing moves as an independently paired runtime owner.

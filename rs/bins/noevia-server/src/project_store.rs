@@ -126,7 +126,9 @@
 
 //!
 //! Errors use Node's shapes: 503 `{ error, code: "PROJECTS_BUSY" }` (the lock was held past its
-//! wait), 410 `account no longer exists`, 400 a bad request, 413 a body over the limit, 500 else.
+//! wait), 410 `account no longer exists`, 422 a stored transcript or tombstone list this port
+//! cannot hold (`StoreError::Unsupported`, sbstndalton/noevia#2156), 400 a bad request, 413 a body
+//! over the limit, 500 else.
 //! The body limit is [`BODY_LIMIT`]; a request's file work runs on the blocking pool.
 
 use axum::body::{Body, Bytes};
@@ -145,6 +147,7 @@ use js_json::{wtf16, JValue};
 use serde_json::{json, Value};
 use server_projects::chat_delete::{self, DeleteError, Kind};
 use server_projects::chat_move::{self, Holder, MoveError};
+use server_projects::history::UNSUPPORTED_TRANSCRIPT;
 use server_projects::journal;
 use server_projects::store::StoreError;
 use server_projects::store_api::{self, StoreFile, WriteError};
@@ -213,6 +216,8 @@ fn store_error(e: &StoreError) -> Response<Body> {
         ),
         StoreError::Gone => error(StatusCode::GONE, "account no longer exists"),
         StoreError::InvalidUser => error(StatusCode::BAD_REQUEST, "invalid user"),
+        // An existing transcript this port cannot hold: 422 with the same reason as history.rs (noevia#2156).
+        StoreError::Unsupported => error(StatusCode::UNPROCESSABLE_ENTITY, UNSUPPORTED_TRANSCRIPT),
         _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
     }
 }
