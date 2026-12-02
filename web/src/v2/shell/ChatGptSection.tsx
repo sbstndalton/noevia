@@ -1,7 +1,7 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import { cancelChatGptLogin, disconnectChatGpt, fetchChatGptModels, fetchChatGptStatus, pollChatGptLogin, startChatGptLogin } from '../../shared/api';
-import type { ChatGptDeviceLogin, ChatGptStatus } from '../../shared/types';
+import { cancelChatGptLogin, disconnectChatGpt, pollChatGptLogin, startChatGptLogin } from '../../shared/api';
+import type { ChatGptDeviceLogin } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { httpsUrl } from '../lib/safe-url';
 import { Button, buttonVariants } from '../components/ui/button';
@@ -11,6 +11,7 @@ import {
 } from '../components/ui/alert-dialog';
 import { SessionContext } from '../data/session';
 import { useFeature } from '../data/features';
+import { useChatGptAccountModels } from '../data/chatgpt-models';
 import { chatgptFailure, pollDelayMs } from '../lib/connections-model';
 import '../i18n/common';
 import '../i18n/account';
@@ -28,26 +29,20 @@ const note = 'text-xs text-fg-subtle';
 
 export function ChatGptCard({ onChanged }: { onChanged?: () => void }) {
   const t = useT();
-  const [status, setStatus] = useState<ChatGptStatus | null>(null);
+  const { status, models: accountModels, error: statusError, reloadStatus: loadStatus } = useChatGptAccountModels(true);
+  const models = accountModels ?? [];
   const [login, setLogin] = useState<ChatGptDeviceLogin | null>(null);
-  const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [confirmOff, setConfirmOff] = useState(false);
   const timer = useRef<number | null>(null);
   const loginRef = useRef<ChatGptDeviceLogin | null>(null);
   const stop = () => { if (timer.current !== null) { window.clearTimeout(timer.current); timer.current = null; } };
-  const loadStatus = useCallback(async () => {
-    try { setStatus(await fetchChatGptStatus()); setError(''); } catch (e) { setError(plainError(e, tNow('account.gpt.checkFailed'))); }
-  }, []);
   useEffect(() => {
-    void loadStatus();
     return () => { stop(); const l = loginRef.current; if (l) void cancelChatGptLogin(l.loginId).catch(() => undefined); };
-  }, [loadStatus]);
-  useEffect(() => {
-    if (status?.state !== 'connected') { setModels([]); return; }
-    fetchChatGptModels().then((r) => setModels(r.models)).catch(() => setModels([]));
-  }, [status?.state]);
+  }, []);
+  const error = actionError || statusError;
+  const setError = setActionError;
 
   const poll = (current: ChatGptDeviceLogin, delay: number) => {
     stop();

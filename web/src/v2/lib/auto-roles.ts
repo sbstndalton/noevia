@@ -1,6 +1,6 @@
 import type { AutoRoles } from '../../shared/api';
 import type { InstalledModel } from '../../shared/types';
-import { isChatGenerationModel, isListableChatRow } from '../../shared/model-kind';
+import { isChatKindRow, isListableChatRow } from '../../shared/model-kind';
 
 // The rules behind Settings > Models & routing > Automatic roles. Pure, so the whole-body save (the part that is easy to get
 // wrong) is tested without a screen. The server (noevia-rs auto_roles_routes.rs, `prepared`) rejects the WHOLE save when any role
@@ -66,7 +66,7 @@ const seesImages = (m: InstalledModel): boolean => m.labels.some((l) => /^vision
  *  runs (the machine and gone paths), not about what kind of model it is.
  *  The list's `system` flag also covers a model flagged only by a path segment, which the role check itself does not look at; the client cannot tell
  *  the two apart, and the app calls both a system model, so a flagged model stays "not a chat model" here. */
-export const isChatModel = (m: InstalledModel): boolean => m.system !== true && isChatGenerationModel(m.name, m.labels ?? []);
+export const isChatModel = (m: InstalledModel): boolean => isChatKindRow(m);
 
 /** Whether an installed model can hold a role by the server's rule (see isChatModel). A failed-load model stays in. */
 export const canHoldRole = (m: InstalledModel): boolean => isChatModel(m);

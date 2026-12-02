@@ -378,4 +378,5 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.failure.useProjectDefault": "Usar el valor del proyecto",
   "chat.failure.rolesStale": "Auto no puede responder: {roles} usan modelos que ya no están instalados.",
   "chat.failure.rolesStaleUnnamed": "Auto no puede responder: los modelos guardados ya no están instalados.",
+  "chat.modeSwitch.menuAria": "Modo: {mode}",
 };

@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Check, ExternalLink, HardDrive } from 'lucide-react';
+import { Check, ExternalLink } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { Button, buttonVariants } from '../components/ui/button';
@@ -15,16 +15,16 @@ import { t as tNow, useT } from '../i18n';
 import { formatDateTime } from '../i18n/format';
 import { SessionContext } from '../data/session';
 import {
-  connectDriveAccount, disconnectDriveAccount, fetchConnections, setDriveBackupCopy, setDrivePolicy, setNextcloudPolicy,
-  type ConnTool, type DriveInfo, type NextcloudInfo, type ToolMode,
+  connectDriveAccount, disconnectDriveAccount, fetchConnections, setDriveBackupCopy, setDrivePolicy,
+  type ConnTool, type DriveInfo, type ToolMode,
 } from '../data/connections-api';
 import { connectorFailure, driveBadge, modeWords, driveDisconnectBody, groupTools, modesFor, sharedMode, toolCounts } from '../lib/connections-model';
 import { Row, Section } from './settings-ui';
 import { useVisibleInterval } from '../lib/poll';
 
-// G10 Google Drive and Nextcloud, for every account (as classic's Connected apps page is): connect or disconnect Drive through
-// Google's own sign-in (the code is shown on this page and held in this page's memory only), and choose what the assistant may do
-// with each tool (Allow, Ask me first, Block). A tool that changes things can never be allowed outright; it always asks first.
+// G10 Google Drive, for every account: connect or disconnect Drive through Google's own sign-in (the code is shown on this
+// page and held in this page's memory only), and choose what the assistant may do with each tool (Allow, Ask me first, Block).
+// A tool that changes things can never be allowed outright; it always asks first.
 // The server-wide backup copy to Drive is the administrator's own switch and appears only for them.
 
 const note = 'text-xs text-fg-subtle';
@@ -160,44 +160,12 @@ function DriveCard({ drive, isAdmin, onChange, reload, pollMs }: { drive: DriveI
   );
 }
 
-function NextcloudCard({ nc, onChange }: { nc: NextcloudInfo; onChange: (n: NextcloudInfo) => void }) {
-  const t = useT();
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState('');
-  const [open, setOpen] = useState(false);
-  const set = async (names: string[], mode: ToolMode) => {
-    setBusy(true); setProblem('');
-    try { onChange(await setNextcloudPolicy(names, mode)); } catch (e) { setProblem(plainError(e, connectorFailure('policy'))); } finally { setBusy(false); }
-  };
-  const badge = nc.state === 'connected' ? (nc.account ? t('account.conn.connectedAs', { who: nc.account }) : t('account.conn.badgeConnected')) : nc.state === 'error' ? t('account.conn.badgeError') : nc.state === 'not-configured' ? t('account.conn.badgeNotConfigured') : t('account.conn.badgeDisconnected');
-  return (
-    <div className="flex flex-col gap-3 rounded-lg bg-surface p-3" data-connector="nextcloud">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex min-w-0 flex-col">
-          <span className="flex items-center gap-1.5 text-sm text-fg"><HardDrive className="size-4 text-fg-muted" aria-hidden /> Nextcloud</span>
-          <span className={note}>{t('account.conn.ncBlurb')}</span>
-        </span>
-        <Badge state={nc.state} text={badge} />
-      </div>
-      {nc.boxes.length > 0 && <p className={note}>{t('account.conn.toolGroups', { groups: nc.boxes.map((b) => `${b.label} (${b.toolCount})`).join(', ') })}</p>}
-      {nc.tools.length > 0 && (
-        <>
-          <Button variant="ghost" size="sm" className="self-start" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{open ? t('account.conn.hideChoices') : t('account.conn.showChoices')}</Button>
-          {open && <ToolPermissions tools={nc.tools} busy={busy} onSet={(names, mode) => void set(names, mode)} />}
-          {nc.state !== 'connected' && <p className={note}>{t('account.conn.choicesKeptNc')}</p>}
-        </>
-      )}
-      {problem && <p role="alert" className="text-xs text-danger">{problem}</p>}
-    </div>
-  );
-}
-
-/** Google Drive and Nextcloud as the server reports them, with connect, disconnect and per-tool choices. */
+/** Connected apps as the server reports them, with connect, disconnect and per-tool choices. */
 export const DRIVE_POLL_MS = 3000;
 export function ConnectorsSection({ pollMs = DRIVE_POLL_MS }: { pollMs?: number } = {}) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
-  const [conns, setConns] = useState<{ drive: DriveInfo | null; nextcloud: NextcloudInfo | null } | null>(null);
+  const [conns, setConns] = useState<{ drive: DriveInfo | null } | null>(null);
   const [error, setError] = useState('');
   const request = useRef(0);
   const load = useCallback(async () => {
@@ -207,14 +175,13 @@ export function ConnectorsSection({ pollMs = DRIVE_POLL_MS }: { pollMs?: number 
   }, []);
   useEffect(() => { void load(); return () => { request.current += 1; }; }, [load]);
   // A change made on this page wins over a read that was already on its way.
-  const update = (patch: Partial<{ drive: DriveInfo | null; nextcloud: NextcloudInfo | null }>) => { request.current += 1; setConns((c) => ({ drive: null, nextcloud: null, ...c, ...patch })); setError(''); };
+  const update = (patch: Partial<{ drive: DriveInfo | null }>) => { request.current += 1; setConns((c) => ({ drive: null, ...c, ...patch })); setError(''); };
   return (
     <Section title={t('account.conn.title')} hint={t('account.conn.hint')}>
       {error && <p role="alert" className="text-xs text-danger">{error} <Button size="sm" variant="ghost" onClick={() => void load()}>{t('common.tryAgain')}</Button></p>}
       {!error && !conns && <p className="text-xs text-fg-subtle">{t('common.loading')}</p>}
-      {conns && !conns.drive && !conns.nextcloud && <p className="text-xs text-fg-subtle">{t('account.conn.none')}</p>}
+      {conns && !conns.drive && <p className="text-xs text-fg-subtle">{t('account.conn.none')}</p>}
       {conns?.drive && <DriveCard drive={conns.drive} isAdmin={isAdmin} onChange={(d) => update({ drive: d })} reload={load} pollMs={pollMs} />}
-      {conns?.nextcloud && <NextcloudCard nc={conns.nextcloud} onChange={(n) => update({ nextcloud: n })} />}
     </Section>
   );
 }

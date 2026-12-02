@@ -5,7 +5,8 @@ import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { StatusDot, type DotState } from '../components/StatusDot';
 import { Sparkline } from '../components/Sparkline';
 import { fetchAutoRoles, fetchInstalledModels, fetchStats } from '../../shared/api';
-import { fetchMachines } from '../../shared/machines-api';
+import { fetchMachines, type Machine, type MachineService } from '../../shared/machines-api';
+import { machineDisplayName, mergeDuplicateMachines } from '../lib/machines-view';
 import { fetchAssignments } from '../../shared/models/assignments';
 import { formatBinaryUnit } from '../../shared/number-format';
 import { isResident } from '../../shared/model-residency';
@@ -156,9 +157,11 @@ function MemoryBarView({ bar, machine }: { bar: MemoryBar; machine: string }) {
   );
 }
 
-function MachineCard({ card, bar, statsUp, devices, stale, placement }: { card: LiveCard; /** What the server says about where each resident model's layers run (administrators only; null when it says nothing). */ placement: PlacementReading | null; /** The device readings are older than the stale limit. */ stale: boolean; bar: MemoryBar | null; /** What the engine's own reading says (null: not read). */ statsUp: boolean | null; /** What the server listed under this machine's id (null: nothing to show). */ devices: DeviceMachine | null }) {
+function MachineCard({ card, machine = null, services = [], bar, statsUp, devices, stale, placement }: { card: LiveCard; machine?: Machine | null; services?: readonly MachineService[]; /** What the server says about where each resident model's layers run (administrators only; null when it says nothing). */ placement: PlacementReading | null; /** The device readings are older than the stale limit. */ stale: boolean; bar: MemoryBar | null; /** What the engine's own reading says (null: not read). */ statsUp: boolean | null; /** What the server listed under this machine's id (null: nothing to show). */ devices: DeviceMachine | null }) {
   const t = useT();
-  const name = card.name ?? t('engine.mach.thisMachine');
+  const name = machine
+    ? machineDisplayName(machine, services, t('engine.mach.primaryHost'))
+    : machineDisplayName({ id: card.id, builtIn: card.builtIn, name: card.name, address: null }, [], t('engine.mach.primaryHost'));
   // The machine this server runs on has no health from the machines route when the reader is not an administrator (the server refuses it): its state
   // is the engine's own reading, the same one the Engine tile above shows, so a card never says "Not measured" beside a "Running" tile.
   const own = card.builtIn && card.health === 'unknown' && statsUp != null;
@@ -168,7 +171,7 @@ function MachineCard({ card, bar, statsUp, devices, stale, placement }: { card: 
   return (
     <Card data-machine={card.id}>
       <CardHeader>
-        <CardTitle>{name}</CardTitle>
+        <CardTitle title={card.builtIn ? t('engine.mach.primaryTip') : undefined}>{name}</CardTitle>
         <span className="flex items-center gap-1.5 text-xs text-fg-muted">
           <span aria-hidden className="flex"><StatusDot state={dot} /></span>
           {own ? (statsUp ? t('engine.live.up') : t('engine.live.down')) : card.health === 'unknown' ? <NotMeasured /> : t(HEALTH_KEY[card.health])}
@@ -199,7 +202,7 @@ function MachineCard({ card, bar, statsUp, devices, stale, placement }: { card: 
                 )}
                 {(() => {
                   // Only a model the server gave a trustworthy per-layer list for gets a strip: without one nothing is shown (never drawn from a guess).
-                  const p = placementFor(placement, card.id, e.name);
+                  const p = placementFor(placement, card.id, e.name) ?? (card.builtIn ? placementFor(placement, 'local', e.name) : null);
                   return p?.layers ? <ModelLayers model={e.name} layers={p.layers} names={deviceNames} source={p.source} layersSource={p.layersSource} /> : null;
                 })()}
               </li>
@@ -257,10 +260,11 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTER
   }, [assignments.data]);
   const liveRoles: LiveRoles | null = roles.data ?? null;
 
-  const view = machines.data;
+  const rawView = machines.data;
+  const view = useMemo(() => (rawView ? mergeDuplicateMachines(rawView) : null), [rawView]);
   const cards = useMemo(() => buildCards({
     machines: view ? view.machines.map((m) => ({ id: m.id, builtIn: m.builtIn, name: m.name })) : [{ id: 'local', builtIn: true, name: null }],
-    services: view ? view.services.map((s) => ({ id: s.id, machine: s.machine, model: s.model })) : [],
+    services: view ? view.services.map((s) => ({ id: s.id, machine: s.host ?? s.machine, model: s.model })) : [],
     health: view?.health?.machines ?? null, roles: liveRoles, assigned, installed,
   }), [view, liveRoles, assigned, installed]);
   const bar = useMemo(() => memoryBar({ resident: installed.filter((m) => m.resident), vramGib: reading?.vramGib ?? null, budgetGib: budget.data?.budgetGib ?? null }), [installed, reading, budget.data]);
@@ -306,7 +310,11 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTER
         {(server || machineCards) && (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {server && <ServerCard machine={server} stale={stale} />}
-            {machineCards && cards.map((c) => <MachineCard key={c.id} card={c} bar={c.builtIn ? bar : null} statsUp={reading ? reading.up : null} devices={deviceFor(byMachine.get(c.id))} stale={stale} placement={placementReading} />)}
+            {machineCards && cards.map((c) => {
+              const machine = view?.machines.find((m) => m.id === c.id) ?? null;
+              const dev = byMachine.get(c.id) ?? (c.builtIn ? byMachine.get('local') : undefined);
+              return <MachineCard key={c.id} card={c} machine={machine} services={view?.services} bar={c.builtIn ? bar : null} statsUp={reading ? reading.up : null} devices={deviceFor(dev)} stale={stale} placement={placementReading} />;
+            })}
           </div>
         )}
       </section>

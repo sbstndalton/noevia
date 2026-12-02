@@ -440,9 +440,24 @@ export interface HealthState {
   retrieval?: 'available' | 'degraded' | 'off' | 'unavailable' | null;
 }
 
+export type ModelKind = 'chat' | 'vision' | 'drafter' | 'embedding' | 'reranker' | 'decision' | 'projector' | 'control' | 'system';
+
 export interface InstalledModel {
   status?: string;
   failed?: boolean;
+  /** Optional load-failure detail when the router exited non-zero or failed to load. */
+  failedReason?: string | null;
+  /** Optional server-reported load problem code (e.g. 'engine_unsupported', 'projector_mismatch'). */
+  loadProblem?: string | null;
+  /** Optional human-readable explanation accompanying `loadProblem`. */
+  loadProblemReason?: string | null;
+  error?: string | null;
+  exitCode?: number | null;
+  exit_code?: number | null;
+  /** S1-BE: explicit model role/kind from GGUF metadata, preset flags, or sidecar assignments. */
+  kind?: ModelKind;
+  /** S1-BE: target model name for drafter/projector helper models when known. */
+  targetModel?: string | null;
   canDelete?: boolean;
   /** True when a live sidecar (embedding or reranking) depends on this exact model right now
    *  (#336) — distinct from canDelete, which keeps the manager's own can_remove meaning and the

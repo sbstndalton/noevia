@@ -378,4 +378,5 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.failure.useProjectDefault": "Använd projektets standard",
   "chat.failure.rolesStale": "Auto kan inte svara: {roles} använder modeller som inte längre är installerade.",
   "chat.failure.rolesStaleUnnamed": "Auto kan inte svara: de sparade modellerna är inte längre installerade.",
+  "chat.modeSwitch.menuAria": "Läge: {mode}",
 };

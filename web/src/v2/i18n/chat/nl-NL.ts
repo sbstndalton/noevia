@@ -378,4 +378,5 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.failure.useProjectDefault": "Projectstandaard gebruiken",
   "chat.failure.rolesStale": "Auto kan niet antwoorden: {roles} gebruiken modellen die niet meer zijn geïnstalleerd.",
   "chat.failure.rolesStaleUnnamed": "Auto kan niet antwoorden: de opgeslagen modellen zijn niet meer geïnstalleerd.",
+  "chat.modeSwitch.menuAria": "Modus: {mode}",
 };

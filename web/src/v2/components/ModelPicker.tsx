@@ -6,7 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchReasoningSettings, saveProjectConfig } from '../../shared/api';
 import { invalidateReasoningSettings } from '../../shared/model-reads';
-import { chatGenerationModels, isListableChatRow } from '../../shared/model-kind';
+import { isChatModelRow } from '../../shared/model-kind';
 import { modelDisplayName } from '../../shared/model-display-name';
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
@@ -43,7 +43,7 @@ export function useChatModels(): { models: InstalledModel[] | null; failed: bool
   useEffect(() => {
     let live = true;
     fetchInstalledModels()
-      .then((rows) => { if (live) setState({ models: chatGenerationModels(rows.filter((m) => !m.system && !m.failed && !m.missingFile && isListableChatRow(m))) ?? [], failed: false }); })
+      .then((rows) => { if (live) setState({ models: rows.filter((m) => !m.system && !m.failed && !m.missingFile && isChatModelRow(m)), failed: false }); })
       .catch(() => { if (live) setState({ models: [], failed: true }); });
     return () => { live = false; };
   }, []);
@@ -265,7 +265,7 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
     <button
       type="button"
       aria-label={label}
-      className={cn('inline-flex h-8 min-w-0 items-center gap-1 rounded-md px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg', className)}
+      className={cn('inline-flex h-8 min-w-0 max-w-36 @lg:max-w-48 items-center gap-1 rounded-md px-1.5 @lg:px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg', className)}
     >
       <span className="truncate">{name}</span>
       {own && <span className="shrink-0 rounded-sm bg-hover px-1 text-xs text-fg-muted">{t('chat.model.chipThisChat')}</span>}

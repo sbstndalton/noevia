@@ -299,14 +299,15 @@ test('usage heat map: real days in, calendar-aligned levels out, no invented act
 
 // ── 5. Connectors in Settings, and the pure-removal dedupes ───────────────────────────────────
 
-test('Settings > Integrations lists Google Drive and Nextcloud from GET /api/connectors', async () => {
+test('Settings > Integrations lists Google Drive from GET /api/connectors', async () => {
   assert.match(read('data', 'connections-api.ts'), /call<\{ connectors\?: unknown \}>\('\/api\/connectors'\)/);
   // AI services (ChatGPT included) moved to Models & connections on 2026-12-01; Integrations points there.
   assert.match(read('shell', 'SettingsPanes.tsx'), /<ConnectorsSection \/>\s*<AiServicesMoved \/>/);
   await withV2(async ({ React, load, render }) => {
     const { ConnectorsSection } = await load('/src/v2/shell/SettingsPanes.tsx');
     const html = render(React.createElement(ConnectorsSection), false);
-    assert.match(html, /Google Drive and Nextcloud/);
+    assert.match(html, /Google Drive/);
+    assert.doesNotMatch(html, /Nextcloud/);
     assert.match(html, /Loading…/, 'nothing is shown as connected before the server answers');
     assert.doesNotMatch(html, /Connected/);
   });

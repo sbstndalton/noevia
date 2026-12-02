@@ -84,7 +84,7 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
           {topBar}
         </div>
       )}
-      <div className="forced-outline flex flex-col gap-2.5 rounded-xl bg-elevated px-4 py-3 shadow-raised transition-shadow duration-fast focus-within:ring-2 focus-within:ring-ring">
+      <div className="forced-outline @container flex flex-col gap-2.5 rounded-xl bg-elevated px-2.5 py-3 @lg:px-4 shadow-raised transition-shadow duration-fast focus-within:ring-2 focus-within:ring-ring">
         {inline}
         {project && !attachments && <Later fallback={null}><ProjectUploadStrip project={project} inputRef={fileInput} /></Later>}
         {attachments && (
@@ -119,8 +119,8 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
           rows={1}
           className="max-h-96 px-0.5"
         />
-        <div className="flex items-end gap-1.5">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+        <div className="flex items-center gap-0.5 @lg:gap-1.5">
+          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5">
           {attachments && (
             <Button variant="ghost" size="icon-sm" aria-label={t('chat.composer.attach')} title={t('chat.composer.attachHint')} disabled={streaming || attachments.busy} onClick={() => fileInput.current?.click()}>
               <Paperclip strokeWidth={1.75} />
@@ -177,7 +177,7 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
           {skillPin && <SkillPinSelect options={skillPin.options} value={skillPin.value} onChange={skillPin.onChange} disabled={streaming || busy} />}
           {chips}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex min-w-0 shrink items-center gap-0.5 @lg:gap-1.5">
           {showModel && <ModelPicker project={project} chatModel={chatModel} />}
           {streaming ? (
             <Button variant="secondary" size="round" aria-label={t('chat.composer.stop')} onClick={onStop}>

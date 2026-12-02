@@ -378,4 +378,5 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.failure.useProjectDefault": "Projekt-Standard verwenden",
   "chat.failure.rolesStale": "Auto kann nicht antworten: {roles} verwenden Modelle, die nicht mehr installiert sind.",
   "chat.failure.rolesStaleUnnamed": "Auto kann nicht antworten: Die gespeicherten Modelle sind nicht mehr installiert.",
+  "chat.modeSwitch.menuAria": "Modus: {mode}",
 };

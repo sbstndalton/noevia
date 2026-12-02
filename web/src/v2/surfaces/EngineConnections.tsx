@@ -20,17 +20,19 @@ import { parseContextInput, providerFailure, providerProblem } from '../lib/conn
 import { ProvidersSection } from '../shell/ProvidersSection';
 import { ChatGptCard } from '../shell/ChatGptSection';
 import { useFeature } from '../data/features';
+import { useChatGptAccountModels } from '../data/chatgpt-models';
+import { machineDisplayName, mergeDuplicateMachines, serviceHostLabel, servicesOnMachine } from '../lib/machines-view';
 import { useT, type V2Key } from '../i18n';
 import { formatCount } from '../i18n/format';
 import '../i18n/engine';
 import '../i18n/account';
 import '../i18n/common';
 
-// "Connections": everything outside this server's own models that can answer. One card per cloud account (the T3 Code pattern: the
-// account's state, how it is signed in, Sign in / Disconnect, and what it serves), the other OpenAI-compatible services and engine
-// addresses, the machines that run parts of the work, and one table of who answers each role. Keys go to the server once and are
-// never shown again or kept in the browser. Members see and change only their own services; machines and the role table are for
-// administrators (the server refuses everyone else).
+// "Connections": everything outside this server's own models that can answer — a card grid of cloud AI accounts
+// (connection state, sign-in / disconnect, and assigned roles), other OpenAI-compatible services and engine
+// addresses, the machines that run parts of the work, and one table of who answers each role. Keys go to the
+// server once and are never shown again or kept in the browser. Members see and change only their own services;
+// machines and the role table are for administrators (the server refuses everyone else).
 
 const ROLE_KEY = { fast: 'engine.role.fast', smart: 'engine.role.smart', vision: 'engine.role.vision', code: 'engine.role.code', creative: 'engine.role.creative' } as const;
 const SERVICE_KEY: Record<MachineServiceId, V2Key> = {
@@ -234,7 +236,8 @@ function MachinesPanel({ onChanged }: { onChanged: (v: MachinesView) => void }) 
     try { const v = await machineAction({ action: 'remove', id: m.id }); setView(v); onChanged(v); setStatus({ ok: true, text: t('engine.mach.removed', { name: m.name }) }); }
     catch (e) { setStatus({ ok: false, text: plainError(e, t('engine.mach.removeFailed')) }); } finally { setBusy(false); setRemoving(null); }
   };
-  const health = (id: string) => view?.health?.machines?.[id];
+  const merged = view ? mergeDuplicateMachines(view) : null;
+  const health = (id: string) => merged?.health?.machines?.[id];
   return (
     <section aria-labelledby="v2-conn-machines" className="flex flex-col gap-3">
       <div>
@@ -243,18 +246,18 @@ function MachinesPanel({ onChanged }: { onChanged: (v: MachinesView) => void }) 
       </div>
       {error && !view && <p role="alert" className="text-xs text-danger">{error} <Button size="sm" variant="ghost" onClick={load}>{t('common.tryAgain')}</Button></p>}
       {!error && !view && <p className={note}>{t('engine.mach.reading')}</p>}
-      {view && (
+      {merged && (
         <ul className="grid gap-2 md:grid-cols-2">
-          {view.machines.map((m) => {
-            const here = view.services.filter((sv) => sv.machine === m.id || (m.builtIn && sv.machine === 'local'));
+          {merged.machines.map((m) => {
+            const here = servicesOnMachine(m, merged.services, merged.idMap);
             const h = health(m.id);
-            const label = m.name ?? t('engine.mach.thisMachine');
+            const label = machineDisplayName(m, merged.services, t('engine.mach.primaryHost'));
             return (
               <li key={m.id} className="flex min-w-0 flex-col gap-2 rounded-lg bg-field p-3">
                 <div className="flex min-w-0 items-start gap-2">
                   <StatusDot state={h === 'up' ? 'connected' : h === 'down' || h === 'unreachable' ? 'busy' : 'idle'} className="mt-1.5" />
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="text-sm font-medium text-fg">{label}</span>
+                    <span className="text-sm font-medium text-fg" title={m.builtIn ? t('engine.mach.primaryTip') : undefined}>{label}</span>
                     {m.address && <span className="break-all font-mono text-xs text-fg-subtle">{m.address}</span>}
                     {h && h !== 'idle' && <span className={note}>{h === 'up' ? t('engine.mach.up') : t('engine.mach.down')}</span>}
                   </span>
@@ -284,7 +287,6 @@ function MachinesPanel({ onChanged }: { onChanged: (v: MachinesView) => void }) 
           </div>
         </form>
       ) : view && <Button variant="secondary" className="self-start" onClick={() => { setAdding(true); setStatus(null); }}><Plus /> {t('engine.mach.add')}</Button>}
-      <p className={note}>{t('engine.mach.assignNote')}</p>
       {status && <p role={status.ok ? 'status' : 'alert'} className={cn('text-xs', status.ok ? 'text-fg-muted' : 'text-danger')}>{status.text}</p>}
       <AlertDialog open={!!removing} onOpenChange={(o) => { if (!o && !busy) setRemoving(null); }}>
         <AlertDialogContent>
@@ -307,20 +309,50 @@ function MachinesPanel({ onChanged }: { onChanged: (v: MachinesView) => void }) 
 const CLOUD_ROLE: Partial<Record<MachineServiceId, 'fast' | 'smart' | 'code'>> = { chatFast: 'fast', chatSmart: 'smart', chatCode: 'code' };
 
 /** Each job, the model that does it and where it runs. A chat role that cloud routing sends to an account (Cloud or Hybrid mode, the
- *  administrator's own routing, Settings > Privacy) is answered there; a local model the list does not have is marked. */
+ *  administrator's own routing, Settings > Privacy) is answered there, flags models not offered on the connected account, and shows the
+ *  local fallback under every cloud row; a local model the list does not have is marked. */
 function WhoAnswers({ machines, roles, models, routing, providers }: { machines: MachinesView | null; roles: AutoRoles | null; models: InstalledModel[] | null; routing: RoutingModeSettings | null; providers: Provider[] | null }) {
   const t = useT();
-  if (!machines) return null;
-  const machineName = (id: string) => (id === 'local' ? t('engine.who.thisServer') : machines.machines.find((m) => m.id === id)?.name ?? (machines.machines.find((m) => m.id === id)?.builtIn ? t('engine.who.thisServer') : id));
   const cloudOn = !!routing && routing.enabled !== false && (routing.mode === 'cloud' || routing.mode === 'hybrid') && !!routing.cloud?.providerId;
-  const cloudName = cloudOn ? providers?.find((p) => p.id === routing!.cloud!.providerId)?.label ?? t('engine.who.cloudAccount') : '';
-  const rows = machines.services.filter((sv) => sv.enabled !== false).map((sv) => {
+  const cloudProvider = cloudOn ? providers?.find((p) => p.id === routing!.cloud!.providerId) ?? null : null;
+  const cloudIsChatGpt = cloudOn && (cloudProvider?.kind === 'chatgpt-oauth' || routing!.cloud!.providerId === 'chatgpt-oauth');
+  const { models: accountModels } = useChatGptAccountModels(cloudIsChatGpt);
+  if (!machines) return null;
+  const merged = mergeDuplicateMachines(machines);
+  const cloudName = cloudOn ? cloudProvider?.label ?? t('engine.who.cloudAccount') : '';
+  const localMachineOf = (sv: MachinesView['services'][number]) => serviceHostLabel(sv, merged, t('engine.mach.primaryHost'));
+  const isEngineLocal = (sv: MachinesView['services'][number]) => {
+    const id = merged.idMap[sv.host ?? sv.machine] ?? (sv.host ?? sv.machine);
+    const m = merged.machines.find((x) => x.id === id);
+    return id === 'local' || !!m?.builtIn;
+  };
+  const rows = merged.services.filter((sv) => sv.enabled !== false).map((sv) => {
+    const role = CHAT_SERVICE[sv.id];
+    const localModel = sv.model ?? (role && roles ? roles[role] : undefined) ?? null;
+    const localWhere = localMachineOf(sv);
     const cloudRole = CLOUD_ROLE[sv.id];
     const cloudModel = cloudOn && cloudRole ? routing!.cloud![cloudRole] : '';
-    if (cloudModel) return { id: sv.id, model: cloudModel, where: t(routing!.mode === 'cloud' ? 'engine.who.cloud' : 'engine.who.hybrid', { name: cloudName }), cloud: true, missing: false };
-    const role = CHAT_SERVICE[sv.id];
-    const model = sv.model ?? (role && roles ? roles[role] : undefined) ?? null;
-    return { id: sv.id, model, where: machineName(sv.machine), cloud: false, missing: !!model && !!models && sv.machine === 'local' && !models.some((m) => m.name === model && !m.missingFile) };
+    if (cloudModel) {
+      const notOffered = cloudIsChatGpt && accountModels !== null && !accountModels.includes(cloudModel);
+      return {
+        id: sv.id,
+        model: cloudModel,
+        where: t(routing!.mode === 'cloud' ? 'engine.who.cloud' : 'engine.who.hybrid', { name: cloudName }),
+        cloud: true,
+        missing: false,
+        notOffered,
+        fallback: t('engine.who.cloudFallback', { model: localModel ?? t('engine.who.auto'), machine: localWhere }),
+      };
+    }
+    return {
+      id: sv.id,
+      model: localModel,
+      where: localWhere,
+      cloud: false,
+      missing: !!role && !!localModel && !!models && isEngineLocal(sv) && !models.some((m) => m.name === localModel && !m.missingFile),
+      notOffered: false,
+      fallback: null as string | null,
+    };
   });
   if (rows.length === 0) return null;
   return (
@@ -342,14 +374,18 @@ function WhoAnswers({ machines, roles, models, routing, providers }: { machines:
           <tbody>
             {rows.map((r) => (
               <tr key={r.id} data-service={r.id} className="border-b border-border last:border-b-0">
-                <td className="whitespace-nowrap px-3 py-2 text-fg-muted">{t(SERVICE_KEY[r.id] ?? 'engine.svc.chatFast')}</td>
-                <td className="max-w-56 px-3 py-2 text-xs text-fg">
-                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="truncate font-mono" title={r.model ?? ''}>{r.model ?? <span className="font-sans text-fg-subtle">{t('engine.who.auto')}</span>}</span>
-                    {r.missing && <Badge variant="warning">{t('engine.who.missing')}</Badge>}
+                <td className="whitespace-nowrap px-3 py-2 align-top text-fg-muted">{t(SERVICE_KEY[r.id] ?? 'engine.svc.chatFast')}</td>
+                <td className="max-w-64 px-3 py-2 align-top text-xs text-fg">
+                  <span className="flex min-w-0 flex-col gap-1">
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="truncate font-mono" title={r.model ?? ''}>{r.model ?? <span className="font-sans text-fg-subtle">{t('engine.who.auto')}</span>}</span>
+                      {r.missing && <Badge variant="warning">{t('engine.who.missing')}</Badge>}
+                      {r.notOffered && <Badge variant="warning">{t('engine.who.notOffered')}</Badge>}
+                    </span>
+                    {r.fallback && <span className="text-xs text-fg-subtle">{r.fallback}</span>}
                   </span>
                 </td>
-                <td className="px-3 py-2 text-fg-muted">{r.where}</td>
+                <td className="px-3 py-2 align-top text-fg-muted">{r.where}</td>
               </tr>
             ))}
           </tbody>

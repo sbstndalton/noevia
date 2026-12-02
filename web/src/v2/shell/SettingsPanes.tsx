@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { LogOut } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
@@ -13,15 +13,16 @@ import { useShell } from './shell-context';
 import { go } from './routes';
 import '../i18n/engine';
 import {
-  apiFetch, fetchFramingPreferences, fetchInstalledModels, fetchProfile,
+  apiFetch, fetchFramingPreferences, fetchInstalledModels, fetchProfile, fetchProviders,
   fetchReasoningSettings, fetchRoutingDefault, fetchRoutingMode, fetchVaultMirrorPreferences, putRoutingDefault, revokeSession,
   removePasskey, saveFramingPreferences, saveRoutingMode, saveVaultMirrorPreferences, updateFeatures, updateProfile,
   type FramingPreferences, type PasskeyInfo, type RoutingModeSettings, type SessionInfo,
 } from '../../shared/api';
 import { invalidateReasoningSettings } from '../../shared/model-reads';
 import { modelDisplayName } from '../../shared/model-display-name';
-import type { InstalledModel } from '../../shared/types';
-import { useSession } from '../data/session';
+import type { InstalledModel, Provider } from '../../shared/types';
+import { SessionContext, useSession } from '../data/session';
+import { useChatGptAccountModels } from '../data/chatgpt-models';
 import { addPasskey } from '../data/passkeys';
 import { cleanPasskeyName, currentPasskeySupport, defaultPasskeyName, passkeyIpNote, PASSKEY_NAME_MAX } from '../lib/get-in-model';
 import { useUnfinishedSetting } from '../lib/unfinished';
@@ -35,7 +36,7 @@ import { formatDateTime } from '../i18n/format';
 import { relativeTime } from '../../shared/spaces-format';
 import { notificationsEnabled, setNotificationsEnabled } from '../../shared/notify';
 
-// Settings pages on the live endpoints. Connections (storage sign-in, Google Drive, Nextcloud) are built here in v2 (ConnectorsSection,
+// Settings pages on the live endpoints. Connections (storage sign-in, Google Drive) are built here in v2 (ConnectorsSection,
 // StorageSection). ChatGPT and AI services live on Models & connections (surfaces/EngineConnections.tsx); Integrations links there.
 
 /** The sentence a failure carries for the person: the server's own wording (#863) when it sent one, else the message. */
@@ -255,7 +256,7 @@ export function AccountPane() {
 
 export { ConnectorsSection } from './ConnectorsSection';
 
-/** Integrations: storage, Google Drive and Nextcloud, each with its own connect, repair and disconnect (G9, G10). AI services, cloud
+/** Integrations: storage and Google Drive, each with its own connect, repair and disconnect (G9, G10). AI services, cloud
  *  accounts (ChatGPT included) and engine addresses moved to Models & connections, so there is one place for everything that runs AI. */
 export function IntegrationsPane() {
   return (
@@ -279,19 +280,37 @@ function AiServicesMoved() {
 
 export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
   const t = useT();
+  const session = useContext(SessionContext);
+  const isAdmin = session ? session.user.role === 'admin' : false;
   const [routing, setRouting, routingError] = useLoad<RoutingModeSettings>(fetchRoutingMode);
   const [framing, setFraming, framingError] = useLoad<FramingPreferences>(fetchFramingPreferences);
   const [mirror, setMirror, mirrorError] = useLoad(fetchVaultMirrorPreferences);
+  const [providers, setProviders] = useState<Provider[] | null>(null);
   const [status, setStatus] = useState('');
   const fail = (e: unknown) => setStatus(plainError(e, t('common.didNotSave')));
   const mode = (routing?.storedMode ?? routing?.mode ?? 'local') as 'local' | 'cloud' | 'hybrid';
   const allowed = routing?.allowed ?? ['local'];
+  const cloudProviderId = isAdmin && routing?.enabled && (mode === 'cloud' || mode === 'hybrid') ? routing.cloud?.providerId ?? '' : '';
+  useEffect(() => {
+    if (!isAdmin || !cloudProviderId) { setProviders(null); return; }
+    let live = true;
+    fetchProviders().then((v) => { if (live) setProviders(v.providers ?? []); }).catch(() => { if (live) setProviders([]); });
+    return () => { live = false; };
+  }, [isAdmin, cloudProviderId]);
+  const cloudIsChatGpt = isAdmin && !!cloudProviderId && (cloudProviderId === 'chatgpt-oauth' || providers?.some((p) => p.id === cloudProviderId && p.kind === 'chatgpt-oauth') === true);
+  const { models: offeredModels } = useChatGptAccountModels(cloudIsChatGpt);
+  const unofferedCloud = cloudIsChatGpt && offeredModels !== null && routing?.cloud
+    ? (['fast', 'smart', 'code'] as const)
+      .map((role) => ({ role, model: routing.cloud![role] }))
+      .filter((entry) => !!entry.model && !offeredModels.includes(entry.model))
+    : [];
   const saveRouting = (patch: Partial<Pick<RoutingModeSettings, 'mode' | 'whenSensitive'>>) => {
     if (!routing?.cloud && (patch.mode ?? mode) !== 'local') { setStatus(t('settings.privacy.needCloud')); return; }
     void saveRoutingMode({ mode: patch.mode ?? mode, whenSensitive: patch.whenSensitive ?? routing?.whenSensitive ?? 'ask', cloud: routing?.cloud ?? { providerId: '', fast: '', smart: '', code: '' } })
       .then((r) => { setRouting(r); setStatus(t('settings.saved')); }).catch(fail);
   };
   const modeLabels = { local: t('settings.privacy.modeLocal'), hybrid: t('settings.privacy.modeHybrid'), cloud: t('settings.privacy.modeCloud') };
+  const roleNames = { fast: t('engine.role.fast'), smart: t('engine.role.smart'), code: t('engine.role.code') };
   return (
     <>
       <Section title={t('settings.privacy.whereTitle')} hint={t('settings.privacy.whereHint')}>
@@ -303,6 +322,16 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
               options={([['local', modeLabels.local], ['hybrid', modeLabels.hybrid], ['cloud', modeLabels.cloud]] as const).filter(([id]) => allowed.includes(id))} />
             <Choice label={t('settings.privacy.sensitive')} value={routing.whenSensitive ?? 'ask'} onChange={(v) => saveRouting({ whenSensitive: v })}
               options={[['ask', t('settings.privacy.sensitiveAsk')], ['local', t('settings.privacy.sensitiveLocal')]] as const} />
+            {unofferedCloud.length > 0 && (
+              <div role="alert" className="flex flex-col gap-1 rounded-md bg-warning/10 p-3 text-xs text-warning">
+                {unofferedCloud.map((entry) => (
+                  <p key={entry.role}>
+                    <strong className="font-medium">{roleNames[entry.role]}</strong>{' '}
+                    <span className="font-mono">{entry.model}</span>: {t('engine.who.notOffered')}
+                  </p>
+                ))}
+              </div>
+            )}
           </>
         )}
       </Section>

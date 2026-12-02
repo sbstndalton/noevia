@@ -48,8 +48,16 @@ async function engine(d) {
   await d.waitFor(() => d.q('[data-model]'), { what: 'the model list' });
   await d.settle(120);
 }
-// Each model is a row that opens to its controls (2026-12-01 redesign: no side card; the controls sit in the opened row).
-const pick = async (d, name) => { const b = d.q(`[data-model="${name}"] > button`); if (b.getAttribute('aria-expanded') !== 'true') await d.click(b); await d.settle(); };
+// Each model is a row that opens to its controls (2026-12-01 redesign: no side card; the controls sit in the opened row). Helper models start collapsed (#248).
+const pick = async (d, name) => {
+  if (!d.q(`[data-model="${name}"]`)) {
+    const h = d.q('button[aria-controls="v2-models-helpers-list"]');
+    if (h && h.getAttribute('aria-expanded') === 'false') { await d.click(h); await d.settle(); }
+  }
+  const b = d.q(`[data-model="${name}"] > button`);
+  if (b.getAttribute('aria-expanded') !== 'true') await d.click(b);
+  await d.settle();
+};
 const open = async (d, name) => { await pick(d, name); await d.click(d.q(`button[aria-label="Delete ${name}"]`)); await d.waitFor(() => d.q('[role="alertdialog"]'), { what: 'the delete dialog' }); await d.settle(120); };
 const deleteCalls = (d) => d.requests.filter((r) => r.url === '/api/models/delete').length;
 const fast = async () => { (await server.ssrLoadModule('/src/v2/data/engine-admin.ts')).RELEASE_RETRY.waitMs = 5; };

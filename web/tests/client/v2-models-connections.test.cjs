@@ -307,6 +307,8 @@ test('item 3: "Use it for" with a system model in an optional role says it will 
   st.roles = { fast: 'flash-9b', smart: 'synth-27b', creative: 'sys-1b' };
   await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
     await page(d);
+    const helpersBtn = d.q('button[aria-controls="v2-models-helpers-list"]');
+    if (helpersBtn && helpersBtn.getAttribute('aria-expanded') === 'false') await d.click(helpersBtn);
     await d.click(d.q('[data-model="sys-1b"] > button'));
     assert.equal(d.q('[data-model="sys-1b"] select'), null, 'the server refuses a system model for every role, so it is not offered one');
     await d.click(d.q('[data-model="sys-1b"] > button'));
@@ -392,6 +394,8 @@ test('R1: the Engine row offers "Use it for" by the server’s chat-model rule: 
   );
   await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
     await page(d);
+    const helpersBtn = d.q('button[aria-controls="v2-models-helpers-list"]');
+    if (helpersBtn && helpersBtn.getAttribute('aria-expanded') === 'false') await d.click(helpersBtn);
     const offered = async (name) => { await d.click(d.q(`[data-model="${name}"] > button`)); const yes = !!d.q(`[data-model="${name}"] select`); await d.click(d.q(`[data-model="${name}"] > button`)); return yes; };
     assert.equal(await offered('flash-9b'), true);
     assert.equal(await offered('sidecar-chat'), true, 'sidecar protection only stops it being unloaded');
@@ -917,16 +921,16 @@ test('Connections: an account card changes its default model and memory size (as
   });
 });
 
-test('Who answers what: a role cloud routing sends to an account says so, and a local model that is not on this server is marked', async () => {
+test('Who answers what: a role cloud routing sends to an account says so with local fallback, and a local model that is not on this server is marked', async () => {
   const providers = [{ id: 'p9', label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKeyMasked: '••••abcd' }];
   const row = (d, id) => d.q(`tr[data-service="${id}"]`).textContent;
   const hybrid = world({ providers, roles: { fast: 'ghost-1b', smart: 'synth-27b' }, routing: { enabled: true, mode: 'hybrid', cloud: { providerId: 'p9', fast: '', smart: 'claude-x', code: '' } } });
   await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: hybrid.handler }, async (d) => {
     await page(d);
     await d.settle(120);
-    assert.match(row(d, 'chatSmart'), /claude-x[\s\S]*Anthropic \(cloud\), or this server for messages kept local/);
-    assert.doesNotMatch(row(d, 'chatSmart'), /synth-27b/);
-    assert.match(row(d, 'chatFast'), /ghost-1b[\s\S]*Not on this server[\s\S]*This server/);
+    assert.match(row(d, 'chatSmart'), /claude-x[\s\S]*else: synth-27b on Primary host[\s\S]*Anthropic \(cloud\), local for private messages/);
+    assert.match(row(d, 'chatFast'), /ghost-1b[\s\S]*Not on this server[\s\S]*Primary host/);
+    assert.doesNotMatch(row(d, 'chatFast'), /This server/);
     assert.match(row(d, 'embedding'), /embed-small[\s\S]*MS02/);
     assert.doesNotMatch(row(d, 'embedding'), /Not on this server/, 'another machine\'s model is not checked against this list');
     assert.match(d.text(), /follow your cloud routing/);
@@ -935,14 +939,14 @@ test('Who answers what: a role cloud routing sends to an account says so, and a 
   await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: cloud.handler }, async (d) => {
     await page(d);
     await d.settle(120);
-    assert.match(row(d, 'chatFast'), /claude-f[\s\S]*Anthropic \(cloud\)/);
-    assert.doesNotMatch(row(d, 'chatFast'), /kept local/);
+    assert.match(row(d, 'chatFast'), /claude-f[\s\S]*else: flash-9b on Primary host[\s\S]*Anthropic \(cloud\)/);
+    assert.doesNotMatch(row(d, 'chatFast'), /private messages/);
   });
   const local = world({ providers, routing: { enabled: true, mode: 'local', cloud: { providerId: 'p9', fast: 'claude-f', smart: 'claude-x', code: '' } } });
   await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: local.handler }, async (d) => {
     await page(d);
     await d.settle(120);
-    assert.match(row(d, 'chatSmart'), /synth-27b[\s\S]*This server/);
+    assert.match(row(d, 'chatSmart'), /synth-27b[\s\S]*Primary host/);
     assert.doesNotMatch(d.text(), /\(cloud\)/);
   });
 });

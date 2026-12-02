@@ -70,7 +70,7 @@ test('switch off (and unknown): nothing about Live is visible, its address falls
       assert.doesNotMatch(d.text(), /Live/);
       assert.ok(d.q('[data-section="models"][aria-current="page"]'), 'the address lands on the model list');
       assert.ok(d.q('[data-model="synth-chat-big"]'), 'the model list is there');
-      const own = paths(d).filter((p) => ['/api/models/assignments', '/api/models/machines', '/api/models/inference-budget'].includes(p));
+      const own = paths(d).filter((p) => ['/api/models/assignments', '/api/models/inference-budget'].includes(p));
       assert.deepEqual(own, [], 'no request that only Live makes');
       // The tile row is Live's; the page's own strip is still the model list's.
       assert.equal(d.qa('dl').length, 0);
@@ -110,9 +110,10 @@ test('admin: tiles, machine cards, memory bar with text values, and role chips',
     assert.match(d.q('[data-spark-collecting]').textContent, /Collecting readings/);
 
     const local = card(d, 'local');
-    assert.match(local.textContent, /This machine/);
+    assert.match(local.textContent, /Primary host/);
+    assert.doesNotMatch(local.textContent, /This machine/);
     assert.match(local.textContent, /Up/);
-    const bar = local.querySelector('[role="img"][aria-label^="Memory on This machine"]');
+    const bar = local.querySelector('[role="img"][aria-label^="Memory on Primary host"]');
     assert.ok(bar, 'the memory bar is an image with a text equivalent');
     const label = bar.getAttribute('aria-label');
     assert.match(label, /Model files: 19\.1\sGiB \(Estimate\)/);
@@ -149,7 +150,7 @@ test('values the server cannot measure say "Not measured", never zero', async ()
     await page(d);
     const tiles = d.qa('[data-engine-live] dl > div').map((n) => n.textContent);
     assert.equal(tiles.length, 4);
-    assert.match(tiles[1], /idle/, 'up and nothing generating reads as idle');
+    assert.match(tiles[1], /No active reply/, 'up and nothing generating reads as No active reply');
     assert.match(tiles[2], /Not measured/);
     assert.match(tiles[3], /Not measured/);
     assert.doesNotMatch(tiles.join(' '), /\b0\s(requests|tok\/s|GiB)/);

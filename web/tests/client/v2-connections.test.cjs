@@ -272,22 +272,6 @@ test('Google Drive that the server has not set up says who to ask, and an unread
   });
 });
 
-test('Nextcloud tool choices save through the Nextcloud policy route', async () => {
-  const { st, handler } = world();
-  await withDom(server, { handler }, async (d) => {
-    await openConnectors(d);
-    assert.match(d.text(), /Connected as sam/);
-    assert.match(d.text(), /Nextcloud files \(2\)/);
-    const nextcloud = d.q('[data-connector="nextcloud"]');
-    await d.click([...nextcloud.querySelectorAll('button')].find((b) => b.textContent.includes('Choose what each tool may do')));
-    const g = [...nextcloud.querySelectorAll('[role="radiogroup"]')].find((x) => x.getAttribute('aria-label').includes('List folders'));
-    await d.click([...g.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Block'));
-    await d.settle();
-    assert.deepEqual(d.requests.find((r) => r.url === '/api/connectors/nextcloud/policy').body, { tools: ['nc_list'], mode: 'block' });
-    assert.equal(st.nc.tools[0].mode, 'block');
-  });
-});
-
 // ── 3. Storage sign-in ───────────────────────────────────────────────────────────────────────
 
 async function openStorage(d, props = {}) { await fresh(d); const { StorageSection } = await d.ssr('/src/v2/shell/StorageSection.tsx'); await d.mount(d.React.createElement(StorageSection, props)); await d.settle(); }
@@ -536,7 +520,7 @@ test('Integrations as a whole page: a member sends zero /api/admin/*, sees no Ch
       const { IntegrationsPane } = await d.ssr('/src/v2/shell/SettingsPanes.tsx');
       await d.mount(d.React.createElement(IntegrationsPane));
       await d.settle(150);
-      for (const re of [/Storage/, /Google Drive and Nextcloud/, /AI services/]) assert.match(d.text(), re);
+      for (const re of [/Storage/, /Google Drive/, /AI services/]) assert.match(d.text(), re);
       // Since 2026-12-01 the ChatGPT card and AI services live on Models & connections; Integrations only points there.
       assert.doesNotMatch(d.text(), /ChatGPT subscription/);
       assert.match(d.text(), /Open Models & connections/);

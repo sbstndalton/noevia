@@ -11,9 +11,12 @@ export type MachineHealthState = 'up' | 'down' | 'unreachable' | 'idle';
 export interface Machine {
   id: string;
   builtIn?: boolean;
-  /** null for "This machine". */
+  /** Real machine name when reported by the server; may be null on older servers for the built-in entry. */
   name: string | null;
   address: string | null;
+  /** S1-BE: optional host identifier or roles (e.g. 'web', 'engine'). */
+  host?: string | null;
+  roles?: string[];
   /** The name did not resolve when it was saved. */
   unresolved?: boolean;
   services: MachineServiceId[];
@@ -23,6 +26,9 @@ export interface MachineService {
   mode: MachineServiceMode;
   /** 'local', a machine id, or 'other' (embeddings at an address no machine has). */
   machine: string;
+  /** S1-BE: resolved host id ('web' | machine id) and URL host so the UI never guesses. */
+  host?: string | null;
+  where?: string | null;
   port?: number;
   protocol?: 'tei' | 'llamacpp';
   /** #1840: a chat role on a machine names the model that machine serves. */

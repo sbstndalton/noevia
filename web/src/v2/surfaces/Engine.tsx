@@ -23,7 +23,8 @@ import { fetchMachines, type MachineServiceId, type MachinesView } from '../../s
 import type { InstalledModel, UsageSummary } from '../../shared/types';
 import type { AutoRoles } from '../../shared/api';
 import { isResident, isSleeping } from '../../shared/model-residency';
-import { isChatGenerationModel } from '../../shared/model-kind';
+import { drafterTargetOf, helperKindOf, isChatKindRow, isChatModelRow } from '../../shared/model-kind';
+import { engineHostName, machineDisplayName, mergeDuplicateMachines, servicesOnMachine } from '../lib/machines-view';
 import { useShowUnfinished } from '../lib/unfinished';
 import { t, useT } from '../i18n';
 import { formatDay, formatFixed, formatSizeGB } from '../i18n/format';
@@ -50,8 +51,42 @@ const EngineLive = lazyNamed(() => import('./EngineLive'), 'EngineLive');
 
 type EngineModel = InstalledModel;
 const gb = (v: number | null) => (v == null ? '—' : formatSizeGB(v));
+/** Whether a model row represents a failed load or load problem (e.g. engine_unsupported, projector_mismatch, router exit_code != 0, or failed flag) while its file exists. */
+const hasLoadProblem = (m: EngineModel): boolean => typeof m.loadProblem === 'string' && m.loadProblem.trim().length > 0;
+const isModelLoadFailed = (m: EngineModel): boolean => !m.missingFile && (
+  m.failed === true
+  || m.status === 'failed'
+  || hasLoadProblem(m)
+  || (typeof m.exitCode === 'number' && m.exitCode !== 0)
+  || (typeof m.exit_code === 'number' && m.exit_code !== 0)
+);
+const failedReasonText = (m: EngineModel, tr: ReturnType<typeof useT>): string => {
+  if (typeof m.loadProblemReason === 'string' && m.loadProblemReason.trim()) return m.loadProblemReason.trim();
+  const problem = typeof m.loadProblem === 'string' ? m.loadProblem.trim() : '';
+  if (problem === 'engine_unsupported') return tr('engine.st.loadProblemUnsupported');
+  if (problem === 'projector_mismatch') return tr('engine.st.loadProblemProjector');
+  if (typeof m.failedReason === 'string' && m.failedReason.trim()) return m.failedReason.trim();
+  if (typeof m.error === 'string' && m.error.trim()) return m.error.trim();
+  const code = typeof m.exitCode === 'number' && m.exitCode !== 0 ? m.exitCode : (typeof m.exit_code === 'number' && m.exit_code !== 0 ? m.exit_code : null);
+  return code != null ? tr('engine.st.failedReasonExit', { code: String(code) }) : tr('engine.st.failedReasonGeneric');
+};
+const helperBadgeText = (m: EngineModel, tr: ReturnType<typeof useT>): string => {
+  switch (helperKindOf(m)) {
+    case 'drafter': {
+      const target = drafterTargetOf(m);
+      return target ? tr('engine.helper.speedsUp', { target }) : tr('engine.helper.drafter');
+    }
+    case 'embedding': return tr('engine.helper.embedding');
+    case 'reranker': return tr('engine.helper.reranker');
+    case 'decision':
+    case 'system': return tr('engine.helper.decision');
+    case 'projector': return tr('engine.helper.projector');
+    case 'control': return tr('engine.helper.control');
+    default: return tr('engine.helper.generic');
+  }
+};
 /** The state of an installed model, in one word. */
-const modelState = (m: EngineModel, failedWord: 'engine.st.failed' | 'engine.st.failedLoad'): string => (m.missingFile ? t('engine.st.notFound') : m.failed ? t(failedWord) : isSleeping(m) ? t('engine.st.asleep') : m.loaded ? t('engine.st.loaded') : t('engine.st.ready'));
+const modelState = (m: EngineModel, failedWord: 'engine.st.failed' | 'engine.st.failedLoad'): string => (m.missingFile ? t('engine.st.notFound') : isModelLoadFailed(m) ? t(failedWord) : isSleeping(m) ? t('engine.st.asleep') : m.loaded ? t('engine.st.loaded') : t('engine.st.ready'));
 const ctxLabel = (v: number | null) => (v == null ? '—' : v >= 1024 ? `${Math.round(v / 1024)}K` : String(v));
 
 type ModelGroup = 'loaded' | 'ready' | 'notFound';
@@ -61,7 +96,7 @@ type ChatRole = (typeof CHAT_ROLES)[number];
 const ROLE_KEY = { fast: 'engine.role.fast', smart: 'engine.role.smart', vision: 'engine.role.vision', code: 'engine.role.code', creative: 'engine.role.creative' } as const;
 /** The chat roles (Fast, Smart, …) that name this model in auto-routing. */
 const rolesOf = (roles: AutoRoles | null, name: string): ChatRole[] => (roles ? CHAT_ROLES.filter((r) => roles[r] === name) : []);
-const dotFor = (m: EngineModel) => (m.missingFile ? 'disconnected' as const : m.failed ? 'busy' as const : isResident(m) ? 'running' as const : 'idle' as const);
+const dotFor = (m: EngineModel) => (m.missingFile ? 'disconnected' as const : isModelLoadFailed(m) ? 'busy' as const : isResident(m) ? 'running' as const : 'idle' as const);
 
 /** What "Use it for" would do: the same whole-body plan as Settings > Models & routing (lib/auto-roles.ts). The server refuses the WHOLE save when any
  *  other role names a model it does not list, so the other roles are judged first and the person is told BEFORE pressing Set role, never after:
@@ -155,38 +190,43 @@ function RolePicker({ model, roles, onSaved }: { model: EngineModel; roles: Auto
   );
 }
 
-function ModelRow({ model, roles, admin, open, onToggle, onChanged, onNotice }: {
-  model: EngineModel; roles: AutoRoles | null; admin: boolean; open: boolean; onToggle: () => void; onChanged: () => void; onNotice: (n: Notice) => void;
+function ModelRow({ model, roles, admin, open, helper = false, onToggle, onChanged, onNotice }: {
+  model: EngineModel; roles: AutoRoles | null; admin: boolean; open: boolean; helper?: boolean; onToggle: () => void; onChanged: () => void; onNotice: (n: Notice) => void;
 }) {
   const t = useT();
-  const held = rolesOf(roles, model.name);
+  const held = helper ? [] : rolesOf(roles, model.name);
   const panel = `v2-model-${model.name.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+  const loadFailed = isModelLoadFailed(model);
   const meta = model.missingFile && model.sizeGB == null ? t('engine.st.notFound') : [gb(model.sizeGB), model.maxContext != null ? t('engine.row.context', { n: ctxLabel(model.maxContext) }) : null].filter(Boolean).join(' · ');
-  const canHold = offeredForRole(model); // a chat model by the server's rule (not a system, embedding or reranking model) whose file is here and that this engine runs
+  const canHold = !helper && offeredForRole(model); // a chat model by the server's rule (not a helper, system, embedding or reranking model) whose file is here and that this engine runs
   return (
-    <li data-model={model.name} className="rounded-lg bg-field">
+    <li data-model={model.name} data-helper={helper ? 'true' : undefined} className={cn('rounded-lg bg-field', loadFailed && 'bg-danger/10')}>
       <button type="button" aria-expanded={open} aria-controls={panel} onClick={onToggle}
         className="flex min-h-touch w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2.5 text-left outline-none transition-colors duration-fast hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
-        <StatusDot state={dotFor(model)} />
+        {!helper && <StatusDot state={dotFor(model)} />}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-sm font-medium text-fg" title={model.name}>{model.name}</span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-subtle">
             <span className="tabular-nums">{meta}</span>
+            {helper && <Badge variant="outline">{helperBadgeText(model, t)}</Badge>}
             {held.map((r) => <Badge key={r} variant="default">{t(ROLE_KEY[r])}</Badge>)}
-            {model.suggested && <Badge variant="outline">{t('engine.suggested')}</Badge>}
+            {!helper && model.suggested && <Badge variant="outline">{t('engine.suggested')}</Badge>}
+            {loadFailed && <Badge variant="warning">{t('engine.st.failedLoadTitle')}</Badge>}
           </span>
+          {loadFailed && <span className="text-xs text-danger">{failedReasonText(model, t)}</span>}
         </span>
-        {!model.missingFile && <span className="hidden shrink-0 text-xs text-fg-muted sm:inline">{modelState(model, 'engine.st.failed')}</span>}
+        {!model.missingFile && !helper && !loadFailed && <span className="hidden shrink-0 text-xs text-fg-muted sm:inline">{modelState(model, 'engine.st.failed')}</span>}
         <ChevronDown aria-hidden className={cn('size-4 shrink-0 text-fg-subtle transition-transform duration-fast', open && 'rotate-180')} />
       </button>
       {open && (
         <div id={panel} className="flex flex-col gap-3 border-t border-border px-3 pb-3 pt-3">
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4">
-            <div><dt className="text-fg-subtle">{t('engine.col.status')}</dt><dd className="text-fg">{modelState(model, 'engine.st.failedLoad')}</dd></div>
+            <div><dt className="text-fg-subtle">{t('engine.col.status')}</dt><dd className={cn('text-fg', loadFailed && 'text-danger')}>{loadFailed ? t('engine.st.failedLoadTitle') : modelState(model, 'engine.st.failedLoad')}</dd></div>
             <div><dt className="text-fg-subtle">{t('engine.col.size')}</dt><dd className="tabular-nums text-fg">{gb(model.sizeGB)}</dd></div>
             <div><dt className="text-fg-subtle">{t('engine.col.context')}</dt><dd className="tabular-nums text-fg">{model.maxContext != null ? t('engine.row.tokens', { n: ctxLabel(model.maxContext) }) : '—'}</dd></div>
-            <div><dt className="text-fg-subtle">{t('engine.col.roles')}</dt><dd className="text-fg">{held.length ? held.map((r) => t(ROLE_KEY[r])).join(', ') : t('engine.row.noRole')}</dd></div>
+            <div><dt className="text-fg-subtle">{t('engine.col.roles')}</dt><dd className="text-fg">{helper ? helperBadgeText(model, t) : held.length ? held.map((r) => t(ROLE_KEY[r])).join(', ') : t('engine.row.noRole')}</dd></div>
           </dl>
+          {loadFailed && <p role="alert" className="text-xs text-danger">{failedReasonText(model, t)}</p>}
           {model.labels.length > 0 && <p className="text-xs text-fg-subtle">{t('engine.row.reported', { labels: model.labels.join(', ') })}</p>}
           {admin && <ModelAdminControls model={model} onChanged={onChanged} onNotice={onNotice} />}
           {admin && canHold && <RolePicker model={model} roles={roles} onSaved={() => { notifyModelsChanged(); onChanged(); }} />}
@@ -196,30 +236,51 @@ function ModelRow({ model, roles, admin, open, onToggle, onChanged, onNotice }: 
   );
 }
 
-/** The models on this server, grouped by state: loaded now, ready, and the entries whose file the app cannot find (folded away). */
+/** The models on this server, split into Chat models (loaded now / ready), collapsed Helper models, and entries whose file the app cannot find. */
 function Models({ models, error, roles, admin, onChanged, onNotice }: { models: InstalledModel[] | null; error: string | null; roles: AutoRoles | null; admin: boolean; onChanged: () => void; onNotice: (n: Notice) => void }) {
   const t = useT();
   const [open, setOpen] = useState<string | null>(null);
+  const [showHelpers, setShowHelpers] = useState(false);
   const [showMissing, setShowMissing] = useState(false);
   if (error) return <p role="alert" className="rounded-lg px-3 py-4 text-sm text-danger bg-danger/10">{error}</p>;
   if (!models) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.loadingModels')}</p>;
   if (models.length === 0) return <p className="px-1 py-4 text-sm text-fg-subtle">{admin ? t('engine.grp.emptyAdmin') : t('engine.noModels')}</p>;
-  const by = (g: ModelGroup) => models.filter((m) => groupOf(m) === g);
-  const row = (m: EngineModel) => <ModelRow key={m.name} model={m} roles={roles} admin={admin} open={open === m.name} onToggle={() => setOpen(open === m.name ? null : m.name)} onChanged={onChanged} onNotice={onNotice} />;
-  const missing = by('notFound');
+  const chatModels = models.filter((m) => !m.missingFile && isChatKindRow(m));
+  const helpers = models.filter((m) => !m.missingFile && !isChatKindRow(m));
+  const missing = models.filter((m) => m.missingFile);
+  const by = (g: Exclude<ModelGroup, 'notFound'>) => chatModels.filter((m) => groupOf(m) === g);
+  const row = (m: EngineModel, helper = false) => <ModelRow key={m.name} model={m} roles={roles} admin={admin} open={open === m.name} helper={helper} onToggle={() => setOpen(open === m.name ? null : m.name)} onChanged={onChanged} onNotice={onNotice} />;
   const group = (g: Exclude<ModelGroup, 'notFound'>, title: string, empty: string) => {
     const list = by(g);
     return (
       <section aria-labelledby={`v2-models-${g}`} className="flex flex-col gap-2">
-        <h2 id={`v2-models-${g}`} tabIndex={-1} className="flex items-baseline gap-2 text-sm font-medium text-fg outline-none">{title}<span className="text-xs font-normal tabular-nums text-fg-subtle">{list.length}</span></h2>
-        {list.length === 0 ? <p className="text-xs text-fg-subtle">{empty}</p> : <ul className="flex flex-col gap-1.5">{list.map(row)}</ul>}
+        <h3 id={`v2-models-${g}`} tabIndex={-1} className="flex items-baseline gap-2 text-sm font-medium text-fg outline-none">{title}<span className="text-xs font-normal tabular-nums text-fg-subtle">{list.length}</span></h3>
+        {list.length === 0 ? <p className="text-xs text-fg-subtle">{empty}</p> : <ul className="flex flex-col gap-1.5">{list.map((m) => row(m, false))}</ul>}
       </section>
     );
   };
   return (
     <div role="region" aria-label={t('engine.installed')} className="flex flex-col gap-6">
-      {group('loaded', t('engine.grp.loaded'), t('engine.grp.loadedEmpty'))}
-      {group('ready', t('engine.grp.ready'), t('engine.grp.readyEmpty'))}
+      <section aria-labelledby="v2-models-chat" className="flex flex-col gap-4">
+        <h2 id="v2-models-chat" className="flex items-baseline gap-2 text-base font-medium text-fg">{t('engine.grp.chat')}<span className="text-xs font-normal tabular-nums text-fg-subtle">{chatModels.length}</span></h2>
+        {group('loaded', t('engine.grp.loaded'), t('engine.grp.loadedEmpty'))}
+        {group('ready', t('engine.grp.ready'), t('engine.grp.readyEmpty'))}
+      </section>
+      {helpers.length > 0 && (
+        <section aria-labelledby="v2-models-helpers" className="flex flex-col gap-2">
+          <h2 id="v2-models-helpers" className="text-sm font-medium text-fg">
+            <button type="button" aria-expanded={showHelpers} aria-controls="v2-models-helpers-list" onClick={() => setShowHelpers(!showHelpers)}
+              className="-mx-1 flex min-h-touch items-center gap-2 rounded-md px-1 text-left outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring">
+              <ChevronRight aria-hidden className={cn('size-4 text-fg-subtle transition-transform duration-fast', showHelpers && 'rotate-90')} />
+              {t('engine.grp.helpers')}<span className="text-xs font-normal tabular-nums text-fg-subtle">{helpers.length}</span>
+            </button>
+          </h2>
+          <p className="text-xs text-fg-subtle">{t('engine.grp.helpersExplain')}</p>
+          {showHelpers && (
+            <ul id="v2-models-helpers-list" className="flex flex-col gap-1.5">{helpers.map((m) => row(m, true))}</ul>
+          )}
+        </section>
+      )}
       {missing.length > 0 && (
         <section aria-labelledby="v2-models-notFound" className="flex flex-col gap-2">
           <h2 id="v2-models-notFound" className="text-sm font-medium text-fg">
@@ -233,7 +294,7 @@ function Models({ models, error, roles, admin, onChanged, onNotice }: { models: 
           {showMissing && (
             <div id="v2-models-notFound-list" className="flex flex-col gap-2">
               {admin && <CleanUpMissing models={models} onChanged={onChanged} onNotice={onNotice} />}
-              <ul className="flex flex-col gap-1.5">{missing.map(row)}</ul>
+              <ul className="flex flex-col gap-1.5">{missing.map((m) => row(m, false))}</ul>
             </div>
           )}
         </section>
@@ -547,15 +608,17 @@ function RealMachines() {
   const { data, error } = usePolled<MachinesView>(() => fetchMachines(), 60_000, () => false);
   if (error && !data) return <p role="alert" className="rounded-lg px-3 py-4 text-sm text-fg-muted bg-surface">{error}</p>;
   if (!data) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.mach.reading')}</p>;
-  if (data.machines.length === 0) return <p className="text-sm text-fg-subtle">{t('engine.mach.none')}</p>;
+  const merged = mergeDuplicateMachines(data);
+  if (merged.machines.length === 0) return <p className="text-sm text-fg-subtle">{t('engine.mach.none')}</p>;
   return (
     <div className="flex flex-col gap-3">
       <div className="grid gap-3 md:grid-cols-2">
-        {data.machines.map((m) => {
-          const here = data.services.filter((sv) => sv.machine === m.id || (m.builtIn && sv.machine === 'local'));
+        {merged.machines.map((m) => {
+          const here = servicesOnMachine(m, merged.services, merged.idMap);
+          const label = machineDisplayName(m, merged.services, t('engine.mach.primaryHost'));
           return (
             <Card key={m.id}>
-              <CardHeader><CardTitle>{m.name ?? t('engine.mach.thisMachine')}</CardTitle></CardHeader>
+              <CardHeader><CardTitle title={m.builtIn ? t('engine.mach.primaryTip') : undefined}>{label}</CardTitle></CardHeader>
               {m.address && <span className="text-xs text-fg-subtle">{m.address}</span>}
               <div className="flex flex-col gap-1 pt-1">
                 {here.length === 0 && <span className="text-sm text-fg-subtle">{t('engine.mach.nothing')}</span>}
@@ -624,8 +687,8 @@ function RealUsage() {
 export function Downloads({ onFinished, refreshKey }: { onFinished?: () => void; refreshKey?: number } = {}) { return useShowUnfinished() ? <SampleDownloads /> : <RealDownloads onFinished={onFinished} refreshKey={refreshKey} />; }
 export function AutoTune({ model }: { model: string }) { return useShowUnfinished() ? <SampleAutoTune /> : <RealAutoTune key={model} model={model} />; }
 
-/** The models an auto-tune can be for: chat models with a file here that the engine runs itself (not embedding, reranking or system ones). */
-export const tunableModels = (models: readonly InstalledModel[] | null): InstalledModel[] => (models ?? []).filter((m) => !m.missingFile && !m.servedElsewhere && !m.sidecarProtected && isChatGenerationModel(m.name, m.labels));
+/** The models an auto-tune can be for: chat models with a file here that the engine runs itself (not helper, embedding, reranking or system ones). */
+export const tunableModels = (models: readonly InstalledModel[] | null): InstalledModel[] => (models ?? []).filter((m) => !m.missingFile && !m.servedElsewhere && !m.sidecarProtected && isChatModelRow(m));
 
 /** Auto-tune for one chosen model (the classic page tuned the selected model): Smart's model first, else the first chat model. */
 function AutoTunePicker({ models, roles }: { models: InstalledModel[] | null; roles: AutoRoles | null }) {
@@ -652,32 +715,45 @@ function AutoTunePicker({ models, roles }: { models: InstalledModel[] | null; ro
 export function Machines() { return useShowUnfinished() ? <SampleMachines /> : <RealMachines />; }
 export function Usage() { return useShowUnfinished() ? <SampleUsage /> : <RealUsage />; }
 
-/** The live engine strip, from GET /api/stats: up or down, tokens per second, GPU load, VRAM and memory. */
-function TelemetryStrip() {
+/** The live engine strip, from GET /api/stats: host name + up or down, tokens per second, GPU load, VRAM and engine process memory. */
+function TelemetryStrip({ engineHost }: { engineHost: string | null }) {
   const t = useT();
   const { stats, failed } = useEngineStatsState(15_000);
   if (!stats) return failed
     ? <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{t('engine.tel.failed')}</p>
     : <p className="rounded-lg bg-surface p-3 text-sm text-fg-subtle">{t('engine.tel.reading')}</p>;
-  const cell = (label: string, value: string, pct: number | null) => (
+  const cell = (label: string, value: string, pct: number | null, tip?: string) => (
     <div className="flex flex-col justify-center gap-1.5">
-      <span className={cn('flex gap-x-3 text-xs tabular-nums', pct == null ? 'flex-col gap-y-1' : 'justify-between')}><span className="font-medium text-fg">{label}</span><span className="font-mono text-fg-muted">{value.split(' · ').map((v, i) => <span key={i} className="whitespace-nowrap">{i ? ' · ' : ''}{v}</span>)}</span></span>
+      <span className={cn('flex gap-x-3 text-xs tabular-nums', pct == null ? 'flex-col gap-y-1' : 'justify-between')}>
+        <span className="font-medium text-fg">{label}</span>
+        <span title={tip} className="font-mono text-fg-muted">{value.split(' · ').map((v, i) => <span key={i} className="whitespace-nowrap">{i ? ' · ' : ''}{v}</span>)}</span>
+      </span>
       {pct != null && <Progress value={Math.min(100, Math.max(0, pct))} aria-label={label} />}
     </div>
   );
+  const statusHeadline = stats.up
+    ? (engineHost ? t('engine.tel.hostUp', { host: engineHost }) : t('engine.tel.up'))
+    : (engineHost ? t('engine.tel.hostDown', { host: engineHost }) : t('engine.tel.down'));
+  const noReadings = stats.gpuPercent == null && stats.vramGb == null && stats.memoryGb == null;
   return (
     <div className="grid gap-3 rounded-lg bg-surface p-3 md:grid-cols-3">
       <div className="flex flex-col justify-center gap-0.5">
         <span className="flex items-center gap-1.5 text-sm font-medium">
-          <StatusDot state={stats.up ? 'running' : 'disconnected'} /> {stats.up ? t('engine.tel.up') : t('engine.tel.down')}
-          <Badge variant="outline" className="ml-auto font-mono text-xs tabular-nums">{stats.tokensPerSecond != null ? t('engine.tune.tokS', { n: formatFixed(stats.tokensPerSecond, 1) }) : t('engine.tel.idle')}</Badge>
+          <StatusDot state={stats.up ? 'running' : 'disconnected'} /> {statusHeadline}
+          {(stats.tokensPerSecond != null || stats.up) && (
+            <Badge variant="outline" className="ml-auto font-mono text-xs tabular-nums">
+              {stats.tokensPerSecond != null ? t('engine.tune.tokS', { n: formatFixed(stats.tokensPerSecond, 1) }) : t('engine.tel.idle')}
+            </Badge>
+          )}
         </span>
         <span className="text-xs text-fg-subtle">{stats.requestCount != null ? t.plural('engine.tel.requests', stats.requestCount) : t('engine.tel.live')}{stats.timeToFirstToken != null ? ` · ${t('engine.tel.firstToken', { s: formatFixed(stats.timeToFirstToken, 1) })}` : ''}</span>
       </div>
-      {stats.gpuPercent == null && stats.vramGb == null && stats.memoryGb == null
+      {noReadings
         ? <p className="flex items-center text-xs text-fg-subtle md:col-span-2">{t('engine.tel.noReadings')}</p>
-        : cell(t('engine.tel.gpu'), stats.gpuPercent != null ? `${Math.round(stats.gpuPercent)}%` : '—', stats.gpuPercent)}
-      {!(stats.gpuPercent == null && stats.vramGb == null && stats.memoryGb == null) && cell(t('engine.tel.memory'), stats.vramGb != null || stats.memoryGb != null ? [stats.vramGb != null ? `VRAM ${formatSizeGB(stats.vramGb)}` : null, stats.memoryGb != null ? `RAM ${formatSizeGB(stats.memoryGb)}` : null].filter(Boolean).join(' · ') : '—', null)}
+        : stats.gpuPercent != null
+          ? cell(t('engine.tel.gpu'), `${Math.round(stats.gpuPercent)}%`, stats.gpuPercent)
+          : cell(t('engine.tel.gpu'), t('engine.tel.gpuNotMeasured'), null, t('engine.tel.gpuNotMeasuredTip'))}
+      {!noReadings && cell(t('engine.tel.memory'), stats.vramGb != null || stats.memoryGb != null ? [stats.vramGb != null ? `VRAM ${formatSizeGB(stats.vramGb)}` : null, stats.memoryGb != null ? `RAM ${formatSizeGB(stats.memoryGb)}` : null].filter(Boolean).join(' · ') : '—', null)}
     </div>
   );
 }
@@ -697,6 +773,7 @@ export function EngineSurface() {
   const [roles, setRoles] = useState<AutoRoles | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [engineHost, setEngineHost] = useState<string | null>(null);
   const raw = useSubroute();
   const sub = ALIASES[raw] ?? raw;
   const unfinished = useShowUnfinished();
@@ -722,6 +799,13 @@ export function EngineSurface() {
     if (isAdmin) fetchAutoRoles().then((r) => { if (mine === asked.current) setRoles(r.roles); }).catch(() => undefined);
   }, [isAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { refresh(); return () => { asked.current += 1; }; }, [refresh]);
+  // Read the engine host name for the header strip (administrators only; Live reads machines itself).
+  useEffect(() => {
+    if (!isAdmin || tab === 'live') return;
+    let live = true;
+    fetchMachines().then((v) => { if (live) setEngineHost(engineHostName(v)); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [isAdmin, tab]);
   // Something else changed the list (a download finished, a model was registered): ask again.
   useModelsChanged(refresh);
   const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
@@ -740,7 +824,7 @@ export function EngineSurface() {
           {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
         </header>
         {/* The Live section shows the same reading itself (and polls it faster), so the strip steps aside there. */}
-        {tab !== 'live' && <TelemetryStrip />}
+        {tab !== 'live' && <TelemetryStrip engineHost={engineHost} />}
         {/* Page navigation, not tabs: each section is its own address (#/engine/<section>) and only the open one is rendered, so these are
             buttons with aria-current rather than tab roles whose aria-controls would point at panels that do not exist. */}
         <nav aria-label={t('engine.page.navAria')} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">

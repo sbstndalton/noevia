@@ -80,8 +80,16 @@ async function engine(d, { open = true } = {}) {
   await d.mount(d.React.createElement(ShellContext.Provider, { value: shell }, d.React.createElement(EngineSurface)));
   await d.settle(120);
 }
-// Each model is a row that opens to its controls (2026-12-01 redesign: no side card; the controls sit in the opened row).
-const pick = async (d, name) => { const b = d.q(`[data-model="${name}"] > button`); if (b.getAttribute('aria-expanded') !== 'true') await d.click(b); await d.settle(); };
+// Each model is a row that opens to its controls (2026-12-01 redesign: no side card; the controls sit in the opened row). Helper models start collapsed (#248).
+const pick = async (d, name) => {
+  if (!d.q(`[data-model="${name}"]`)) {
+    const h = d.q('button[aria-controls="v2-models-helpers-list"]');
+    if (h && h.getAttribute('aria-expanded') === 'false') { await d.click(h); await d.settle(); }
+  }
+  const b = d.q(`[data-model="${name}"] > button`);
+  if (b.getAttribute('aria-expanded') !== 'true') await d.click(b);
+  await d.settle();
+};
 
 test('an administrator picks a model and sees Load or Unload and Delete; a member sees none and sends no model-admin request', async () => {
   const w = world();
