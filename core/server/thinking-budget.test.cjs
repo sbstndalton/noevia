@@ -317,3 +317,13 @@ test('a live token count in the stream beats the character estimate', async () =
   await drain(tb.capReasoning(upstream([live(100, 'x'.repeat(30000)), sse({ content: 'done' })]), { cap: 4096, retry: async () => assert.fail('under the live count'), onCut: (r) => none.push(r) }));
   assert.deepEqual(none, []);
 });
+
+test('a stale live count of 0 on every chunk does not switch the character estimate off (#3534)', async () => {
+  const stale = (text) => `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: text } }], usage: { completion_tokens: 0 } })}\n\n`;
+  const cuts = [];
+  await drain(tb.capReasoning(upstream([stale('x'.repeat(6000)), stale('x'.repeat(6000))]), { cap: 4096, retry: async () => upstream([sse({ content: 'x' })]), onCut: (r) => cuts.push(r) }));
+  assert.deepEqual(cuts, ['cap'], '12,000 chars > floor(4096 * 2.5) = 10,240 even though every frame says 0 tokens');
+  const none = [];
+  await drain(tb.capReasoning(upstream([stale('x'.repeat(100)), sse({ content: 'done' })]), { cap: 4096, retry: async () => assert.fail('under the estimate'), onCut: (r) => none.push(r) }));
+  assert.deepEqual(none, []);
+});

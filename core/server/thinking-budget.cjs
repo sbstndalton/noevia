@@ -82,7 +82,8 @@ function capReasoning(response, { cap, retry, onCut = () => {} }) {
       if (typeof thought === 'string') reasoningChars += thought.length;
     }
     if (answered) return false;
-    return liveTokens !== null ? liveTokens > cap : reasoningChars > limitChars;
+    // A live count of 0 (some providers send it on every chunk) is not a measurement: the estimate decides then.
+    return liveTokens > 0 ? liveTokens > cap : reasoningChars > limitChars;
   }
 
   let retryDue = false;
