@@ -671,9 +671,11 @@ stop() {
     kill -TERM "$front_pid" 2>/dev/null || true
     # Reserve Core's 3s shutdown-hook budget inside Docker's default 10s stop.
     # Force a stuck front to exit before signalling Core; never overlap owners.
-    local front_deadline=$((SECONDS + 5))
+    # sbstndalton/noevia#2362: the front drains for 5 s itself, so it gets 6 s of wall time
+    # (EPOCHREALTIME, microseconds; SECONDS counts whole seconds, so a +5 deadline could fire at 4 s).
+    local front_deadline_us=$(( ${EPOCHREALTIME/./} + 6000000 ))
     while kill -0 "$front_pid" 2>/dev/null; do
-      if [ "$SECONDS" -ge "$front_deadline" ]; then
+      if [ "${EPOCHREALTIME/./}" -ge "$front_deadline_us" ]; then
         echo "web-supervisor: front stop deadline reached; killing the front before stopping Core" >&2
         kill -KILL "$front_pid" 2>/dev/null || true
         break

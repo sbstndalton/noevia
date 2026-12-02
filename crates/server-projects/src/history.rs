@@ -26,9 +26,11 @@
 //!   with no `partial`, as the context meter does (#554); Node served whatever a late writer or a
 //!   delete that could not remove the files had left (sbstndalton/noevia#2147).
 //!
-//! Stricter than Node, as a refusal (500): a transcript or tombstone list this port cannot hold (a
-//! character the lossless reader refuses, see [`store::read_json`]). Such a partial is left out
-//! instead, as if still running, so the transcript itself stays readable.
+//! Stricter than Node, as a refusal: a transcript or tombstone list this port cannot hold (a
+//! character or nesting the lossless reader refuses, see [`store::read_json`]) is 422 with a reason
+//! the client can show, on read and on save, and the file is never overwritten from here
+//! (sbstndalton/noevia#2156). Such a partial is left out instead, as if still running, so the
+//! transcript itself stays readable.
 
 use crate::chats::TOMBSTONES_FILE;
 use crate::js;
@@ -119,7 +121,7 @@ pub fn get(ctx: Ctx<'_>, raw_chat: &str, start_id: &str) -> Reply {
     };
     let tombstones = match store::read_json(&dir.join(TOMBSTONES_FILE)) {
         Ok(v) => v,
-        Err(_) => return Reply::internal(),
+        Err(e) => return store_failure(&e),
     };
     if let Some(JValue::Arr(ids)) = &tombstones {
         if ids.iter().any(|t| t.as_str() == Some(safe.as_str())) {
@@ -128,7 +130,7 @@ pub fn get(ctx: Ctx<'_>, raw_chat: &str, start_id: &str) -> Reply {
     }
     let history = match read_history(&dir, &safe) {
         Ok(h) => h,
-        Err(_) => return Reply::internal(),
+        Err(e) => return store_failure(&e),
     };
     answer(history, offered_partial(&dir, &safe, start_id))
 }
@@ -140,9 +142,16 @@ fn deleted() -> Reply {
     Reply::error(410, "This chat was deleted.")
 }
 
+/// The 422 reason for a stored transcript this port cannot hold (see
+/// [`store::StoreError::Unsupported`]): Node wrote it before the port, so it is not a server fault,
+/// and it is never overwritten from here.
+const UNSUPPORTED_TRANSCRIPT: &str = "This chat has content that cannot be opened or saved here.";
+
 fn store_failure(e: &store::StoreError) -> Reply {
     match e {
         store::StoreError::Gone => Reply::error(410, "account no longer exists"),
+        // An existing transcript this port cannot hold: a clear reason, not a 500 (noevia#2156).
+        store::StoreError::Unsupported => Reply::error(422, UNSUPPORTED_TRANSCRIPT),
         // The same 503 PROJECTS_BUSY with Retry-After: 1 as the other project routes (#1406/#1419).
         store::StoreError::Busy => crate::chats::save_failure(e, ""),
         _ => Reply::internal(),
@@ -537,7 +546,36 @@ mod tests {
         write_partial(&dir, "c1", "{\"content\":\"\u{10F800}\"}");
         assert_eq!(call(root.path(), "c1"), empty());
         std::fs::write(history_file(&dir, "c1"), "{\"history\":[\"\u{10F800}\"]}").unwrap();
-        assert_eq!(call(root.path(), "c1"), Reply::internal());
+        assert_eq!(call(root.path(), "c1"), unsupported_transcript());
+    }
+
+    fn unsupported_transcript() -> Reply {
+        Reply::error(
+            422,
+            "This chat has content that cannot be opened or saved here.",
+        )
+    }
+
+    #[test]
+    fn an_existing_transcript_this_port_cannot_hold_is_a_422_on_read_and_save_never_a_500() {
+        // sbstndalton/noevia#2156: Node wrote these before the port (a code point from U+10F800,
+        // nesting past the reader's limit). Reading and saving answer a reason the client can
+        // show, and the stored file is left exactly as it was.
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        for stored in [
+            "{\"history\":[{\"role\":\"user\",\"content\":\"qa \u{10F800}\"}]}".to_string(),
+            format!("{{\"history\":[{deep}]}}"),
+        ] {
+            let (root, dir) = setup();
+            std::fs::write(history_file(&dir, "c1"), &stored).unwrap();
+            assert_eq!(call(root.path(), "c1"), unsupported_transcript());
+            let body = r#"{"history":[{"role":"user","content":"qa new"}]}"#;
+            assert_eq!(save(root.path(), "c1", body), unsupported_transcript());
+            assert_eq!(
+                std::fs::read_to_string(history_file(&dir, "c1")).unwrap(),
+                stored
+            );
+        }
     }
 
     fn save(root: &Path, raw: &str, body: &str) -> Reply {
