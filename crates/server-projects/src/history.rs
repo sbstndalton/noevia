@@ -145,7 +145,8 @@ fn deleted() -> Reply {
 /// The 422 reason for a stored transcript this port cannot hold (see
 /// [`store::StoreError::Unsupported`]): Node wrote it before the port, so it is not a server fault,
 /// and it is never overwritten from here.
-const UNSUPPORTED_TRANSCRIPT: &str = "This chat has content that cannot be opened or saved here.";
+pub const UNSUPPORTED_TRANSCRIPT: &str =
+    "This chat has content that cannot be opened or saved here.";
 
 fn store_failure(e: &store::StoreError) -> Reply {
     match e {

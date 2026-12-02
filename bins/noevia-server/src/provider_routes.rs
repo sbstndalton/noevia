@@ -103,7 +103,9 @@ fn store_failure(e: &StoreError) -> (u16, &'static str) {
             503,
             "Your account is still being set up; try again in a moment.",
         ),
-        StoreError::Corrupt => (500, "providers.json is damaged; nothing was changed."),
+        StoreError::Corrupt | StoreError::Unsupported => {
+            (500, "providers.json is damaged; nothing was changed.")
+        }
         _ => (500, "Internal error"),
     }
 }
@@ -1465,5 +1467,13 @@ mod tests {
         assert!(t(Method::PUT, "/api/providers/chatgpt").is_none());
         assert!(t(Method::DELETE, "/api/providers/x/models").is_none());
         assert!(t(Method::DELETE, "/api/providers/").is_none());
+    }
+
+    #[test]
+    fn unsupported_provider_file_reports_damaged() {
+        assert_eq!(
+            store_failure(&StoreError::Unsupported),
+            (500, "providers.json is damaged; nothing was changed.")
+        );
     }
 }

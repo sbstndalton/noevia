@@ -14,7 +14,7 @@
 use js_json::{wtf16, JValue};
 use noevia_server::project_store::{serve, Store, TOKEN_HEADER};
 use serde_json::{json, Value};
-use server_projects::history::{history_file, revision_of};
+use server_projects::history::{history_file, revision_of, UNSUPPORTED_TRANSCRIPT};
 use server_projects::transcript::{self, Base, Saved};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -626,4 +626,59 @@ fn without_the_store_nodes_saves_drop_rusts() {
     // transcript is exactly Node's stale view plus its own saves.
     let expected: Vec<String> = (0..ROUNDS).map(|i| format!("node-{i}")).collect();
     assert_eq!(entries, expected);
+}
+
+fn unholdable_transcripts() -> [String; 2] {
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    [
+        "{\"history\":[{\"role\":\"user\",\"content\":\"qa \u{10F800}\"},{\"role\":\"user\",\"content\":\"q\"}]}".to_string(),
+        format!("{{\"history\":[{deep},{{\"role\":\"user\",\"content\":\"q\"}}]}}"),
+    ]
+}
+
+async fn assert_unsupported_stored_transcript(route: &str, body: Value) {
+    for stored in unholdable_transcripts() {
+        let (root, addr) = start().await;
+        let file = history_file(&user_dir(root.path(), USER), "c1");
+        std::fs::write(&file, &stored).unwrap();
+        let (status, answer) = op(addr, route, body.clone()).await;
+        assert_eq!(
+            (status, answer),
+            (422, json!({ "error": UNSUPPORTED_TRANSCRIPT })),
+            "route={route}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), stored);
+    }
+}
+
+#[tokio::test]
+async fn history_read_answers_422_on_unholdable_stored_transcript() {
+    assert_unsupported_stored_transcript("read", json!({"user": USER, "chat": "c1"})).await;
+}
+
+#[tokio::test]
+async fn history_write_answers_422_without_overwriting_unholdable_stored_transcript() {
+    assert_unsupported_stored_transcript(
+        "write",
+        json!({"user": USER, "chat": "c1", "history": [{"role": "user", "content": "qa new"}]}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn history_append_if_last_answers_422_without_overwriting_unholdable_stored_transcript() {
+    assert_unsupported_stored_transcript(
+        "append-if-last",
+        json!({"user": USER, "chat": "c1", "message": "q", "entry": {"role": "assistant", "content": "qa"}}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn history_remove_if_answers_422_without_removing_unholdable_stored_transcript() {
+    assert_unsupported_stored_transcript(
+        "remove-if",
+        json!({"user": USER, "chat": "c1", "history": [{"role": "user", "content": "q"}]}),
+    )
+    .await;
 }
