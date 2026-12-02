@@ -182,6 +182,44 @@ impl ScanCache {
         Some(inner.generation)
     }
 
+    /// Claim the single in-flight slot to fill an EMPTY cache (no entry yet, no refresh running).
+    pub(crate) fn try_start_fill(&self) -> Option<u64> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.entry.is_some() || inner.refresh_in_flight {
+            return None;
+        }
+        inner.refresh_in_flight = true;
+        Some(inner.generation)
+    }
+
+    /// Fill an empty cache from the loader in the background (one at a time). `false` when there is
+    /// no loader, the cache already holds a scan, or a fill is already running.
+    pub(crate) fn spawn_fill(cache: Arc<ScanCache>, loader: Loader) -> bool {
+        if !loader.configured() {
+            return false;
+        }
+        let Some(generation) = cache.try_start_fill() else {
+            return false;
+        };
+        tokio::spawn(Self::run_scan(cache, loader, generation));
+        true
+    }
+
+    async fn run_scan(cache: Arc<ScanCache>, loader: Loader, generation: u64) {
+        let _guard = RefreshGuard(Arc::clone(&cache));
+        if let Some((status, Some(body))) = loader
+            .get_bounded("/api/v1/models", "", SECTIONS_WAIT)
+            .await
+        {
+            if status.is_success() && matches!(body, JValue::Obj(_) | JValue::Arr(_)) {
+                let _ = cache.publish(generation, body);
+            }
+        }
+    }
+
     fn finish_refresh(&self) {
         let mut inner = self
             .inner
@@ -204,18 +242,32 @@ impl ScanCache {
         else {
             return false;
         };
-        tokio::spawn(async move {
-            let _guard = RefreshGuard(Arc::clone(&cache));
-            if let Some((status, Some(body))) = loader
-                .get_bounded("/api/v1/models", "", SECTIONS_WAIT)
-                .await
-            {
-                if status.is_success() && matches!(body, JValue::Obj(_) | JValue::Arr(_)) {
-                    let _ = cache.publish(generation, body);
-                }
-            }
-        });
+        tokio::spawn(Self::run_scan(cache, loader, generation));
         true
+    }
+}
+
+/// The folder scan's files from the front's in-process cache, for a hot path that must never wait on
+/// the model manager (core reads its `modelScanCache` the same way): `None` without a cached, non-empty
+/// scan. An empty cache is filled, and a stale entry refreshed, in the background.
+pub(crate) fn cached_models(app: &App) -> Option<Vec<JValue>> {
+    let loader = &app.config.model_manager_scan;
+    let snap = app.model_scan_cache.snapshot();
+    let Some((at_ms, body)) = snap.hit else {
+        ScanCache::spawn_fill(Arc::clone(&app.model_scan_cache), loader.clone());
+        return None;
+    };
+    if snap.now_ms.saturating_sub(at_ms) > STALE_MS {
+        ScanCache::spawn_refresh(
+            Arc::clone(&app.model_scan_cache),
+            loader.clone(),
+            snap.generation,
+            snap.entry_id,
+        );
+    }
+    match body.get("models") {
+        JValue::Arr(items) if !items.is_empty() => Some(items.clone()),
+        _ => None,
     }
 }
 #[derive(Clone)]

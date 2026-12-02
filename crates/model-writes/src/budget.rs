@@ -143,6 +143,8 @@ pub struct Put {
     pub no_store: bool,
     /// The figure to write (the row and the audit record) before answering.
     pub save: Option<f64>,
+    /// `save` is an Automatic row (`{"mode":"auto","budgetGib":n}`), not an admin number.
+    pub auto: bool,
 }
 
 /// One `PUT /api/models/inference-budget`: `body` is the request body (`None`: over the limit),
@@ -160,6 +162,7 @@ pub fn put(
             body: body::administrator_required(),
             no_store: false,
             save: None,
+            auto: false,
         });
     }
     let answer = |status, body, save| Put {
@@ -167,6 +170,7 @@ pub fn put(
         body,
         no_store: true,
         save,
+        auto: false,
     };
     let value = match body::read_json(body) {
         body::Read::Value(v) => v,
@@ -177,6 +181,54 @@ pub fn put(
     Some(match validate(&value, &r) {
         Ok(n) => answer(200, saved(n, default_gib, &r), Some(n)),
         Err(refusal) => answer(400, refusal, None),
+    })
+}
+
+/// `get()` right after the switch to Automatic saved `n`: the figure Auto holds, from the
+/// deployment's side of the answer (`source` keeps its two old values).
+pub fn saved_auto(n: f64, default_gib: f64, r: &Range) -> JValue {
+    let mut body = saved(n, default_gib, r);
+    if let JValue::Obj(items) = &mut body {
+        for (k, v) in items.iter_mut() {
+            if k == "source" {
+                *v = JValue::from("deployment");
+            }
+        }
+    }
+    body
+}
+
+/// One `PUT /api/models/inference-budget` `{"mode":"auto"}` while Auto is switched on: an
+/// administrator hands the figure back to Auto. `auto_gib` is the figure Auto holds now (it rides
+/// in the row so a reader that does not know Auto still reads a number; the deployment's figure
+/// when Auto cannot be read yet). `None`: not this request (anything else, including a non-admin
+/// and a body the port cannot hold, is [`put`]'s).
+pub fn put_auto(
+    admin: bool,
+    body: Option<&[u8]>,
+    default_gib: f64,
+    host_ram_gib: Option<f64>,
+    auto_gib: Option<f64>,
+) -> Option<Put> {
+    if !admin {
+        return None;
+    }
+    let body::Read::Value(value) = body::read_json(body) else {
+        return None;
+    };
+    if !crate::budget_auto::is_auto_request(&value) {
+        return None;
+    }
+    let r = range(host_ram_gib);
+    let n = r
+        .max_gib
+        .min(r.min_gib.max(auto_gib.unwrap_or(default_gib)));
+    Some(Put {
+        status: 200,
+        body: saved_auto(n, default_gib, &r),
+        no_store: true,
+        save: Some(n),
+        auto: true,
     })
 }
 

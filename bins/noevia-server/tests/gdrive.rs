@@ -902,8 +902,7 @@ async fn the_backup_slot_doubles_as_one_administrators_drive() {
 }
 
 #[tokio::test]
-async fn a_connection_saved_before_owners_were_recorded_belongs_to_whichever_administrator_opens_it(
-) {
+async fn a_connection_saved_before_owners_were_recorded_is_no_administrators_drive() {
     let d = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
     seed(d.path());
@@ -928,16 +927,22 @@ async fn a_connection_saved_before_owners_were_recorded_belongs_to_whichever_adm
             .unwrap(),
     )
     .unwrap();
+    // #2623: no owner is recorded, so no administrator reaches it in chat (it stays the off-site
+    // backup's; an administrator claims it by connecting again from the backup settings).
     for admin in [A, C] {
         let (s, t) = session(&f, admin, true, None).await;
-        assert_eq!(s, 200, "{t}");
+        assert_eq!((s, t["code"].as_str()), (409, Some("disconnected")), "{t}");
     }
+    let (_, view) = gdrive_view(&f, ADMIN).await;
+    assert_eq!(view["state"], "disconnected", "{view}");
+    assert!(view["backup"].is_null(), "{view}");
     assert_eq!(
         session(&f, B, false, None).await.0,
         409,
         "a member never reaches it"
     );
-    // A key that does not open the slot reads as an unreadable connection, for its owner too.
+    // A key that does not open the slot reads as an unreadable connection: no owner can be read
+    // from it, so it is no administrator's Drive either.
     std::fs::write(&key, "01".repeat(32)).unwrap();
     let d2 = tempfile::tempdir().unwrap();
     seed(d2.path());
@@ -950,7 +955,8 @@ async fn a_connection_saved_before_owners_were_recorded_belongs_to_whichever_adm
     )
     .unwrap();
     let (_, view) = gdrive_view(&f2, ADMIN).await;
-    assert_eq!(view["state"], "error", "{view}");
+    assert_eq!(view["state"], "disconnected", "{view}");
+    assert!(view["backup"].is_null(), "{view}");
 }
 
 #[tokio::test]
@@ -1189,11 +1195,14 @@ async fn a_claim_of_administrator_is_checked_against_the_users_table() {
         ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
     ];
     let f = front(d.path(), &up.base(), &env).await;
-    // The backup slot is an old, ownerless connection: whichever administrator opens it owns it.
+    // The backup slot is A's connection.
     std::fs::write(
         d.path().join("google-drive.sealed"),
         backup_sealer()
-            .seal(br#"{"refreshToken":"legacy","connectedAt":5}"#, &[4; 12])
+            .seal(
+                br#"{"refreshToken":"legacy","connectedAt":5,"owner":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}"#,
+                &[4; 12],
+            )
             .unwrap(),
     )
     .unwrap();
@@ -1464,14 +1473,17 @@ async fn an_unreadable_users_table_is_a_503_not_a_member() {
     std::fs::write(
         d.path().join("google-drive.sealed"),
         backup_sealer()
-            .seal(br#"{"refreshToken":"legacy","connectedAt":5}"#, &[4; 12])
+            .seal(
+                br#"{"refreshToken":"legacy","connectedAt":5,"owner":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}"#,
+                &[4; 12],
+            )
             .unwrap(),
     )
     .unwrap();
     let (s, v) = session(&f, A, true, None).await;
     assert_eq!(
         s, 200,
-        "the table answers: an administrator reaches the backup slot: {v}"
+        "the table answers: the administrator who owns it reaches the backup slot: {v}"
     );
     // Node changed the schema under the front: the table cannot be read now.
     db.execute("INSERT INTO schema_migrations VALUES(99,0)", [])

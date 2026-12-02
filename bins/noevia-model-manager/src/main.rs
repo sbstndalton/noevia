@@ -341,6 +341,20 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
             noevia_model_manager::host::HostHistory::default(),
         ))
     });
+    // The engine machine's GPUs, engine container limit and other services' memory, published on
+    // `GET /api/v1/host` for the automatic memory budget (read-only: sysfs and allowlisted Docker GETs).
+    #[cfg(feature = "native-backends")]
+    let _engine_facts = host.as_ref().map(|history| {
+        noevia_model_manager::engine_facts::spawn(
+            Arc::clone(history),
+            docker.clone(),
+            configured.clone(),
+            noevia_model_manager::backend_stats::DRM_ROOT.into(),
+            std::env::var("INFERENCE_GPU_VRAM_MIB")
+                .ok()
+                .filter(|v| !v.is_empty()),
+        )
+    });
     #[cfg(feature = "native-settings")]
     let settings = settings_root.as_deref().map(|root| {
         Arc::new(noevia_model_manager::settings::Settings::new(

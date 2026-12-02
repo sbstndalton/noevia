@@ -30,6 +30,8 @@ pub struct ProcessSource {
     /// The read-only token for the private repos (default [`read_token_from_env`]). It reaches curl as an
     /// `Authorization` header on stdin (`-H @-`), never on the command line or in the URL.
     pub read_token: Option<String>,
+    /// Ceilings on a downloaded archive (default [`tar::LIMITS`], as the shell's `fetch_remote`).
+    pub limits: tar::Limits,
 }
 
 /// `$NOEVIA_READ_TOKEN`, else the first line of `$NOEVIA_READ_TOKEN_FILE` (default
@@ -63,6 +65,7 @@ impl ProcessSource {
             base_url: "https://codeload.github.com/sbstndalton".into(),
             deadline: Duration::from_secs(600),
             read_token: read_token_from_env(),
+            limits: tar::LIMITS,
         }
     }
 }
@@ -174,6 +177,7 @@ impl Source for ProcessSource {
                 .to_string()
         })?;
         let header = format!("Authorization: Bearer {token}\n");
+        let max = self.limits.compressed_bytes;
         let ok = run_with_deadline_input(
             Command::new(&self.curl)
                 .args([
@@ -185,20 +189,39 @@ impl Source for ProcessSource {
                     "--tlsv1.2",
                     "--retry",
                     "3",
-                    "-o",
+                    "--max-filesize",
                 ])
+                .arg(max.to_string())
+                .arg("-o")
                 .arg(&tgz)
                 .arg(&url),
             self.deadline,
             Some(header.as_bytes()),
         );
         if !ok {
+            let _ = std::fs::remove_file(&tgz);
             return Err(format!("could not download {repo} at {reference}"));
         }
-        digest::check_tarball(&tgz, repo, reference, sha256)?;
-        let entries = std::fs::File::open(&tgz)
-            .and_then(|mut f| tar::read_gz(&mut f))
-            .map_err(|e| format!("{repo} tarball at {reference}: {e}"))?;
+        // #3157: every refusal below comes before anything is written to `dest`, and drops the download.
+        let checked = std::fs::metadata(&tgz)
+            .map_err(|_| format!("could not download {repo} at {reference}"))
+            .and_then(|m| {
+                if m.len() > max {
+                    Err(format!(
+                        "{repo} tarball at {reference} is over the release archive limit of {max} compressed bytes"
+                    ))
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| digest::check_tarball(&tgz, repo, reference, sha256))
+            .and_then(|()| {
+                std::fs::File::open(&tgz)
+                    .and_then(|mut f| tar::read_gz_limited(&mut f, &self.limits))
+                    .map_err(|e| format!("{repo} tarball at {reference}: {e}"))
+            });
+        let _ = std::fs::remove_file(&tgz);
+        let entries = checked?;
         std::fs::create_dir_all(dest).map_err(|e| format!("{repo}: {e}"))?;
         tar::extract(&entries, 1, dest)
             .map_err(|e| format!("{repo} tarball at {reference}: {e}"))?;

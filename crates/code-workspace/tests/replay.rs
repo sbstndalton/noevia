@@ -737,9 +737,39 @@ fn no_planted_command_ever_runs_as_noevia() {
     }
 }
 
+/// Writes an executable script that a test then runs (#3161).
+///
+/// `fs::write` + `set_permissions` holds a writable descriptor for the script for a moment. Another
+/// test thread that forks in that moment gets a copy, which it keeps until its own child calls exec
+/// (close-on-exec only acts then). If this test execs the script meanwhile, Linux refuses with
+/// ETXTBSY. Closing, syncing or renaming the file first does not help: the forked copy points at
+/// the same inode. So a short `sh` child writes the file: this process only ever holds the pipe to
+/// that child, never a descriptor for the script, and no other thread can inherit one.
+fn write_script(path: &Path, body: &str) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The pipe is dropped at the end of this statement, so `cat` sees end of input.
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "could not write {}",
+        path.display()
+    );
+}
+
 /// A `git` that logs its working directory and arguments, then runs the real one.
 fn logging_git(dir: &Path) -> (Git, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let log = dir.join("git.log");
     let script = dir.join("qa-git");
     let real = Command::new("sh")
@@ -748,17 +778,15 @@ fn logging_git(dir: &Path) -> (Git, std::path::PathBuf) {
         .unwrap()
         .stdout;
     let real = String::from_utf8(real).unwrap();
-    fs::write(
+    write_script(
         &script,
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$(pwd) | $*\" >> '{}'\necho \"GIT_NO_LAZY_FETCH=$GIT_NO_LAZY_FETCH\" >> '{}.env'\nexec '{}' \"$@\"\n",
             log.display(),
             log.display(),
             real.trim()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let git = Git {
         program: script.to_str().unwrap().to_string(),
         extra_env: vec![
@@ -986,17 +1014,13 @@ fn the_seal_takes_modes_away_and_never_follows_a_directory_swapped_for_a_link() 
 
 #[test]
 fn the_runner_stops_git_at_its_buffer_cap_and_its_deadline() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     // A "git" that writes far past the cap, and one that leaves a child holding the pipes.
     let chatty = dir.path().join("chatty");
-    fs::write(&chatty, "#!/bin/sh\nyes qa-output\n").unwrap();
+    write_script(&chatty, "#!/bin/sh\nyes qa-output\n");
     let stuck = dir.path().join("stuck");
-    fs::write(&stuck, "#!/bin/sh\nsleep 30 &\nsleep 30\n").unwrap();
-    for p in [&chatty, &stuck] {
-        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    write_script(&stuck, "#!/bin/sh\nsleep 30 &\nsleep 30\n");
     let capped = code_workspace::git::RunOptions {
         max_buffer: Some(1024),
         ..Default::default()
