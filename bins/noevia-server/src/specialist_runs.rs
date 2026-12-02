@@ -365,7 +365,9 @@ impl RunRegistry {
         let count = max_to_sweep.min(len);
         let start = state.sweep_cursor % len;
         for i in 0..count {
-            let key = &keys[(start + i) % len];
+            let Some(key) = keys.get((start + i) % len) else {
+                continue;
+            };
             let empty = if let Some(bucket) = state.buckets.get_mut(key) {
                 bucket.prune(now);
                 bucket.runs.is_empty()
@@ -785,6 +787,12 @@ pub async fn drive_run(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::*;
     use futures_util::StreamExt;
