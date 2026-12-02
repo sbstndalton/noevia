@@ -595,7 +595,10 @@ fn expected_ids(policy: &Value) -> (BTreeSet<String>, usize) {
             && !r.catch_all
             && in_family(r.path)
             // S2a Rust-only routes (not in Node's residual-methods-node.json snapshot).
-            && !matches!(r.path, "/api/providers/drivers" | "/api/providers/status")
+            && !matches!(
+                r.path,
+                "/api/providers/drivers" | "/api/providers/status" | "/api/providers/discover"
+            )
     }) {
         routes += 1;
         for (shape, p) in variants(r.path) {

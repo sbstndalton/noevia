@@ -329,7 +329,9 @@ pub fn row_of(data_dir: &Path, user: &str, id: &str, default_id: &str) -> Option
     if id == default_id {
         return None;
     }
-    crate::provider_test_routes::find_row(data_dir, user, id, None).map(|r| r.raw)
+    crate::provider_test_routes::find_row(data_dir, user, id, None)
+        .filter(|r| crate::provider_routes::is_enabled(&r.raw))
+        .map(|r| r.raw)
 }
 
 /// [`chat_upstream::host::Rows`] over the front's provider store and account store, for one

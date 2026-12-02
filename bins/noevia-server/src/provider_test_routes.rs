@@ -270,17 +270,17 @@ pub fn model_ids(body: &JValue, max: usize) -> Vec<String> {
     ids
 }
 
+fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(NODE_AGENT)
+}
+
 fn client() -> Option<&'static reqwest::Client> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent(NODE_AGENT)
-                .build()
-                .ok()
-        })
+        .get_or_init(|| client_builder().build().ok())
         .as_ref()
 }
 
@@ -324,9 +324,33 @@ pub(crate) enum Probe {
 }
 
 pub(crate) async fn probe(url: &str, key: &str) -> Probe {
-    let deadline = Instant::now() + DEADLINE;
-    let Some(client) = client() else {
-        return Probe::Thrown(FETCH_FAILED);
+    probe_with(url, key, DEADLINE, None).await
+}
+
+/// Shared HTTP probe with configurable deadline and optional pinned DNS resolution `(host, addr)`
+/// so callers (such as discovery) can connect directly to a pre-validated IP without TOCTOU DNS.
+pub(crate) async fn probe_with(
+    url: &str,
+    key: &str,
+    timeout: Duration,
+    pinned: Option<(&str, std::net::SocketAddr)>,
+) -> Probe {
+    let deadline = Instant::now() + timeout;
+    let owned_client;
+    let client = match pinned {
+        Some((host, addr)) => match client_builder().resolve(host, addr).build() {
+            Ok(c) => {
+                owned_client = c;
+                &owned_client
+            }
+            Err(_) => return Probe::Thrown(FETCH_FAILED),
+        },
+        None => {
+            let Some(c) = client() else {
+                return Probe::Thrown(FETCH_FAILED);
+            };
+            c
+        }
     };
     let mut request = client.get(url).header("Content-Type", "application/json");
     if !key.is_empty() {
