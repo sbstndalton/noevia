@@ -39,7 +39,8 @@ test('the output budget is a quarter of the context, at most 8,192', () => {
 test('each effort has a thinking cap, and the answer always keeps its room', () => {
   assert.equal(tb.thinkingCap('low', 6150), 512);
   assert.equal(tb.thinkingCap('default', 6150), 2048);
-  assert.equal(tb.thinkingCap('high', 8192), 7168, 'high is capped by the answer room, not by its own 8,192');
+  assert.equal(tb.thinkingCap('high', 8192), 4096, 'high thinks at most 4,096 tokens (#3534)');
+  assert.equal(tb.thinkingCap('high', 4096), 3072, 'a small budget still leaves 1,024 for the answer');
   assert.equal(tb.thinkingCap('default', 2048), 1024, 'a small window still leaves 1,024 for the answer');
   assert.equal(tb.thinkingCap('default', 1000), 0, 'a tiny budget never goes negative');
   assert.equal(tb.thinkingCap('unknown-level', 6150), 2048, 'an unknown effort gets the Standard cap');
@@ -276,4 +277,65 @@ test('cap cuts report their reason, and a normal or tool reply never retries at 
   await drain(tb.capReasoning(upstream([thought('a'), sse({ content: 'b' }), 'data: [DONE]\n\n']), { cap: 512, retry: async () => assert.fail('answered') }));
   await drain(tb.capReasoning(upstream([sse({ tool_calls: [{ index: 0, id: 'c', function: { name: 'f', arguments: '{}' } }] }), 'data: [DONE]\n\n']), { cap: 512, retry: async () => assert.fail('tool call') }));
   await drain(tb.capReasoning(upstream(['data: [DONE]\n\n']), { cap: 512, retry: async () => assert.fail('an empty reply with no reasoning is not this case') }));
+});
+
+// --- #3534: the cap fires before the engine's own output budget is spent --------------------------
+
+const recordedLens = () => require('node:fs').readFileSync(require('node:path').join(__dirname, 'fixtures/thinking-cap-3534-essay-lens.txt'), 'utf8').trim().split(',').map(Number);
+
+test('the recorded effort-High essay (8,177 frames, 23,553 chars = the engine\'s whole 8,192 tokens) is cut by the cap', async () => {
+  const lens = recordedLens();
+  const lines = lens.map((n) => thought('x'.repeat(n)));
+  let cuts = [];
+  const response = tb.capReasoning(upstream(lines), { cap: 7168, retry: async () => upstream([sse({ content: 'answer' })]), onCut: (r) => cuts.push(r) });
+  const out = await drain(response);
+  assert.deepEqual(cuts, ['cap'], 'cut by the cap, not by the stream ending with reasoning only');
+  const passed = (out.match(/x+/g) || []).reduce((n, s) => n + s.length, 0);
+  assert.ok(passed <= 20000, `passed ${passed} chars`);
+  assert.ok(passed * 8192 / 23553 < 8192 - tb.MIN_ANSWER_TOKENS, 'cut before the engine budget minus the answer reserve');
+});
+
+test('effort High thinks at most 4,096 tokens and the 1,024-token answer reserve holds at every effort and budget', () => {
+  assert.equal(tb.THINKING_CAP_TOKENS.high, 4096);
+  assert.equal(tb.thinkingCap('high', 8192), 4096);
+  for (const effort of ['low', 'default', 'high', 'unknown-level']) {
+    for (const limit of [0, 1024, 4096, 8192, 12000, 32768, 50176, 131072, 2000000]) {
+      const budget = tb.outputBudget(limit);
+      const cap = tb.thinkingCap(effort, budget);
+      assert.ok(cap + tb.MIN_ANSWER_TOKENS <= Math.max(budget, tb.MIN_ANSWER_TOKENS), `${effort}/${limit}`);
+      assert.ok(cap <= (effort === 'high' ? 4096 : 2048), `${effort}/${limit}`);
+    }
+  }
+});
+
+test('a live token count in the stream beats the character estimate', async () => {
+  const live = (n, text) => `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: text } }], usage: { completion_tokens: n } })}\n\n`;
+  const cuts = [];
+  await drain(tb.capReasoning(upstream([thought('a'), live(5000, 'b')]), { cap: 4096, retry: async () => upstream([sse({ content: 'x' })]), onCut: (r) => cuts.push(r) }));
+  assert.deepEqual(cuts, ['cap']);
+  const none = [];
+  await drain(tb.capReasoning(upstream([live(100, 'x'.repeat(30000)), sse({ content: 'done' })]), { cap: 4096, retry: async () => assert.fail('under the live count'), onCut: (r) => none.push(r) }));
+  assert.deepEqual(none, []);
+});
+
+test('a stale live count of 0 on every chunk does not switch the character estimate off (#3534)', async () => {
+  const stale = (text) => `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: text } }], usage: { completion_tokens: 0 } })}\n\n`;
+  const cuts = [];
+  await drain(tb.capReasoning(upstream([stale('x'.repeat(6000)), stale('x'.repeat(6000))]), { cap: 4096, retry: async () => upstream([sse({ content: 'x' })]), onCut: (r) => cuts.push(r) }));
+  assert.deepEqual(cuts, ['cap'], '12,000 chars > floor(4096 * 2.5) = 10,240 even though every frame says 0 tokens');
+  const none = [];
+  await drain(tb.capReasoning(upstream([stale('x'.repeat(100)), sse({ content: 'done' })]), { cap: 4096, retry: async () => assert.fail('under the estimate'), onCut: (r) => none.push(r) }));
+  assert.deepEqual(none, []);
+});
+
+test('#3570: a later round gets what the earlier rounds left of the cap, with a floor, never more than the cap', () => {
+  const chars = (tokens) => tokens * tb.SPENT_CHARS_PER_TOKEN;
+  assert.equal(tb.remainingThinkingCap(512, 0), 512, 'the first round has the whole cap');
+  assert.equal(tb.remainingThinkingCap(512, chars(252)), 260);
+  assert.equal(tb.remainingThinkingCap(512, chars(504)), tb.MIN_ROUND_THINKING_TOKENS, 'nearly spent: the floor, not 8');
+  assert.equal(tb.remainingThinkingCap(512, chars(5000)), tb.MIN_ROUND_THINKING_TOKENS, 'overspent: the floor, never 0 or negative');
+  assert.equal(tb.remainingThinkingCap(40, chars(30)), 40, 'a cap below the floor stays at the cap');
+  assert.equal(tb.remainingThinkingCap(0, chars(10)), 0, '0 (no room to think) stays 0');
+  assert.equal(tb.remainingThinkingCap(null, chars(10)), null, 'no cap stays no cap');
+  assert.equal(tb.remainingThinkingCap(512, undefined), 512);
 });

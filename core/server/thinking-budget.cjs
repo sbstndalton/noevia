@@ -13,11 +13,12 @@
 // Tokens are estimated at CHARS_PER_TOKEN characters. The cut lands before the SSE chunk that
 // crosses the cap, so the cap is exact up to that estimate.
 
-const THINKING_CAP_TOKENS = Object.freeze({ low: 512, default: 2048, high: 8192 });
+const THINKING_CAP_TOKENS = Object.freeze({ low: 512, default: 2048, high: 4096 });
 const MIN_ANSWER_TOKENS = 1024;
 const OUTPUT_CAP_MAX = 8192;
 const OUTPUT_CONTEXT_SHARE = 0.25;
-const CHARS_PER_TOKEN = 4;
+// 2.5 (#3534): a live reasoning stream measured about 2.9; erring early lets the cap cut before the engine's max_tokens.
+const CHARS_PER_TOKEN = 2.5;
 // Sent to the reader at the cut, before the forced-answer request runs (#1585). It starts with a newline,
 // so a forwarded chunk that ended mid-line is closed off and the retry's first `data:` line is not glued
 // onto it; and the idle limit (chat.cjs withIdleLimit) restarts its clock on it, because the new request may
@@ -27,6 +28,24 @@ function isCutMark(chunk) {
   return chunk instanceof Uint8Array && chunk.length === CUT_MARK.length && CUT_MARK.every((byte, i) => chunk[i] === byte);
 }
 const FORCED_ANSWER = 'Your thinking budget for this reply is used up. Write the final answer now, concisely and completely, without further reasoning. Do not call tools.';
+
+// #3570: the cap is for the whole reply, not for each model round. A reply with tool rounds is several
+// requests; each used to start again from the full cap, so three tool rounds could think three times
+// (a news question thought ~800 tokens over 3 rounds before its first word, 64 s). A later round gets
+// what the earlier rounds left, never less than this floor, which keeps it above 0 (a cap of 0 means "no
+// room to think", and with tools that leaves the request uncapped, see reasoning-effort.cjs).
+const MIN_ROUND_THINKING_TOKENS = 64;
+// What earlier rounds spent is counted at 4 characters a token, as noevia-rs does (crates/chat-turn cap.rs
+// SPENT_CHARS_PER_TOKEN): the executors give a later round the same number. The cap's own cut uses CHARS_PER_TOKEN.
+const SPENT_CHARS_PER_TOKEN = 4;
+
+/** Thinking tokens a later round may still use: `cap` less what the reply's earlier rounds wrote (`spentChars`
+ *  of reasoning), at least MIN_ROUND_THINKING_TOKENS but never more than `cap`. null (no cap) and 0 stay as they are. */
+function remainingThinkingCap(cap, spentChars) {
+  if (cap === null || cap === undefined || cap === 0) return cap;
+  const spent = Math.ceil(Math.max(0, Number(spentChars) || 0) / SPENT_CHARS_PER_TOKEN);
+  return Math.min(cap, Math.max(MIN_ROUND_THINKING_TOKENS, cap - spent));
+}
 
 /** Output budget (max_tokens) for a context of `limit` tokens: a quarter of it, at most 8,192. */
 function outputBudget(limit) {
@@ -55,10 +74,10 @@ function readerOf(body) {
  * reasoning only is treated the same way once (#1477); `onCut(reason)` gets 'cap' or 'no-answer'.
  */
 function capReasoning(response, { cap, retry, onCut = () => {} }) {
-  const limitChars = cap * CHARS_PER_TOKEN;
+  const limitChars = Math.floor(cap * CHARS_PER_TOKEN);
   const decoder = new TextDecoder();
   let reader = readerOf(response.body);
-  let buffer = '', reasoningChars = 0, answered = false, forced = false, ended = false;
+  let buffer = '', reasoningChars = 0, liveTokens = null, answered = false, forced = false, ended = false;
 
   // Reads the complete SSE lines in `value`; true when this chunk takes the reasoning past the cap.
   function overCap(value) {
@@ -69,14 +88,20 @@ function capReasoning(response, { cap, retry, onCut = () => {} }) {
       buffer = buffer.slice(at + 1);
       if (!line.startsWith('data:')) continue;
       if (line.slice(5).trim() === '[DONE]') { ended = true; continue; }
-      let delta;
-      try { delta = JSON.parse(line.slice(5).trim())?.choices?.[0]?.delta; } catch { continue; }
+      let frame, delta;
+      try { frame = JSON.parse(line.slice(5).trim()); delta = frame?.choices?.[0]?.delta; } catch { continue; }
+      // The engine's own token count, when the stream carries one, stands in for the character estimate (#3534).
+      for (const n of [frame?.usage?.completion_tokens, frame?.timings?.predicted_n]) {
+        if (Number.isSafeInteger(n) && n >= 0) { liveTokens = liveTokens === null ? n : Math.max(liveTokens, n); break; }
+      }
       if (!delta) continue;
       if (delta.content || (Array.isArray(delta.tool_calls) && delta.tool_calls.length)) answered = true;
       const thought = delta.reasoning_content || delta.reasoning;
       if (typeof thought === 'string') reasoningChars += thought.length;
     }
-    return !answered && reasoningChars > limitChars;
+    if (answered) return false;
+    // A live count of 0 (some providers send it on every chunk) is not a measurement: the estimate decides then.
+    return liveTokens > 0 ? liveTokens > cap : reasoningChars > limitChars;
   }
 
   let retryDue = false;
@@ -131,4 +156,4 @@ function capReasoning(response, { cap, retry, onCut = () => {} }) {
   return new Response(body, { status: response.status, headers: response.headers });
 }
 
-module.exports = { CUT_MARK, isCutMark, THINKING_CAP_TOKENS, MIN_ANSWER_TOKENS, OUTPUT_CAP_MAX, OUTPUT_CONTEXT_SHARE, CHARS_PER_TOKEN, FORCED_ANSWER, outputBudget, thinkingCap, capReasoning };
+module.exports = { CUT_MARK, isCutMark, THINKING_CAP_TOKENS, MIN_ANSWER_TOKENS, OUTPUT_CAP_MAX, OUTPUT_CONTEXT_SHARE, CHARS_PER_TOKEN, FORCED_ANSWER, outputBudget, thinkingCap, MIN_ROUND_THINKING_TOKENS, SPENT_CHARS_PER_TOKEN, remainingThinkingCap, capReasoning };

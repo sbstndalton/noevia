@@ -166,6 +166,11 @@ test('every tool converts for the model, and only the three writes are writes', 
     ['project_append_file', 'project_create_file', 'project_replace_text']);
 });
 
+test('diary_list_months reads the real sidecar shape {id,label} (#3573)', async () => {
+  const { tools } = harness({ diary: async () => ({ months: [{ id: '2026-07', label: 'July 2026' }, { id: '2026-11', label: 'November 2026' }, { label: 'no id' }] }) });
+  assert.equal(await tools.diary_list_months.handler({}, CTX), '2026-07, 2026-11');
+});
+
 test('diary_append exists only with the feature port, is a write, and passes only text/title/timezone', async () => {
   const appended = [];
   const { tools } = harness({ diaryAppend: async (body) => { appended.push(body); return { day: '2026-09-17' }; } });

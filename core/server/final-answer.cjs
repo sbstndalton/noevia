@@ -12,8 +12,8 @@ const URL_RE = /\bhttps?:\/\/[^\s<>"'`)\]}]+/gi;
 
 /** Whether the reply needs the no-tools final-answer round: the last tool round called tools (their results were
  *  never read), or a round after tool results wrote no answer text. Round 0 with no tools is not a tool reply. */
-function needsFinalPass({ round, toolCalls, hasContent }) {
-  if (toolCalls > 0) return round >= LAST_TOOL_ROUND;
+function needsFinalPass({ round, toolCalls, hasContent, lastToolRound = LAST_TOOL_ROUND }) {
+  if (toolCalls > 0) return round >= lastToolRound;
   return round > 0 && !hasContent;
 }
 
