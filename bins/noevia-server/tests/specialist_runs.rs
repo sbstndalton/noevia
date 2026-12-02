@@ -813,7 +813,7 @@ async fn pre_commit_cancel_race_returns_409_and_no_run_started_after_terminal() 
 
     let addr = r.addr;
     let spec_clone = spec_id.clone();
-    let post_fut = tokio::spawn(async move {
+    let mut post_fut = tokio::spawn(async move {
         send(
             addr,
             "POST",
@@ -827,8 +827,18 @@ async fn pre_commit_cancel_race_returns_409_and_no_run_started_after_terminal() 
     });
 
     // Wait deterministically until try_serve is inside MockEngine (/models),
-    // which is strictly between reserve() and commit().
-    engine.models_entered.notified().await;
+    // which is strictly between reserve() and commit(). If POST /runs returns
+    // early (e.g. 404 on fail-before), fail immediately instead of hanging.
+    tokio::select! {
+        _ = engine.models_entered.notified() => {}
+        res = &mut post_fut => {
+            let ans = res.unwrap();
+            panic!("POST /runs exited before reaching MockEngine: status={} body={}", ans.status, ans.body);
+        }
+        _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+            panic!("timed out waiting for POST /runs to reach MockEngine");
+        }
+    }
 
     let cancel_res = send(
         r.addr,
