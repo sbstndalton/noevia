@@ -625,7 +625,7 @@ async fn installed_list_with(
 ) -> Result<Vec<JValue>, ListFault> {
     let raw = data_rows(listing).ok_or(ListFault::Engine)?;
     let rows: Vec<&Value> = raw.iter().filter(|r| id_of(r).is_some()).collect();
-    let (pairs, roles) = {
+    let (pairs, roles, presets) = {
         let sizing = Arc::clone(sizing);
         let listing = listing.clone();
         tokio::task::spawn_blocking(move || {
@@ -633,6 +633,7 @@ async fn installed_list_with(
             (
                 long_pairs(data_rows(&listing).unwrap_or(&[]), presets.as_ref()),
                 crate::model_kind::roles_beside(sizing.presets_path()),
+                presets,
             )
         })
         .await
@@ -700,12 +701,34 @@ async fn installed_list_with(
         ("enabled", JValue::Bool(false)),
         ("reason", JValue::Str(MTP_UNVERIFIED.to_owned())),
     ]);
+    // noevia#3551: presets that name a projector get their two GGUF headers compared (cached; Unknown allows).
+    let fit_of = crate::model_files_fit::fits(
+        sizing,
+        rows.iter()
+            .filter(listed)
+            .filter(|r| string_at(r, "source").as_deref() == Some("preset"))
+            .filter_map(|r| {
+                let name = id_of(r)?;
+                // The presets read above: the fit never reads models.ini again.
+                let (preset_model, preset_mmproj) =
+                    presets.as_ref().map(|p| p.files(&name)).unwrap_or_default();
+                Some(crate::model_files_fit::Row {
+                    args: args_of(r),
+                    name,
+                    preset_model,
+                    preset_mmproj,
+                })
+            })
+            .collect(),
+    )
+    .await;
     let list = rows
         .iter()
         .filter(listed)
         .filter_map(|row| {
             let id = id_of(row)?;
             let name = id.as_str();
+            let projector_mismatch = fit_of.get(name).is_some_and(|f| f.is_mismatch());
             let file = file_for(scan, name);
             let sidecar = sidecars.contains(name.trim());
             let up = sidecar && sidecar_loaded.contains(name);
@@ -786,7 +809,18 @@ async fn installed_list_with(
             );
             put(
                 "servable",
-                JValue::Bool(servable(failed, missing, elsewhere, sidecar, system)),
+                JValue::Bool(
+                    servable(failed, missing, elsewhere, sidecar, system) && !projector_mismatch,
+                ),
+            );
+            // Additive (noevia#3551): why a model cannot be offered, when the files already say so.
+            put(
+                "loadProblem",
+                if projector_mismatch {
+                    JValue::Str(crate::model_files_fit::PROJECTOR_MISMATCH.to_owned())
+                } else {
+                    JValue::Null
+                },
             );
             Some(JValue::Obj(out))
         })

@@ -441,7 +441,7 @@ async fn the_installed_list_is_nodes_row_for_row() {
     assert!(head.contains("cache-control: no-store"));
     let mtp = json!({"supported":false,"enabled":false,"reason":MTP_REASON});
     let row = |extra: Value| {
-        let mut base = json!({"sizeGB":null,"shape":null,"loaded":false,"labels":[],"system":false,"mtp":mtp,"maxContext":null,"suggested":false,"status":"unloaded","failed":false,"missingFile":false,"servedElsewhere":false,"canDelete":false,"sidecarProtected":false,"source":"preset","chatCapable":true,"servable":true});
+        let mut base = json!({"sizeGB":null,"shape":null,"loaded":false,"labels":[],"system":false,"mtp":mtp,"maxContext":null,"suggested":false,"status":"unloaded","failed":false,"missingFile":false,"servedElsewhere":false,"canDelete":false,"sidecarProtected":false,"source":"preset","chatCapable":true,"servable":true,"loadProblem":null});
         for (k, v) in extra.as_object().unwrap() {
             base[k] = v.clone();
         }
@@ -689,4 +689,247 @@ async fn with_no_model_manager_the_answers_are_nodes_recorded_ones() {
     let v = parse(&body);
     assert_eq!(v["models"], Value::Null);
     assert!(v.get("estimateError").is_none());
+}
+
+// ── noevia#3551: a model whose projector does not fit its text model is not servable ──────────────
+
+mod gg {
+    fn s(t: &str) -> Vec<u8> {
+        let mut o = (t.len() as u64).to_le_bytes().to_vec();
+        o.extend_from_slice(t.as_bytes());
+        o
+    }
+    fn kv_str(k: &str, v: &str) -> Vec<u8> {
+        let mut o = s(k);
+        o.extend(8u32.to_le_bytes());
+        o.extend(s(v));
+        o
+    }
+    fn kv_u32(k: &str, v: u32) -> Vec<u8> {
+        let mut o = s(k);
+        o.extend(4u32.to_le_bytes());
+        o.extend(v.to_le_bytes());
+        o
+    }
+    fn file(kvs: &[Vec<u8>], infos: &[Vec<u8>]) -> Vec<u8> {
+        let mut o = b"GGUF".to_vec();
+        o.extend(3u32.to_le_bytes());
+        o.extend((infos.len() as u64).to_le_bytes());
+        o.extend((kvs.len() as u64).to_le_bytes());
+        kvs.iter().for_each(|k| o.extend(k));
+        infos.iter().for_each(|i| o.extend(i));
+        o
+    }
+    /// A text model of `embd` values per token.
+    pub fn text(embd: u32) -> Vec<u8> {
+        file(
+            &[
+                kv_str("general.architecture", "qwen35"),
+                kv_u32("qwen35.embedding_length", embd),
+            ],
+            &[],
+        )
+    }
+    fn info(name: &str, dims: &[u64]) -> Vec<u8> {
+        let mut o = s(name);
+        o.extend((dims.len() as u32).to_le_bytes());
+        for d in dims {
+            o.extend(d.to_le_bytes());
+        }
+        o.extend(0u32.to_le_bytes());
+        o.extend(0u64.to_le_bytes());
+        o
+    }
+    /// A Qwen3-VL projector producing `out` values per token, laid out as the real files on MS02 are:
+    /// `mm.0.*` and `mm.2.*` (no `mm.1.*`) and a 27-element bool array of deepstack flags, all false.
+    pub fn projector(out: u64) -> Vec<u8> {
+        let mut flags = s("clip.vision.is_deepstack_layers");
+        flags.extend(9u32.to_le_bytes());
+        flags.extend(7u32.to_le_bytes());
+        flags.extend(27u64.to_le_bytes());
+        flags.extend([0u8; 27]);
+        file(
+            &[
+                kv_str("general.architecture", "clip"),
+                kv_str("clip.projector_type", "qwen3vl_merger"),
+                kv_u32("clip.vision.projection_dim", out as u32),
+                flags,
+            ],
+            &[
+                info("mm.0.weight", &[4608, 4608]),
+                info("mm.0.bias", &[4608]),
+                info("mm.2.weight", &[4608, out]),
+                info("mm.2.bias", &[out]),
+            ],
+        )
+    }
+}
+
+fn projector_scan(ids: &[&str]) -> Value {
+    json!({
+        "sidecarNames": [],
+        "sidecarLoaded": [],
+        "scan": ids.iter().map(|id| json!({"modelId":id,"sections":[id],"bytes":1000000000u64,"shape":{"arch":"qwen35"}})).collect::<Vec<_>>(),
+    })
+}
+
+fn flags3551(v: &Value, name: &str) -> (Value, Value) {
+    let r = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == name)
+        .unwrap();
+    (r["servable"].clone(), r["loadProblem"].clone())
+}
+
+#[tokio::test]
+async fn a_model_whose_projector_does_not_fit_is_hidden_until_its_preset_is_fixed() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path(), None);
+    let models = d.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("t.gguf"), gg::text(2560)).unwrap();
+    std::fs::write(models.join("bad.gguf"), gg::projector(2048)).unwrap();
+    std::fs::write(models.join("good.gguf"), gg::projector(2560)).unwrap();
+    let ini = |vis_mmproj: &str| {
+        format!(
+            "version = 1\n[vis]\nmodel = /models/t.gguf\nmmproj = {vis_mmproj}\n[vis-ok]\nmodel = /models/t.gguf\nmmproj = /models/good.gguf\n[vis-lib]\nmodel = /models/t.gguf\nmmproj = /library/held-models/x.gguf\n[plain]\nmodel = /models/t.gguf\n"
+        )
+    };
+    std::fs::write(d.path().join("models.ini"), ini("/models/bad.gguf")).unwrap();
+    // The router never reports a failure: it has not tried, or it forgot after a restart.
+    let listing = json!({"data":[
+        {"id":"vis","source":"preset","status":{"value":"unloaded"}},
+        {"id":"vis-ok","source":"preset","status":{"value":"unloaded"}},
+        {"id":"vis-lib","source":"preset","status":{"value":"unloaded"}},
+        {"id":"plain","source":"preset","status":{"value":"unloaded"}},
+    ]});
+    let (np, _n) = node(projector_scan(&["vis", "vis-ok", "vis-lib", "plain"])).await;
+    let (ep, _e) = router(listing).await;
+    let addr = front(d.path(), np, Some(ep)).await;
+    let (status, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
+    assert_eq!(status, 200, "{body}");
+    let v = parse(&body);
+    let (yes, no, none) = (json!(true), json!(false), Value::Null);
+    assert_eq!(flags3551(&v, "vis"), (no, json!("projector_mismatch")));
+    // chatCapable is unchanged by the projector.
+    let vis = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "vis")
+        .unwrap();
+    assert_eq!(vis["chatCapable"], yes);
+    // A fitting projector, no projector, and a projector the front cannot see (/library) stay offered.
+    assert_eq!(flags3551(&v, "vis-ok"), (yes.clone(), none.clone()));
+    assert_eq!(flags3551(&v, "plain"), (yes.clone(), none.clone()));
+    assert_eq!(flags3551(&v, "vis-lib"), (yes.clone(), none));
+    // The list left its answer for chat routing (a lookup, no file read).
+    assert!(noevia_server::model_files_fit_testing::cached_mismatch(
+        "vis"
+    ));
+    assert!(!noevia_server::model_files_fit_testing::cached_mismatch(
+        "vis-ok"
+    ));
+    // The manual load of the mismatched model is refused before the engine is touched.
+    let (status, body) = post_json(addr, "/api/models/load", r#"{"name":"vis"}"#).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("projector"), "{body}");
+    // Someone fixes models.ini: the same model comes back on its own, no restart.
+    std::fs::write(d.path().join("models.ini"), ini("/models/good.gguf")).unwrap();
+    let (_, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
+    assert_eq!(flags3551(&parse(&body), "vis"), (yes, Value::Null));
+    assert!(!noevia_server::model_files_fit_testing::cached_mismatch(
+        "vis"
+    ));
+    // Removing the projector line altogether clears a cached mismatch too.
+    std::fs::write(d.path().join("models.ini"), ini("/models/bad.gguf")).unwrap();
+    let _ = call(addr, "GET", "/api/models/installed", ADMIN).await;
+    assert!(noevia_server::model_files_fit_testing::cached_mismatch(
+        "vis"
+    ));
+    std::fs::write(
+        d.path().join("models.ini"),
+        "version = 1\n[vis]\nmodel = /models/t.gguf\n",
+    )
+    .unwrap();
+    let _ = call(addr, "GET", "/api/models/installed", ADMIN).await;
+    assert!(!noevia_server::model_files_fit_testing::cached_mismatch(
+        "vis"
+    ));
+}
+
+async fn post_json(addr: SocketAddr, path: &str, body: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let req = format!("POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{ADMIN}Origin: http://{addr}\r\nX-CSRF-Token: csrf\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    let (h, b) = text.split_once("\r\n\r\n").unwrap();
+    (
+        h.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        b.to_string(),
+    )
+}
+
+/// Evidence aid, not a gate (noevia#3551 list-request time): `FIT_BENCH_DIR=<dir>` holds `pairs.txt`
+/// (`label|text|projector`) and the header copies under `models/`. Times `GET /api/models/installed`
+/// with one preset row per pair: the first request, warm ones, and the first after models.ini changed.
+/// `cargo test -p noevia-server --test model_state_reads fit_bench -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn fit_bench() {
+    let Ok(src) = std::env::var("FIT_BENCH_DIR") else {
+        return;
+    };
+    let pairs = std::fs::read_to_string(format!("{src}/pairs.txt")).unwrap();
+    let rows: Vec<(String, String, String)> = pairs
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .enumerate()
+        .map(|(i, l)| {
+            let mut c = l.split('|');
+            let (_, t, p) = (c.next().unwrap(), c.next().unwrap(), c.next().unwrap());
+            (format!("row{i}"), t.to_owned(), p.to_owned())
+        })
+        .collect();
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path(), None);
+    let ini = |extra: &str| {
+        let mut s = String::from("version = 1\n");
+        for (name, t, p) in &rows {
+            s.push_str(&format!(
+                "[{name}]\nmodel = /models/{}\nmmproj = /models/{}\n",
+                t.trim_start_matches("models/"),
+                p.trim_start_matches("models/")
+            ));
+        }
+        s.push_str(extra);
+        s
+    };
+    std::fs::write(d.path().join("models.ini"), ini("")).unwrap();
+    let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    let listing = json!({"data": ids.iter().map(|id| json!({"id":id,"source":"preset","status":{"value":"unloaded"}})).collect::<Vec<_>>()});
+    let (np, _n) = node(projector_scan(&ids)).await;
+    let (ep, _e) = router(listing).await;
+    let models = format!("{src}/models");
+    let addr = front_with(d.path(), np, Some(ep), &[("LLAMACPP_MODELS_PATH", &models)]).await;
+    let timed = |label: &'static str| async move {
+        let t = std::time::Instant::now();
+        let (status, _, _) = call(addr, "GET", "/api/models/installed", ADMIN).await;
+        assert_eq!(status, 200);
+        println!("BENCH {label}: {:?}", t.elapsed());
+    };
+    timed("first request (cold)").await;
+    for _ in 0..3 {
+        timed("warm request").await;
+    }
+    std::fs::write(d.path().join("models.ini"), ini("; edited\n")).unwrap();
+    timed("first request after models.ini changed").await;
+    timed("warm request").await;
 }
