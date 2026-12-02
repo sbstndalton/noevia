@@ -625,6 +625,8 @@ pub struct FullCatalogue {
 /// for a box on an OAuth server: whether a turn may be offered this box. A box on the Nextcloud MCP server needs the
 /// account's own Nextcloud connection to be usable (`nextcloud_usable`, #3492); the box's tools could only fail
 /// otherwise, whichever way the box was chosen.
+/// Difference from Node (rs#769 review F3): this also applies to every hand-picked box, so a hand-picked box on a
+/// non-directory OAuth server whose box id differs from its server id is dropped here; Node keeps it. Conservative.
 pub fn toolbox_ready(b: &Toolbox, oauth_ids: &[String], nextcloud_usable: bool) -> bool {
     let server = b.server.as_deref();
     (b.source == "builtin" || server.is_none_or(|s| !oauth_ids.iter().any(|o| o == s)))
