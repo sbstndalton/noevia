@@ -1471,8 +1471,14 @@ mod tests {
             ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:1".to_owned()),
             ("UI_DATA_DIR", dir.path().display().to_string()),
             ("PUBLIC_ORIGIN", "http://127.0.0.1:3000".to_owned()),
-            ("NOEVIA_START_ID", "start-test".to_owned()),
-            ("NOEVIA_PROJECT_STORE_TOKEN", "tok-test".to_owned()),
+            (
+                "NOEVIA_START_ID",
+                "0123456789abcdef0123456789abcdef".to_owned(),
+            ),
+            (
+                "NOEVIA_PROJECT_STORE_TOKEN",
+                "synthetic-store-token-0123456789abcdef".to_owned(),
+            ),
         ]);
         let user_dir = dir.path().join("users").join(user_id);
         std::fs::create_dir_all(&user_dir).unwrap();
