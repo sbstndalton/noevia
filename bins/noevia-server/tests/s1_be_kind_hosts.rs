@@ -367,10 +367,17 @@ model = /models/dspark-draft.gguf
             ("LLAMACPP_MODELS_PATH", models_dir.display().to_string()),
             ("NOEVIA_CHAT_EXECUTOR", "native".into()),
             ("NOEVIA_RUST_CHAT_PREPARE", "1".into()),
+            ("NOEVIA_RUST_ADMISSION_LATCH", "rust".into()),
+            ("NOEVIA_RUST_LOAD_REFUSAL", "rust".into()),
             ("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".into()),
         ],
     )
     .await;
+    let _ = noevia_server::model_maint::admission_latch::install(
+        &front.app.config.maint,
+        front.app.config.autotune.as_ref(),
+        false,
+    );
 
     let (status, body) = write(
         front.addr,
