@@ -1137,6 +1137,17 @@ impl Drop for Lock {
 static LOCK_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 fn take_lock(file: &Path, wait: Duration) -> std::io::Result<Lock> {
+    take_lock_with(file, wait, LOCK_STALE, |_| {})
+}
+
+/// [`take_lock`] with the stale age and a hook that runs between "this lock is stale" and the
+/// takeover, which is where another writer's own takeover and fresh lock can land (tests use it).
+fn take_lock_with(
+    file: &Path,
+    wait: Duration,
+    stale_after: Duration,
+    before_takeover: impl Fn(&Path),
+) -> std::io::Result<Lock> {
     let path = lock_path(file);
     let started = Instant::now();
     loop {
@@ -1160,10 +1171,14 @@ fn take_lock(file: &Path, wait: Duration) -> std::io::Result<Lock> {
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > LOCK_STALE);
+                    .is_some_and(|age| age > stale_after);
+                // A takeover that moved nothing (the lock cannot be renamed) falls through to the
+                // wait, so a lock that can never be taken over cannot spin this loop.
                 if stale {
-                    let _ = std::fs::remove_file(&path);
-                    continue;
+                    before_takeover(&path);
+                    if take_over(&path, stale_after) {
+                        continue;
+                    }
                 }
                 if started.elapsed() > wait {
                     return Err(e);
@@ -1173,6 +1188,53 @@ fn take_lock(file: &Path, wait: Duration) -> std::io::Result<Lock> {
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Takes over a lock that looked stale (sbstndalton/noevia#2216). Deleting it by path could remove a
+/// lock another writer made in the moment since it was seen, so the file is first renamed to a name
+/// of this writer's own (atomic: it moves whatever is there now) and judged again: still stale, it
+/// is deleted; fresh, it is a live writer's and is put back (`hard_link` fails rather than replace a
+/// lock made in the meantime). False when nothing could be moved, so the caller waits instead.
+///
+/// Left: a writer that releases its lock inside the rename-to-link window finds no lock to remove,
+/// and the lock put back then stays until it is stale. That fails closed (writers wait, then the
+/// baseline is unknown), never two writers at once.
+fn take_over(path: &Path, stale_after: Duration) -> bool {
+    let claimed = PathBuf::from(format!(
+        "{}.stale.{}.{}",
+        path.display(),
+        std::process::id(),
+        LOCK_SERIAL.fetch_add(1, Ordering::Relaxed)
+    ));
+    match std::fs::rename(path, &claimed) {
+        Ok(()) => {}
+        // Gone already: another writer took it over (or its writer released it).
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    }
+    let stale = std::fs::metadata(&claimed)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > stale_after);
+    if !stale {
+        match std::fs::hard_link(&claimed, path) {
+            // Put back; or a newer lock is there, which stays.
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                // A filesystem without hard links: the live writer's lock cannot be put back.
+                // Class only (the path names no person), and the write it guards still settles.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "[models] a live reload lock could not be put back after a takeover ({:?})",
+                    e.kind()
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&claimed);
+    true
 }
 
 /// Atomic replace of `file` with `bytes` (0600) while holding its lock file.
@@ -1624,6 +1686,46 @@ mod tests {
         // Its own it does remove.
         drop(take_lock(&file, LOCK_WAIT).unwrap());
         assert!(!lock_path(&file).exists());
+    }
+
+    fn make_stale_lock(lock: &Path) {
+        std::fs::write(lock, "dead").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(lock)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_stale_takeover_never_removes_a_lock_another_writer_just_made() {
+        // sbstndalton/noevia#2216: two writers see the same stale lock; the other one takes it
+        // over and makes a fresh lock first; this one must not delete that fresh lock.
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("native-preset-reload-x.json");
+        let lock = lock_path(&file);
+        make_stale_lock(&lock);
+        let Err(err) = take_lock_with(&file, Duration::from_millis(100), LOCK_STALE, |p| {
+            // The other writer's takeover and fresh lock land after this one decided "stale".
+            std::fs::remove_file(p).unwrap();
+            std::fs::write(p, "live-writer").unwrap();
+        }) else {
+            panic!("the live writer's lock must be respected");
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), "live-writer");
+        // A lock that is still stale at takeover is removed and taken.
+        std::fs::remove_file(&lock).unwrap();
+        make_stale_lock(&lock);
+        drop(take_lock(&file, Duration::from_millis(100)).unwrap());
+        assert!(!lock.exists());
+        let leftovers: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".stale."))
+            .collect();
+        assert!(leftovers.is_empty(), "claimed lock files left behind");
     }
 
     /// Fast clocks for the tests: no heal unless asked, a short lock wait.

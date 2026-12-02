@@ -128,7 +128,21 @@ pub fn with_flag_named(
     name: &str,
     reply: server_account::Reply,
 ) -> server_account::Reply {
-    if !enabled || method != "GET" || path != "/api/features" || reply.status != 200 {
+    if !enabled {
+        return reply;
+    }
+    set_flag(method, path, name, true, reply)
+}
+
+/// Sets `flags.<name> = value` in a 200 `GET /api/features` reply.
+pub fn set_flag(
+    method: &str,
+    path: &str,
+    name: &str,
+    value: bool,
+    reply: server_account::Reply,
+) -> server_account::Reply {
+    if method != "GET" || path != "/api/features" || reply.status != 200 {
         return reply;
     }
     let Ok(mut doc) = wtf16::parse(&reply.body) else {
@@ -140,7 +154,7 @@ pub fn with_flag_named(
     let Some((_, JValue::Obj(flags))) = top.iter_mut().find(|(k, _)| k == "flags") else {
         return reply;
     };
-    wtf16::set(flags, name, JValue::Bool(true));
+    wtf16::set(flags, name, JValue::Bool(value));
     match wtf16::stringify(&doc) {
         Some(body) => server_account::Reply { body, ..reply },
         None => reply,
@@ -290,5 +304,28 @@ mod tests {
                 assert_eq!(out, base, "absent means byte for byte today's reply");
             }
         }
+    }
+
+    #[test]
+    fn set_flag_publishes_explicit_boolean_only_on_features_200() {
+        let base = features_reply(200);
+        let out = set_flag("GET", "/api/features", "agents", false, base.clone());
+        assert_eq!(
+            out.body,
+            r#"{"flags":{"toolGate":false,"routingModes":true,"agents":false}}"#
+        );
+        assert_eq!(
+            set_flag("POST", "/api/features", "agents", false, base.clone()),
+            base
+        );
+        assert_eq!(
+            set_flag("GET", "/api/admin/features", "agents", false, base.clone()),
+            base
+        );
+        let err = features_reply(503);
+        assert_eq!(
+            set_flag("GET", "/api/features", "agents", false, err.clone()),
+            err
+        );
     }
 }

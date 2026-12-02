@@ -15,8 +15,18 @@ use nix::unistd::Pid;
 use crate::env::Env;
 use crate::plan::{ChildSpec, Launch};
 
-/// The front's share of Docker's default 10 s stop: Core keeps 3 s for its shutdown hooks.
-pub const FRONT_STOP_DEADLINE: Duration = Duration::from_secs(5);
+/// The front's share of Docker's default 10 s stop: Core keeps 3 s for its shutdown hooks. The
+/// front drains in-flight requests for 5 s itself (noevia-server main.rs `DRAIN`), so it gets a
+/// second more before it is killed (sbstndalton/noevia#2362): a deadline equal to the drain killed
+/// every stop that ran the full drain.
+pub const FRONT_STOP_DEADLINE: Duration = Duration::from_secs(6);
+
+/// The front's own drain (noevia-server main.rs `DRAIN`) and Core's shutdown-hook budget
+/// (core shutdown-hooks.cjs), which the deadline is checked against.
+#[cfg(test)]
+const FRONT_DRAIN: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const CORE_HOOKS: Duration = Duration::from_secs(3);
 
 /// Best-effort signal to one process id.
 pub fn signal(pid: u32, sig: Signal) {
@@ -230,5 +240,18 @@ mod spawn_failure_tests {
         let denied = std::process::Command::new(&not_executable).spawn().err();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(denied.as_ref().map(spawn_failure_code), Some(126));
+    }
+}
+
+#[cfg(test)]
+mod stop_budget_tests {
+    use super::*;
+
+    /// sbstndalton/noevia#2362: the front is not killed before its own drain is over, and Core
+    /// still gets its shutdown hooks inside Docker's default 10 s stop.
+    #[test]
+    fn the_front_stop_deadline_outlasts_its_drain_and_leaves_core_its_hooks() {
+        assert!(FRONT_STOP_DEADLINE > FRONT_DRAIN);
+        assert!(FRONT_STOP_DEADLINE + CORE_HOOKS < Duration::from_secs(10));
     }
 }

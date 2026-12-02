@@ -84,6 +84,7 @@ tempfile = "3"
 server-auth = { path = "../../crates/server-auth" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "signal", "io-util", "fs"] }
 [dev-dependencies]
+toml = "0.9"
 tokio = { version = "1", features = ["test-util"] }
 proptest = "1"
 tower = { version = "0.5", features = ["util"] }
