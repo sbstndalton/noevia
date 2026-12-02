@@ -240,6 +240,7 @@ where
     .map_err(|_| "proc worker failed")?
 }
 
+#[cfg(test)]
 async fn read_fixed(path: &std::path::Path, first_line: bool) -> Result<String, &'static str> {
     read_fixed_with(path, first_line, None).await
 }
