@@ -379,7 +379,10 @@ mod tests {
         assert_eq!(clean_version("v1\u{1b}[31m.2"), Some("v1[31m.2".to_owned()));
         assert_eq!(clean_version(" \t\r "), None);
         let long = "x".repeat(500);
-        assert_eq!(clean_version(&long).map(|v| v.chars().count()), Some(VERSION_MAX));
+        assert_eq!(
+            clean_version(&long).map(|v| v.chars().count()),
+            Some(VERSION_MAX)
+        );
     }
 
     #[test]
