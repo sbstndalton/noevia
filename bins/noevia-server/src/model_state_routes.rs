@@ -702,26 +702,30 @@ async fn installed_list_with(
         ("reason", JValue::Str(MTP_UNVERIFIED.to_owned())),
     ]);
     // noevia#3551: presets that name a projector get their two GGUF headers compared (cached; Unknown allows).
-    let fit_of = crate::model_files_fit::fits(
-        sizing,
-        rows.iter()
-            .filter(listed)
-            .filter(|r| string_at(r, "source").as_deref() == Some("preset"))
-            .filter_map(|r| {
-                let name = id_of(r)?;
-                // The presets read above: the fit never reads models.ini again.
-                let (preset_model, preset_mmproj) =
-                    presets.as_ref().map(|p| p.files(&name)).unwrap_or_default();
-                Some(crate::model_files_fit::Row {
-                    args: args_of(r),
-                    name,
-                    preset_model,
-                    preset_mmproj,
-                })
+    let fit_rows: Vec<crate::model_files_fit::Row> = rows
+        .iter()
+        .filter(listed)
+        .filter(|r| string_at(r, "source").as_deref() == Some("preset"))
+        .filter_map(|r| {
+            let name = id_of(r)?;
+            // The presets read above: the fit never reads models.ini again.
+            let (preset_model, preset_mmproj) =
+                presets.as_ref().map(|p| p.files(&name)).unwrap_or_default();
+            Some(crate::model_files_fit::Row {
+                args: args_of(r),
+                name,
+                preset_model,
+                preset_mmproj,
             })
-            .collect(),
-    )
-    .await;
+        })
+        .collect();
+    let arch_of = crate::model_files_fit::architectures(sizing, fit_rows.clone()).await;
+    let fit_of = crate::model_files_fit::fits(sizing, fit_rows).await;
+    // noevia#3575: the architectures the engine cannot run (the operator's list and what a failed load
+    // taught). A failed model whose architecture is not held yet is looked into in the background.
+    let verdicts = Arc::clone(&app.config.maint.architectures);
+    app.config.maint.watch_architecture_build();
+    let mut to_look_into: Vec<String> = Vec::new();
     let list = rows
         .iter()
         .filter(listed)
@@ -729,6 +733,13 @@ async fn installed_list_with(
             let id = id_of(row)?;
             let name = id.as_str();
             let projector_mismatch = fit_of.get(name).is_some_and(|f| f.is_mismatch());
+            let header_arch = arch_of.get(name).cloned().flatten();
+            let unsupported_arch = header_arch.clone().filter(|a| verdicts.unsupported(a));
+            if unsupported_arch.is_none() && router_failed(row) {
+                if let Some(a) = &header_arch {
+                    to_look_into.push(a.clone());
+                }
+            }
             let file = file_for(scan, name);
             let sidecar = sidecars.contains(name.trim());
             let up = sidecar && sidecar_loaded.contains(name);
@@ -810,7 +821,9 @@ async fn installed_list_with(
             put(
                 "servable",
                 JValue::Bool(
-                    servable(failed, missing, elsewhere, sidecar, system) && !projector_mismatch,
+                    servable(failed, missing, elsewhere, sidecar, system)
+                        && !projector_mismatch
+                        && unsupported_arch.is_none(),
                 ),
             );
             // Additive (noevia#3551): why a model cannot be offered, when the files already say so.
@@ -818,13 +831,29 @@ async fn installed_list_with(
                 "loadProblem",
                 if projector_mismatch {
                     JValue::Str(crate::model_files_fit::PROJECTOR_MISMATCH.to_owned())
+                } else if unsupported_arch.is_some() {
+                    JValue::Str(crate::engine_architectures::LOAD_PROBLEM.to_owned())
                 } else {
                     JValue::Null
                 },
             );
+            // Additive (noevia#3575): which model type the engine cannot run, and why, in plain words.
+            if let Some(a) = &unsupported_arch {
+                put("architecture", JValue::Str(a.clone()));
+                put(
+                    "loadProblemReason",
+                    JValue::Str(format!(
+                        "This model's type ('{a}') isn't supported by the current engine yet."
+                    )),
+                );
+            }
             Some(JValue::Obj(out))
         })
         .collect();
+    for arch in to_look_into {
+        let verdicts = Arc::clone(&verdicts);
+        tokio::spawn(async move { verdicts.observe_failure(&arch).await });
+    }
     Ok(list)
 }
 

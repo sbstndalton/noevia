@@ -2259,7 +2259,13 @@ const AUTO_MSG: &str = "QA synthetic: explain step by step why the sky is blue";
 /// A native front with `good` (loaded) and `alt` served, Auto set up (Fast and Smart `good`), and
 /// two projects: `pa` is manual on `alt`, `pb` is manual on `good`.
 async fn per_chat_front(on: bool) -> TestFront {
-    let f = spawn_front(true, true, true, if on { &[PER_CHAT_FLAG] } else { &[] }).await;
+    per_chat_front_env(on, &[]).await
+}
+
+async fn per_chat_front_env(on: bool, more: &[(&str, &str)]) -> TestFront {
+    let mut env: Vec<(&str, &str)> = if on { vec![PER_CHAT_FLAG] } else { Vec::new() };
+    env.extend_from_slice(more);
+    let f = spawn_front(true, true, true, &env).await;
     f.engine.extra.lock().unwrap().push("alt".to_owned());
     std::fs::write(
         f.user_dir.join("auto-roles.json"),
@@ -3036,6 +3042,44 @@ async fn a_model_with_a_mismatched_projector_is_replaced_like_a_gone_one() {
     assert!(sse.contains(r#""why":"model_gone""#), "{sse}");
     assert_eq!(streamed_model(&f), "good");
     assert!(f.node.hits.lock().unwrap().is_empty());
+}
+
+/// noevia#3575: a model whose type the engine cannot run (the operator's list; the installed list or a
+/// load decision cached its architecture) is failed for chat routing, so a chat's saved model and an Auto
+/// role fall back with the usual note instead of failing the turn (and evicting the working model).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_type_the_engine_cannot_run_is_replaced_like_a_gone_one() {
+    let f = per_chat_front_env(
+        true,
+        &[("INFERENCE_UNSUPPORTED_ARCHITECTURES", "inkling2_loop")],
+    )
+    .await;
+    f.engine.extra.lock().unwrap().push("inkfail".to_owned());
+    noevia_server::model_files_fit_testing::seed_architecture("inkfail", "inkling2_loop");
+    // The chat's saved model.
+    let (st, sse) = per_chat_turn(&f, None, r#"{"model":"inkfail"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    let note = serde_json::json!({"role":"chat","was":"inkfail","now":"good","why":"load_failed"});
+    assert_eq!(m["fallbacks"][0], note, "{sse}");
+    assert_eq!(streamed_model(&f), "good");
+    // An Auto role assigned to it.
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"inkfail","smart":"inkfail"}"#,
+    )
+    .unwrap();
+    let (st, sse) = per_chat_turn(&f, None, "").await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""why":"model_gone""#), "{sse}");
+    assert_eq!(streamed_model(&f), "good");
+    assert!(f.node.hits.lock().unwrap().is_empty());
+    // A model of a supported type is not touched by the list.
+    f.engine.extra.lock().unwrap().push("fine".to_owned());
+    noevia_server::model_files_fit_testing::seed_architecture("fine", "qwen3");
+    let (st, sse) = per_chat_turn(&f, None, r#"{"model":"fine"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(streamed_model(&f), "fine");
 }
 
 /// A stand-in model manager: `GET /api/v1/models` answers the folder scan with a file for each name given.

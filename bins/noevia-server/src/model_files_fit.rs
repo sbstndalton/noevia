@@ -222,6 +222,100 @@ fn check_files(text: &Path, mmproj: &Path) -> Fit {
     }
 }
 
+/// The file's `general.architecture` (the first key of every GGUF writer; the read stops once it is
+/// known, so a few hundred bytes are read, never the tokenizer or the tensors).
+fn read_architecture(path: &Path) -> Result<String, &'static str> {
+    let mut stop =
+        |raw: &Raw, _key: &str| -> bool { string(raw, "general.architecture").is_some() };
+    let raw = gguf::read_raw_until(open(path)?, Some(LIMITS), &mut stop)
+        .map_err(|_| "header could not be read")?;
+    string(&raw, "general.architecture")
+        .map(str::to_owned)
+        .ok_or("model has no architecture")
+}
+
+fn arch_cache() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The last architecture seen for each model id (a map lookup: chat routing reads it on every turn).
+fn model_arch() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The architecture of one GGUF file, cached on the file's (path, size, mtime). Blocking. `None`: the
+/// header cannot be read (never a verdict).
+pub(crate) fn architecture_of_file(path: &Path) -> Option<String> {
+    let key = stamp(path)?;
+    if let Ok(map) = arch_cache().lock() {
+        if let Some(a) = map.get(&key) {
+            return Some(a.clone());
+        }
+    }
+    let arch = read_architecture(path).ok()?;
+    if let Ok(mut map) = arch_cache().lock() {
+        if map.len() > 512 {
+            map.clear();
+        }
+        map.insert(key, arch.clone());
+    }
+    Some(arch)
+}
+
+/// The text model's architecture for one installed row: its router launch arguments, else the preset.
+/// Blocking (a stat, and a header read on a cache miss).
+pub(crate) fn architecture_of_row(sizing: &Sizing, row: &Row) -> Option<String> {
+    let text = flag_value(&row.args, ["--model", "-m"])
+        .map(str::to_owned)
+        .or_else(|| row.preset_model.clone())?;
+    let (path, _) = sizing.local_file_path(&text)?;
+    let arch = architecture_of_file(&path);
+    if let Ok(mut map) = model_arch().lock() {
+        match &arch {
+            Some(a) => {
+                map.insert(row.name.clone(), a.clone());
+            }
+            None => {
+                map.remove(&row.name);
+            }
+        }
+    }
+    arch
+}
+
+/// [`architecture_of_row`] for every row, on a blocking thread.
+pub(crate) async fn architectures(
+    sizing: &std::sync::Arc<Sizing>,
+    rows: Vec<Row>,
+) -> HashMap<String, Option<String>> {
+    let sizing = std::sync::Arc::clone(sizing);
+    tokio::task::spawn_blocking(move || {
+        rows.into_iter()
+            .map(|row| {
+                let arch = architecture_of_row(&sizing, &row);
+                (row.name, arch)
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// The architecture the last list request or load decision found for `model` (a map lookup, no file
+/// read). A model never listed yet is `None`.
+pub(crate) fn cached_architecture(model: &str) -> Option<String> {
+    model_arch().lock().ok().and_then(|m| m.get(model).cloned())
+}
+
+/// Test seam: remember `arch` for `model`.
+pub(crate) fn seed_architecture(model: &str, arch: &str) {
+    if let Ok(mut map) = model_arch().lock() {
+        map.insert(model.to_owned(), arch.to_owned());
+    }
+}
+
 fn stamp(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta
@@ -285,6 +379,7 @@ fn flag_value<'a>(args: &'a [String], names: [&str; 2]) -> Option<&'a str> {
 
 /// One installed row to check: its router launch arguments and what its preset section names (the
 /// caller already read the presets, so nothing here reads models.ini).
+#[derive(Clone)]
 pub(crate) struct Row {
     pub name: String,
     pub args: Vec<String>,
@@ -820,5 +915,86 @@ mod tests {
         );
         assert!(!cached_mismatch(name));
         forget(name);
+    }
+
+    // ── noevia#3575: the architecture reader ──────────────────────────────────────────────────
+
+    /// A GGUF header (version 3, no tensors) with the given KV pairs.
+    fn gguf_header(pairs: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = b"GGUF".to_vec();
+        out.extend(3u32.to_le_bytes());
+        out.extend(0u64.to_le_bytes());
+        out.extend((pairs.len() as u64).to_le_bytes());
+        for p in pairs {
+            out.extend_from_slice(p);
+        }
+        out
+    }
+
+    fn file_with(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn the_architecture_is_read_from_the_header_and_cached_on_the_file() {
+        let d = tempfile::tempdir().unwrap();
+        let ink = file_with(
+            d.path(),
+            "ink.gguf",
+            &gguf_header(&[
+                kv_str("general.architecture", "inkling2_loop"),
+                kv_u32("inkling2_loop.embedding_length", 2048),
+            ]),
+        );
+        assert_eq!(architecture_of_file(&ink).as_deref(), Some("inkling2_loop"));
+        // The architecture first, then a tokenizer array this reader never gets to.
+        let plain = file_with(
+            d.path(),
+            "plain.gguf",
+            &gguf_header(&[kv_str("general.architecture", "qwen3")]),
+        );
+        assert_eq!(architecture_of_file(&plain).as_deref(), Some("qwen3"));
+        // The same file again is a cache hit (the cache is keyed on path, size and mtime).
+        assert_eq!(architecture_of_file(&plain).as_deref(), Some("qwen3"));
+    }
+
+    #[test]
+    fn an_unreadable_header_is_no_architecture_never_a_guess() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(architecture_of_file(&d.path().join("missing.gguf")), None);
+        assert_eq!(
+            architecture_of_file(&file_with(d.path(), "empty.gguf", b"")),
+            None
+        );
+        assert_eq!(
+            architecture_of_file(&file_with(d.path(), "junk.gguf", b"not a gguf file at all")),
+            None
+        );
+        // A header cut short, and one with no architecture key.
+        let full = gguf_header(&[kv_str("general.architecture", "inkling2_loop")]);
+        assert_eq!(
+            architecture_of_file(&file_with(d.path(), "cut.gguf", &full[..full.len() - 4])),
+            None
+        );
+        assert_eq!(
+            architecture_of_file(&file_with(
+                d.path(),
+                "noarch.gguf",
+                &gguf_header(&[kv_u32("general.file_type", 15)])
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn the_architecture_last_seen_for_a_model_is_a_lookup() {
+        seed_architecture("seen-model", "inkling2_loop");
+        assert_eq!(
+            cached_architecture("seen-model").as_deref(),
+            Some("inkling2_loop")
+        );
+        assert_eq!(cached_architecture("never-seen-model"), None);
     }
 }

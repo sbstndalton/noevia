@@ -245,6 +245,9 @@ pub struct Maint {
         crate::inference_budget::Mode,
         Arc<crate::inference_budget::Reader>,
     )>,
+    /// noevia#3575: the model architectures the engine cannot run (the operator's list and what a
+    /// failed load taught), checked before the router is touched.
+    pub(crate) architectures: Arc<crate::engine_architectures::Verdicts>,
 }
 
 impl std::fmt::Debug for Maint {
@@ -394,6 +397,44 @@ impl Maint {
             ));
         }
         let node = Arc::new(node);
+        let architectures = {
+            let engine: Option<Arc<dyn crate::engine_architectures::Engine>> =
+                match (llama, router.as_ref()) {
+                    (true, Some(r)) => {
+                        // The engine's log, through the model manager (`INFERENCE_ENGINE_CONTAINER`).
+                        let loader = first(get, &["MODEL_LOADER_URL"]).and_then(|url| {
+                            let container = get("INFERENCE_ENGINE_CONTAINER")
+                                .unwrap_or_default()
+                                .split(',')
+                                .map(str::trim)
+                                .find(|c| !c.is_empty())?
+                                .to_owned();
+                            Some(crate::engine_architectures::LoaderLogs {
+                                router: router::Router::new(url.trim_end_matches('/'), None)
+                                    .ok()?,
+                                token: get("MODEL_LOADER_TOKEN")
+                                    .filter(|t| !t.is_empty())
+                                    .and_then(|t| reqwest::header::HeaderValue::from_str(&t).ok())
+                                    .map(|mut t| {
+                                        t.set_sensitive(true);
+                                        t
+                                    }),
+                                container,
+                            })
+                        });
+                        Some(Arc::new(crate::engine_architectures::RouterEngine::new(
+                            r.clone(),
+                            loader,
+                        )))
+                    }
+                    _ => None,
+                };
+            Arc::new(crate::engine_architectures::Verdicts::from_lookup(
+                get,
+                data_dir.clone().filter(|_| llama),
+                engine,
+            ))
+        };
         Ok(Maint {
             kind,
             router,
@@ -432,6 +473,7 @@ impl Maint {
             recheck: evidence_recheck::Recheck::new(get)?,
             loads: load_refusal::Loads::from_lookup(get)?,
             inference_budget,
+            architectures,
         })
     }
 
