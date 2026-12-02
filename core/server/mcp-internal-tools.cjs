@@ -183,7 +183,7 @@ function createInternalTools(ports) {
         const out = await ports.diary('/months');
         const months = Array.isArray(out.months) ? out.months : [];
         if (!months.length) return 'The diary has no entries yet.';
-        return clip(months.map((m) => (typeof m === 'string' ? m : m.month)).filter(Boolean).join(', '));
+        return clip(months.map((m) => (typeof m === 'string' ? m : (m && (m.month || m.id)))).filter(Boolean).join(', '));
       },
     },
 
