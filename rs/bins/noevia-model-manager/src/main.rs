@@ -337,9 +337,9 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let host = (host_mode == "rust").then(|| {
-        Arc::new(tokio::sync::Mutex::new(
-            noevia_model_manager::host::HostHistory::default(),
-        ))
+        let mut history = noevia_model_manager::host::HostHistory::default();
+        history.set_hostname(noevia_model_manager::host::detect_hostname());
+        Arc::new(tokio::sync::Mutex::new(history))
     });
     // The engine machine's GPUs, engine container limit and other services' memory, published on
     // `GET /api/v1/host` for the automatic memory budget (read-only: sysfs and allowlisted Docker GETs).

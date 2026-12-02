@@ -31,6 +31,9 @@ pub struct HostPoint {
 pub struct HostResponse {
     pub current: Option<HostPoint>,
     pub history: Vec<HostPoint>,
+    /// Self-reported engine host name (additive; omitted when unknown or container-id only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
     /// The engine machine's GPUs, engine container limit and other services' memory (additive:
     /// nothing is added until the sampler has published a reading).
     #[serde(flatten)]
@@ -40,6 +43,7 @@ pub struct HostResponse {
 pub struct HostHistory {
     last_cpu: Option<(i64, i64)>,
     points: VecDeque<HostPoint>,
+    hostname: Option<String>,
     engine: Option<crate::engine_facts::EngineFacts>,
 }
 fn integer(raw: &str) -> Result<i64, &'static str> {
@@ -162,6 +166,10 @@ impl HostHistory {
     pub fn set_engine(&mut self, facts: crate::engine_facts::EngineFacts) {
         self.engine = Some(facts);
     }
+    /// Sets the self-reported host name published on `GET /api/v1/host`.
+    pub fn set_hostname(&mut self, hostname: Option<String>) {
+        self.hostname = hostname.and_then(|h| sanitize_hostname(&h));
+    }
     pub fn response(&self) -> HostResponse {
         HostResponse {
             current: self.points.back().cloned(),
@@ -171,6 +179,7 @@ impl HostHistory {
                 .skip(self.points.len().saturating_sub(RESPONSE_CAP))
                 .cloned()
                 .collect(),
+            hostname: self.hostname.clone(),
             engine: self.engine.clone().map(|mut facts| {
                 // How old the newest sample is, by this clock: a consumer treats a stale free-memory
                 // figure as unknown (the sampler may have stalled).
@@ -187,6 +196,50 @@ impl HostHistory {
     pub fn retained(&self) -> usize {
         self.points.len()
     }
+}
+
+/// Validates a self-reported host label: trimmed, 1..=60 chars, no control characters, and never a
+/// bare 12-hex-character Docker container ID (which carries no machine identity).
+pub fn sanitize_hostname(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 60
+        || trimmed.chars().any(|c| c < ' ' || c == '\u{7f}')
+    {
+        return None;
+    }
+    if trimmed.len() == 12 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Resolves the host name to report on `GET /api/v1/host` from explicit env (`NOEVIA_HOST_NAME`,
+/// `NOEVIA_ENGINE_NAME`), then `/proc/sys/kernel/hostname`, then `HOSTNAME`.
+pub fn detect_hostname_from(
+    env: &impl Fn(&str) -> Option<String>,
+    proc_hostname: &std::path::Path,
+) -> Option<String> {
+    for key in ["NOEVIA_HOST_NAME", "NOEVIA_ENGINE_NAME"] {
+        if let Some(name) = env(key).as_deref().and_then(sanitize_hostname) {
+            return Some(name);
+        }
+    }
+    if let Ok(raw) = std::fs::read_to_string(proc_hostname) {
+        if raw.len() <= 256 {
+            if let Some(name) = sanitize_hostname(&raw) {
+                return Some(name);
+            }
+        }
+    }
+    env("HOSTNAME").as_deref().and_then(sanitize_hostname)
+}
+
+pub fn detect_hostname() -> Option<String> {
+    detect_hostname_from(
+        &|k| std::env::var(k).ok(),
+        std::path::Path::new("/proc/sys/kernel/hostname"),
+    )
 }
 
 /// #1747: total GTT bytes in use across `<drm>/card*/device/mem_info_gtt_used` (connector
@@ -473,5 +526,57 @@ mod tests {
         history.record_gtt(Some(7_086_696_448));
         let json = serde_json::to_value(history.response()).unwrap();
         assert_eq!(json["current"]["gtt_used_gb"], 6.6);
+    }
+
+    #[test]
+    fn hostname_sanitization_and_detection_precedence() {
+        assert_eq!(sanitize_hostname("  ms02 \n"), Some("ms02".into()));
+        assert_eq!(sanitize_hostname("MS02"), Some("MS02".into()));
+        assert_eq!(sanitize_hostname(""), None);
+        assert_eq!(sanitize_hostname("4f8a9c1e2b3d"), None);
+        assert_eq!(sanitize_hostname("bad\x00host"), None);
+        assert_eq!(sanitize_hostname(&"a".repeat(61)), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let proc_h = dir.path().join("hostname");
+        std::fs::write(&proc_h, "ms02-kernel\n").unwrap();
+
+        let none_env = |_: &str| None;
+        assert_eq!(
+            detect_hostname_from(&none_env, &proc_h),
+            Some("ms02-kernel".into())
+        );
+        let engine_env = |k: &str| (k == "NOEVIA_ENGINE_NAME").then(|| "MS02-Env".into());
+        assert_eq!(
+            detect_hostname_from(&engine_env, &proc_h),
+            Some("MS02-Env".into())
+        );
+        let host_env = |k: &str| match k {
+            "NOEVIA_HOST_NAME" => Some("MS02-Host".into()),
+            "NOEVIA_ENGINE_NAME" => Some("MS02-Env".into()),
+            _ => None,
+        };
+        assert_eq!(
+            detect_hostname_from(&host_env, &proc_h),
+            Some("MS02-Host".into())
+        );
+
+        std::fs::write(&proc_h, "deadbeef1234\n").unwrap();
+        let fallback_env = |k: &str| (k == "HOSTNAME").then(|| "gpu-box".into());
+        assert_eq!(
+            detect_hostname_from(&fallback_env, &proc_h),
+            Some("gpu-box".into())
+        );
+
+        let mut history = HostHistory::default();
+        assert!(serde_json::to_value(history.response())
+            .unwrap()
+            .get("hostname")
+            .is_none());
+        history.set_hostname(Some("ms02".into()));
+        assert_eq!(
+            serde_json::to_value(history.response()).unwrap()["hostname"],
+            "ms02"
+        );
     }
 }

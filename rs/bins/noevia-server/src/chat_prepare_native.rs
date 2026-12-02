@@ -184,6 +184,9 @@ pub struct CatalogueRow {
     pub model_path: Option<String>,
     pub long_variant: Option<String>,
     pub long_loaded: bool,
+    /// False when the model's GGUF header or cached installed `kind` says it cannot chat
+    /// (e.g. an unlabelled drafter, embedding, reranker, projector or control vector).
+    pub chat_capable: bool,
 }
 
 /// Marks `missing_file` on the row of `model` when it is an unloaded preset the cached folder scan
@@ -314,7 +317,26 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
                 .collect();
             let loaded = router_loaded.contains(&id);
             let serving = labels.iter().any(|l| l == "embeddings" || l == "reranking");
-            if loaded && !serving && first_loaded.is_none() {
+            let model_path =
+                crate::model_state_routes::model_path(&crate::model_state_routes::args_of(row))
+                    .map(str::to_owned);
+            let file_path = model_path
+                .clone()
+                .or_else(|| presets.as_ref().and_then(|p| p.files(&id).0));
+            let header_kind = file_path
+                .as_deref()
+                .and_then(|p| crate::model_header_kind::cached_header_kind(&sizing, p));
+            let preset_flags = presets
+                .as_ref()
+                .map(|p| p.kind_flags(&id))
+                .unwrap_or_default();
+            let header_or_cached_non_chat = header_kind.is_some_and(|k| !k.is_chat_capable())
+                || preset_flags.embedding
+                || preset_flags.reranker
+                || crate::model_header_kind::cached_row_kind(&id)
+                    .is_some_and(|k| !k.is_chat_capable());
+            let chat_capable = !serving && !header_or_cached_non_chat;
+            if loaded && chat_capable && first_loaded.is_none() {
                 first_loaded = Some(id.clone());
             }
             let long_variant = long_for.get(id.as_str()).map(|s| (*s).to_owned());
@@ -328,9 +350,6 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
                 || crate::model_files_fit::cached_mismatch(&id);
             let preset =
                 crate::model_state_routes::string_at(row, "source").as_deref() == Some("preset");
-            let model_path =
-                crate::model_state_routes::model_path(&crate::model_state_routes::args_of(row))
-                    .map(str::to_owned);
             out.push(CatalogueRow {
                 failed,
                 // Set by `mark_missing_file`, and only for a model a turn names: the scan is never
@@ -343,6 +362,7 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
                 loaded,
                 long_variant,
                 long_loaded,
+                chat_capable,
             });
         }
         Some(EngineCatalogue {
@@ -2960,12 +2980,15 @@ fn non_chat_model_refusal(
     catalogue: Option<&EngineCatalogue>,
     model: &str,
 ) -> Option<Response<Body>> {
-    let labels = catalogue
-        .and_then(|c| c.rows.iter().find(|r| r.name == model))
+    let row = catalogue.and_then(|c| c.rows.iter().find(|r| r.name == model));
+    let labels = row
         .map(|r| JValue::Arr(r.labels.iter().map(|l| JValue::Str(l.clone())).collect()))
         .unwrap_or(JValue::Undefined);
     let sys_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
-    if is_chat_generation_model(&JValue::Str(model.to_owned()), &labels, &sys_roles).unwrap_or(true)
+    let row_allows_chat = row.is_none_or(|r| r.chat_capable);
+    if row_allows_chat
+        && is_chat_generation_model(&JValue::Str(model.to_owned()), &labels, &sys_roles)
+            .unwrap_or(true)
     {
         return None;
     }

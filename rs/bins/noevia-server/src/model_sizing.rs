@@ -411,6 +411,14 @@ struct Section {
 /// A section's canonical options, in insertion order.
 pub(crate) type Options = [(&'static str, String)];
 
+/// Per-section preset flags that bear on a model's `kind` (`models.ini`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PresetKindFlags {
+    pub embedding: bool,
+    pub reranker: bool,
+    pub mmproj: bool,
+}
+
 pub struct Presets {
     pub revision: String,
     /// The file's text as read (UTF-8, lossy), which `revision` hashes.
@@ -495,6 +503,52 @@ fn hex(text: &str) -> String {
 impl Presets {
     fn section(&self, name: &str) -> Option<&Section> {
         self.sections.iter().find(|s| s.name == name)
+    }
+
+    /// Preset-level kind flags for a single model section (`embedding`, `rerank`, `mmproj`,
+    /// `no-mmproj`). Never inspects model or file names.
+    pub fn kind_flags(&self, model: &str) -> PresetKindFlags {
+        let Some(section) = self.section(model) else {
+            return PresetKindFlags::default();
+        };
+        let flag = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
+            "" | "true" | "1" | "on" | "yes" => Some(true),
+            "false" | "0" | "off" | "no" => Some(false),
+            _ => None,
+        };
+        let mut out = PresetKindFlags::default();
+        let mut no_mmproj = false;
+        let end = section.end.min(self.lines.len());
+        for line in self.lines.get(section.start + 1..end).unwrap_or_default() {
+            let Some((key, value)) = option_of(line) else {
+                continue;
+            };
+            match key {
+                "embedding" | "embeddings" | "LLAMA_ARG_EMBEDDINGS" => {
+                    if let Some(on) = flag(value) {
+                        out.embedding = on;
+                    }
+                }
+                "rerank" | "reranking" | "LLAMA_ARG_RERANKING" => {
+                    if let Some(on) = flag(value) {
+                        out.reranker = on;
+                    }
+                }
+                "mmproj" | "mm" | "LLAMA_ARG_MMPROJ" => {
+                    out.mmproj = !value.trim().is_empty();
+                }
+                "no-mmproj" | "LLAMA_ARG_NO_MMPROJ" => {
+                    if let Some(on) = flag(value) {
+                        no_mmproj = on;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if no_mmproj {
+            out.mmproj = false;
+        }
+        out
     }
 
     /// Whether the preset keeps its KV cache in RAM: `no-kv-offload` set (or bare), or `kv-offload`
