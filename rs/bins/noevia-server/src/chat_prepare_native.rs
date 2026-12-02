@@ -34,9 +34,7 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use chat_prepare::offer::{self, OfferInput, ToolTurn};
 use chat_prepare::retrieval::{self, Answer as RetrievalAnswer, Loaded};
-use chat_prepare::roles::{
-    creative_move_is_free, is_chat_generation_model, missing_roles, stale_roles_error, Role,
-};
+use chat_prepare::roles::{creative_move_is_free, missing_roles, stale_roles_error, Role};
 use chat_prepare::shadow::{ShadowRetrieval, CODE_ROUTE_NOTE};
 use chat_prepare::toolboxes::{Toolbox, Writes};
 use chat_prepare::tools_mode::{is_public_tool_name, PRIVATE_CORE_TOOLS};
@@ -219,13 +217,14 @@ impl EngineCatalogue {
 
 /// Builds the local engine's served catalogue directly from `app.config.sizing.listing()` (no Node
 /// call) and adopts the first loaded chat model into `app.config.maint` if none is recorded yet.
-pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
+pub async fn served_catalogue_and_loaded(app: &Arc<App>) -> Option<EngineCatalogue> {
     let sizing = Arc::clone(&app.config.sizing);
     if sizing.kind() != server_stats::Kind::LlamaCpp {
         return None;
     }
     let listing = sizing.listing().await;
     crate::model_state_routes::data_rows(&listing)?;
+    let app_for_block = Arc::clone(app);
     let cat = tokio::task::spawn_blocking(move || {
         let raw = crate::model_state_routes::data_rows(&listing)?;
         let rows: Vec<_> = raw
@@ -246,6 +245,8 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             .filter(|r| crate::model_state_routes::available(r))
             .filter_map(|r| crate::model_state_routes::id_of(r))
             .collect();
+        let roles = crate::model_kind::roles_beside(sizing.presets_path());
+        let assigned = crate::model_roles::Assigned::read(&app_for_block);
         let mut out = Vec::new();
         let mut first_loaded: Option<String> = None;
         for row in rows {
@@ -255,13 +256,18 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             if crate::model_state_routes::hash_id(&id) || long_of.contains(id.as_str()) {
                 continue;
             }
-            let labels: Vec<String> = crate::model_state_routes::native_labels(row)
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
+            let labels: Vec<String> =
+                crate::model_state_routes::native_labels(row, &roles, &assigned)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
             let loaded = router_loaded.contains(&id);
-            let serving = labels.iter().any(|l| l == "embeddings" || l == "reranking");
-            if loaded && !serving && first_loaded.is_none() {
+            // #3516: the role checks' chat-model rule (assignments and launch flags), not only the
+            // embedding flag.
+            if loaded
+                && first_loaded.is_none()
+                && crate::model_state_routes::is_chat_pick(&roles, &assigned, &id, row)
+            {
                 first_loaded = Some(id.clone());
             }
             let long_variant = long_for.get(id.as_str()).map(|s| (*s).to_owned());
@@ -292,7 +298,7 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
 
 /// Returns the front's `last_loaded` model, adopting the first loaded chat model from the local
 /// engine's `/v1/models` if none has been recorded yet (fixes `skip manual-default` on fresh boot).
-pub async fn resolve_last_loaded(app: &App) -> Option<String> {
+pub async fn resolve_last_loaded(app: &Arc<App>) -> Option<String> {
     if let Some(existing) = app.config.maint.last_loaded() {
         return Some(existing);
     }
@@ -1853,15 +1859,15 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         if let Some(pm) = project_model {
-            let labels = catalogue
+            let labels: Vec<String> = catalogue
                 .as_ref()
                 .and_then(|c| c.rows.iter().find(|r| r.name == pm))
-                .map(|r| JValue::Arr(r.labels.iter().map(|l| JValue::Str(l.clone())).collect()))
-                .unwrap_or(JValue::Undefined);
+                .map(|r| r.labels.clone())
+                .unwrap_or_default();
             let sys_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
-            if !is_chat_generation_model(&JValue::Str(pm.clone()), &labels, &sys_roles)
-                .unwrap_or(true)
-            {
+            // #3516: assignments and launch flags decide, never the model's name.
+            let assigned = crate::model_roles::assigned(app).await;
+            if !crate::model_roles::is_chat_model(&sys_roles, &assigned, &pm, &labels) {
                 return Outcome::Response(json_error(
                     StatusCode::CONFLICT,
                     &format!(

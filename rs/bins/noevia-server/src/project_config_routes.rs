@@ -123,6 +123,12 @@ async fn run_config(work: Config) -> Response<Body> {
         _ => None,
     };
     let roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
+    // #3516: the assignments decide which models are not chat models, never their names.
+    let assigned = if named.is_some() {
+        crate::model_roles::assigned(&app).await
+    } else {
+        crate::model_roles::Assigned::default()
+    };
     // Track R14 step 4: NOEVIA_RUST_PROJECT_CATALOGUE (unset = core's published file); composed only
     // for a patch that reads it (icon, toolboxes).
     let catalogue_source = if over || !server_projects::config::reads_catalogue(&bytes) {
@@ -142,7 +148,12 @@ async fn run_config(work: Config) -> Response<Body> {
             .unwrap_or_else(|| "default".into());
         let known = |id: &str| provider_registered(&data_dir, &user, id);
         let chat = |name: &str| {
-            crate::model_kind::is_chat_generation_model(&roles, name, labels.as_deref())
+            crate::model_roles::is_chat_model(
+                &roles,
+                &assigned,
+                name,
+                labels.as_deref().unwrap_or_default(),
+            )
         };
         let env = server_projects::config::Env {
             catalogue: catalogue.as_ref(),
