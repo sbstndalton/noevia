@@ -307,7 +307,8 @@ mod tests {
             }
         };
         let dflt = |key: Option<&'static str>, keys: Option<&SecretKeys>| {
-            chat_row_key_in(dir.path(), keys, A, "dflt", true, env(key)).map(|s| s.as_str().to_owned())
+            chat_row_key_in(dir.path(), keys, A, "dflt", true, env(key))
+                .map(|s| s.as_str().to_owned())
         };
         assert_eq!(
             dflt(Some("sk-qa-deploy"), Some(&k)).as_deref(),
@@ -322,9 +323,16 @@ mod tests {
         }
         // A row id that is not the deployment's still reads its own row, never the deployment's key.
         assert_eq!(
-            chat_row_key_in(dir.path(), Some(&k), B, "prov-s", true, env(Some("sk-qa-deploy")))
-                .map(|s| s.as_str().to_owned())
-                .as_deref(),
+            chat_row_key_in(
+                dir.path(),
+                Some(&k),
+                B,
+                "prov-s",
+                true,
+                env(Some("sk-qa-deploy"))
+            )
+            .map(|s| s.as_str().to_owned())
+            .as_deref(),
             Some("sk-qa-shared")
         );
         assert_eq!(
