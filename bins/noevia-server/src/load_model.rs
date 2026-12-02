@@ -299,7 +299,7 @@ async fn load(app: &Arc<App>, router: &Router, name: &str) -> Answer {
         },
         None => None,
     };
-    let answer = loaded(router, name, lease.as_ref()).await;
+    let answer = loaded(app, router, name, lease.as_ref()).await;
     if let Some(lease) = lease {
         lease.release().await;
     }
@@ -307,6 +307,7 @@ async fn load(app: &Arc<App>, router: &Router, name: &str) -> Answer {
 }
 
 async fn loaded(
+    app: &Arc<App>,
     router: &Router,
     name: &str,
     lease: Option<&crate::model_maint::gate::Lease>,
