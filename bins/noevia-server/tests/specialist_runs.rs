@@ -1983,7 +1983,7 @@ async fn resume_client_disconnect_mid_decide_rolls_back_and_allows_retry() {
         .unwrap();
     let fut = noevia_server::router(Arc::clone(&r.app)).oneshot(req);
     assert!(
-        tokio::time::timeout(Duration::from_millis(250), fut)
+        tokio::time::timeout(Duration::from_millis(2000), fut)
             .await
             .is_err(),
         "expected handler future to be dropped while resolve_approval blocks on SQLite"
@@ -1991,7 +1991,7 @@ async fn resume_client_disconnect_mid_decide_rolls_back_and_allows_retry() {
 
     // Wait for spawn_blocking to hit BUSY_TIMEOUT and roll back InFlight -> Pending,
     // then release the SQLite lock and verify retry succeeds (200, not 409).
-    tokio::time::sleep(Duration::from_millis(5500)).await;
+    tokio::time::sleep(Duration::from_millis(4500)).await;
     locker.execute_batch("ROLLBACK").unwrap();
     drop(locker);
 
