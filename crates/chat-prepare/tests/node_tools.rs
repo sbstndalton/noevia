@@ -863,3 +863,86 @@ fn turns_match_node() {
         failed[..failed.len().min(4)].join("\n")
     );
 }
+
+#[test]
+fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
+    let mk_box = |id: &str, tool_name: &str| Toolbox {
+        id: id.to_string(),
+        tools: vec![JValue::obj([(
+            "function",
+            JValue::obj([("name", JValue::Str(tool_name.to_string()))]),
+        )])],
+    };
+    let boxes = vec![
+        mk_box("core", "time"),
+        mk_box("web-search", "web_search"),
+        mk_box("gdrive", "drive_search_files"),
+        mk_box("notes", "notes_list"),
+        mk_box("diary", "diary_read_month"),
+    ];
+    let project = JValue::obj([
+        ("toolsMode", JValue::Str("auto".to_string())),
+        (
+            "toolboxes",
+            JValue::Arr(vec![
+                JValue::Str("core".to_string()),
+                JValue::Str("web-search".to_string()),
+                JValue::Str("gdrive".to_string()),
+                JValue::Str("notes".to_string()),
+                JValue::Str("diary".to_string()),
+            ]),
+        ),
+    ]);
+    let writes = Writes::default();
+    let ready = |_: &Toolbox| true;
+    let turn = ToolTurn {
+        project: &project,
+        turn_toolboxes: None,
+        has_turn_toolboxes: false,
+        message: "list all the people mentioned in my diary",
+        history: &[],
+        boxes: &boxes,
+        writes: &writes,
+        automatic_ready: &ready,
+        local: true,
+        strip_private: false,
+        cloud_ungranted: false,
+        compact_only: false,
+        diary_extras_id: None,
+    };
+    let sel = offer::select(&turn);
+    // Router topK=3 picked three other high-scoring boxes, omitting diary.
+    let ranked = vec![
+        "web-search".to_string(),
+        "gdrive".to_string(),
+        "notes".to_string(),
+    ];
+    let model = JValue::Null;
+    let policy_blocks = |_: &str, _: bool| false;
+    let prefill = |_: &JValue, _: Option<&str>| 100_000usize;
+    let offered = offer::offer(
+        &turn,
+        &sel,
+        OfferInput {
+            router_enabled: true,
+            ranked: Some(ranked),
+            top_k: 3,
+            model: &model,
+            machine_scope: None,
+            policy_blocks: &policy_blocks,
+            prefill: &prefill,
+        },
+    )
+    .unwrap();
+    assert!(offered.routing.routed, "expected routing.routed == true");
+    assert!(
+        offered.routing.ids.iter().any(|id| id == "diary"),
+        "expected diary pinned in routing.ids, got {:?}",
+        offered.routing.ids
+    );
+    assert!(
+        offered.offered.iter().any(|id| id == "diary"),
+        "expected diary in offered, got {:?}",
+        offered.offered
+    );
+}
