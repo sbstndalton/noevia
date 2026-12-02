@@ -180,7 +180,7 @@ fn pass(
 
 fn failed_table(report: &mut Report, name: &str, e: &StoreError) {
     let why = match e {
-        StoreError::Corrupt => DAMAGED,
+        StoreError::Corrupt | StoreError::Unsupported => DAMAGED,
         StoreError::Busy => BUSY,
         _ => UNWRITABLE,
     };
@@ -356,5 +356,15 @@ mod tests {
         assert!(!changed);
         assert_eq!((again.current, again.rotated, again.upgraded), (3, 0, 0));
         assert_eq!(failures.len(), 3);
+    }
+
+    #[test]
+    fn unsupported_provider_file_records_damaged() {
+        let mut report = Report::default();
+        failed_table(&mut report, "user_providers:u1", &StoreError::Unsupported);
+        assert_eq!(
+            report.failures,
+            vec![("user_providers:u1".to_owned(), None, DAMAGED)]
+        );
     }
 }

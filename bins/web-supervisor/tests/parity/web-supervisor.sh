@@ -673,6 +673,8 @@ stop() {
     # Force a stuck front to exit before signalling Core; never overlap owners.
     # sbstndalton/noevia#2362: the front drains for 5 s itself, so it gets 6 s of wall time
     # (EPOCHREALTIME, microseconds; SECONDS counts whole seconds, so a +5 deadline could fire at 4 s).
+    # EPOCHREALTIME formats with LC_NUMERIC's decimal separator; pin LC_ALL=C so ${EPOCHREALTIME/./} stays an integer.
+    local LC_ALL=C
     local front_deadline_us=$(( ${EPOCHREALTIME/./} + 6000000 ))
     while kill -0 "$front_pid" 2>/dev/null; do
       if [ "${EPOCHREALTIME/./}" -ge "$front_deadline_us" ]; then
