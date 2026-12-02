@@ -1550,7 +1550,11 @@ impl Workspaces {
             match fs::symlink_metadata(join(tree, name)) {
                 Ok(m) if m.is_dir() => {}
                 Err(e) if optional && e.kind() == io::ErrorKind::NotFound => return None,
-                _ => return Some(format!("the clone\u{2019}s {name} is not a plain directory")),
+                _ => {
+                    return Some(format!(
+                        "the clone\u{2019}s {name} is not a plain directory"
+                    ))
+                }
             }
         }
         let file = join(&objects, "info/alternates");
@@ -1584,7 +1588,10 @@ impl Workspaces {
                 join(&objects, line)
             };
             if own.is_none() || realpath(&named) != own {
-                return Some("its .git/objects/info/alternates names objects outside the source repository".into());
+                return Some(
+                    "its .git/objects/info/alternates names objects outside the source repository"
+                        .into(),
+                );
             }
         }
         None

@@ -1298,7 +1298,10 @@ fn a_clone_whose_alternates_name_another_repository_is_not_released() {
     shell(&["commit", "-q", "-m", "leak"], &tree);
     stuck_with(&release_n(&ws, 1), ".git/objects/info/alternates");
     assert!(tree.exists(), "the tree is kept for inspection");
-    assert!(!in_source(&blob), "the other repository's object was copied");
+    assert!(
+        !in_source(&blob),
+        "the other repository's object was copied"
+    );
 
     // `.git/objects` a link to the other repository's objects.
     let tree = claim_n(&ws, &run, 2);
