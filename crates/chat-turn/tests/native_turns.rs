@@ -2041,6 +2041,119 @@ fn an_engine_that_never_answers_ends_the_turn_at_the_deadline() {
     }
 }
 
+/// `case` with `key` of its object set to `value`.
+fn with(case: &JValue, key: &str, value: JValue) -> JValue {
+    let mut out = case.clone();
+    js::set(&mut out, key, value);
+    out
+}
+
+/// #3494 (live QA), on the native executor's own path: the gate's prefetched search carried the whole question,
+/// citation instruction included ("... released? Cite your sources."), and the client was sent only the first 300
+/// characters of the result, so the sources a reply cited could not be checked. The recorded `gate_prefetch` turn,
+/// with its read swapped for a search the gate prefetches with the whole message as the query.
+#[test]
+fn a_prefetched_search_runs_a_cleaned_query_and_the_client_gets_up_to_4000_characters() {
+    let f = fixture();
+    let JValue::Arr(cases) = f.get("cases") else {
+        panic!()
+    };
+    let case = cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("gate_prefetch"))
+        .unwrap();
+    let question = "What is the latest stable version of the Rust programming language, and when was it released? Cite your sources.";
+    let cleaned = "What is the latest stable version of the Rust programming language, and when was it released";
+    let long = format!(
+        "{{\"results\":[{{\"url\":\"https://example.invalid/rust\",\"content\":\"{}\"}}]}}",
+        "Rust 1.100.1 stable. ".repeat(600)
+    );
+    // The turn: the gate prefetches `drive_search_files` with the question as the query.
+    let mut prepared = case.get("handoff").get("prepared").clone();
+    js::set(
+        &mut prepared,
+        "gate",
+        js::obj([
+            ("tool", js::s("drive_search_files")),
+            ("prefetch", js::obj([("query", js::s(question))])),
+        ]),
+    );
+    let handoff = with(case.get("handoff"), "prepared", prepared);
+    // What Node's bridge recorded for the read: the cleaned arguments and the long result, then the scrub of the
+    // messages the turn holds (the result framed for the model, reduced to the model's cap).
+    let ran_args = js::stringify(&js::obj([("query", js::s(cleaned))]));
+    let JValue::Arr(bridge) = case.get("bridge") else {
+        panic!()
+    };
+    let reduced = chat_turn::reduce::reduce_tool_result(&long, 8000).text;
+    let framed = js::from_units(&prompt_framing::framing::frame_untrusted(
+        &js::to_units("tool result"),
+        &js::to_units("drive_search_files"),
+        &js::to_units(&reduced),
+    ));
+    let mut bridge = bridge.clone();
+    let mut run = with(&bridge[0], "name", js::s("drive_search_files"));
+    js::set(&mut run, "args", js::s(ran_args.clone()));
+    js::set(&mut run, "text", js::s(long.clone()));
+    bridge[0] = run;
+    let JValue::Arr(held) = bridge[1].get("messages").clone() else {
+        panic!()
+    };
+    let held: Vec<JValue> = held
+        .into_iter()
+        .map(|m| match m.get("role").as_str() {
+            Some("tool") => js::obj([("role", js::s("tool")), ("content", js::s(framed.clone()))]),
+            _ => m,
+        })
+        .collect();
+    bridge[1] = with(&bridge[1], "messages", JValue::Arr(held));
+    let JValue::Arr(stubs) = case.get("stubs") else {
+        panic!()
+    };
+    let stubs: Vec<JValue> = stubs
+        .iter()
+        .map(|s| {
+            if s.get("op").as_str() == Some("policy") {
+                with(s, "name", js::s("drive_search_files"))
+            } else {
+                s.clone()
+            }
+        })
+        .collect();
+    let mut turn = with(case, "handoff", handoff);
+    turn = with(&turn, "bridge", JValue::Arr(bridge));
+    turn = with(&turn, "stubs", JValue::Arr(stubs));
+
+    let (script, _) = replay(&f, &turn);
+    let events: Vec<JValue> = script
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::parse(e).unwrap())
+        .collect();
+    let chip = events
+        .iter()
+        .find(|e| e.get("type").as_str() == Some("tool"))
+        .expect("the tool chip");
+    assert_eq!(
+        chip.get("args").as_str(),
+        Some(ran_args.as_str()),
+        "the chip shows the query that ran, with no citation instruction"
+    );
+    let result = events
+        .iter()
+        .find(|e| e.get("type").as_str() == Some("tool_result"))
+        .expect("the tool result");
+    let text = result.get("text").as_str().unwrap();
+    assert_eq!(
+        js::len(text),
+        4000,
+        "the client gets 4000 characters, not 300"
+    );
+    assert_eq!(text, js::slice(&long, 4000));
+}
+
 // ── #3570 ───────────────────────────────────────────────────────────────────
 
 fn case_named(f: &JValue, name: &str) -> JValue {

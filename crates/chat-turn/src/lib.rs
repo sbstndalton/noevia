@@ -26,6 +26,7 @@
 
 pub mod after;
 pub mod cap;
+pub mod client_result;
 pub mod effort;
 pub mod event;
 pub mod gate;

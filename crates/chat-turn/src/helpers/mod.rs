@@ -51,7 +51,7 @@ pub use final_answer::{
     fallback_text, needs_final_pass, source_links, FINAL_ANSWER_NOTE, LAST_TOOL_ROUND, MAX_SOURCES,
 };
 pub use route_notes::{tool_route_notes, RouteInput};
-pub use search_query::{clean_search_args, clean_search_query};
+pub use search_query::{clean_prefetch_args, clean_search_args, clean_search_query};
 
 /// The UTF-16 code units of a JS string held as `&str` (a mapped lone surrogate is its one unit).
 pub fn units(text: &str) -> Vec<u16> {
