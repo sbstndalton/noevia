@@ -520,6 +520,23 @@ fn preset_maintenance_needs_an_idle_engine_unless_forced() {
 }
 
 #[test]
+fn an_admin_force_unload_passes_during_a_preset_reload_and_the_reload_keeps_admission() {
+    // sbstndalton/noevia#2133 item 4: the memory watchdog's force must not wait out a reload.
+    let mut s = with_loaded(CODE);
+    assert_eq!(s.begin_maintenance(0, false), Ok(()));
+    assert_eq!(s.admin_unload(1, CODE, false), Err(Refusal::EngineBusy));
+    assert_eq!(s.admin_unload(2, CODE, true), Ok(()));
+    // The reload's maintenance state is untouched: nothing new is admitted until it ends.
+    assert!(s.in_maintenance());
+    assert!(matches!(
+        s.arrive(4, CODE, WaitKind::Request, None, 1000),
+        Arrival::Queued { .. }
+    ));
+    s.end_maintenance();
+    assert!(!s.switching());
+}
+
+#[test]
 fn a_forced_preset_reload_ends_every_live_lease() {
     let mut s = with_loaded(CODE);
     let l = lease(s.arrive(0, CODE, WaitKind::Lease, None, 1000));
