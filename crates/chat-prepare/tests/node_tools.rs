@@ -868,10 +868,15 @@ fn turns_match_node() {
 fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
     let mk_box = |id: &str, tool_name: &str| Toolbox {
         id: id.to_string(),
+        label: id.to_string(),
+        source: "builtin".to_string(),
+        in_app: true,
+        server: None,
         tools: vec![JValue::obj([(
             "function",
             JValue::obj([("name", JValue::Str(tool_name.to_string()))]),
         )])],
+        reads: vec![tool_name.to_string()],
     };
     let boxes = vec![
         mk_box("core", "time"),

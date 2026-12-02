@@ -264,8 +264,6 @@ pub fn create_folder(
     })
 }
 
-/// storage-client.cjs `writeFile(conn, path, bytes, { ifMatch, ifNoneMatch })`.
-
 /// Infer the WebDAV `Content-Type` header from a file path's extension.
 pub fn content_type_for(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -280,6 +278,7 @@ pub fn content_type_for(path: &str) -> &'static str {
     }
 }
 
+/// storage-client.cjs `writeFile(conn, path, bytes, { ifMatch, ifNoneMatch })`.
 pub fn write_file(
     c: &Connection,
     raw: &str,
@@ -824,7 +823,7 @@ mod tests {
         assert_eq!(t.header(0, "If-None-Match").as_deref(), Some("*"));
         assert_eq!(
             t.header(0, "Content-Type").as_deref(),
-            Some("application/octet-stream")
+            Some("text/markdown; charset=utf-8")
         );
         assert_eq!(t.header(0, "Content-Length").as_deref(), Some("5"));
         assert_eq!(

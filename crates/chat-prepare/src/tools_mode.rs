@@ -477,49 +477,39 @@ mod tests {
 
     #[test]
     fn diary_local_carry_respects_turns_and_privacy() {
+        let mk_entry = |role: &str, content: &str, name: Option<&str>| Entry {
+            role: role.to_string(),
+            content: content.to_string(),
+            name: name.map(str::to_string),
+            applied: false,
+            declined: false,
+            target: None,
+            args: None,
+        };
         let boxes = vec![Toolbox {
             id: "diary".to_string(),
+            label: "diary".to_string(),
+            source: "builtin".to_string(),
+            in_app: true,
+            server: None,
             tools: vec![JValue::obj([(
                 "function",
                 JValue::obj([("name", JValue::Str("diary_read_month".to_string()))]),
             )])],
+            reads: vec!["diary_read_month".to_string()],
         }];
         let mut history = vec![
-            Entry {
-                role: "user".to_string(),
-                content: "check entries".to_string(),
-                name: None,
-            },
-            Entry {
-                role: "tool".to_string(),
-                content: "ok".to_string(),
-                name: Some("diary_read_month".to_string()),
-            },
-            Entry {
-                role: "user".to_string(),
-                content: "summarize".to_string(),
-                name: None,
-            },
-            Entry {
-                role: "user".to_string(),
-                content: "list all the people mentioned".to_string(),
-                name: None,
-            },
+            mk_entry("user", "check entries", None),
+            mk_entry("tool", "ok", Some("diary_read_month")),
+            mk_entry("user", "summarize", None),
+            mk_entry("user", "list all the people mentioned", None),
         ];
         // 2 turns after the diary tool call (3 user turns in history total) -> carried.
         assert!(carried_local_diary(&history, &boxes));
 
         // 4 turns after (add 2 more user turns so the diary call is 4+ turns ago) -> drops.
-        history.push(Entry {
-            role: "user".to_string(),
-            content: "another question".to_string(),
-            name: None,
-        });
-        history.push(Entry {
-            role: "user".to_string(),
-            content: "yet another question".to_string(),
-            name: None,
-        });
+        history.push(mk_entry("user", "another question", None));
+        history.push(mk_entry("user", "yet another question", None));
         assert!(!carried_local_diary(&history, &boxes));
 
         // Non-private chat never carries or adds diary.
