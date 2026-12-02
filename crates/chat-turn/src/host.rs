@@ -274,6 +274,12 @@ pub trait Host: Sync {
     fn confirm_call(&self) -> impl Future<Output = bool> + Send {
         async { true }
     }
+    /// #3570: whether a turn whose gate prefetch gave a usable result answers from it with no model-chosen
+    /// tool round, and one that gave nothing or failed gets at most one. On by default; a host turns it off
+    /// to get the earlier rounds (up to three) back.
+    fn answer_from_prefetch(&self) -> bool {
+        true
+    }
     /// #3570: the turn's one timing line (`[stages] ...`, stage names and milliseconds only), when it ends.
     /// The default writes it to stderr with the server's other `[...]` lines.
     fn stage_log(&self, line: &str) {
