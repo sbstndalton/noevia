@@ -125,13 +125,14 @@ pub fn chat_row_key(
     keys: Option<&SecretKeys>,
     user: &str,
     provider_id: &str,
+    ai_providers: bool,
 ) -> Option<Zeroizing<String>> {
     if provider_id == default_provider_id() {
         return None;
     }
     let keys = keys?;
     let row = find_row(data_dir, user, provider_id, Some(keys))?;
-    if !crate::provider_routes::is_enabled(&row.raw) {
+    if !server_reasoning_settings::read::is_provider_enabled(&row.raw, ai_providers) {
         return None;
     }
     Some(row.key).filter(|k| !k.is_empty())
@@ -253,7 +254,7 @@ mod tests {
             ),
         );
         let read = |user: &str, row: &str| {
-            chat_row_key(dir.path(), Some(&k), user, row).map(|s| s.as_str().to_owned())
+            chat_row_key(dir.path(), Some(&k), user, row, true).map(|s| s.as_str().to_owned())
         };
         assert_eq!(read(A, "prov-a").as_deref(), Some("sk-qa-private"));
         assert_eq!(read(A, "prov-s").as_deref(), Some("sk-qa-shared"));
@@ -270,7 +271,7 @@ mod tests {
         assert_eq!(read(A, "missing"), None);
         assert_eq!(read(A, &default_provider_id()), None);
         assert_eq!(
-            chat_row_key(dir.path(), None, A, "prov-a").map(|_| ()),
+            chat_row_key(dir.path(), None, A, "prov-a", true).map(|_| ()),
             None
         );
     }

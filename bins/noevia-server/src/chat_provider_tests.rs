@@ -111,7 +111,14 @@ fn member() -> User {
 }
 
 fn front_rows<'a>(script: &'a Script, dir: &Path, k: Option<SecretKeys>) -> FrontRows<&'a Script> {
-    FrontRows::new(script, dir.to_path_buf(), USER.into(), "default".into(), k)
+    FrontRows::new(
+        script,
+        dir.to_path_buf(),
+        USER.into(),
+        "default".into(),
+        k,
+        true,
+    )
 }
 
 #[test]
@@ -325,7 +332,7 @@ fn front_rows_read_the_files_as_they_are_now() {
     );
     let script = Script::admin();
     let admin = script.0.lock().unwrap().clone().unwrap();
-    let found = row_of(dir.path(), USER, "qa-provider", "default").expect("own row");
+    let found = row_of(dir.path(), USER, "qa-provider", "default", true).expect("own row");
     let Plan::Provider(c) = plan(&frame(HOSTED), &facts(Some(&admin), Some(&found), "")) else {
         panic!("not cut")
     };
@@ -455,6 +462,7 @@ fn front_rows_open_bound_keys_only_on_their_own_row() {
         OTHER.into(),
         "default".into(),
         Some(keys()),
+        true,
     );
     assert_eq!(as_other.key("qa-provider"), None);
 }
@@ -474,18 +482,21 @@ fn shared_rows_and_the_default_id() {
         false,
         &own_row("", "https://qa-own.example", ""),
     );
-    let r = row_of(dir.path(), USER, "qa-provider", "default").unwrap();
+    let r = row_of(dir.path(), USER, "qa-provider", "default", true).unwrap();
     assert_eq!(r.get("baseUrl").as_str(), Some("https://qa-shared.example"));
     assert!(r.get("shared").truthy());
-    assert_eq!(row_of(dir.path(), USER, "default", "default"), None);
-    assert_eq!(row_of(dir.path(), USER, "qa-missing", "default"), None);
+    assert_eq!(row_of(dir.path(), USER, "default", "default", true), None);
+    assert_eq!(
+        row_of(dir.path(), USER, "qa-missing", "default", true),
+        None
+    );
     let script = Script::member();
-    let (account, row) = read_facts(&&script, dir.path(), USER, "qa-provider", "default");
+    let (account, row) = read_facts(&&script, dir.path(), USER, "qa-provider", "default", true);
     assert_eq!(account, Some(member()));
     assert!(row.is_some());
     script.set(None);
     assert_eq!(
-        read_facts(&&script, dir.path(), USER, "qa-provider", "default"),
+        read_facts(&&script, dir.path(), USER, "qa-provider", "default", true),
         (None, None),
         "no row is read for an inactive account"
     );
