@@ -1,7 +1,7 @@
 //! core thinking-budget.cjs's numbers (#1475, #1477). The stream wrapper there (`capReasoning`) cuts a
 //! reply's reasoning and asks again; it belongs with the chat turn's retry and is not here.
 
-/// core `THINKING_CAP_TOKENS`.
+/// core `THINKING_CAP_TOKENS` (`high: 4096` since sbstndalton/noevia#3572).
 pub const LOW: u64 = 512;
 pub const DEFAULT: u64 = 2048;
 pub const HIGH: u64 = 4096;

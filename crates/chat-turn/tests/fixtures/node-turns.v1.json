@@ -10,7 +10,7 @@
   "server/chat-title.cjs": "a330976306fa56bc797d1ea8ce685fa425a371669f153cb9b029b064624e2d3c",
   "server/final-answer.cjs": "a182d9a1b41503f94bd2f71dd43987eb02d8d60c757ae79ad93555d4f7636e5f",
   "server/reasoning-effort.cjs": "5b877d8e4a2ce08b9ec4431546dc7fac1b55d8a474cc8acc8de2870cf9a7ba43",
-  "server/thinking-budget.cjs": "621da97193ec8325ef4b104b19e412cd72b307bf150f83d96ab3eaa42d058881",
+  "server/thinking-budget.cjs": "27b1f9e392ce170209818a287d7e0d8d187b9b9d468e5920d8e56391779a79f0",
   "server/tool-exchange.cjs": "52517288017df598ae68ca7c7a048e9fe5d5d887678b1cb1208d66e3ec31f61a",
   "server/toolboxes.cjs": "f2be13090ecb2efc3fb3e49c090108e94b7218e6dc3d6ff8b3224773f5d3b121",
   "server/announced-action.cjs": "7da6f49743edd9ba02c2f1cd68349d3c8a639995d77a139d0f1011fd61eeabe5",

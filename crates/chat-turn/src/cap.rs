@@ -36,7 +36,8 @@ pub fn remaining_cap(cap: Option<u64>, spent_chars: u64) -> Option<u64> {
     if cap == 0 {
         return Some(0);
     }
-    let spent = spent_chars.div_ceil(CHARS_PER_TOKEN);
+    // At the same 2.5 chars a token the cap itself counts with (#3534), so a round is never handed back more than it spent.
+    let spent = spent_chars.saturating_mul(10).div_ceil(CHARS_PER_TOKEN_TENTHS);
     Some(cap.min(MIN_ROUND_THINKING_TOKENS.max(cap.saturating_sub(spent))))
 }
 
@@ -157,9 +158,10 @@ impl Cap {
         if self.answered {
             return false;
         }
+        // A live count of 0 (some providers send it on every chunk) is not a measurement: the estimate decides.
         match self.live_tokens {
-            Some(n) => n > self.cap_tokens,
-            None => self.reasoning_chars > self.limit_chars,
+            Some(n) if n > 0 => n > self.cap_tokens,
+            _ => self.reasoning_chars > self.limit_chars,
         }
     }
 
@@ -201,16 +203,15 @@ impl Cap {
     }
 }
 
-/// A token count a frame reports: a whole number, zero or more.
+/// A token count a frame reports, as Node reads it: a JSON number that is a whole, safe integer, zero or more.
+/// Strings (`""`, `"5000"`), booleans and the rest are ignored, not coerced.
 fn live_count(v: &JValue) -> Option<u64> {
-    if matches!(v, JValue::Null | JValue::Undefined) {
+    let JValue::Num(x) = v else {
         return None;
-    }
-    let x = crate::js::to_number(v);
+    };
     // An f64 that is a whole, safe, non-negative number: the cast is exact.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    (x.is_finite() && x.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&x))
-        .then_some(x as u64)
+    (x.is_finite() && x.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(x)).then_some(*x as u64)
 }
 
 /// `evt?.choices?.[0]?.delta`: an array's first item, or an object's `"0"` key, as JS reads `[0]`.
@@ -252,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_later_round_gets_what_the_earlier_rounds_left_with_a_floor_never_above_the_cap() {
-        let chars = |tokens: u64| tokens * CHARS_PER_TOKEN;
+        let chars = |tokens: u64| tokens * CHARS_PER_TOKEN_TENTHS / 10;
         assert_eq!(
             remaining_cap(Some(512), 0),
             Some(512),
@@ -311,7 +312,7 @@ mod tests {
             spent += write(remaining_cap(Some(budget), spent));
             each += write(Some(budget));
         }
-        let allowed = (budget + 2 * MIN_ROUND_THINKING_TOKENS) * CHARS_PER_TOKEN;
+        let allowed = (budget + 2 * MIN_ROUND_THINKING_TOKENS) * CHARS_PER_TOKEN_TENTHS / 10;
         assert!(
             spent <= allowed,
             "one budget across the rounds: {spent} chars, at most {allowed}"
