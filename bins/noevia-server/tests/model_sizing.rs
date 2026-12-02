@@ -470,7 +470,6 @@ async fn nothing_is_written_and_signed_out_device_and_disabled_kinds_answer_like
     for (m, p) in [
         ("POST", "/api/models/estimate?model=m"),
         ("PUT", "/api/models/preset/suggest?model=m"),
-        ("HEAD", "/api/models/estimate?model=m"),
         ("GET", "/api/models/estimate/?model=m"),
         ("GET", "/api/models/preset/suggest/?model=m"),
         // #2210: GET evidence is the front's; port 9: its other methods are the refusal table's.

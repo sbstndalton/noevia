@@ -301,7 +301,6 @@ async fn residual_methods_are_native_and_substantive_routes_keep_their_owner() {
     );
     assert!(h.contains("cache-control: no-store"));
     for (m, p) in [
-        ("HEAD", CAPABILITIES),
         ("POST", CAPABILITIES),
         ("POST", HARDWARE),
         ("PUT", HARDWARE),
@@ -310,18 +309,14 @@ async fn residual_methods_are_native_and_substantive_routes_keep_their_owner() {
         // #2210: GET evidence is the front's; port 9: its other methods are the refusal table's.
         ("POST", "/api/models/evidence?model=m"),
         ("POST", "/api/models/estimate?model=m"),
-        ("HEAD", "/api/models/preset/suggest?model=m"),
         ("GET", "/api/models/estimate/"),
         ("PUT", "/api/models/preset"),
-        ("HEAD", "/api/models/preset"),
         ("GET", "/api/models/preset/"),
         ("PUT", "/api/models/inference-budget"),
         ("POST", "/api/models/autotune"),
-        ("HEAD", "/api/models/autotune"),
         ("GET", "/api/models/autotune/"),
         ("GET", "/api/models/calibration/"),
         ("POST", "/api/model-manager/models"),
-        ("HEAD", "/api/model-manager/models"),
         ("GET", "/api/model-manager/models/"),
         ("GET", "/api/model-manager"),
         // Normalization must not turn a substantive Node executor into an unmatched response.

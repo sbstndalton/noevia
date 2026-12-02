@@ -122,7 +122,7 @@ fn now_ms() -> i64 {
 impl World {
     fn pages(&self) -> usize {
         self.mine
-            .list_pages(&self.space, None, None, 0)
+            .list_pages(&self.space, None, None, 0, None)
             .unwrap()
             .total
     }

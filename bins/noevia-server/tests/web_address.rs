@@ -163,6 +163,36 @@ async fn instance_trailing_slash_answers_as_the_canonical_route() {
 }
 
 #[tokio::test]
+async fn every_web_address_route_answers_a_trailing_slash_as_its_canonical_path() {
+    // sbstndalton/noevia#2412: /api/admin/web-address/ was 503 "unavailable" signed out (and signed
+    // in) while /api/admin/web-address answered 401 or the view.
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    let app = app(dir.path());
+    put(&db, "instance_id", "synthetic-instance");
+    let cookie = format!("cowork_session={SESSION}");
+    for (path, auth) in [
+        ("/api/admin/web-address", None),
+        ("/api/admin/web-address", Some(("cookie", cookie.as_str()))),
+        ("/.well-known/webauthn", None),
+        ("/api/instance", None),
+    ] {
+        let canonical = get(&app, path, auth).await;
+        assert_ne!(canonical.0, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert_eq!(
+            get(&app, &format!("{path}/"), auth).await,
+            canonical,
+            "{path}/ signed in: {}",
+            auth.is_some()
+        );
+    }
+    assert_eq!(
+        get(&app, "/api/admin/web-address/", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
 async fn admin_gate_and_missing_instance_fail_closed_without_a_write() {
     let dir = tempfile::tempdir().unwrap();
     let db = seed(dir.path());

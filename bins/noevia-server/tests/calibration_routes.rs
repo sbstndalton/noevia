@@ -285,7 +285,8 @@ async fn auth_role_account_and_csrf_precede_every_fact_operation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn method_confirmation_and_budget_order_skip_all_metadata_and_launches() {
     let (_d, f, up, e) = rig().await;
-    for method in ["HEAD", "PUT", "DELETE", "OPTIONS"] {
+    // #2398: HEAD is GET's (tests/head_mirrors_get.rs).
+    for method in ["PUT", "DELETE", "OPTIONS"] {
         assert_eq!(write(f.addr, method, PATH, ADMIN, "{bad").await.0, 405);
     }
     // Node's own refusals, in its order (tests/fixtures/calibration-start-node.json).
