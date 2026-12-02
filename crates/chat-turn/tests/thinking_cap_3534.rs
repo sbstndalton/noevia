@@ -132,26 +132,57 @@ fn a_stale_zero_live_count_on_every_chunk_leaves_the_character_estimate_on() {
     // floor(4096 * 2.5) = 10,240, so the cap cuts although every frame says 0 tokens (as core does).
     let mut cap = Cap::new(4096);
     let zero = r#""usage":{"completion_tokens":0}"#;
-    assert!(matches!(cap.step(Some(&usage_frame(6000, zero))), Step::Pass(_)));
-    assert!(matches!(cap.step(Some(&usage_frame(6000, zero))), Step::Cut { cut: Cut::Cap, .. }));
+    assert!(matches!(
+        cap.step(Some(&usage_frame(6000, zero))),
+        Step::Pass(_)
+    ));
+    assert!(matches!(
+        cap.step(Some(&usage_frame(6000, zero))),
+        Step::Cut { cut: Cut::Cap, .. }
+    ));
     // Under the estimate it passes.
     let mut cap = Cap::new(4096);
-    assert!(matches!(cap.step(Some(&usage_frame(100, zero))), Step::Pass(_)));
+    assert!(matches!(
+        cap.step(Some(&usage_frame(100, zero))),
+        Step::Pass(_)
+    ));
 }
 
 #[test]
 fn only_json_numbers_that_are_whole_and_not_negative_count_as_a_live_count() {
     // Node: Number.isSafeInteger(n) && n >= 0. Strings, booleans, fractions and negatives are ignored, so the
     // character estimate decides (few chars: pass; and none of them can force a cut at 1 char).
-    for bad in [r#""""#, r#""5000""#, "false", "true", "5000.5", "-1", "null", "{}", "[5000]"] {
+    for bad in [
+        r#""""#,
+        r#""5000""#,
+        "false",
+        "true",
+        "5000.5",
+        "-1",
+        "null",
+        "{}",
+        "[5000]",
+    ] {
         let mut cap = Cap::new(4096);
         let usage = format!(r#""usage":{{"completion_tokens":{bad}}}"#);
-        assert!(matches!(cap.step(Some(&usage_frame(1, &usage))), Step::Pass(_)), "{bad} must be ignored");
+        assert!(
+            matches!(cap.step(Some(&usage_frame(1, &usage))), Step::Pass(_)),
+            "{bad} must be ignored"
+        );
         // And an ignored value does not hide the estimate: a long reasoning still cuts.
-        assert!(matches!(cap.step(Some(&usage_frame(11_000, &usage))), Step::Cut { cut: Cut::Cap, .. }), "{bad}");
+        assert!(
+            matches!(
+                cap.step(Some(&usage_frame(11_000, &usage))),
+                Step::Cut { cut: Cut::Cap, .. }
+            ),
+            "{bad}"
+        );
     }
     // An invalid completion_tokens falls through to timings.predicted_n, as in Node.
     let mut cap = Cap::new(4096);
     let both = r#""usage":{"completion_tokens":""},"timings":{"predicted_n":5000}"#;
-    assert!(matches!(cap.step(Some(&usage_frame(1, both))), Step::Cut { cut: Cut::Cap, .. }));
+    assert!(matches!(
+        cap.step(Some(&usage_frame(1, both))),
+        Step::Cut { cut: Cut::Cap, .. }
+    ));
 }

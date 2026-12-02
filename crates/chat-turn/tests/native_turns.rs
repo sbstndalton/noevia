@@ -2070,12 +2070,12 @@ fn thinking_each_round(case: &JValue, chars: usize) -> JValue {
     c
 }
 
-/// noevia#3570: three tool rounds and the final answer, each thinking 300 tokens (750 chars at 2.5 a token, #3534), ask for what is left of the one
+/// noevia#3570: three tool rounds and the final answer, each thinking 300 tokens, ask for what is left of the one
 /// budget, not for the whole cap each (recorded: 2048 four times before). The turn logs where its time went.
 #[test]
 fn the_rounds_of_a_reply_share_one_thinking_budget_and_the_turn_logs_its_stages() {
     let f = fixture();
-    let case = thinking_each_round(&case_named(&f, "final_pass"), 750);
+    let case = thinking_each_round(&case_named(&f, "final_pass"), 1200);
     let (script, ended) = replay(&f, &case);
     assert!(matches!(ended, Ended::Done));
     let caps: Vec<f64> = sent(&script)
