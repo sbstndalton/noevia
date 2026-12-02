@@ -255,6 +255,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::set_flag(&request.method, &request.path, "agents", false, r);
+            let r = crate::chat_model::with_flag_named(
+                app.config.ai_providers,
+                &request.method,
+                &request.path,
+                "aiProviders",
+                r,
+            );
             account_response(r)
         }
         Outcome::Pass => {

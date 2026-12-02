@@ -52,10 +52,10 @@ const DEADLINE: Duration = Duration::from_secs(8);
 const REPLY_CAP: usize = 8 * 1024 * 1024;
 /// #1209: provider addresses are short.
 const MAX_BASE_URL: usize = 2048;
-const MODELS_MAX: usize = 100;
+pub(crate) const MODELS_MAX: usize = 100;
 /// core chatgpt-oauth.cjs `KIND`.
 const CHATGPT_KIND: &str = "chatgpt-oauth";
-const NOT_APPROVED: &str =
+pub(crate) const NOT_APPROVED: &str =
     "Provider origin is not approved for member connections; contact an administrator.";
 /// undici's messages, which Node passes on as `e.message`.
 const FETCH_FAILED: &str = "fetch failed";
@@ -285,6 +285,39 @@ fn client() -> Option<&'static reqwest::Client> {
 }
 
 /// What the probe got: Node's `{ ok, status, body }` or the thrown message.
+pub(crate) enum ProbeModelsError {
+    InvalidUrl(&'static str),
+    NotApproved,
+    ProviderStatus(u16),
+    Thrown(&'static str),
+}
+
+/// Shared `/v1/models` probe used by both `POST /api/providers/test` and the background status
+/// poller. Enforces `http(s)://`, length limit, SSRF origin approval (`admin` vs member), no
+/// redirects, 8 s deadline and 8 MiB reply cap.
+pub(crate) async fn probe_models_endpoint(
+    admin: bool,
+    base_url: &str,
+    key: &str,
+) -> Result<JValue, ProbeModelsError> {
+    let base = trimmed_address(base_url);
+    if !http_prefixed(&base) {
+        return Err(ProbeModelsError::InvalidUrl("valid baseUrl required"));
+    }
+    if wtf16::len(&base) > MAX_BASE_URL {
+        return Err(ProbeModelsError::InvalidUrl("baseUrl is too long"));
+    }
+    if !endpoint_approved(admin, &base) {
+        return Err(ProbeModelsError::NotApproved);
+    }
+    let url = format!("{}/v1/models", base.strip_suffix("/v1").unwrap_or(&base));
+    match probe(&url, key).await {
+        Probe::Reply { ok: true, body, .. } => Ok(body),
+        Probe::Reply { status, .. } => Err(ProbeModelsError::ProviderStatus(status)),
+        Probe::Thrown(message) => Err(ProbeModelsError::Thrown(message)),
+    }
+}
+
 pub(crate) enum Probe {
     Reply { ok: bool, status: u16, body: JValue },
     Thrown(&'static str),
@@ -452,12 +485,8 @@ pub async fn serve(
             }
         }
     }
-    let url = format!(
-        "{}/v1/models",
-        base_url.strip_suffix("/v1").unwrap_or(&base_url)
-    );
-    match probe(&url, &key).await {
-        Probe::Reply { ok: true, body, .. } => {
+    match probe_models_endpoint(admin, &base_url, &key).await {
+        Ok(body) => {
             let models = model_ids(&body, MODELS_MAX)
                 .into_iter()
                 .map(JValue::Str)
@@ -467,8 +496,12 @@ pub async fn serve(
                 &JValue::obj([("ok", JValue::Bool(true)), ("models", JValue::Arr(models))]),
             )
         }
-        Probe::Reply { status, .. } => error(502, &format!("provider returned {status}")),
-        Probe::Thrown(message) => error(502, message),
+        Err(ProbeModelsError::InvalidUrl(msg)) => error(400, msg),
+        Err(ProbeModelsError::NotApproved) => error(400, NOT_APPROVED),
+        Err(ProbeModelsError::ProviderStatus(status)) => {
+            error(502, &format!("provider returned {status}"))
+        }
+        Err(ProbeModelsError::Thrown(message)) => error(502, message),
     }
 }
 
