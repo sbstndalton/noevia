@@ -1938,11 +1938,8 @@ async fn the_front_refuses_a_model_whose_header_names_an_unsupported_architectur
     }
     // A supported header, an unreadable one and a file that is not there: none is refused for its architecture.
     for name in ["qwen", "junk", "gone"] {
-        match maint.load_decision(name, None).await {
-            LoadDecision::Refused(body) => {
-                assert_ne!(body["code"], "unsupported_architecture", "{name}: {body}");
-            }
-            _ => {}
+        if let LoadDecision::Refused(body) = maint.load_decision(name, None).await {
+            assert_ne!(body["code"], "unsupported_architecture", "{name}: {body}");
         }
     }
 }
