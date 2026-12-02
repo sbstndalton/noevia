@@ -23,15 +23,15 @@ fn missing_mandatory_capability_refuses_before_startup() {
 /// the telemetry feature (which brings the sampler the restart-error test expects).
 #[test]
 fn native_routing_feature_is_declared() {
-    let manifest = include_str!("../Cargo.toml");
-    let features = manifest
-        .split("\n[")
-        .find(|section| section.starts_with("features]"))
-        .unwrap_or_else(|| panic!("Cargo.toml has no [features] table"));
-    let declaration = features
-        .lines()
-        .find(|line| line.starts_with("native-routing = ["))
+    let manifest: toml::Table = include_str!("../Cargo.toml").parse().unwrap();
+    let declaration = manifest
+        .get("features")
+        .and_then(toml::Value::as_table)
+        .unwrap_or_else(|| panic!("Cargo.toml has no [features] table"))
+        .get("native-routing")
+        .and_then(toml::Value::as_array)
         .unwrap_or_else(|| panic!("the native-routing feature is no longer declared"));
+    let declaration = format!("{declaration:?}");
     assert!(
         declaration.contains("native-telemetry"),
         "native-routing no longer includes the sampler paths: {declaration}"

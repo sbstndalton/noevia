@@ -85,7 +85,7 @@ not the whole route/auth/store corpus, a mutation campaign or a network test.
 boundary UTF-8 cases compare to the native decoder. Named `CAP_LAST_CHUNK` records
 the accepted Node last-chunk overflow difference, separate from zero-difference
 cases. Preview split-surrogate, JSON depth, paging, retry exclusions and admission
-release have focused Rust coverage. STORAGE_PATH_IMPL=wasm and per-user DB/key
+release have focused Rust coverage. The retired STORAGE_PATH_IMPL wasm path and per-user DB/key
 state proofs remain pending. Unicode lowercasing/version edge coverage and every
 number coercion case are not claimed complete.
 

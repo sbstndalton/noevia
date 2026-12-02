@@ -241,15 +241,20 @@ fn dns_owned_stall_cancel_and_both_budget_clamps() {
 #[allow(clippy::expect_used)]
 fn dns_delay_exhaustion_and_thread_identity() {
     let original_thread = std::thread::current().id();
+    // rs#273: no fixed 50 ms / 75 ms pair. The attempt budget is long enough that preparing the
+    // request cannot use it up on a loaded runner (the deadline is checked before the resolver
+    // runs, so a stall there skipped the resolver and failed `called`), and the resolver waits one
+    // budget measured from its own entry, which always ends after a deadline set at or before it.
+    let attempt_timeout = Duration::from_millis(300);
     let mut req = request("localhost");
-    req.attempt_timeout = Duration::from_millis(50);
+    req.attempt_timeout = attempt_timeout;
     let start = Instant::now();
     let called = AtomicBool::new(false);
     let attempt = actual_transport::prepare_dns_inner(req, trust(), |_, _| {
         assert_eq!(std::thread::current().id(), original_thread);
         assert!(tokio::runtime::Handle::try_current().is_err());
         called.store(true, Ordering::Release);
-        std::thread::sleep(Duration::from_millis(75));
+        std::thread::sleep(attempt_timeout + Duration::from_millis(1));
         Ok(std::iter::once(SocketAddr::from((Ipv6Addr::LOCALHOST, 9))))
     })
     .expect("CONTROL prepare");
@@ -257,7 +262,7 @@ fn dns_delay_exhaustion_and_thread_identity() {
         .expect("CONTROL runtime")
         .block_on(actual_transport::execute_owned_dns(attempt))
         .expect("CONTROL frame");
-    assert!(called.load(Ordering::Acquire) && start.elapsed() >= Duration::from_millis(75));
+    assert!(called.load(Ordering::Acquire) && start.elapsed() > attempt_timeout);
     assert!(matches!(
         response_ipc::decode(&bytes, TEXT_BYTES).expect("CONTROL NET"),
         response_ipc::Reply::Failure {

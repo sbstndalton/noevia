@@ -1,8 +1,9 @@
 //! `dav-parse.wasm`: the WebAssembly face of noevia-rs's storage parsers: `dav-parse` (noevia#967),
 //! `s3-list-parse` (noevia#976), `storage-path` (noevia#978), `upload-sniff` (noevia#977) and
 //! `secret-envelope` (noevia#979). One module, one pin: noevia-core's `server/dav-parse.lock` names
-//! its sha256 and every switch (`DAV_PARSE_IMPL`, `S3_PARSE_IMPL`, `STORAGE_PATH_IMPL`,
-//! `UPLOAD_SNIFF_IMPL`, `SECRET_ENVELOPE_IMPL`) loads the same bytes.
+//! its sha256 and every parser that uses it (the former `DAV_PARSE_IMPL`, `S3_PARSE_IMPL`,
+//! `STORAGE_PATH_IMPL`, `UPLOAD_SNIFF_IMPL` and `SECRET_ENVELOPE_IMPL` switches are all retired)
+//! loads the same bytes.
 //!
 //! A deliberately tiny ABI with no `unsafe` block and no imports (no WASI, no wasm-bindgen glue):
 //!

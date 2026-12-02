@@ -6,7 +6,7 @@
 // secrets.cjs createSecretStore, chatgpt-oauth.cjs createChatGptOAuth (its own DDL), features.cjs
 // createFeatures over settingsStore, and routes/providers.cjs createProviderRoutes wired as
 // server/index.cjs wires them, then answers the GET through http.cjs json into a capturing
-// response. Ciphertexts are sealed by core's secret-envelope.cjs encryptJs.
+// response. Ciphertexts are sealed by core's test-only secret-envelope oracle (encryptJs).
 //
 //   node crates/server-chatgpt-status/tests/oracle.cjs <core-checkout> <out.json>
 //
@@ -23,7 +23,11 @@ if (!core || !out) throw new Error('Usage: node oracle.cjs <core-checkout> <out.
 const req = (m) => require(path.join(path.resolve(core), 'server', m));
 const { createAuth } = req('auth.cjs');
 const { createSecretStore } = req('secrets.cjs');
-const envelope = req('secret-envelope.cjs');
+// rs#279: since noevia-core retired the JS credential envelope (#1071) the sealing reference lives
+// in tests/server/oracle/ (test only); an older pinned core checkout still has it in server/.
+const envelope = require(fs.existsSync(path.join(path.resolve(core), 'tests', 'server', 'oracle', 'secret-envelope.cjs'))
+  ? path.join(path.resolve(core), 'tests', 'server', 'oracle', 'secret-envelope.cjs')
+  : path.join(path.resolve(core), 'server', 'secret-envelope.cjs'));
 const chatgpt = req('chatgpt-oauth.cjs');
 const { createFeatures, settingsStore, REGISTRY } = req('features.cjs');
 const { createProviderRoutes } = req('routes/providers.cjs');

@@ -17,7 +17,9 @@ const cp = require('node:child_process');
 const core = path.resolve(process.argv[2] || '../noevia-core');
 const out = process.argv[3];
 if (!out) throw Error('usage: gen-history-sanitize-fixtures.cjs <core> <output.json>');
-const sha = cp.execFileSync('git', ['-C', core, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+// A checkout without .git (a synced build tree) records no commit; the check script ignores this field.
+let sha = 'unknown';
+try { sha = cp.execFileSync('git', ['-C', core, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no git metadata */ }
 const { sanitizeHistory } = require(path.join(core, 'server', 'chat-sources.cjs'));
 
 let seed = 0x2071;

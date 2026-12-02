@@ -714,6 +714,9 @@ jobs:
           node tools/gen-free-chats-fixtures.cjs "$GITHUB_WORKSPACE/core" "$RUNNER_TEMP/node-free-chats.v1.json"
           cmp crates/server-projects/tests/fixtures/node-free-chats.v1.json "$RUNNER_TEMP/node-free-chats.v1.json" \
             || { echo "::error::regenerate crates/server-projects/tests/fixtures/node-free-chats.v1.json with tools/gen-free-chats-fixtures.cjs at contracts/http/core.ref"; exit 1; }
+      - name: The committed transcript sanitiser fixture is core.ref's sanitizeHistory (sbstndalton/noevia#2157)
+        # Needs node and jq; a missing jq fails the step rather than comparing two empty sides.
+        run: bash tools/check-history-sanitize-fixture.sh "$GITHUB_WORKSPACE/core"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: runner.environment == 'github-hosted'
         with:

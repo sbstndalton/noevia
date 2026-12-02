@@ -568,6 +568,8 @@ fn bounded_busy_wait_does_not_retry_or_write_later() {
 
 #[test]
 fn response_encoding_observes_deadline_cancellation_and_exact_byte_cap() {
+    // The writer deadline is the store's own OPERATION_DEADLINE (it was a hard-coded 5 s before
+    // rs#269), so this test follows the production budget instead of a copy of it.
     let cancel = Arc::new(AtomicBool::new(false));
     let mut writer = Bytes {
         bytes: Vec::new(),
