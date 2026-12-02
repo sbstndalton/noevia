@@ -240,12 +240,22 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         );
     };
     match outcome {
-        Outcome::Reply(r) => account_response(crate::chat_model::with_flag(
-            crate::chat_model::flag_live(app.config.per_chat_model),
-            &request.method,
-            &request.path,
-            r,
-        )),
+        Outcome::Reply(r) => {
+            let r = crate::chat_model::with_flag(
+                crate::chat_model::flag_live(app.config.per_chat_model),
+                &request.method,
+                &request.path,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                crate::specialists_routes::serves_runs(),
+                &request.method,
+                &request.path,
+                "specialistRuns",
+                r,
+            );
+            account_response(r)
+        }
         Outcome::Pass => {
             if request.body.over {
                 return reply::error(
