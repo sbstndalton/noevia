@@ -1975,6 +1975,10 @@ async fn resume_client_disconnect_mid_decide_rolls_back_and_allows_retry() {
         .header("content-type", "application/json")
         .header("origin", format!("http://{}", r.addr))
         .header("x-csrf-token", "csrf")
+        .extension(axum::extract::ConnectInfo(noevia_server::serve::Conn {
+            peer: r.addr,
+            local: Some(r.addr),
+        }))
         .body(axum::body::Body::from(body_text))
         .unwrap();
     let fut = noevia_server::router(Arc::clone(&r.app)).oneshot(req);
