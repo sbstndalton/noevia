@@ -384,11 +384,50 @@ async fn rig() -> Rig {
         ));
     }
     static LATCH: std::sync::Once = std::sync::Once::new();
-    let maint = app.config.maint.clone();
-    let autotune = app.config.autotune.clone();
     LATCH.call_once(|| {
-        let _ =
-            noevia_server::model_maint::admission_latch::install(&maint, autotune.as_ref(), false);
+        let latch_dir = tempfile::tempdir().unwrap();
+        seed(latch_dir.path());
+        let latch_ini = latch_dir.path().join("models.ini");
+        std::fs::write(
+            &latch_ini,
+            "[good]\nmodel = /nonexistent/good.gguf\nctx-size = 16384\n",
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("specialist-runs-latch-engine".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    let eng = mock_engine().await;
+                    tx.send(eng.addr).unwrap();
+                    let _keep = eng;
+                    std::future::pending::<()>().await;
+                });
+            })
+            .unwrap();
+        let latch_addr = rx.recv().unwrap();
+        let latch_env = HashMap::from([
+            ("NOEVIA_LEGACY_UPSTREAM", format!("http://{node_addr}")),
+            ("PUBLIC_ORIGIN", format!("http://{addr}")),
+            ("UI_DATA_DIR", latch_dir.path().display().to_string()),
+            ("MODEL_MANAGER_KIND", "llamacpp".to_string()),
+            ("INFERENCE_BASE_URL", format!("http://{latch_addr}")),
+            ("NOEVIA_RUST_ADMISSION_LATCH", "rust".to_string()),
+            ("NOEVIA_RUST_LOAD_REFUSAL", "rust".to_string()),
+            ("NOEVIA_RUST_INFERENCE_BUDGET", "1".to_string()),
+            ("LLAMACPP_PRESETS_PATH", latch_ini.display().to_string()),
+        ]);
+        let latch_cfg = Config::from_lookup(|k| latch_env.get(k).cloned()).unwrap();
+        let _ = noevia_server::model_maint::admission_latch::install(
+            &latch_cfg.maint,
+            latch_cfg.autotune.as_ref(),
+            false,
+        );
+        std::mem::forget(latch_dir);
     });
     tokio::spawn(serve(
         listener,
