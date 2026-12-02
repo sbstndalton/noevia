@@ -249,6 +249,54 @@ fn textual(mime: &JValue) -> Result<bool, Fail> {
             .is_some_and(|rest| APPS.iter().any(|a| rest.starts_with(a))))
 }
 
+fn is_textual_extension(name: &str) -> bool {
+    let ext = name
+        .rsplit('/')
+        .next()
+        .unwrap_or(name)
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some(
+            "txt"
+                | "md"
+                | "markdown"
+                | "json"
+                | "csv"
+                | "yml"
+                | "yaml"
+                | "html"
+                | "htm"
+                | "css"
+                | "js"
+                | "jsx"
+                | "ts"
+                | "tsx"
+                | "py"
+                | "sh"
+                | "xml"
+                | "sql"
+                | "toml"
+                | "log"
+        )
+    )
+}
+
+/// Shared helper: `true` if `mime` is textual, or `mime` is `application/octet-stream`
+/// and `name` has a textual extension.
+fn is_textual_file(mime: &JValue, name: &str) -> Result<bool, Fail> {
+    if textual(mime)? {
+        return Ok(true);
+    }
+    let t = if mime.truthy() {
+        s(mime)?
+    } else {
+        String::new()
+    };
+    Ok(t == "application/octet-stream" && is_textual_extension(name))
+}
+
 /// `` `${f[k]}` `` when `f[k]` is truthy (an array may be truthy and still write as `""`).
 fn present(f: &JValue, k: &str) -> Result<Option<String>, Fail> {
     let v = f.get(k);
@@ -528,19 +576,21 @@ async fn run<B: Backend>(
             if meta.is_nullish() {
                 return Err(THROWN);
             }
+            let name = s(meta.get("name"))?;
             let mime = meta.get("mimeType");
             let export = export_of(mime)?;
-            if export.is_none() && !textual(mime)? {
+            let is_mime_textual = textual(mime)?;
+            if export.is_none() && !is_textual_file(mime, &name)? {
                 let kind = if mime.truthy() {
                     s(mime)?
                 } else {
                     "a binary file".into()
                 };
                 return Err(fail(format!(
-                    "{} is {kind}; only text files and Google Docs, Sheets and Slides can be read.",
-                    s(meta.get("name"))?
+                    "{name} is {kind}; only text files and Google Docs, Sheets and Slides can be read."
                 )));
             }
+            let octet_stream_text = export.is_none() && !is_mime_textual;
             let id = s(meta.get("id"))?;
             let (url, headers) = match export {
                 Some(as_type) => (
@@ -572,8 +622,27 @@ async fn run<B: Backend>(
             if !(200..300).contains(&r.status) && r.status != 206 {
                 return Err(fail(format!("Google Drive answered {}.", r.status)));
             }
-            let text = String::from_utf8_lossy(&r.body);
-            let shaped = drive_tools::shape_read(&s(meta.get("name"))?, &text, r.capped, cap);
+            let text = if octet_stream_text {
+                if r.capped || r.body.len() > MAX_READ {
+                    return Err(fail(format!(
+                        "{name} is application/octet-stream and exceeds the {MAX_READ} byte limit for text reads."
+                    )));
+                }
+                if r.body.contains(&0) {
+                    return Err(fail(format!(
+                        "{name} is application/octet-stream (binary); only text files and Google Docs, Sheets and Slides can be read."
+                    )));
+                }
+                let valid = std::str::from_utf8(&r.body).map_err(|_| {
+                    fail(format!(
+                        "{name} is application/octet-stream (binary); only text files and Google Docs, Sheets and Slides can be read."
+                    ))
+                })?;
+                std::borrow::Cow::Borrowed(valid)
+            } else {
+                String::from_utf8_lossy(&r.body)
+            };
+            let shaped = drive_tools::shape_read(&name, &text, r.capped, cap);
             remember(
                 state,
                 user,
@@ -643,11 +712,11 @@ async fn run<B: Backend>(
             if meta.is_nullish() {
                 return Err(THROWN);
             }
+            let name = s(meta.get("name"))?;
             let mime = meta.get("mimeType");
-            if export_of(mime)?.is_some() || !textual(mime)? {
+            if export_of(mime)?.is_some() || !is_textual_file(mime, &name)? {
                 return Err(fail(format!(
-                    "{} is not a plain text file, so noevia will not overwrite it.",
-                    s(meta.get("name"))?
+                    "{name} is not a plain text file, so noevia will not overwrite it."
                 )));
             }
             if let Some(expect) = expect {
