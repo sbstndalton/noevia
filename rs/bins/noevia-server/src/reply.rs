@@ -5,7 +5,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode};
 
 pub const HSTS: &str = "max-age=15552000";
-pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()";
+pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()";
 pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 /// index.cjs handleRequestScoped / handleRequest: set before any route answers.
@@ -104,6 +104,10 @@ mod tests {
                     "{feature}"
                 );
             }
+            assert!(
+                !PERMISSIONS_POLICY.contains("bluetooth"),
+                "bluetooth is not a recognized Permissions-Policy feature"
+            );
         }
     }
 }
