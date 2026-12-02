@@ -1574,7 +1574,10 @@ impl Workspaces {
                 );
             }
         }
-        None
+        // What git reads from here on is what was checked, whatever a held descriptor writes.
+        replace_alternates(tree, &text).err().map(|_| {
+            "its .git/objects/info/alternates could not be replaced with the checked copy".into()
+        })
     }
 
     /// The alternates line `git clone --shared <repo>` writes: `<repo>/.git/objects`, or
@@ -2072,20 +2075,12 @@ fn read_attributes(
     Ok(Some(body))
 }
 
-/// Replace the clone's `.git/config` with a copy only noevia has open (noevia-core#2529). A harness
-/// process that opened the old file for writing before the tree was taken back keeps only the old
-/// inode, so the configuration checked next is the one git reads. The tree is sealed by then, so
-/// nothing can put another file in its place. A `.git` that is not a plain directory is not
-/// written through (the check that follows refuses it); Node wrote the copy into whatever
-/// directory such a link named. The config is read from the descriptor of the very file that was
-/// looked at (same device and inode as the `lstat`), through a cap of [`CONFIG_MAX`]; a larger one
-/// is refused (Node read it whole, and a sparse file of any size would be read into memory). The
-/// copy is made and renamed relative to the descriptor of `.git`.
 /// Checks a released clone's `.git/objects` through descriptors, never following a link: every entry
 /// must be a directory or a regular file with one link, owned by `owner` when the clone was sealed
-/// (so nothing in it is another repository's object, and no harness process still holds a way to
-/// change it). Answers the text of `info/alternates`, read through the descriptor that was checked,
-/// or `None` without one; `Err` is the reason the release is refused.
+/// (so nothing in it is another repository's object). Answers the text of `info/alternates`, read
+/// through the descriptor that was checked, or `None` without one; `Err` is the reason the release
+/// is refused. A descriptor the harness opened before the seal can still write a file's contents:
+/// the alternates file is therefore replaced after its check ([`replace_alternates`]).
 fn object_store(tree: &str, owner: Option<u32>) -> Result<Option<Vec<u8>>, String> {
     use rustix::fs::{openat, OFlags, CWD};
     let open_dir = |at: &rustix::fd::OwnedFd, name: &str| {
@@ -2188,6 +2183,32 @@ impl ObjectWalk {
     }
 }
 
+/// Replaces a checked clone's `.git/objects/info/alternates` with a fresh file holding `body`, what
+/// was checked, as [`freeze_config`] does for `.git/config`: a harness process that opened the old
+/// file for writing before the seal keeps only the old inode, which git no longer reads (review r2
+/// of sbstndalton/noevia-rs#812). The copy is made and renamed relative to the descriptor of
+/// `info`, reached without following a link; the sealed tree lets nothing else into its place.
+fn replace_alternates(tree: &str, body: &[u8]) -> io::Result<()> {
+    use rustix::fs::{openat, renameat, unlinkat, AtFlags, Mode, OFlags, CWD};
+    use std::io::Write;
+    let dflags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut dir = openat(CWD, tree, dflags, Mode::empty())?;
+    for name in [".git", "objects", "info"] {
+        dir = openat(&dir, name, dflags, Mode::empty())?;
+    }
+    let name = format!("alternates.noevia-{}", std::process::id());
+    let _ = unlinkat(&dir, name.as_str(), AtFlags::empty());
+    let out = openat(
+        &dir,
+        name.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o644),
+    )?;
+    fs::File::from(out).write_all(body)?;
+    renameat(&dir, name.as_str(), &dir, "alternates")?;
+    Ok(())
+}
+
 /// The alternates file read through the descriptor of the very inode the walk looked at.
 fn read_alternates(
     dir: &rustix::fd::OwnedFd,
@@ -2226,6 +2247,15 @@ fn read_alternates(
     Ok(text)
 }
 
+/// Replace the clone's `.git/config` with a copy only noevia has open (noevia-core#2529). A harness
+/// process that opened the old file for writing before the tree was taken back keeps only the old
+/// inode, so the configuration checked next is the one git reads. The tree is sealed by then, so
+/// nothing can put another file in its place. A `.git` that is not a plain directory is not
+/// written through (the check that follows refuses it); Node wrote the copy into whatever
+/// directory such a link named. The config is read from the descriptor of the very file that was
+/// looked at (same device and inode as the `lstat`), through a cap of [`CONFIG_MAX`]; a larger one
+/// is refused (Node read it whole, and a sparse file of any size would be read into memory). The
+/// copy is made and renamed relative to the descriptor of `.git`.
 fn freeze_config(tree: &str) -> io::Result<()> {
     use rustix::fs::{fstat, open, openat, renameat, unlinkat, AtFlags, FileType, Mode, OFlags};
     use rustix::io::Errno;

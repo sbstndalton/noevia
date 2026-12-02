@@ -1393,6 +1393,79 @@ fn a_hard_linked_alternates_file_is_refused() {
     );
 }
 
+/// Review r2 of #812 (N1): a harness process that opened `alternates` for writing before the seal
+/// keeps that descriptor and rewrites the file after the check. Here it does so when the release
+/// runs `git status` (a `git` wrapper writes through the inherited descriptor), appending the
+/// other repository's objects. The release must fetch with what it checked: the other
+/// repository's object never reaches the source.
+#[test]
+fn a_write_descriptor_held_across_the_release_cannot_change_the_alternates() {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::os::fd::AsRawFd;
+    let mut run = Run::new();
+    let f = fixture();
+    run.step(&steps(&f, "refusals")[0]);
+    let (other, blob) = other_tenant(&run, "other-tenant", false);
+    let source_objects = format!("{}/.git/objects", run.at("repos/qa-repo").display());
+    let other_objects = other.join(".git/objects").display().to_string();
+    let fd_file = run.base.join("held-fd");
+    let script = run.base.join("qa-git");
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap()
+        .stdout;
+    write_script(
+        &script,
+        &format!(
+            "#!/bin/bash\ncase \" $* \" in *\" status \"*) if [ -s '{fd}' ]; then fd=$(cat '{fd}'); printf '%s\\n%s\\n' '{src}' '{other}' >&\"$fd\"; fi;; esac\nexec '{real}' \"$@\"\n",
+            fd = fd_file.display(),
+            src = source_objects,
+            other = other_objects,
+            real = String::from_utf8(real).unwrap().trim()
+        ),
+    );
+    let clock = run.clock.clone();
+    let ws = Arc::new(Workspaces::with(
+        Options {
+            dir: run.at("tenant").to_str().unwrap().to_string(),
+            tree_root: Some(run.at("trees").to_str().unwrap().to_string()),
+            owner: Some(run.me),
+            noevia: Some(run.me),
+            mode: None,
+            epoch: "qa".into(),
+            change_max_buffer: None,
+        },
+        Box::new(move || clock.fetch_add(1, Ordering::SeqCst) as f64),
+        Git {
+            program: script.to_str().unwrap().to_string(),
+            extra_env: vec![
+                ("GIT_AUTHOR_DATE".into(), DATE.into()),
+                ("GIT_COMMITTER_DATE".into(), DATE.into()),
+            ],
+            ..Git::default()
+        },
+        Box::new(chown_tree),
+    ));
+    let tree = claim_n(&ws, &run, 1);
+    let alternates = tree.join(".git/objects/info/alternates");
+    // The harness commits a tree naming the other repository's blob (reading it for that moment),
+    // then puts the line clone wrote back, so the file is what the check expects.
+    fs::write(&alternates, format!("{source_objects}\n{other_objects}\n")).unwrap();
+    commit_naming(&tree, &blob);
+    fs::write(&alternates, format!("{source_objects}\n")).unwrap();
+    // Its descriptor, opened before the seal and inherited by the `git` children (no CLOEXEC).
+    let held = open(&alternates, OFlags::WRONLY, Mode::empty()).unwrap();
+    fs::write(&fd_file, held.as_raw_fd().to_string()).unwrap();
+    let done = release_n(&ws, 1);
+    drop(held);
+    assert!(
+        !in_source(&run, &blob),
+        "the other repository's object was copied: {}",
+        text(&done)
+    );
+}
+
 /// `.git/objects` itself a link to another repository's objects.
 #[test]
 fn a_linked_object_store_is_refused() {
