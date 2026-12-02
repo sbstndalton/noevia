@@ -565,7 +565,7 @@ async fn availability_comes_from_node_and_a_missing_node_refuses() {
     );
 }
 
-/// #2220: a project with its own model is available for research although there is no Smart role and no
+/// #2220: a project with its own (manual) model is available for research although there is no Smart role and no
 /// last loaded model; a project without one still reads as unavailable.
 #[tokio::test]
 async fn a_project_with_its_own_model_is_available_without_a_smart_role_or_a_loaded_model() {
@@ -582,11 +582,26 @@ async fn a_project_with_its_own_model_is_available_without_a_smart_role_or_a_loa
     let path = f.user_dir().join("projects.json");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains(r#""routing":"auto""#), "{text}");
+    // On Auto a stored model is the picker's leftover, which Auto never uses (`manual_model`): still unavailable.
     std::fs::write(
         &path,
         text.replace(
             r#""routing":"auto""#,
             r#""routing":"auto","model":"qa-project-model""#,
+        ),
+    )
+    .unwrap();
+    let (_, v) = f.call("GET", "/api/projects/p1/research", "").await;
+    assert_eq!(
+        v["available"], false,
+        "Auto's leftover model does not count: {v}"
+    );
+    // The project's own (manual) pick is what its steps run with, so research is available.
+    std::fs::write(
+        &path,
+        text.replace(
+            r#""routing":"auto""#,
+            r#""routing":"manual","model":"qa-project-model""#,
         ),
     )
     .unwrap();
