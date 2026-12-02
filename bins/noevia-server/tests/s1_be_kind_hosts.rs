@@ -1,0 +1,614 @@
+//! End-to-end tests for S1-BE:
+//! - noevia-rs#802 (1.2-BE): `kind` on every installed model row from GGUF headers, preset flags
+//!   and sidecar assignments (never names), derived `chatCapable = kind in {chat, vision}`, and
+//!   409 `chat_model_not_chat` refusal for unlabelled draft models (noevia#3569/#3571).
+//! - noevia-rs#803 (1.3-BE): splitting `"local"` into built-in `web` (`kind:"server"`) and
+//!   `engine` (`kind:"engine"`) hosts, merging `engine` with a matching added MS02 record,
+//!   preferring model-loader self-reported hostname, editable `web` label, and explicit `host`
+//!   and `where` per service row.
+//!
+//! Uses only public HTTP routes and `mcp_support` so this same file compiles and FAILS on
+//! unmodified `origin/main` before our fix and PASSES after.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+#[path = "mcp_support/mod.rs"]
+mod support;
+
+use serde_json::{json, Value};
+use std::path::Path;
+use support::*;
+
+/// Builds a minimal GGUF v3 binary header with string, u32, and bool metadata (no tensors).
+fn gguf_bytes(strings: &[(&str, &str)], ints: &[(&str, u32)], bools: &[(&str, bool)]) -> Vec<u8> {
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend(0u64.to_le_bytes()); // tensor_count
+    out.extend(((strings.len() + ints.len() + bools.len()) as u64).to_le_bytes());
+    let push_key = |buf: &mut Vec<u8>, k: &str| {
+        buf.extend((k.len() as u64).to_le_bytes());
+        buf.extend(k.as_bytes());
+    };
+    for (k, v) in strings {
+        push_key(&mut out, k);
+        out.extend(8u32.to_le_bytes()); // GGUF_TYPE_STRING
+        out.extend((v.len() as u64).to_le_bytes());
+        out.extend(v.as_bytes());
+    }
+    for (k, v) in ints {
+        push_key(&mut out, k);
+        out.extend(4u32.to_le_bytes()); // GGUF_TYPE_UINT32
+        out.extend(v.to_le_bytes());
+    }
+    for (k, v) in bools {
+        push_key(&mut out, k);
+        out.extend(7u32.to_le_bytes()); // GGUF_TYPE_BOOL
+        out.push(u8::from(*v));
+    }
+    out
+}
+
+fn write_gguf(
+    dir: &Path,
+    file: &str,
+    strings: &[(&str, &str)],
+    ints: &[(&str, u32)],
+    bools: &[(&str, bool)],
+) {
+    let full = dir.join(file);
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(full, gguf_bytes(strings, ints, bools)).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn installed_rows_emit_kind_and_chat_capable_from_gguf_headers_flags_and_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let models_dir = dir.path().join("models");
+    let cfg_dir = dir.path().join("config");
+    std::fs::create_dir_all(&models_dir).unwrap();
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+
+    // Fixture GGUF headers with intentionally misleading names to prove names never decide kind.
+    write_gguf(
+        &models_dir,
+        "embed-looks-like-chat.gguf",
+        &[
+            ("general.architecture", "gemma-embedding2"),
+            ("general.type", "model"),
+        ],
+        &[("gemma-embedding2.pooling_type", 1)],
+        &[],
+    );
+    write_gguf(
+        &models_dir,
+        "rerank-looks-like-chat.gguf",
+        &[("general.architecture", "qwen3"), ("general.type", "model")],
+        &[("qwen3.pooling_type", 4)],
+        &[],
+    );
+    write_gguf(
+        &models_dir,
+        "dspark-unlabelled.gguf",
+        &[
+            ("general.architecture", "dflash"),
+            ("general.type", "model"),
+        ],
+        &[("dflash.block_size", 8)],
+        &[],
+    );
+    write_gguf(
+        &models_dir,
+        "mtp-unlabelled.gguf",
+        &[("general.architecture", "qwen3_mtp")],
+        &[],
+        &[],
+    );
+    write_gguf(
+        &models_dir,
+        "eagle-unlabelled.gguf",
+        &[("general.architecture", "eagle3")],
+        &[],
+        &[],
+    );
+    write_gguf(
+        &models_dir,
+        "proj-only.gguf",
+        &[
+            ("general.architecture", "clip"),
+            ("general.type", "mmproj"),
+            ("clip.projector_type", "qwen3vl_merger"),
+        ],
+        &[],
+        &[("clip.has_vision_encoder", true)],
+    );
+    write_gguf(
+        &models_dir,
+        "ctrl-only.gguf",
+        &[
+            ("general.architecture", "controlvector"),
+            ("controlvector.model_hint", "qwen4exp"),
+        ],
+        &[("controlvector.layer_count", 47)],
+        &[],
+    );
+    write_gguf(
+        &models_dir,
+        "chat-gemma.gguf",
+        &[
+            ("general.architecture", "gemma4"),
+            ("general.type", "model"),
+        ],
+        &[],
+        &[],
+    );
+    write_gguf(
+        &models_dir,
+        "decision-sidecar.gguf",
+        &[("general.architecture", "qwen3"), ("general.type", "model")],
+        &[],
+        &[],
+    );
+
+    let ini_path = cfg_dir.join("models.ini");
+    std::fs::write(
+        &ini_path,
+        "\
+[chat-super-embed-fake-name]
+model = /models/chat-gemma.gguf
+
+[vision-chat-model]
+model = /models/chat-gemma.gguf
+mmproj = /models/proj-only.gguf
+
+[my-chat-embeddinggemma]
+model = /models/embed-looks-like-chat.gguf
+mmproj = /models/proj-only.gguf
+
+[my-chat-reranker]
+model = /models/rerank-looks-like-chat.gguf
+
+[my-chat-dflash-drafter]
+model = /models/dspark-unlabelled.gguf
+
+[my-chat-mtp-drafter]
+model = /models/mtp-unlabelled.gguf
+
+[my-chat-eagle-drafter]
+model = /models/eagle-unlabelled.gguf
+
+[my-chat-projector]
+model = /models/proj-only.gguf
+
+[my-chat-control]
+model = /models/ctrl-only.gguf
+
+[my-decision-sidecar]
+model = /models/decision-sidecar.gguf
+
+[my-system-model]
+model = /models/chat-gemma.gguf
+",
+    )
+    .unwrap();
+
+    std::fs::write(
+        cfg_dir.join("models.roles.json"),
+        r#"{"my-system-model":"system-routing"}"#,
+    )
+    .unwrap();
+
+    let router = upstream().await;
+    router.set(|_| {
+        reply(
+            "200 OK",
+            &json!({
+                "data": [
+                    {"id":"chat-super-embed-fake-name","source":"preset","status":{"value":"loaded","args":["-m","/models/chat-gemma.gguf"]}},
+                    {"id":"vision-chat-model","source":"preset","status":{"value":"unloaded","args":["-m","/models/chat-gemma.gguf","--mmproj","/models/proj-only.gguf"]},"architecture":{"input_modalities":["text","image"]}},
+                    {"id":"my-chat-embeddinggemma","source":"preset","status":{"value":"unloaded","args":["-m","/models/embed-looks-like-chat.gguf","--mmproj","/models/proj-only.gguf"]},"architecture":{"input_modalities":["text","image"]}},
+                    {"id":"my-chat-reranker","source":"preset","status":{"value":"unloaded","args":["-m","/models/rerank-looks-like-chat.gguf"]}},
+                    {"id":"my-chat-dflash-drafter","source":"preset","status":{"value":"unloaded","args":["-m","/models/dspark-unlabelled.gguf"]}},
+                    {"id":"my-chat-mtp-drafter","source":"preset","status":{"value":"unloaded","args":["-m","/models/mtp-unlabelled.gguf"]}},
+                    {"id":"my-chat-eagle-drafter","source":"preset","status":{"value":"unloaded","args":["-m","/models/eagle-unlabelled.gguf"]}},
+                    {"id":"my-chat-projector","source":"preset","status":{"value":"unloaded","args":["-m","/models/proj-only.gguf"]}},
+                    {"id":"my-chat-control","source":"preset","status":{"value":"unloaded","args":["-m","/models/ctrl-only.gguf"]}},
+                    {"id":"my-decision-sidecar","source":"preset","status":{"value":"unloaded","args":["-m","/models/decision-sidecar.gguf"]}},
+                    {"id":"my-system-model","source":"preset","status":{"value":"unloaded","args":["-m","/models/chat-gemma.gguf"]}}
+                ]
+            })
+            .to_string(),
+        )
+    });
+
+    let node = upstream().await;
+    node.set(|_| {
+        reply(
+            "200 OK",
+            &json!({"sidecarNames":[],"sidecarLoaded":[],"scan":null}).to_string(),
+        )
+    });
+
+    let front = front_env(
+        dir.path(),
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", node.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+            ("MODEL_MANAGER_KIND", "llamacpp".into()),
+            ("MODEL_MANAGER_BASE_URL", router.base()),
+            ("LLAMACPP_PRESET_PATH", ini_path.display().to_string()),
+            ("LLAMACPP_MODELS_PATH", models_dir.display().to_string()),
+            ("COWORK_DECISION_MODEL", "my-decision-sidecar".into()),
+        ],
+    )
+    .await;
+
+    let (status, body) = get(front.addr, "/api/models/installed", ADMIN).await;
+    assert_eq!(status, 200, "{body}");
+    let rows = body.as_array().unwrap();
+    let check = |name: &str, want_kind: &str, want_chat: bool| {
+        let row = rows
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap_or_else(|| panic!("missing row {name}: {body}"));
+        assert_eq!(
+            row["kind"], want_kind,
+            "{name}: expected kind={want_kind}, got {row}"
+        );
+        assert_eq!(
+            row["chatCapable"], want_chat,
+            "{name}: expected chatCapable={want_chat}, got {row}"
+        );
+    };
+
+    check("chat-super-embed-fake-name", "chat", true);
+    check("vision-chat-model", "vision", true);
+    check("my-chat-embeddinggemma", "embedding", false);
+    check("my-chat-reranker", "reranker", false);
+    check("my-chat-dflash-drafter", "drafter", false);
+    check("my-chat-mtp-drafter", "drafter", false);
+    check("my-chat-eagle-drafter", "drafter", false);
+    check("my-chat-projector", "projector", false);
+    check("my-chat-control", "control", false);
+    check("my-decision-sidecar", "decision", false);
+    check("my-system-model", "system", false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_chat_pick_of_unlabelled_draft_model_is_refused_with_409_chat_model_not_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    std::fs::create_dir_all(server_projects::store::user_dir(dir.path(), A).unwrap()).unwrap();
+    let models_dir = dir.path().join("models");
+    let cfg_dir = dir.path().join("config");
+    std::fs::create_dir_all(&models_dir).unwrap();
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+
+    write_gguf(
+        &models_dir,
+        "good-chat.gguf",
+        &[
+            ("general.architecture", "gemma4"),
+            ("general.type", "model"),
+        ],
+        &[],
+        &[],
+    );
+    write_gguf(
+        &models_dir,
+        "dspark-draft.gguf",
+        &[
+            ("general.architecture", "dflash"),
+            ("general.type", "model"),
+        ],
+        &[("dflash.block_size", 8)],
+        &[],
+    );
+
+    let ini_path = cfg_dir.join("models.ini");
+    std::fs::write(
+        &ini_path,
+        "\
+[good-chat]
+model = /models/good-chat.gguf
+
+[dspark-unlabelled-draft]
+model = /models/dspark-draft.gguf
+",
+    )
+    .unwrap();
+
+    let engine = upstream().await;
+    engine.set(|r| {
+        if r.path == "/models" || r.path == "/v1/models" {
+            return reply(
+                "200 OK",
+                &json!({
+                    "data": [
+                        {"id":"good-chat","source":"preset","status":{"value":"loaded","args":["-m","/models/good-chat.gguf"]}},
+                        {"id":"dspark-unlabelled-draft","source":"preset","status":{"value":"unloaded","args":["-m","/models/dspark-draft.gguf"]}}
+                    ]
+                })
+                .to_string(),
+            );
+        }
+        reply(
+            "500 Internal Server Error",
+            r#"{"error":"engine must not be asked to run a draft model"}"#,
+        )
+    });
+
+    let node = upstream().await;
+    node.set(|_| {
+        reply(
+            "500 Internal Server Error",
+            r#"{"error":"node should not run"}"#,
+        )
+    });
+
+    let front = front_env(
+        dir.path(),
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", node.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+            ("MODEL_MANAGER_KIND", "llamacpp".into()),
+            ("INFERENCE_BASE_URL", engine.base()),
+            ("MODEL_MANAGER_BASE_URL", engine.base()),
+            ("LLAMACPP_PRESET_PATH", ini_path.display().to_string()),
+            ("LLAMACPP_PRESETS_PATH", ini_path.display().to_string()),
+            ("LLAMACPP_MODELS_PATH", models_dir.display().to_string()),
+            ("NOEVIA_CHAT_EXECUTOR", "native".into()),
+            ("NOEVIA_RUST_CHAT_PREPARE", "1".into()),
+            ("NOEVIA_RUST_ADMISSION_LATCH", "rust".into()),
+            ("NOEVIA_RUST_LOAD_REFUSAL", "rust".into()),
+            ("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".into()),
+        ],
+    )
+    .await;
+    let _ = noevia_server::model_maint::admission_latch::install(
+        &front.app.config.maint,
+        front.app.config.autotune.as_ref(),
+        false,
+    );
+
+    let (status, body) = write(
+        front.addr,
+        "POST",
+        "/api/chat",
+        ADMIN,
+        &json!({
+            "chatId": "qa-draft-refusal",
+            "message": "hello",
+            "history": [],
+            "model": "dspark-unlabelled-draft"
+        })
+        .to_string(),
+    )
+    .await;
+
+    assert_eq!(
+        status, 409,
+        "unlabelled draft model must be refused: {body}"
+    );
+    assert_eq!(body["code"], "chat_model_not_chat", "{body}");
+    assert_eq!(
+        engine.count("/v1/chat/completions"),
+        0,
+        "engine must not be called for a non-chat draft model"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_where() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+
+    // Seed an added MS02 machine record owning decision & sensitivity, plus embedding-config.json on MS02.
+    let db = server_store::rusqlite::Connection::open(dir.path().join("cowork.db")).unwrap();
+    let machines_row = json!({
+        "version": 1,
+        "machines": [
+            { "id": "m_ms02", "name": "MS02", "address": "http://10.69.0.133" }
+        ],
+        "assignments": {
+            "decision": { "machine": "m_ms02", "port": 11435 },
+            "sensitivity": { "machine": "m_ms02", "port": 18040 }
+        }
+    });
+    db.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('inference:machines', ?1)",
+        [machines_row.to_string()],
+    )
+    .unwrap();
+    drop(db);
+
+    std::fs::write(
+        dir.path().join("embedding-config.json"),
+        json!({
+            "version": 1,
+            "active": {
+                "baseUrl": "http://10.69.0.133:18080/v1",
+                "model": "embeddinggemma-2-Q8_0",
+                "profile": "embeddinggemma-2"
+            },
+            "next": null,
+            "coverage": {}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Mock model-loader self-reporting its hostname on GET /api/v1/host.
+    let loader = upstream().await;
+    loader.set(|r| {
+        if r.path == "/api/v1/host" {
+            reply(
+                "200 OK",
+                r#"{"current":null,"history":[],"hostname":"ms02-loader"}"#,
+            )
+        } else if r.path == "/api/v1/health" {
+            reply("200 OK", r#"{"ok":true}"#)
+        } else {
+            reply("404 Not Found", "{}")
+        }
+    });
+
+    let node = upstream().await;
+    node.set(|_| {
+        reply(
+            "500 Internal Server Error",
+            r#"{"error":"node must not be called"}"#,
+        )
+    });
+
+    let front = front_env(
+        dir.path(),
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", node.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+            ("NOEVIA_RUST_MACHINE_PROBES", "1".into()),
+            ("NOEVIA_WEB_NAME", "DaServer".into()),
+            ("INFERENCE_BASE_URL", "http://llama:8080/v1".into()),
+            ("NOEVIA_ENGINE_ADDRESS", "10.69.0.133".into()),
+            ("NOEVIA_ENGINE_NAME", "MS02-Env".into()),
+            ("MODEL_LOADER_URL", loader.base()),
+            ("NOEVIA_FEATURE_RAG_RERANK", "1".into()),
+            ("RERANK_BACKEND", "tei".into()),
+            ("RERANK_BASE_URL", "http://10.69.0.133:18091".into()),
+            ("OCR_BASE_URL", "http://ocr:8030".into()),
+            ("DOCLING_BASE_URL", "http://docling:8031".into()),
+        ],
+    )
+    .await;
+
+    let (status, body) = get(front.addr, "/api/models/machines", ADMIN).await;
+    assert_eq!(status, 200, "{body}");
+
+    let machines = body["machines"].as_array().unwrap();
+    // Merged: ONE web host (DaServer) + ONE MS02 machine. No "local" and no duplicate "engine".
+    assert_eq!(machines.len(), 2, "{body}");
+    assert!(!machines.iter().any(|m| m["id"] == "local"), "{body}");
+    assert!(!machines.iter().any(|m| m["id"] == "engine"), "{body}");
+
+    // Engine-view backend addendum: exactly ONE machine with kind:"server".
+    let server_machines: Vec<&Value> = machines.iter().filter(|m| m["kind"] == "server").collect();
+    assert_eq!(server_machines.len(), 1, "{body}");
+    assert_eq!(server_machines[0]["id"], "web");
+    assert_eq!(server_machines[0]["name"], "DaServer");
+    assert_eq!(server_machines[0]["services"], json!(["ocr", "documents"]));
+
+    let ms02 = machines.iter().find(|m| m["id"] == "m_ms02").unwrap();
+    assert_eq!(ms02["name"], "MS02");
+    assert_eq!(ms02["kind"], "engine");
+    assert_eq!(ms02["engineHost"], true);
+    assert_eq!(ms02["hostname"], "ms02-loader");
+    let ms02_svcs: Vec<&str> = ms02["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for expected in [
+        "chatFast",
+        "chatSmart",
+        "chatCode",
+        "chatCreative",
+        "vision",
+        "decision",
+        "sensitivity",
+        "embedding",
+        "reranker",
+    ] {
+        assert!(
+            ms02_svcs.contains(&expected),
+            "MS02 missing {expected}: {ms02}"
+        );
+    }
+
+    let svc = |id: &str| {
+        body["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(svc("chatFast")["host"], "m_ms02");
+    assert_eq!(svc("chatFast")["where"], "10.69.0.133");
+    assert_eq!(svc("chatCode")["host"], "m_ms02");
+    assert_eq!(svc("chatCode")["where"], "10.69.0.133");
+    assert_eq!(svc("decision")["host"], "m_ms02");
+    assert_eq!(svc("decision")["where"], "10.69.0.133");
+    assert_eq!(svc("embedding")["host"], "m_ms02");
+    assert_eq!(svc("embedding")["where"], "10.69.0.133");
+    assert_eq!(svc("reranker")["host"], "m_ms02");
+    assert_eq!(svc("reranker")["where"], "10.69.0.133");
+    assert_eq!(svc("ocr")["host"], "web");
+    assert_eq!(svc("ocr")["where"], "ocr");
+    assert_eq!(svc("documents")["host"], "web");
+    assert_eq!(svc("documents")["where"], "docling");
+
+    // Merged MS02 machine cannot be removed while hosting services (409 inUse).
+    let (rm_status, rm_body) = write(
+        front.addr,
+        "POST",
+        "/api/models/machines",
+        ADMIN,
+        r#"{"action":"remove","id":"m_ms02"}"#,
+    )
+    .await;
+    assert_eq!(rm_status, 409, "{rm_body}");
+    assert_eq!(rm_body["code"], "inUse", "{rm_body}");
+
+    // Built-in `web` host label is editable via action:"update".
+    let (upd_status, upd_body) = write(
+        front.addr,
+        "POST",
+        "/api/models/machines",
+        ADMIN,
+        r#"{"action":"update","id":"web","name":"DaServer-Primary"}"#,
+    )
+    .await;
+    assert_eq!(upd_status, 200, "{upd_body}");
+    assert_eq!(upd_body["machines"][0]["id"], "web");
+    assert_eq!(upd_body["machines"][0]["name"], "DaServer-Primary");
+
+    // Without an added MS02 record, standalone built-in `engine` prefers model-loader hostname over env.
+    let dir2 = tempfile::tempdir().unwrap();
+    seed(dir2.path());
+    let front2 = front_env(
+        dir2.path(),
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", node.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+            ("NOEVIA_RUST_MACHINE_PROBES", "1".into()),
+            ("NOEVIA_WEB_NAME", "DaServer".into()),
+            ("INFERENCE_BASE_URL", "http://llama:8080/v1".into()),
+            ("NOEVIA_ENGINE_ADDRESS", "10.69.0.133".into()),
+            ("NOEVIA_ENGINE_NAME", "MS02-Env-Fallback".into()),
+            ("MODEL_LOADER_URL", loader.base()),
+        ],
+    )
+    .await;
+    let (s2, b2) = get(front2.addr, "/api/models/machines", ADMIN).await;
+    assert_eq!(s2, 200, "{b2}");
+    let eng = b2["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "engine")
+        .unwrap();
+    assert_eq!(eng["name"], "ms02-loader", "loader hostname must win: {b2}");
+    assert_eq!(eng["address"], "http://10.69.0.133");
+    assert_eq!(eng["kind"], "engine");
+}

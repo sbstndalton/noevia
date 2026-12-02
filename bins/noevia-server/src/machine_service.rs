@@ -106,7 +106,7 @@ async fn commit(
             };
             let original = state.clone();
             if (body["action"] == "assign" && ["embedding", "ocr", "documents"].contains(&registry::text(&body["service"]).as_str())) || body["action"] == "remove" {
-                match validate_derived(&state, &body, &active, local.as_deref(), workers) {
+                match validate_derived(&app, &state, &body, &active, local.as_deref(), workers) {
                     Ok(true) => return Ok(Ok(Mutation { output: registry::view_with(&state, &active, local.as_deref(), workers), audit: None, changed: Vec::new() })),
                     Ok(false) => (),
                     Err(error) => return Ok(Err(error)),
@@ -132,7 +132,7 @@ async fn commit(
                     }
                 }
             }
-            if let Err(error) = validate_derived(&original, &body, &active, local.as_deref(), workers) {
+            if let Err(error) = validate_derived(&app, &original, &body, &active, local.as_deref(), workers) {
                 return Ok(Err(error));
             }
             tx.set_inference_machines(RustInferenceMachines::owned(), false, &registry::encode_json(&state))?;
@@ -360,47 +360,51 @@ async fn mutate(
         unresolved = validate_address(&registry::address(&body["address"])?).await?;
     }
     if action == "update" {
-        let state = read(app).await?;
         let id = registry::coerce(&body["id"])?;
-        let old = registry::machine(&state, &id).ok_or_else(|| {
-            registry::fail(404, "unknownMachine", "That machine is not on the list.")
-        })?;
-        let captured_name = match body.get("name") {
-            Some(value) => Value::from(registry::name(value)?),
-            None => old["name"].clone(),
-        };
-        unresolved = old["unresolved"] == true;
-        if body.get("address").is_some() {
-            let a = registry::address(&body["address"])?;
-            if !a.eq_ignore_ascii_case(&registry::text(&old["address"])) {
-                // Node captures these fields before DNS/model awaits, then rechecks existence
-                // and duplicates against the current registry before committing them.
-                body["name"] = captured_name;
-                body["address"] = Value::from(a.clone());
-                unresolved = validate_address(&a).await?;
-                let mut probes = tokio::task::JoinSet::new();
-                for service in registry::SERVICES
-                    .iter()
-                    .filter(|service| registry::chat(service))
-                {
-                    let assignment = &state["assignments"][service];
-                    if assignment["machine"] == id {
-                        if let Ok(port) = registry::port(&assignment["port"]) {
-                            let address = a.clone();
-                            let service = service.to_string();
-                            let model = assignment["model"].clone();
-                            probes.spawn(async move {
-                                let missing = models_at(&address, port, &address)
-                                    .await
-                                    .is_ok_and(|models| !models.iter().any(|m| model == *m));
-                                (service, missing)
-                            });
+        if id == "web" {
+            registry::name(&body["name"])?;
+        } else {
+            let state = read(app).await?;
+            let old = registry::machine(&state, &id).ok_or_else(|| {
+                registry::fail(404, "unknownMachine", "That machine is not on the list.")
+            })?;
+            let captured_name = match body.get("name") {
+                Some(value) => Value::from(registry::name(value)?),
+                None => old["name"].clone(),
+            };
+            unresolved = old["unresolved"] == true;
+            if body.get("address").is_some() {
+                let a = registry::address(&body["address"])?;
+                if !a.eq_ignore_ascii_case(&registry::text(&old["address"])) {
+                    // Node captures these fields before DNS/model awaits, then rechecks existence
+                    // and duplicates against the current registry before committing them.
+                    body["name"] = captured_name;
+                    body["address"] = Value::from(a.clone());
+                    unresolved = validate_address(&a).await?;
+                    let mut probes = tokio::task::JoinSet::new();
+                    for service in registry::SERVICES
+                        .iter()
+                        .filter(|service| registry::chat(service))
+                    {
+                        let assignment = &state["assignments"][service];
+                        if assignment["machine"] == id {
+                            if let Ok(port) = registry::port(&assignment["port"]) {
+                                let address = a.clone();
+                                let service = service.to_string();
+                                let model = assignment["model"].clone();
+                                probes.spawn(async move {
+                                    let missing = models_at(&address, port, &address)
+                                        .await
+                                        .is_ok_and(|models| !models.iter().any(|m| model == *m));
+                                    (service, missing)
+                                });
+                            }
                         }
                     }
-                }
-                while let Some(result) = probes.join_next().await {
-                    if let Ok((service, true)) = result {
-                        recheck.push(service);
+                    while let Some(result) = probes.join_next().await {
+                        if let Ok((service, true)) = result {
+                            recheck.push(service);
+                        }
                     }
                 }
             }
@@ -410,6 +414,7 @@ async fn mutate(
         && registry::chat(&registry::text(&body["service"]))
         && registry::truthy(&body["machine"])
         && body["machine"] != "local"
+        && body["machine"] != "engine"
     {
         let model = registry::clean_model(&body["model"]).ok_or_else(|| {
             registry::fail(
@@ -1137,25 +1142,30 @@ async fn execute(
     .await;
 }
 fn context(app: &Arc<App>) -> Result<(Value, Option<String>, [bool; 2]), registry::Refusal> {
-    let seed = embedding_worker::runtime::seed(|key| std::env::var(key).ok())
-        .map_err(|_| unavailable())?;
+    let env = |key: &str| {
+        app.config
+            .host_identity_env
+            .get(key)
+            .or_else(|| std::env::var(key).ok())
+    };
+    let seed = embedding_worker::runtime::seed(env).map_err(|_| unavailable())?;
     let root = app.config.data_dir.as_ref().ok_or_else(unavailable)?;
     let config = embedding_worker::runtime::load_config(root, &seed).map_err(|_| unavailable())?;
     let active = json!({"baseUrl":config.active.base_url,"model":config.active.model,"profile":config.active.profile});
     let local = ["EMBEDDING_SERVICE_URL", "EMBEDDING_BASE_URL"]
         .iter()
         .find_map(|key| {
-            std::env::var(key)
-                .ok()
+            env(key)
                 .map(|v| v.trim().trim_end_matches('/').to_string())
                 .filter(|v| !v.is_empty())
         });
     let workers = ["OCR_BASE_URL", "DOCLING_BASE_URL"]
-        .map(|key| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()));
+        .map(|key| env(key).is_some_and(|v| !v.trim().is_empty()));
     Ok((active, local, workers))
 }
 
 fn validate_derived(
+    app: &App,
     s: &Value,
     body: &Value,
     active: &Value,
@@ -1175,19 +1185,47 @@ fn validate_derived(
             }
         }
     }
-    if action == "remove" && e["machine"] == registry::text(&body["id"]) {
-        let view = registry::view_with(s, active, local, workers);
-        let using = view["machines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|m| m["id"] == registry::text(&body["id"]))
-            .map(|m| m["services"].clone())
-            .unwrap_or_else(|| json!(["embedding"]));
-        return Err(registry::Refusal(
-            409,
-            json!({"error":"Move the services on this machine to another machine before removing it.","code":"inUse","services":using}),
-        ));
+    if action == "remove" {
+        let target_id = registry::text(&body["id"]);
+        let merged_engine = registry::is_merged_engine_machine(s, &target_id, &|k| {
+            app.config
+                .host_identity_env
+                .get(k)
+                .or_else(|| std::env::var(k).ok())
+        });
+        if e["machine"] == target_id || merged_engine {
+            let view = registry::view_with(s, active, local, workers);
+            let mut using: Vec<Value> = view["machines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|m| m["id"] == target_id)
+                .and_then(|m| m["services"].as_array())
+                .cloned()
+                .unwrap_or_default();
+            if merged_engine {
+                for chat_svc in [
+                    "chatFast",
+                    "chatSmart",
+                    "chatCode",
+                    "chatCreative",
+                    "vision",
+                ] {
+                    if registry::assignment(s, chat_svc)["machine"] == "local"
+                        && !using.iter().any(|v| v == chat_svc)
+                    {
+                        using.push(Value::String(chat_svc.to_owned()));
+                    }
+                }
+            }
+            if using.is_empty() {
+                using.push(Value::String("embedding".to_owned()));
+            }
+            return Err(registry::Refusal(
+                409,
+                json!({"error":"Move the services on this machine to another machine before removing it.","code":"inUse","services":using}),
+            ));
+        }
     }
     if action == "assign" {
         let service = registry::text(&body["service"]);
@@ -1195,28 +1233,29 @@ fn validate_derived(
         if !registry::SERVICES.contains(&service.as_str()) {
             return Ok(false);
         }
+        let is_local_target = machine == "local" || machine == "web";
         let selected = registry::machine(s, &machine);
-        if machine != "local" && selected.is_none() {
+        if !is_local_target && selected.is_none() {
             return Ok(false);
         }
-        if machine != "local"
+        if !is_local_target
             && ["ocr", "documents"].contains(&service.as_str())
             && !workers[usize::from(service == "documents")]
         {
             return Err(registry::fail(409,"workerNotEnabled","Turn this service on in the deployment first; assigning a machine does not switch it on."));
         }
         if service == "embedding" && active["model"].is_string() {
-            let port = if machine != "local" {
+            let port = if !is_local_target {
                 Some(registry::port(&body["port"])?)
             } else {
                 None
             };
-            if e["machine"] == machine
-                && (machine == "local" || e["port"].as_u64() == port.map(u64::from))
+            if (e["machine"] == machine || (is_local_target && e["machine"] == "local"))
+                && (is_local_target || e["port"].as_u64() == port.map(u64::from))
             {
                 return Ok(true);
             }
-            let base = if machine == "local" {
+            let base = if is_local_target {
                 local.map(str::to_string)
             } else {
                 selected
@@ -1231,7 +1270,7 @@ fn validate_derived(
                             .is_ok_and(|m| m.scheme() == u.scheme() && m.host_str() == u.host_str())
                     })
                 });
-            if machine == "local" && (base.is_none() || local_registered) {
+            if is_local_target && (base.is_none() || local_registered) {
                 return Err(registry::fail(409,"noLocalEmbedding","This deployment names no embeddings server on this machine, so embeddings cannot move back here from Settings."));
             }
             return Err(registry::Refusal(
@@ -1267,9 +1306,29 @@ async fn public_view(
     if bytes.len() > 2 * 1024 * 1024 {
         return Err(unavailable());
     }
-    let result = registry::parse_json(&String::from_utf8_lossy(&bytes)).ok_or_else(unavailable)?;
+    let mut result =
+        registry::parse_json(&String::from_utf8_lossy(&bytes)).ok_or_else(unavailable)?;
     if !result["machines"].is_array() || !result["services"].is_array() {
         return Err(unavailable());
+    }
+    let state = read(app).await?;
+    let env = |k: &str| {
+        app.config
+            .host_identity_env
+            .get(k)
+            .or_else(|| std::env::var(k).ok())
+    };
+    if registry::HostIdentity::env_configured(&env, &state) {
+        let app_clone = Arc::clone(app);
+        let state_for_urls = state.clone();
+        let effective = tokio::task::spawn_blocking(move || {
+            crate::machine_probes_native::collect_effective_urls(&app_clone, &state_for_urls)
+        })
+        .await
+        .unwrap_or_default();
+        let loader_host = crate::machine_probes_native::loader_hostname(app).await;
+        let host_identity = registry::HostIdentity::from_env(&env, loader_host, effective);
+        result = registry::apply_host_identity(result, &state, &host_identity);
     }
     Ok(result)
 }

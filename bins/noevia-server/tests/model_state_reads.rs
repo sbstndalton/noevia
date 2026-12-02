@@ -441,7 +441,7 @@ async fn the_installed_list_is_nodes_row_for_row() {
     assert!(head.contains("cache-control: no-store"));
     let mtp = json!({"supported":false,"enabled":false,"reason":MTP_REASON});
     let row = |extra: Value| {
-        let mut base = json!({"sizeGB":null,"shape":null,"loaded":false,"labels":[],"system":false,"mtp":mtp,"maxContext":null,"suggested":false,"status":"unloaded","failed":false,"missingFile":false,"servedElsewhere":false,"canDelete":false,"sidecarProtected":false,"source":"preset","chatCapable":true,"servable":true,"loadProblem":null});
+        let mut base = json!({"sizeGB":null,"shape":null,"loaded":false,"labels":[],"system":false,"mtp":mtp,"maxContext":null,"suggested":false,"status":"unloaded","failed":false,"missingFile":false,"servedElsewhere":false,"canDelete":false,"sidecarProtected":false,"source":"preset","kind":"chat","chatCapable":true,"servable":true,"loadProblem":null});
         for (k, v) in extra.as_object().unwrap() {
             base[k] = v.clone();
         }
@@ -451,20 +451,20 @@ async fn the_installed_list_is_nodes_row_for_row() {
         parse(&body),
         json!([
             row(
-                json!({"longVariant":"good-long","longLoaded":false,"name":"good","sizeGB":4.8,"shape":{"arch":"llama"},"loaded":true,"labels":["vision"],"maxContext":32768,"status":"loaded","canDelete":true})
+                json!({"longVariant":"good-long","longLoaded":false,"name":"good","sizeGB":4.8,"shape":{"arch":"llama"},"loaded":true,"labels":["vision"],"maxContext":32768,"status":"loaded","canDelete":true,"kind":"vision"})
             ),
             row(
                 json!({"name":"gone","status":"missing","failed":true,"missingFile":true,"servable":false})
             ),
             row(
-                json!({"name":"laya_multilingual_f16","system":true,"status":"served-elsewhere","servedElsewhere":true,"chatCapable":false,"servable":false})
+                json!({"name":"laya_multilingual_f16","system":true,"status":"served-elsewhere","servedElsewhere":true,"kind":"system","chatCapable":false,"servable":false})
             ),
             // #2267: a Laya row named only by its model path is the system model Node's list shows.
             row(
-                json!({"name":"syn-path-only-laya","system":true,"status":"served-elsewhere","servedElsewhere":true,"chatCapable":false,"servable":false})
+                json!({"name":"syn-path-only-laya","system":true,"status":"served-elsewhere","servedElsewhere":true,"kind":"system","chatCapable":false,"servable":false})
             ),
             row(
-                json!({"name":"syn-embed","loaded":true,"labels":["embeddings"],"status":"loaded","sidecarProtected":true,"chatCapable":false,"servable":false})
+                json!({"name":"syn-embed","loaded":true,"labels":["embeddings"],"status":"loaded","sidecarProtected":true,"kind":"embedding","chatCapable":false,"servable":false})
             ),
             row(
                 json!({"name":"syn-sleeper","sizeGB":3.4,"loaded":true,"status":"sleeping","canDelete":true,"source":"cache"})

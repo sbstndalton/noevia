@@ -92,8 +92,15 @@ fn load(reader: &Reader<'_>, env: Environment) -> Result<Settings, StoreError> {
 /// The reranker's effective environment, as `/v1/reranker/settings` gives it to Node, for this
 /// process's own retrieval (`native_retrieval`). Blocking: run it on the blocking pool.
 pub fn effective_env(app: &App) -> Result<std::collections::HashMap<String, String>, StoreError> {
-    app.identity.store_blocking()?.read(|r| {
-        Ok(load(r, app.config.reranker.0.clone())?
+    effective_env_from(&app.identity, &app.config.reranker.0)
+}
+
+pub(crate) fn effective_env_from(
+    identity: &crate::identity::IdentityLayer,
+    env: &Environment,
+) -> Result<std::collections::HashMap<String, String>, StoreError> {
+    identity.store_blocking()?.read(|r| {
+        Ok(load(r, env.clone())?
             .effective_env()
             .into_iter()
             .map(|(k, v)| (k, String::from_utf16_lossy(&v)))

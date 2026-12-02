@@ -195,6 +195,8 @@ pub struct Config {
     /// Rust without calling Node's `/internal/inference-machines/{ready,probes}` bridges.
     /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
     pub machine_probes_native: bool,
+    /// Host-identity and sidecar-URL env snapshot captured at startup (noevia-rs#803).
+    pub host_identity_env: crate::inference_machines::HostIdentityEnv,
     /// NOEVIA_RUST_DOWNLOAD_TRACKER=1: `GET /api/models/downloads` and `POST /api/models/pull`
     /// download tracking run natively in Rust without calling Node's download bridges.
     /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
@@ -816,6 +818,7 @@ impl Config {
             model_facts_native,
             model_assignments_facts_native,
             machine_probes_native,
+            host_identity_env: crate::inference_machines::HostIdentityEnv::from_lookup(&get),
             download_tracker_native,
             model_state_forget_native,
             framing_settings,

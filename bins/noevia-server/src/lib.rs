@@ -127,6 +127,7 @@ pub mod model_files_fit_testing {
         crate::model_files_fit::seed_mismatch(model);
     }
 }
+pub mod model_header_kind;
 pub mod model_kind;
 pub mod model_maint;
 pub mod model_manager_routes;

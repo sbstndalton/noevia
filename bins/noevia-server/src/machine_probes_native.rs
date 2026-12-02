@@ -98,10 +98,16 @@ pub(crate) struct MachineFacts {
 }
 
 /// Bounded 30 s probe and facts cache owned by [`crate::machine_service::Service`].
+const LOADER_HOST_HIT_TTL: Duration = Duration::from_secs(60);
+const LOADER_HOST_MISS_TTL: Duration = Duration::from_secs(15);
+const LOADER_HOST_TIMEOUT: Duration = Duration::from_millis(1500);
+const LOADER_HOST_BODY_CAP: usize = 64 * 1024;
+
 #[derive(Default)]
 pub(crate) struct ProbeCache {
     health: Mutex<HashMap<String, (Instant, Value)>>,
     facts: Mutex<HashMap<String, (Instant, MachineFacts)>>,
+    loader_hostname: Mutex<Option<(Instant, String, Option<String>)>>,
 }
 
 impl ProbeCache {
@@ -111,6 +117,29 @@ impl ProbeCache {
         }
         if let Ok(mut g) = self.facts.lock() {
             g.clear();
+        }
+        if let Ok(mut g) = self.loader_hostname.lock() {
+            *g = None;
+        }
+    }
+
+    fn get_loader_hostname(&self, base_url: &str) -> Option<Option<String>> {
+        let g = self.loader_hostname.lock().ok()?;
+        let (at, cached_url, val) = g.as_ref()?;
+        if cached_url != base_url {
+            return None;
+        }
+        let ttl = if val.is_some() {
+            LOADER_HOST_HIT_TTL
+        } else {
+            LOADER_HOST_MISS_TTL
+        };
+        (at.elapsed() < ttl).then(|| val.clone())
+    }
+
+    fn put_loader_hostname(&self, base_url: String, val: Option<String>) {
+        if let Ok(mut g) = self.loader_hostname.lock() {
+            *g = Some((Instant::now(), base_url, val));
         }
     }
 
@@ -668,6 +697,7 @@ fn same_origin(a: &str, b: &str) -> bool {
 }
 
 struct ProbesContext {
+    registry_state: Value,
     effective: HashMap<String, Option<String>>,
     auth_headers: HashMap<String, Vec<(String, String)>>,
     chat_targets: HashMap<String, Value>,
@@ -681,6 +711,145 @@ fn unavailable() -> registry::Refusal {
         "machinesUnavailable",
         "Inference machines are unavailable.",
     )
+}
+
+/// Fetches the model-loader's self-reported `hostname` from `GET ${MODEL_LOADER_URL}/api/v1/host`,
+/// cached on `app.machines.probes`, with bounded timeout, body cap and `LocalOnly` SSRF guard.
+pub(crate) async fn loader_hostname(app: &Arc<App>) -> Option<String> {
+    let raw = app
+        .config
+        .host_identity_env
+        .get("MODEL_LOADER_URL")
+        .or_else(|| std::env::var("MODEL_LOADER_URL").ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())?;
+    if let Some(cached) = app.machines.probes.get_loader_hostname(&raw) {
+        return cached;
+    }
+    let parsed = url::Url::parse(&raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        app.machines.probes.put_loader_hostname(raw, None);
+        return None;
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if parse_service_url(&origin, false).is_none() {
+        app.machines.probes.put_loader_hostname(raw, None);
+        return None;
+    }
+    let host_url = format!("{}/api/v1/host", raw.trim_end_matches('/'));
+    let client = probe_client(false, LOADER_HOST_TIMEOUT)?;
+    let mut req = client.get(&host_url);
+    if let Some(tok) = app
+        .config
+        .host_identity_env
+        .get("MODEL_LOADER_TOKEN")
+        .or_else(|| std::env::var("MODEL_LOADER_TOKEN").ok())
+    {
+        if !tok.is_empty() {
+            req = req.header("X-Model-Loader-Token", tok);
+        }
+    }
+    let mut found: Option<String> = None;
+    if let Ok(mut resp) = req.send().await {
+        if resp.status().is_success() {
+            let mut buf = Vec::new();
+            let mut ok = true;
+            while let Ok(Some(chunk)) = resp.chunk().await {
+                if buf.len() + chunk.len() > LOADER_HOST_BODY_CAP {
+                    ok = false;
+                    break;
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            if ok {
+                if let Ok(body) = serde_json::from_slice::<Value>(&buf) {
+                    found = body
+                        .get("hostname")
+                        .and_then(Value::as_str)
+                        .and_then(registry::sanitize_hostname);
+                }
+            }
+        }
+    }
+    app.machines.probes.put_loader_hostname(raw, found.clone());
+    found
+}
+
+/// Collects each service's effective URL from SQLite, `embedding-config.json` and env.
+/// Blocking: run on `spawn_blocking`.
+pub(crate) fn collect_effective_urls(
+    app: &App,
+    registry_state: &Value,
+) -> HashMap<String, Option<String>> {
+    let env = |k: &str| {
+        app.config
+            .host_identity_env
+            .get(k)
+            .or_else(|| std::env::var(k).ok())
+    };
+    let mut effective: HashMap<String, Option<String>> = HashMap::new();
+    if let Ok(store) = app.identity.store_blocking() {
+        let _ = store.read(|r| {
+            let ds = DecisionState::new(DecisionEnv::from_lookup(&env));
+            if let Ok(dec_b) = ds.backend(r) {
+                effective.insert("decision".into(), dec_b.map(|b| b.base_url));
+            }
+            let sens_m = crate::decision_settings_routes::machine_url_for(r, "sensitivity")
+                .ok()
+                .flatten();
+            let sens_url = sens_m.or_else(|| {
+                env("COWORK_SENSITIVITY_DECISION_URL")
+                    .as_deref()
+                    .and_then(|u| parse_service_url(u.trim(), false))
+                    .map(|u| u.base_url)
+            });
+            effective.insert("sensitivity".into(), sens_url);
+            Ok(())
+        });
+    }
+    if let Ok(workers) = document_workers::read(app.config.data_dir.as_deref()) {
+        let ocr_u = workers
+            .resolve(WorkerKind::Ocr)
+            .url
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| env("OCR_BASE_URL").filter(|s| !s.trim().is_empty()));
+        let doc_u = workers
+            .resolve(WorkerKind::Documents)
+            .url
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| env("DOCLING_BASE_URL").filter(|s| !s.trim().is_empty()));
+        effective.insert("ocr".into(), ocr_u);
+        effective.insert("documents".into(), doc_u);
+    }
+    let emb_url = app.config.data_dir.as_deref().and_then(|dir| {
+        let seed = embedding_worker::runtime::seed(env).ok()?;
+        let cfg = embedding_worker::runtime::load_config(dir, &seed).ok()?;
+        cfg.active.base_url.filter(|s| !s.trim().is_empty())
+    });
+    effective.insert("embedding".into(), emb_url);
+    if let Ok(snap) = crate::reranker_routes::read(app, None) {
+        let t = snap.rerank_target();
+        effective.insert(
+            "reranker".into(),
+            if t.enabled {
+                t.base_url.filter(|s| !s.trim().is_empty())
+            } else {
+                None
+            },
+        );
+    }
+    for (service, role) in CHAT_SERVICES {
+        let t = registry::target(registry_state, role);
+        if !t.is_null() {
+            if let Some(u) = t.get("baseUrl").and_then(Value::as_str) {
+                effective.insert((*service).to_owned(), Some(u.to_owned()));
+            }
+        }
+    }
+    effective
 }
 
 /// Native equivalent of `POST /internal/inference-machines/probes`
@@ -697,7 +866,13 @@ pub(crate) async fn public_view(
 
     let app_clone = Arc::clone(app);
     let ctx = tokio::task::spawn_blocking(move || -> Result<ProbesContext, registry::Refusal> {
-        let env = |k: &str| std::env::var(k).ok();
+        let env = |k: &str| {
+            app_clone
+                .config
+                .host_identity_env
+                .get(k)
+                .or_else(|| std::env::var(k).ok())
+        };
         let store = app_clone
             .identity
             .store_blocking()
@@ -762,14 +937,16 @@ pub(crate) async fn public_view(
             workers
                 .resolve(WorkerKind::Ocr)
                 .url
-                .filter(|s| !s.trim().is_empty()),
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| env("OCR_BASE_URL").filter(|s| !s.trim().is_empty())),
         );
         effective.insert(
             "documents".into(),
             workers
                 .resolve(WorkerKind::Documents)
                 .url
-                .filter(|s| !s.trim().is_empty()),
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| env("DOCLING_BASE_URL").filter(|s| !s.trim().is_empty())),
         );
 
         // embedding
@@ -809,6 +986,7 @@ pub(crate) async fn public_view(
         let engine = local_engine_target(&env);
 
         Ok(ProbesContext {
+            registry_state,
             effective,
             auth_headers,
             chat_targets,
@@ -836,6 +1014,19 @@ pub(crate) async fn public_view(
             }
         }
     }
+
+    let loader_host = loader_hostname(app).await;
+    let host_identity = registry::HostIdentity::from_env(
+        &|k| {
+            app.config
+                .host_identity_env
+                .get(k)
+                .or_else(|| std::env::var(k).ok())
+        },
+        loader_host,
+        ctx.effective.clone(),
+    );
+    view = registry::apply_host_identity(view, &ctx.registry_state, &host_identity);
 
     if !health {
         return Ok(view);
@@ -945,7 +1136,10 @@ pub(crate) async fn public_view(
                     }
                 }
             }
-            if m_id == "local" {
+            let is_engine_host = m_id == "local"
+                || m_id == "engine"
+                || m.get("engineHost").and_then(Value::as_bool) == Some(true);
+            if is_engine_host {
                 if let Some(eng) = services_health.get("engine") {
                     list.push(eng);
                     named.push(("engine", eng));
