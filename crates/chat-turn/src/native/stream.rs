@@ -358,26 +358,25 @@ impl<H: Host> Turn<'_, H> {
             }
         }
         let shown = self.exchange.shown_text;
-        let error = |text: String| event("error", vec![("text", js::s(text))]);
         let answer = match self
             .request(&request, &p.effort, cap, true, Some(300_000), None)
             .await
         {
             Ok(a) => a,
             Err(e) => {
-                self.host
-                    .emit(&error(provider_error(&js::s(e), None, shown)));
+                self.host.emit(&error_event(
+                    &provider_error(&js::s(e), None, shown),
+                    None,
+                    None,
+                ));
                 return;
             }
         };
         let Some(reply) = answer.body else {
             let detail = answer.detail.unwrap_or_default();
-            self.host.emit(&error(provider_failure_text(
-                answer.status,
-                &answer.headers,
-                &detail,
-                shown,
-            )));
+            self.host.emit(
+                &provider_failure(answer.status, &answer.headers, &detail, shown).into_event(),
+            );
             return;
         };
         let (text, capped) = self.host.text(reply, FALLBACK_REPLY_CAP).await;
@@ -390,8 +389,11 @@ impl<H: Host> Turn<'_, H> {
         let full = match full {
             Ok(f) => f,
             Err(e) => {
-                self.host
-                    .emit(&error(provider_error(&js::s(e), None, shown)));
+                self.host.emit(&error_event(
+                    &provider_error(&js::s(e), None, shown),
+                    None,
+                    None,
+                ));
                 return;
             }
         };

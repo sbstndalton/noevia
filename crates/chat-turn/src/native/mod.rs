@@ -658,18 +658,9 @@ impl<H: Host> Turn<'_, H> {
             }
             let Some(stream_body) = answer.body.take() else {
                 let detail = answer.detail.clone().unwrap_or_default();
-                host.emit(&event(
-                    "error",
-                    vec![(
-                        "text",
-                        js::s(provider_failure_text(
-                            answer.status,
-                            &answer.headers,
-                            &detail,
-                            false,
-                        )),
-                    )],
-                ));
+                host.emit(
+                    &provider_failure(answer.status, &answer.headers, &detail, false).into_event(),
+                );
                 break;
             };
             let mut current = Round::new(started);

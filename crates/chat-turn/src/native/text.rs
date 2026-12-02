@@ -252,30 +252,75 @@ impl OrNull for JValue {
     }
 }
 
+/// Typed outcome of a failed HTTP response from a model provider or the inference gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderFailure {
+    pub text: String,
+    pub code: Option<String>,
+    pub retryable: Option<bool>,
+}
+
+impl ProviderFailure {
+    /// Converts this failure into a stream `"error"` event, keeping `code` and `retryable` when set.
+    pub fn into_event(self) -> JValue {
+        error_event(&self.text, self.code.as_deref(), self.retryable)
+    }
+}
+
+pub(crate) fn error_event(text: &str, code: Option<&str>, retryable: Option<bool>) -> JValue {
+    let mut pairs = vec![("text", js::s(text))];
+    if let Some(c) = code {
+        pairs.push(("code", js::s(c)));
+    }
+    if let Some(r) = retryable {
+        pairs.push(("retryable", JValue::Bool(r)));
+    }
+    event("error", pairs)
+}
+
 /// chat.cjs `providerFailureText`: the classifier's text for a failed answer, or the inference gate's
-/// own sentence when the gate refused it (`x-noevia-gate-refusal`, noevia#2115).
-pub fn provider_failure_text(
+/// own sentence, `code`, and `retryable` flag when the gate refused it (`x-noevia-gate-refusal`, noevia#2115, #2135).
+pub fn provider_failure(
     status: u16,
     headers: &[(String, String)],
     detail: &str,
     partial: bool,
-) -> String {
-    let mut msg = provider_error(&js::s(detail), Some(f64::from(status)), partial);
-    if headers
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case("x-noevia-gate-refusal") && !v.is_empty())
-    {
+) -> ProviderFailure {
+    let mut text = provider_error(&js::s(detail), Some(f64::from(status)), partial);
+    let mut code = None;
+    let mut retryable = None;
+    if let Some(header_code) = headers.iter().find_map(|(k, v)| {
+        k.eq_ignore_ascii_case("x-noevia-gate-refusal")
+            .then(|| v.trim())
+            .filter(|v| !v.is_empty())
+    }) {
         if let Ok(v) = js_json::wtf16::parse(detail) {
             let e = v.get("error");
-            if e.get("type").as_str() == Some("gate_error") && e.get("message").truthy() {
-                msg = js::slice(
-                    &js_json::to_js_string(e.get("message")).unwrap_or_default(),
-                    300,
-                );
+            if e.get("type").as_str() == Some("gate_error") {
+                if e.get("message").truthy() {
+                    text = js::slice(
+                        &js_json::to_js_string(e.get("message")).unwrap_or_default(),
+                        300,
+                    );
+                }
+                code = e
+                    .get("code")
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string);
+                retryable = e.get("retryable").as_bool();
             }
         }
+        if code.is_none() && !matches!(header_code, "1" | "true") {
+            code = Some(header_code.to_string());
+        }
     }
-    msg
+    ProviderFailure {
+        text,
+        code,
+        retryable,
+    }
 }
 
 #[cfg(test)]
@@ -314,5 +359,39 @@ mod tests {
     fn tools_refusals_need_the_wording_and_the_kind() {
         assert!(does_not_support_tools("model does not support tools."));
         assert!(!does_not_support_tools("does not support toolsets"));
+    }
+
+    #[test]
+    fn provider_failure_extracts_gate_refusal_code_and_retryable() {
+        let headers = vec![("X-Noevia-Gate-Refusal".into(), "engine_busy".into())];
+        let body = r#"{"error":{"code":"engine_busy","message":"Engine busy.","type":"gate_error","retryable":true}}"#;
+        let f = provider_failure(409, &headers, body, false);
+        assert_eq!(f.text, "Engine busy.");
+        assert_eq!(f.code.as_deref(), Some("engine_busy"));
+        assert_eq!(f.retryable, Some(true));
+        let ev = f.into_event();
+        assert_eq!(ev.get("type").as_str(), Some("error"));
+        assert_eq!(ev.get("code").as_str(), Some("engine_busy"));
+        assert_eq!(ev.get("retryable"), &JValue::Bool(true));
+    }
+
+    #[test]
+    fn provider_failure_header_code_fallback_and_plain_error() {
+        let headers = vec![("x-noevia-gate-refusal".into(), "gate_busy".into())];
+        let f = provider_failure(503, &headers, "not json", true);
+        assert_eq!(f.code.as_deref(), Some("gate_busy"));
+        assert_eq!(f.retryable, None);
+
+        let plain = provider_failure(
+            500,
+            &[],
+            r#"{"error":{"message":"QA failure","type":"server_error"}}"#,
+            false,
+        );
+        assert_eq!(plain.code, None);
+        assert_eq!(plain.retryable, None);
+        let ev = plain.into_event();
+        assert_eq!(ev.get("code"), &JValue::Undefined);
+        assert_eq!(ev.get("retryable"), &JValue::Undefined);
     }
 }

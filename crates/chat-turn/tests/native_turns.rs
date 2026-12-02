@@ -429,9 +429,16 @@ impl Host for Script {
         }
         if let Some(status) = round.get("status").as_num().filter(|s| *s != 200.0) {
             let text = round.get("body").as_str().unwrap_or("").to_string();
+            let headers = match round.get("headers") {
+                JValue::Obj(pairs) => pairs
+                    .iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect(),
+                _ => Vec::new(),
+            };
             return Ok(Answer {
                 status: status as u16,
-                headers: Vec::new(),
+                headers,
                 body: Body {
                     text,
                     ..Body::default()
@@ -2865,4 +2872,160 @@ fn gate_require_tool_choice_4xx_surfaces_without_retry() {
         "expected provider error detail in error event: {}",
         errs[0]
     );
+}
+
+/// noevia#2135: a proxied inference-gate refusal on a model round carries `code` and `retryable`
+/// onto the stream `error` event alongside the gate's message.
+#[test]
+fn proxied_gate_refusal_on_round_request_carries_code_and_retryable() {
+    let f = fixture();
+    let mut case = case_named(&f, "engine_http_500");
+    let JValue::Arr(rounds) = field_mut(field_mut(&mut case, "input"), "rounds") else {
+        panic!()
+    };
+    rounds[0] = js::obj([
+        ("status", js::n(409.0)),
+        (
+            "headers",
+            js::obj([("x-noevia-gate-refusal", js::s("engine_busy"))]),
+        ),
+        (
+            "body",
+            js::s(
+                r#"{"error":{"code":"engine_busy","message":"The local model engine is busy.","type":"gate_error","retryable":true}}"#,
+            ),
+        ),
+    ]);
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let events = sent(&script);
+    let errs: Vec<&JValue> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("error"))
+        .collect();
+    assert_eq!(errs.len(), 1, "expected one error event: {events:?}");
+    assert_eq!(
+        errs[0].get("text").as_str(),
+        Some("The local model engine is busy.")
+    );
+    assert_eq!(errs[0].get("code").as_str(), Some("engine_busy"));
+    assert_eq!(errs[0].get("retryable"), &JValue::Bool(true));
+
+    let JValue::Arr(pre) = case.get("events") else {
+        panic!()
+    };
+    let before = case.get("handoff").get("before").as_num().unwrap() as usize;
+    let mut raw_events: Vec<serde_json::Value> = pre[..before]
+        .iter()
+        .map(|e| serde_json::from_str(&js::stringify(e)).unwrap())
+        .collect();
+    raw_events.extend(
+        script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap()),
+    );
+    chat_turn::sink::check_stream(&raw_events, false).expect("valid stream order");
+}
+
+/// noevia#2135: a proxied inference-gate refusal on the empty-stream fallback (`stream.rs`) also
+/// carries `code` and `retryable` onto the stream `error` event.
+#[test]
+fn proxied_gate_refusal_on_empty_stream_fallback_carries_code_and_retryable() {
+    let f = fixture();
+    let mut case = case_named(&f, "empty_stream_fallback");
+    let JValue::Arr(rounds) = field_mut(field_mut(&mut case, "input"), "rounds") else {
+        panic!()
+    };
+    rounds[1] = js::obj([
+        ("status", js::n(503.0)),
+        (
+            "headers",
+            js::obj([("x-noevia-gate-refusal", js::s("gate_busy"))]),
+        ),
+        (
+            "body",
+            js::s(
+                r#"{"error":{"code":"gate_busy","message":"Too many requests are waiting.","type":"gate_error","retryable":true}}"#,
+            ),
+        ),
+    ]);
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let events = sent(&script);
+    let errs: Vec<&JValue> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("error"))
+        .collect();
+    assert_eq!(errs.len(), 1, "expected one error event: {events:?}");
+    assert_eq!(
+        errs[0].get("text").as_str(),
+        Some("Too many requests are waiting.")
+    );
+    assert_eq!(errs[0].get("code").as_str(), Some("gate_busy"));
+    assert_eq!(errs[0].get("retryable"), &JValue::Bool(true));
+
+    let JValue::Arr(pre) = case.get("events") else {
+        panic!()
+    };
+    let before = case.get("handoff").get("before").as_num().unwrap() as usize;
+    let mut raw_events: Vec<serde_json::Value> = pre[..before]
+        .iter()
+        .map(|e| serde_json::from_str(&js::stringify(e)).unwrap())
+        .collect();
+    raw_events.extend(
+        script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap()),
+    );
+    chat_turn::sink::check_stream(&raw_events, false).expect("valid stream order");
+}
+
+/// noevia#2135: non-retryable gate refusals keep `retryable: false` and `code`, while plain
+/// non-gate provider errors omit both fields.
+#[test]
+fn proxied_gate_refusal_non_retryable_and_plain_error_shapes() {
+    let f = fixture();
+    let mut case = case_named(&f, "engine_http_500");
+    let JValue::Arr(rounds) = field_mut(field_mut(&mut case, "input"), "rounds") else {
+        panic!()
+    };
+    rounds[0] = js::obj([
+        ("status", js::n(404.0)),
+        (
+            "headers",
+            js::obj([("x-noevia-gate-refusal", js::s("model_not_found"))]),
+        ),
+        (
+            "body",
+            js::s(
+                r#"{"error":{"code":"model_not_found","message":"Model not found.","type":"gate_error","retryable":false}}"#,
+            ),
+        ),
+    ]);
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let events = sent(&script);
+    let err = events
+        .iter()
+        .find(|e| e.get("type").as_str() == Some("error"))
+        .unwrap();
+    assert_eq!(err.get("code").as_str(), Some("model_not_found"));
+    assert_eq!(err.get("retryable"), &JValue::Bool(false));
+
+    let plain_case = case_named(&f, "engine_http_500");
+    let (plain_script, plain_ended) = replay(&f, &plain_case);
+    assert!(matches!(plain_ended, Ended::Done));
+    let plain_events = sent(&plain_script);
+    let plain_err = plain_events
+        .iter()
+        .find(|e| e.get("type").as_str() == Some("error"))
+        .unwrap();
+    assert_eq!(plain_err.get("code"), &JValue::Undefined);
+    assert_eq!(plain_err.get("retryable"), &JValue::Undefined);
 }
