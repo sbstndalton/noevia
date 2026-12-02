@@ -611,7 +611,6 @@ async fn a_failure_for_another_reason_is_not_a_verdict() {
     r.stop().await;
 }
 
-
 /// R1: when `INFERENCE_ENGINE_CONTAINER` is empty (compose default), auto-discover the llama
 /// backend via `/api/v1/backends` so self-learning still works.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -667,41 +666,38 @@ fn concurrent_persist_keeps_every_verdict_and_leaves_no_temps() {
     use noevia_server::engine_architectures::Verdicts;
     use std::sync::Barrier;
 
-    let d = tempfile::tempdir().unwrap();
-    let v = Arc::new(Verdicts::from_lookup(
-        &|_| None,
-        Some(d.path().to_owned()),
-        None,
-    ));
     let threads = 16usize;
-    let rounds = 4usize;
-    let barrier = Arc::new(Barrier::new(threads));
-    let mut handles = Vec::with_capacity(threads);
-    for t in 0..threads {
-        let v = Arc::clone(&v);
-        let barrier = Arc::clone(&barrier);
-        handles.push(std::thread::spawn(move || {
-            for r in 0..rounds {
+    for _ in 0..8 {
+        let d = tempfile::tempdir().unwrap();
+        let v = Arc::new(Verdicts::from_lookup(
+            &|_| None,
+            Some(d.path().to_owned()),
+            None,
+        ));
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::with_capacity(threads);
+        for t in 0..threads {
+            let v = Arc::clone(&v);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                v.learn(&format!("arch_{t}_{r}"), Some("b1".to_owned()));
-            }
-        }));
-    }
-    for h in handles {
-        h.join().unwrap();
-    }
-    let reloaded = Verdicts::from_lookup(&|_| None, Some(d.path().to_owned()), None);
-    for t in 0..threads {
-        for r in 0..rounds {
-            let name = format!("arch_{t}_{r}");
+                v.learn(&format!("arch_{t}"), Some("b1".to_owned()));
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let reloaded = Verdicts::from_lookup(&|_| None, Some(d.path().to_owned()), None);
+        for t in 0..threads {
+            let name = format!("arch_{t}");
             assert!(reloaded.unsupported(&name), "lost verdict {name}");
         }
+        let entries: Vec<String> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["engine-architectures.json".to_owned()]);
     }
-    let entries: Vec<String> = std::fs::read_dir(d.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(entries, vec!["engine-architectures.json".to_owned()]);
 }
 
 /// B1: persisted verdicts file has mode 0o600 on Unix.

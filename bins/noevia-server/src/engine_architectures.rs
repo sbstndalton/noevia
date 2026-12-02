@@ -880,37 +880,38 @@ mod tests {
 
     #[test]
     fn concurrent_persist_loses_no_verdicts_and_leaves_no_temps() {
-        let d = tempfile::tempdir().unwrap();
-        let v = Arc::new(verdicts(None, d.path(), None));
         let threads = 16usize;
-        let rounds = 4usize;
-        let barrier = Arc::new(Barrier::new(threads));
-        let mut handles = Vec::with_capacity(threads);
-        for t in 0..threads {
-            let v = Arc::clone(&v);
-            let barrier = Arc::clone(&barrier);
-            handles.push(std::thread::spawn(move || {
-                for r in 0..rounds {
+        for _ in 0..8 {
+            let d = tempfile::tempdir().unwrap();
+            let v = Arc::new(verdicts(None, d.path(), None));
+            let barrier = Arc::new(Barrier::new(threads));
+            let mut handles = Vec::with_capacity(threads);
+            for t in 0..threads {
+                let v = Arc::clone(&v);
+                let barrier = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
                     barrier.wait();
-                    v.learn(&format!("arch_{t}_{r}"), Some("b1".to_owned()));
-                }
-            }));
-        }
-        for h in handles {
-            h.join().unwrap();
-        }
-        let reloaded = verdicts(None, d.path(), None);
-        for t in 0..threads {
-            for r in 0..rounds {
-                let name = format!("arch_{t}_{r}");
+                    v.learn(&format!("arch_{t}"), Some("b1".to_owned()));
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            let reloaded = verdicts(None, d.path(), None);
+            for t in 0..threads {
+                let name = format!("arch_{t}");
                 assert!(reloaded.unsupported(&name), "lost verdict {name}");
             }
+            let entries: Vec<String> = std::fs::read_dir(d.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                entries,
+                vec![FILE.to_owned()],
+                "unexpected files: {entries:?}"
+            );
         }
-        let entries: Vec<String> = std::fs::read_dir(d.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(entries, vec![FILE.to_owned()], "unexpected files: {entries:?}");
     }
 
     #[cfg(unix)]
