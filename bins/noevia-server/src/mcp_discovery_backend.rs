@@ -279,8 +279,7 @@ fn signal_of(rows: Option<&[crate::mcp_directory::Row]>) -> String {
 /// id (sbstndalton/noevia#2535): a row with one (added before the add refused it, or the operator's
 /// list changed since) is left out, so a call for that id always reaches the operator's server.
 fn with_directory(mut operator: Vec<ServerSpec>, directory: Vec<ServerSpec>) -> Vec<ServerSpec> {
-    let taken: std::collections::HashSet<String> =
-        operator.iter().map(|s| s.id.clone()).collect();
+    let taken: std::collections::HashSet<String> = operator.iter().map(|s| s.id.clone()).collect();
     operator.extend(directory.into_iter().filter(|s| !taken.contains(&s.id)));
     operator
 }

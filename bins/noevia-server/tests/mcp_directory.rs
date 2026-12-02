@@ -135,7 +135,10 @@ async fn a_directory_add_cannot_take_an_operator_servers_id() {
     .await;
     assert_eq!(
         (st, body["error"].as_str()),
-        (409, Some("A server with a similar name is already configured.")),
+        (
+            409,
+            Some("A server with a similar name is already configured.")
+        ),
         "{body}"
     );
     assert_eq!(dir_count(&db), 0, "nothing was written");
