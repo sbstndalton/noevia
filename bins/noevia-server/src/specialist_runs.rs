@@ -70,12 +70,19 @@ struct BufferedEvent {
     frame: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingState {
+    Pending,
+    InFlight,
+    Resolved,
+}
+
 #[derive(Debug, Clone)]
 struct PendingInterrupt {
     interrupt_id: String,
     tool_call_id: String,
     approval_id: String,
-    resolved: bool,
+    state: PendingState,
 }
 
 struct RunInner {
@@ -140,7 +147,7 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
-    fn push_ndjson(&self, ev: &js_json::JValue) -> bool {
+    pub fn push_ndjson(&self, ev: &js_json::JValue) -> bool {
         let mut inner = self
             .inner
             .lock()
@@ -160,7 +167,7 @@ impl RunHandle {
                                     interrupt_id: int.interrupt_id.clone(),
                                     tool_call_id: int.tool_call_id.to_string(),
                                     approval_id: approval_id.clone(),
-                                    resolved: false,
+                                    state: PendingState::Pending,
                                 });
                             }
                         }
@@ -176,7 +183,7 @@ impl RunHandle {
                         if let Some(cid) = cid {
                             for p in &mut inner.pending_interrupts {
                                 if p.tool_call_id == cid {
-                                    p.resolved = true;
+                                    p.state = PendingState::Resolved;
                                 }
                             }
                         }
@@ -712,13 +719,45 @@ impl RunRegistry {
         else {
             return PrepareResumeOutcome::UnknownInterrupt;
         };
-        if pending.resolved {
+        if pending.state != PendingState::Pending {
             return PrepareResumeOutcome::AlreadyResolved;
         }
-        pending.resolved = true;
+        pending.state = PendingState::InFlight;
         PrepareResumeOutcome::Ready {
             approval_id: pending.approval_id.clone(),
         }
+    }
+
+    /// Finalize or roll back an in-flight resume after `approvals.decide` completes, and return
+    /// the current run status read under the handle lock.
+    pub fn finish_resume(
+        &self,
+        user_id: &str,
+        specialist_id: &str,
+        run_id: &str,
+        interrupt_id: &str,
+        tool_call_id: &str,
+        resolved: bool,
+    ) -> Option<RunStatus> {
+        let handle = self.handle(user_id, specialist_id, run_id)?;
+        let mut inner = handle
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pending) = inner
+            .pending_interrupts
+            .iter_mut()
+            .find(|p| p.interrupt_id == interrupt_id && p.tool_call_id == tool_call_id)
+        {
+            if pending.state == PendingState::InFlight {
+                pending.state = if resolved {
+                    PendingState::Resolved
+                } else {
+                    PendingState::Pending
+                };
+            }
+        }
+        Some(inner.summary.status)
     }
 
     pub fn subscribe(
@@ -1239,5 +1278,74 @@ mod tests {
             reg.prepare_resume("u1", "s1", "r1", "r1-interrupt-0", "r1-call-0"),
             PrepareResumeOutcome::AlreadyResolved
         ));
+    }
+
+    #[test]
+    fn finish_resume_rolls_back_on_failure_and_completes_on_success() {
+        let reg = RunRegistry::new();
+        let res = reg
+            .reserve("u1", "s1", "r1".into(), "c1".into())
+            .expect("r1");
+        let (tx, _) = oneshot::channel();
+        let CommitOutcome::Started(handle, _) = res.commit(tx) else {
+            panic!("expected started");
+        };
+        let ev = wtf16::parse(
+            r#"{"type":"tool_pending","id":"q-1","index":0,"name":"space_page_save"}"#,
+        )
+        .unwrap();
+        assert!(!handle.push_ndjson(&ev));
+
+        // 1. prepare_resume -> InFlight; concurrent double-submit -> AlreadyResolved (409).
+        assert!(matches!(
+            reg.prepare_resume("u1", "s1", "r1", "r1-interrupt-0", "r1-call-0"),
+            PrepareResumeOutcome::Ready { .. }
+        ));
+        assert!(matches!(
+            reg.prepare_resume("u1", "s1", "r1", "r1-interrupt-0", "r1-call-0"),
+            PrepareResumeOutcome::AlreadyResolved
+        ));
+
+        // 2. Roll back on decide failure -> returns Pending; retry succeeds.
+        assert_eq!(
+            reg.finish_resume("u1", "s1", "r1", "r1-interrupt-0", "r1-call-0", false),
+            Some(RunStatus::Running)
+        );
+        assert!(matches!(
+            reg.prepare_resume("u1", "s1", "r1", "r1-interrupt-0", "r1-call-0"),
+            PrepareResumeOutcome::Ready { .. }
+        ));
+
+        // 3. Complete on decide success -> Resolved; subsequent resume -> AlreadyResolved.
+        assert_eq!(
+            reg.finish_resume("u1", "s1", "r1", "r1-interrupt-0", "r1-call-0", true),
+            Some(RunStatus::Running)
+        );
+        assert!(matches!(
+            reg.prepare_resume("u1", "s1", "r1", "r1-interrupt-0", "r1-call-0"),
+            PrepareResumeOutcome::AlreadyResolved
+        ));
+
+        // 4. finish_resume re-reads terminal status if the run finished before decide returned.
+        let res2 = reg
+            .reserve("u1", "s2", "r2".into(), "c2".into())
+            .expect("r2");
+        let (tx2, _) = oneshot::channel();
+        let CommitOutcome::Started(handle2, _) = res2.commit(tx2) else {
+            panic!("expected started");
+        };
+        assert!(!handle2.push_ndjson(&ev));
+        assert!(matches!(
+            reg.prepare_resume("u1", "s2", "r2", "r2-interrupt-0", "r2-call-0"),
+            PrepareResumeOutcome::Ready { .. }
+        ));
+        assert!(matches!(
+            reg.interrupt("u1", "s2", "r2"),
+            InterruptOutcome::Interrupted(RunStatus::Finished)
+        ));
+        assert_eq!(
+            reg.finish_resume("u1", "s2", "r2", "r2-interrupt-0", "r2-call-0", true),
+            Some(RunStatus::Finished)
+        );
     }
 }

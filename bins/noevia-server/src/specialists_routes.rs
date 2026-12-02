@@ -1128,7 +1128,6 @@ enum InterruptRequest {
         tool_call_id: String,
         approved: bool,
         #[serde(default)]
-        #[allow(dead_code)]
         answer: Option<Value>,
     },
 }
@@ -1217,10 +1216,13 @@ async fn interrupt_run(
             interrupt_id,
             tool_call_id,
             approved,
-            answer: _,
+            answer,
         } => {
             if interrupt_id.trim().is_empty() || tool_call_id.trim().is_empty() {
                 return invalid("interruptId and toolCallId are required");
+            }
+            if answer.is_some() {
+                return invalid("answer is not supported yet");
             }
             let approval_id = match app.specialist_runs.prepare_resume(
                 user_id,
@@ -1250,21 +1252,64 @@ async fn interrupt_run(
                 crate::specialist_runs::PrepareResumeOutcome::Ready { approval_id } => approval_id,
             };
             match resolve_approval(app, user_id, &approval_id, approved).await {
-                Ok(()) => ok(
-                    StatusCode::OK,
-                    &json!({ "ok": true, "runId": run_id, "status": "running" }),
-                ),
-                Err(ApprovalResolveError::Missing) => failure(
-                    StatusCode::CONFLICT,
-                    "Approval is no longer pending",
-                    "run_conflict",
-                ),
-                Err(ApprovalResolveError::Choice) => invalid("Invalid approval decision"),
-                Err(ApprovalResolveError::Unavailable) => failure(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Tool approval state is unavailable right now",
-                    "unavailable",
-                ),
+                Ok(()) => {
+                    let status = app
+                        .specialist_runs
+                        .finish_resume(
+                            user_id,
+                            &spec_id,
+                            &run_id,
+                            &interrupt_id,
+                            &tool_call_id,
+                            true,
+                        )
+                        .unwrap_or(crate::specialist_runs::RunStatus::Running);
+                    ok(
+                        StatusCode::OK,
+                        &json!({ "ok": true, "runId": run_id, "status": status }),
+                    )
+                }
+                Err(ApprovalResolveError::Missing) => {
+                    app.specialist_runs.finish_resume(
+                        user_id,
+                        &spec_id,
+                        &run_id,
+                        &interrupt_id,
+                        &tool_call_id,
+                        true,
+                    );
+                    failure(
+                        StatusCode::CONFLICT,
+                        "Approval is no longer pending",
+                        "run_conflict",
+                    )
+                }
+                Err(ApprovalResolveError::Choice) => {
+                    app.specialist_runs.finish_resume(
+                        user_id,
+                        &spec_id,
+                        &run_id,
+                        &interrupt_id,
+                        &tool_call_id,
+                        false,
+                    );
+                    invalid("Invalid approval decision")
+                }
+                Err(ApprovalResolveError::Unavailable) => {
+                    app.specialist_runs.finish_resume(
+                        user_id,
+                        &spec_id,
+                        &run_id,
+                        &interrupt_id,
+                        &tool_call_id,
+                        false,
+                    );
+                    failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Tool approval state is unavailable right now",
+                        "unavailable",
+                    )
+                }
             }
         }
     }

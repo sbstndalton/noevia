@@ -384,6 +384,14 @@ pub fn frame_with_id(id: &str, event: &Event) -> Option<String> {
 /// Stateful live translator from native chat NDJSON events (`crates/chat-turn`) to AG-UI
 /// [`Event`]s, sharing the exact mapping semantics of [`translate`].
 #[derive(Debug)]
+struct OpenTool {
+    index: usize,
+    call_id: ToolCallId,
+    name: String,
+    args_ended: bool,
+}
+
+#[derive(Debug)]
 pub struct LiveTranslator {
     thread_id: String,
     run_id: String,
@@ -392,6 +400,7 @@ pub struct LiveTranslator {
     text_index: usize,
     current_message_id: String,
     next_tool_index: usize,
+    open_tools: Vec<OpenTool>,
     applied_count: u64,
     paused: Option<Value>,
     terminal: bool,
@@ -408,6 +417,7 @@ impl LiveTranslator {
             text_open: false,
             text_index: 0,
             next_tool_index: 0,
+            open_tools: Vec::new(),
             applied_count: 0,
             paused: None,
             terminal: false,
@@ -514,6 +524,12 @@ impl LiveTranslator {
                 self.next_tool_index = self.next_tool_index.max(index.saturating_add(1));
                 let call_id = ToolCallId::new(format!("{}-call-{index}", self.run_id));
                 let name = ev.get("name").as_str().unwrap_or("").to_owned();
+                self.open_tools.push(OpenTool {
+                    index,
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    args_ended: true,
+                });
                 out.push(Event::ToolCallStart(ToolCallStartEvent {
                     base: base(),
                     tool_call_id: call_id.clone(),
@@ -563,6 +579,7 @@ impl LiveTranslator {
                     .as_num()
                     .filter(|n| n.is_finite() && *n >= 0.0)
                     .map_or(0, |n| n as usize);
+                self.open_tools.retain(|t| t.index != index);
                 let call_id = ToolCallId::new(format!("{}-call-{index}", self.run_id));
                 let name = ev.get("name").as_str().unwrap_or("").to_owned();
                 let not_run = ev.get("notRun").as_bool() == Some(true);
@@ -636,7 +653,7 @@ impl LiveTranslator {
         out
     }
 
-    /// Close any open spans and emit terminal `RUN_FINISHED` with `result.paused`.
+    /// Close any open spans and open tool calls, then emit terminal `RUN_FINISHED` with `result.paused`.
     pub fn interrupt(&mut self) -> Vec<Event> {
         let mut out = Vec::new();
         if self.terminal {
@@ -644,6 +661,21 @@ impl LiveTranslator {
         }
         self.close_thinking(&mut out);
         self.close_text(&mut out);
+        for tool in self.open_tools.drain(..) {
+            if !tool.args_ended {
+                out.push(Event::ToolCallEnd(ToolCallEndEvent {
+                    base: base(),
+                    tool_call_id: tool.call_id.clone(),
+                }));
+            }
+            push_interrupt(
+                &mut out,
+                format!("{}-interrupt-{}", self.run_id, tool.index),
+                tool.call_id,
+                tool.name,
+                InterruptReason::NotRun,
+            );
+        }
         self.terminal = true;
         let paused = paused_value("stopped", self.applied_count, None);
         out.push(Event::RunFinished(RunFinishedEvent {
@@ -827,5 +859,57 @@ mod live_tests {
         .unwrap();
         let out = tr.push(&ev);
         assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn live_translator_interrupt_closes_open_and_pending_tools_before_run_finished() {
+        // Call awaiting approval -> INTERRUPT(not_run) before RUN_FINISHED.
+        let mut tr = LiveTranslator::new("spec-1", "run-1");
+        let tool =
+            wtf16::parse(r#"{"type":"tool","index":0,"name":"space_page_save","args":{"a":1}}"#)
+                .unwrap();
+        let pending = wtf16::parse(
+            r#"{"type":"tool_pending","id":"q-1","index":0,"name":"space_page_save"}"#,
+        )
+        .unwrap();
+        assert!(!tr.push(&tool).is_empty());
+        assert!(!tr.push(&pending).is_empty());
+        let out = tr.interrupt();
+        let types: Vec<String> = out
+            .iter()
+            .map(|e| {
+                serde_json::to_value(e).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(types, vec!["INTERRUPT", "RUN_FINISHED"]);
+        let int_v = serde_json::to_value(&out[0]).unwrap();
+        assert_eq!(int_v["reason"], "not_run");
+        assert_eq!(int_v["toolCallId"], "run-1-call-0");
+
+        // Call mid-args -> TOOL_CALL_END + INTERRUPT(not_run) before RUN_FINISHED.
+        let mut tr2 = LiveTranslator::new("spec-1", "run-2");
+        tr2.open_tools.push(OpenTool {
+            index: 0,
+            call_id: ToolCallId::new("run-2-call-0"),
+            name: "read".to_owned(),
+            args_ended: false,
+        });
+        let out2 = tr2.interrupt();
+        let types2: Vec<String> = out2
+            .iter()
+            .map(|e| {
+                serde_json::to_value(e).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(types2, vec!["TOOL_CALL_END", "INTERRUPT", "RUN_FINISHED"]);
+        let int_v2 = serde_json::to_value(&out2[1]).unwrap();
+        assert_eq!(int_v2["reason"], "not_run");
+        assert_eq!(int_v2["toolCallId"], "run-2-call-0");
     }
 }

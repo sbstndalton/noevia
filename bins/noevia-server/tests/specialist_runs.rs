@@ -296,57 +296,14 @@ fn seed(dir: &Path) {
 }
 
 struct Rig {
-    _guard: tokio::sync::OwnedMutexGuard<()>,
     _dir: tempfile::TempDir,
     addr: SocketAddr,
     engine: Arc<MockEngine>,
-}
-
-fn engine_lock() -> Arc<tokio::sync::Mutex<()>> {
-    static LOCK: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
-}
-
-fn shared_engine() -> Arc<MockEngine> {
-    static ENGINE: std::sync::OnceLock<Arc<MockEngine>> = std::sync::OnceLock::new();
-    ENGINE
-        .get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::Builder::new()
-                .name("specialist-runs-mock-engine".into())
-                .spawn(move || {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .unwrap();
-                    rt.block_on(async move {
-                        let eng = mock_engine().await;
-                        tx.send(Arc::clone(&eng)).unwrap();
-                        let _keep = eng;
-                        std::future::pending::<()>().await;
-                    });
-                })
-                .unwrap();
-            rx.recv().unwrap()
-        })
-        .clone()
+    app: Arc<App>,
 }
 
 async fn rig() -> Rig {
-    let guard = engine_lock().lock_owned().await;
-    let engine = shared_engine();
-    engine.hold_stream.store(false, Ordering::SeqCst);
-    engine.hold_models.store(false, Ordering::SeqCst);
-    *engine.tool_call_once.lock().unwrap() = None;
-    for n in [
-        &engine.release,
-        &engine.first_chunk_sent,
-        &engine.models_entered,
-        &engine.models_release,
-    ] {
-        let _ = futures_util::FutureExt::now_or_never(n.notified());
-    }
+    let engine = mock_engine().await;
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
     let node_addr = dead_node().await;
@@ -435,15 +392,15 @@ async fn rig() -> Rig {
     });
     tokio::spawn(serve(
         listener,
-        app,
+        Arc::clone(&app),
         Limits::default(),
         std::future::pending(),
     ));
     Rig {
-        _guard: guard,
         _dir: dir,
         addr,
         engine,
+        app,
     }
 }
 
@@ -1594,4 +1551,290 @@ async fn features_endpoint_reports_specialist_runs_true() {
     .await;
     assert_eq!(res.status, 200, "body={}", res.body);
     assert_eq!(res.json["flags"]["specialistRuns"], true);
+}
+
+#[tokio::test]
+async fn resume_failed_decide_rolls_back_and_allows_retry() {
+    use noevia_server::approval_registry::{Kind, Question};
+    use noevia_server::specialist_runs::CommitOutcome;
+
+    let r = rig().await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    let run_id = "00000000-0000-4000-8000-000000000901";
+
+    r.app
+        .approvals
+        .open(Question {
+            id: "q-route-1".to_owned(),
+            user: USER_A.to_owned(),
+            kind: Kind::Route,
+            chat: None,
+            scope: None,
+            binding: None,
+            once: true,
+        })
+        .unwrap();
+
+    let res = r
+        .app
+        .specialist_runs
+        .reserve(USER_A, &spec_id, run_id.to_owned(), "chat-1".to_owned())
+        .expect("reserve");
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    let CommitOutcome::Started(handle, _) = res.commit(tx) else {
+        panic!("expected started");
+    };
+    let ev = js_json::wtf16::parse(
+        r#"{"type":"tool_pending","id":"q-route-1","index":0,"name":"route_choice"}"#,
+    )
+    .unwrap();
+    assert!(!handle.push_ndjson(&ev));
+
+    let body = json!({
+        "action": "resume",
+        "interruptId": format!("{run_id}-interrupt-0"),
+        "toolCallId": format!("{run_id}-call-0"),
+        "approved": true
+    });
+
+    // First resume fails with 400 Choice (Route approval rejects "approve"/"deny").
+    let first = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&body),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(first.status, 400, "body={}", first.body);
+    assert_eq!(first.json["code"], "invalid_request");
+
+    // Second resume must ALSO return 400 invalid_request (not 409 run_conflict), proving rollback.
+    let second = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&body),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(second.status, 400, "body={}", second.body);
+    assert_eq!(second.json["code"], "invalid_request");
+}
+
+#[tokio::test]
+async fn resume_on_terminal_run_returns_409() {
+    let r = rig().await;
+    let (space_id, spec_id) = create_space_and_specialist(r.addr, COOKIE_A).await;
+    *r.engine.tool_call_once.lock().unwrap() = Some((
+        "space_page_save".to_owned(),
+        json!({ "spaceId": space_id, "title": "Terminal", "content": "Body" }).to_string(),
+    ));
+
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "Save a page", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    let events_so_far = poll_events_until(r.addr, &spec_id, &run_id, COOKIE_A, |evs| {
+        evs.iter()
+            .any(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+    })
+    .await;
+    let int_ev = events_so_far
+        .iter()
+        .find(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+        .unwrap();
+    let interrupt_id = int_ev.1["interruptId"].as_str().unwrap().to_owned();
+    let tool_call_id = int_ev.1["toolCallId"].as_str().unwrap().to_owned();
+
+    // Interrupt the run so it becomes terminal (finished).
+    let intr = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({ "action": "interrupt" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(intr.status, 200, "body={}", intr.body);
+    assert_eq!(intr.json["status"], "finished");
+
+    // Resume on the now-terminal run must return 409 run_conflict.
+    let res = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({
+            "action": "resume",
+            "interruptId": interrupt_id,
+            "toolCallId": tool_call_id,
+            "approved": true
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(res.status, 409, "body={}", res.body);
+    assert_eq!(res.json["code"], "run_conflict");
+}
+
+#[tokio::test]
+async fn resume_rejects_non_null_answer_with_400() {
+    let r = rig().await;
+    let (space_id, spec_id) = create_space_and_specialist(r.addr, COOKIE_A).await;
+    *r.engine.tool_call_once.lock().unwrap() = Some((
+        "space_page_save".to_owned(),
+        json!({ "spaceId": space_id, "title": "Answer Test", "content": "Body" }).to_string(),
+    ));
+
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "Save a page", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    let events_so_far = poll_events_until(r.addr, &spec_id, &run_id, COOKIE_A, |evs| {
+        evs.iter()
+            .any(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+    })
+    .await;
+    let int_ev = events_so_far
+        .iter()
+        .find(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+        .unwrap();
+    let interrupt_id = int_ev.1["interruptId"].as_str().unwrap().to_owned();
+    let tool_call_id = int_ev.1["toolCallId"].as_str().unwrap().to_owned();
+
+    let bad = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({
+            "action": "resume",
+            "interruptId": interrupt_id,
+            "toolCallId": tool_call_id,
+            "approved": true,
+            "answer": "yes"
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(bad.status, 400, "body={}", bad.body);
+    assert_eq!(bad.json["code"], "invalid_request");
+
+    // Explicit null answer is accepted.
+    let ok_res = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({
+            "action": "resume",
+            "interruptId": interrupt_id,
+            "toolCallId": tool_call_id,
+            "approved": true,
+            "answer": null
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(ok_res.status, 200, "body={}", ok_res.body);
+}
+
+#[tokio::test]
+async fn cross_account_probe_against_live_run_returns_404() {
+    let r = rig().await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    r.engine.hold_stream.store(true, Ordering::SeqCst);
+
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "Stay live", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    tokio::time::timeout(Duration::from_secs(5), r.engine.first_chunk_sent.notified())
+        .await
+        .expect("timed out waiting for live stream chunk");
+
+    for (method, path, body) in [
+        (
+            "GET",
+            format!("/api/specialists/{spec_id}/runs/{run_id}"),
+            None,
+        ),
+        (
+            "GET",
+            format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+            Some(json!({ "action": "interrupt" })),
+        ),
+        (
+            "POST",
+            format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+            Some(json!({
+                "action": "resume",
+                "interruptId": format!("{run_id}-interrupt-0"),
+                "toolCallId": format!("{run_id}-call-0"),
+                "approved": true
+            })),
+        ),
+        (
+            "POST",
+            format!("/api/specialists/{spec_id}/runs/{run_id}/cancel"),
+            Some(json!({})),
+        ),
+    ] {
+        let probe = send(
+            r.addr,
+            method,
+            &path,
+            COOKIE_B,
+            body.as_ref(),
+            Csrf::Valid,
+            &[],
+        )
+        .await;
+        assert_eq!(probe.status, 404, "{method} {path} body={}", probe.body);
+    }
+
+    r.engine.hold_stream.store(false, Ordering::SeqCst);
+    r.engine.release.notify_waiters();
 }
