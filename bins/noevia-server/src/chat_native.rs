@@ -1540,6 +1540,20 @@ impl Host for FrontHost {
         }
     }
 
+    /// #3570: `NOEVIA_ANSWER_FROM_PREFETCH=0` (or `off`, `false`) gives the model-chosen tool rounds back after a
+    /// gate prefetch; anything else, or unset, answers from the prefetch. Read once.
+    fn answer_from_prefetch(&self) -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            !std::env::var("NOEVIA_ANSWER_FROM_PREFETCH").is_ok_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "off" | "false"
+                )
+            })
+        })
+    }
+
     fn left(&self) -> bool {
         // A held call (a card answered after the client left) keeps the turn only while it is still the
         // chat's newest: a newer turn started since makes it left at once, at every check the gate makes.

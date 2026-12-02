@@ -110,6 +110,8 @@ struct Script {
     serving: Option<String>,
     /// #3570: the turn's timing lines.
     stage_lines: Mutex<Vec<String>>,
+    /// #3570: answer from a usable gate prefetch (off for the Node replays: Node at the pin has no such rule).
+    from_prefetch: bool,
 }
 
 /// One `Pending` before `Ready`: an await point a second turn can run in.
@@ -224,6 +226,7 @@ impl Script {
             busy_yields: false,
             serving: None,
             stage_lines: Mutex::new(Vec::new()),
+            from_prefetch: false,
         }
     }
 
@@ -341,6 +344,10 @@ impl Host for Script {
 
     fn now_ms(&self) -> f64 {
         FIXED_NOW + *self.clock.lock().unwrap()
+    }
+
+    fn answer_from_prefetch(&self) -> bool {
+        self.from_prefetch
     }
 
     fn stage_log(&self, line: &str) {
@@ -1113,10 +1120,20 @@ fn replay(f: &JValue, case: &JValue) -> (Script, Ended) {
 }
 
 fn replay_with(f: &JValue, case: &JValue, down: &[&'static str]) -> (Script, Ended) {
+    replay_flag(f, case, down, false)
+}
+
+fn replay_flag(
+    f: &JValue,
+    case: &JValue,
+    down: &[&'static str],
+    from_prefetch: bool,
+) -> (Script, Ended) {
     let prepared =
         Prepared::read(case.get("handoff").get("prepared")).unwrap_or_else(|e| panic!("{e:?}"));
     let mut script = Script::new(case.clone());
     script.down = down.to_vec();
+    script.from_prefetch = from_prefetch;
     let process = Process::default();
     let helpers = Helpers {
         clean_search_args: &|n, a| chat_turn::helpers::clean_search_args(n, a).into_owned(),
@@ -2151,4 +2168,122 @@ fn a_prefetched_search_says_so_before_it_starts() {
     assert!(!sent(&script)
         .iter()
         .any(|e| e.get("id").as_str() == Some("searching")));
+}
+
+// ── #3570: answer from the gate's prefetch ──────────────────────────────────
+
+/// The recorded `gate_prefetch` turn (a usable read), but the model's first round writes a search call and a second
+/// round answers: the shape of a turn that digs again after a prefetch. `empty` makes the prefetch's result empty.
+fn prefetched_then_model_searches(f: &JValue, empty: bool) -> JValue {
+    let read = case_named(f, "gate_prefetch");
+    let failed = case_named(f, "gate_prefetch_failed");
+    let mut text = js::stringify(&read);
+    if empty {
+        text = text.replace("QA drive_read_file result: synthetic-file.txt (1 KB)", "");
+    }
+    let mut case = wtf16::parse(&text).unwrap();
+    let input = field_mut(&mut case, "input");
+    *field_mut(input, "rounds") = failed.get("input").get("rounds").clone();
+    *field_mut(input, "chunks") = failed.get("input").get("chunks").clone();
+    let JValue::Arr(bridge) = field_mut(&mut case, "bridge") else {
+        panic!()
+    };
+    let JValue::Arr(failed_bridge) = failed.get("bridge") else {
+        panic!()
+    };
+    bridge.push(failed_bridge[2].clone());
+    *field_mut(&mut case, "stubs") = failed.get("stubs").clone();
+    case
+}
+
+/// Which of the engine's requests offered tools.
+fn tools_offered(script: &Script) -> Vec<bool> {
+    script
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| wtf16::parse(&r.body).unwrap().get("tools").truthy())
+        .collect()
+}
+
+fn skipped(script: &Script) -> Option<String> {
+    let line = script.stage_lines.lock().unwrap().first().cloned()?;
+    line.split(' ')
+        .find(|w| w.starts_with("rounds.skipped="))
+        .map(str::to_string)
+}
+
+/// A usable prefetch: the model answers from it. No tools are offered, the search its first round writes anyway is
+/// not run, and there is no second round.
+#[test]
+fn a_usable_prefetch_is_answered_from_with_no_extra_round() {
+    let f = fixture();
+    let case = prefetched_then_model_searches(&f, false);
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    assert_eq!(tools_offered(&script), [false], "one request, no tools");
+    let events = sent(&script);
+    let results: Vec<String> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .map(|e| e.get("text").as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        results.len(),
+        2,
+        "the prefetch's result and the not-run note: {results:?}"
+    );
+    assert!(results[1].starts_with("Not run"), "{results:?}");
+    assert_eq!(skipped(&script).as_deref(), Some("rounds.skipped=3"));
+}
+
+/// A prefetch that returned nothing: the model keeps its tools for ONE round, then the answer is asked for.
+#[test]
+fn an_empty_prefetch_gets_one_extra_round() {
+    let f = fixture();
+    let case = prefetched_then_model_searches(&f, true);
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    assert_eq!(
+        tools_offered(&script),
+        [true, false],
+        "a tool round, then the answer"
+    );
+    assert_eq!(skipped(&script).as_deref(), Some("rounds.skipped=2"));
+}
+
+/// A prefetch that failed: the tool is required once (as before), then the answer, not up to three more rounds.
+#[test]
+fn an_errored_prefetch_gets_one_extra_round() {
+    let f = fixture();
+    let case = case_named(&f, "gate_prefetch_failed");
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    assert_eq!(
+        tools_offered(&script),
+        [true, false],
+        "a tool round, then the answer"
+    );
+    assert_eq!(skipped(&script).as_deref(), Some("rounds.skipped=2"));
+}
+
+/// The flag off: today's turn. Tools stay offered in every round, whatever the prefetch gave.
+#[test]
+fn with_the_flag_off_the_rounds_are_what_they_were() {
+    let f = fixture();
+    for (name, case) in [
+        ("usable", prefetched_then_model_searches(&f, false)),
+        ("empty", prefetched_then_model_searches(&f, true)),
+        ("errored", case_named(&f, "gate_prefetch_failed")),
+    ] {
+        let (script, ended) = replay_flag(&f, &case, &[], false);
+        assert!(matches!(ended, Ended::Done), "{name}");
+        assert_eq!(
+            tools_offered(&script),
+            [true, true],
+            "{name}: tools in both rounds"
+        );
+        assert_eq!(skipped(&script), None, "{name}");
+    }
 }
