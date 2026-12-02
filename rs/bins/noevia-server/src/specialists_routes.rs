@@ -33,7 +33,23 @@ pub const SPACE: &str = "/api/spaces/{id}";
 pub const PAGES: &str = "/api/spaces/{id}/pages";
 pub const PAGE: &str = "/api/spaces/{id}/pages/{pageId}";
 pub const EVENTS: &str = "/api/specialists/{id}/events";
-pub const ROUTES: &[&str] = &[SPECIALISTS, SPECIALIST, EVENTS, SPACES, SPACE, PAGES, PAGE];
+pub const RUNS: &str = "/api/specialists/{id}/runs";
+pub const RUN: &str = "/api/specialists/{id}/runs/{runId}";
+pub const RUN_EVENTS: &str = "/api/specialists/{id}/runs/{runId}/events";
+pub const RUN_CANCEL: &str = "/api/specialists/{id}/runs/{runId}/cancel";
+pub const ROUTES: &[&str] = &[
+    SPECIALISTS,
+    SPECIALIST,
+    EVENTS,
+    RUNS,
+    RUN,
+    RUN_EVENTS,
+    RUN_CANCEL,
+    SPACES,
+    SPACE,
+    PAGES,
+    PAGE,
+];
 
 /// Bodies other than a page's: a few small fields.
 const SMALL_BODY: usize = 64 * 1024;
@@ -45,6 +61,10 @@ enum Target {
     Specialists,
     Specialist(String),
     Events(String),
+    Runs(String),
+    Run(String, String),
+    RunEvents(String, String),
+    RunCancel(String, String),
     Spaces,
     Space(String),
     Pages(String),
@@ -54,8 +74,11 @@ enum Target {
 impl Target {
     fn allowed(&self) -> &'static [Method] {
         match self {
-            Target::Specialists | Target::Spaces | Target::Pages(_) => &[Method::GET, Method::POST],
-            Target::Events(_) => &[Method::GET],
+            Target::Specialists | Target::Runs(_) | Target::Spaces | Target::Pages(_) => {
+                &[Method::GET, Method::POST]
+            }
+            Target::Events(_) | Target::Run(..) | Target::RunEvents(..) => &[Method::GET],
+            Target::RunCancel(..) => &[Method::POST],
             Target::Specialist(_) | Target::Space(_) => {
                 &[Method::GET, Method::PATCH, Method::DELETE]
             }
@@ -76,6 +99,16 @@ fn target(path: &str) -> Option<Target> {
         ["specialists"] => Some(Target::Specialists),
         ["specialists", id] => Some(Target::Specialist((*id).to_owned())),
         ["specialists", id, "events"] => Some(Target::Events((*id).to_owned())),
+        ["specialists", id, "runs"] => Some(Target::Runs((*id).to_owned())),
+        ["specialists", id, "runs", run_id] => {
+            Some(Target::Run((*id).to_owned(), (*run_id).to_owned()))
+        }
+        ["specialists", id, "runs", run_id, "events"] => {
+            Some(Target::RunEvents((*id).to_owned(), (*run_id).to_owned()))
+        }
+        ["specialists", id, "runs", run_id, "cancel"] => {
+            Some(Target::RunCancel((*id).to_owned(), (*run_id).to_owned()))
+        }
         ["spaces"] => Some(Target::Spaces),
         ["spaces", id] => Some(Target::Space((*id).to_owned())),
         ["spaces", id, "pages"] => Some(Target::Pages((*id).to_owned())),
@@ -87,10 +120,15 @@ fn target(path: &str) -> Option<Target> {
 fn ids_ok(t: &Target) -> bool {
     match t {
         Target::Specialists | Target::Spaces => true,
-        Target::Specialist(a) | Target::Events(a) | Target::Space(a) | Target::Pages(a) => {
-            server_specialists::is_id(a)
-        }
-        Target::Page(a, b) => server_specialists::is_id(a) && server_specialists::is_id(b),
+        Target::Specialist(a)
+        | Target::Events(a)
+        | Target::Runs(a)
+        | Target::Space(a)
+        | Target::Pages(a) => server_specialists::is_id(a),
+        Target::Run(a, b)
+        | Target::RunEvents(a, b)
+        | Target::RunCancel(a, b)
+        | Target::Page(a, b) => server_specialists::is_id(a) && server_specialists::is_id(b),
     }
 }
 
@@ -286,8 +324,27 @@ pub async fn serve(
     let q = query(&parts);
     let method = parts.method;
     // A client that goes away cannot cancel a write half-way: the blocking task runs to its end.
+    let last_event_id = parts
+        .headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let result = match (target, method) {
-        (Target::Events(id), _) => events(store, id, q_get(&q, "after")).await,
+        (Target::Events(spec_id), _) => events(store, spec_id, q_get(&q, "after")).await,
+        (Target::Runs(spec_id), Method::GET) => list_runs(app, store, &id.user.id, spec_id).await,
+        (Target::Runs(spec_id), _) => start_run(app, store, &id, spec_id, body).await,
+        (Target::Run(spec_id, run_id), _) => {
+            get_run(app, store, &id.user.id, spec_id, run_id).await
+        }
+        (Target::RunEvents(spec_id, run_id), _) => {
+            let after = last_event_id.as_deref().or_else(|| q_get(&q, "after"));
+            run_events(app, store, &id.user.id, spec_id, run_id, after).await
+        }
+        (Target::RunCancel(spec_id, run_id), _) => {
+            cancel_run(app, store, &id.user.id, spec_id, run_id).await
+        }
         (Target::Specialists, Method::GET) => {
             run(store, |s| {
                 let l = s.list_specialists()?;
@@ -801,6 +858,290 @@ async fn events(store: Store, id: String, after: Option<&str>) -> Response<Body>
         HeaderValue::from_static("no"),
     );
     res
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartRunRequest {
+    message: String,
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    space_ids: Option<Vec<String>>,
+}
+
+async fn ensure_specialist_exists(
+    store: Store,
+    id: String,
+) -> Result<server_specialists::Specialist, Box<Response<Body>>> {
+    match tokio::task::spawn_blocking(move || {
+        let (_, specialist) = store.get_specialist(&id)?;
+        Ok::<_, Error>(specialist)
+    })
+    .await
+    {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(Box::new(answer(&e))),
+        Err(_) => Err(Box::new(reply::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal error",
+            true,
+        ))),
+    }
+}
+
+async fn ensure_specialist_with_history(
+    store: Store,
+    id: String,
+) -> Result<(server_specialists::Specialist, Vec<js_json::JValue>), Box<Response<Body>>> {
+    match tokio::task::spawn_blocking(move || {
+        let (_, specialist) = store.get_specialist(&id)?;
+        let history = store.conversation(&id)?;
+        Ok::<_, Error>((specialist, history))
+    })
+    .await
+    {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(Box::new(answer(&e))),
+        Err(_) => Err(Box::new(reply::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal error",
+            true,
+        ))),
+    }
+}
+
+async fn start_run(
+    app: &Arc<App>,
+    store: Store,
+    authn: &server_auth::Identity,
+    spec_id: String,
+    body: Body,
+) -> Response<Body> {
+    let req: StartRunRequest = match json_body(body, 256 * 1024).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    let message = req.message.trim().to_owned();
+    if message.is_empty() {
+        return invalid("message is required");
+    }
+    let run_id = match req.run_id {
+        Some(r) => {
+            if !server_specialists::is_id(&r) {
+                return invalid("runId must be a lowercase UUID");
+            }
+            r
+        }
+        None => server_specialists::new_id(),
+    };
+    if let Some(m) = req.model.as_deref() {
+        if m.is_empty() || m.encode_utf16().count() > crate::chat_model::MODEL_MAX_UNITS {
+            return invalid("model is invalid");
+        }
+    }
+    let (specialist, history) = match ensure_specialist_with_history(store, spec_id.clone()).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    if let Some(space_ids) = req.space_ids.as_ref() {
+        for sid in space_ids {
+            if !server_specialists::is_id(sid) || !specialist.spaces.contains(sid) {
+                return invalid("spaceIds must be a subset of the specialist's granted spaces");
+            }
+        }
+    }
+    let backing_chat_id = specialist
+        .chat_id
+        .clone()
+        .unwrap_or_else(|| server_specialists::backing::chat_id_of(&spec_id));
+    if let Some(c) = req.chat_id.as_deref() {
+        let trimmed = c.trim();
+        if trimmed.is_empty() || trimmed != backing_chat_id {
+            return invalid("chatId must match the specialist's backing chatId");
+        }
+    }
+    let chat_id = backing_chat_id;
+    let project_id = specialist
+        .project_id
+        .clone()
+        .unwrap_or_else(|| server_specialists::backing::project_id_of(&spec_id));
+
+    let reservation =
+        match app
+            .specialist_runs
+            .reserve(&authn.user.id, &spec_id, run_id, chat_id.clone())
+        {
+            Ok(r) => r,
+            Err(crate::specialist_runs::ConflictKind::ActiveRunExists) => {
+                return failure(
+                    StatusCode::CONFLICT,
+                    "A run is already active for this specialist",
+                    "run_conflict",
+                )
+            }
+            Err(crate::specialist_runs::ConflictKind::DuplicateRunId) => {
+                return failure(StatusCode::CONFLICT, "Duplicate runId", "run_conflict")
+            }
+            Err(crate::specialist_runs::ConflictKind::Busy) => {
+                return failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Too many specialist runs in progress or cached",
+                    "busy",
+                )
+            }
+        };
+
+    let mut turn_body = serde_json::Map::new();
+    turn_body.insert("message".into(), json!(message));
+    turn_body.insert("projectId".into(), json!(project_id));
+    turn_body.insert("chatId".into(), json!(chat_id));
+    if !history.is_empty() {
+        let converted: Vec<Value> = history
+            .iter()
+            .filter_map(|v| js_json::stringify(v).and_then(|s| serde_json::from_str(&s).ok()))
+            .collect();
+        turn_body.insert("history".into(), Value::Array(converted));
+    }
+    if let Some(m) = req.model.as_deref() {
+        turn_body.insert("model".into(), json!(m));
+    }
+    let turn_bytes = serde_json::to_vec(&Value::Object(turn_body)).unwrap_or_default();
+
+    match crate::chat_prepare_native::try_serve(app, authn, &turn_bytes).await {
+        crate::chat_prepare_native::Outcome::Response(res)
+            if res.status() == StatusCode::OK && crate::chat_wire::is_ndjson(res.headers()) =>
+        {
+            let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+            match reservation.commit(cancel_tx) {
+                crate::specialist_runs::CommitOutcome::Started(handle, summary) => {
+                    tokio::spawn(crate::specialist_runs::drive_run(
+                        handle,
+                        res.into_body(),
+                        cancel_rx,
+                    ));
+                    ok(StatusCode::CREATED, &json!({ "run": summary }))
+                }
+                crate::specialist_runs::CommitOutcome::CancelledBeforeStart(_) => {
+                    drop(res);
+                    failure(
+                        StatusCode::CONFLICT,
+                        "Run was cancelled before starting",
+                        "run_conflict",
+                    )
+                }
+            }
+        }
+        crate::chat_prepare_native::Outcome::Response(res) => {
+            drop(reservation);
+            res
+        }
+        crate::chat_prepare_native::Outcome::Defer(reason) => {
+            drop(reservation);
+            failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &format!("Native chat executor deferred: {reason}"),
+                "unavailable",
+            )
+        }
+    }
+}
+
+async fn list_runs(app: &Arc<App>, store: Store, user_id: &str, spec_id: String) -> Response<Body> {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
+        return *r;
+    }
+    let (runs, active_run_id) = app.specialist_runs.list(user_id, &spec_id);
+    ok(
+        StatusCode::OK,
+        &json!({ "runs": runs, "activeRunId": active_run_id }),
+    )
+}
+
+async fn get_run(
+    app: &Arc<App>,
+    store: Store,
+    user_id: &str,
+    spec_id: String,
+    run_id: String,
+) -> Response<Body> {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
+        return *r;
+    }
+    let Some(run) = app.specialist_runs.get(user_id, &spec_id, &run_id) else {
+        return not_found();
+    };
+    ok(StatusCode::OK, &json!({ "run": run }))
+}
+
+async fn run_events(
+    app: &Arc<App>,
+    store: Store,
+    user_id: &str,
+    spec_id: String,
+    run_id: String,
+    after: Option<&str>,
+) -> Response<Body> {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
+        return *r;
+    }
+    match app
+        .specialist_runs
+        .subscribe(user_id, &spec_id, &run_id, after)
+    {
+        crate::specialist_runs::SubscribeOutcome::NotFound => not_found(),
+        crate::specialist_runs::SubscribeOutcome::InvalidAfter => failure(
+            StatusCode::BAD_REQUEST,
+            "after is not a known event of this run",
+            "invalid_after",
+        ),
+        crate::specialist_runs::SubscribeOutcome::Stream(stream) => {
+            let mut res = Response::new(Body::from_stream(stream));
+            let h = res.headers_mut();
+            reply::security_headers(h, true);
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/event-stream"),
+            );
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache, no-transform"),
+            );
+            h.insert(
+                header::HeaderName::from_static("x-accel-buffering"),
+                HeaderValue::from_static("no"),
+            );
+            res
+        }
+    }
+}
+
+async fn cancel_run(
+    app: &Arc<App>,
+    store: Store,
+    user_id: &str,
+    spec_id: String,
+    run_id: String,
+) -> Response<Body> {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
+        return *r;
+    }
+    match app.specialist_runs.cancel(user_id, &spec_id, &run_id) {
+        crate::specialist_runs::CancelOutcome::NotFound => not_found(),
+        crate::specialist_runs::CancelOutcome::AlreadyTerminal => failure(
+            StatusCode::CONFLICT,
+            "Run is already terminal",
+            "run_conflict",
+        ),
+        crate::specialist_runs::CancelOutcome::Cancelled => ok(
+            StatusCode::OK,
+            &json!({ "ok": true, "runId": run_id, "status": "cancelled" }),
+        ),
+    }
 }
 
 async fn run(

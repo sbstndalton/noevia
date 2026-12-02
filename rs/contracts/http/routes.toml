@@ -275,6 +275,27 @@ path = "/api/specialists/{id}/events"
 owner = "rust"
 client = false
 
+# AG-UI runs API PR A: per-run lifecycle and live SSE tail for a coworker.
+[[route]]
+path = "/api/specialists/{id}/runs"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}/events"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}/cancel"
+owner = "rust"
+client = false
+
 [[route]]
 path = "/api/spaces"
 owner = "rust"

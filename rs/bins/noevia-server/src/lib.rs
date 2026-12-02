@@ -193,6 +193,7 @@ pub mod snapshot;
 pub mod source_job_routes;
 #[cfg(feature = "rust-storage-browse")]
 pub mod source_storage_io;
+pub mod specialist_runs;
 pub mod specialists_routes;
 pub mod static_files;
 pub mod stats_routes;
@@ -732,6 +733,8 @@ pub struct App {
     /// The chat approval registry (port contract 2026-11-04 S9): pending write approvals, routing
     /// questions and chat-wide grants, answered by POST /api/tool-approvals/{id}.
     pub approvals: Arc<approval_registry::Registry>,
+    /// In-memory AG-UI specialist runs registry (single owner).
+    pub specialist_runs: Arc<specialist_runs::RunRegistry>,
     /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
     /// (turn_fence_routes.rs; core step C calls them under the same switch).
     pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
@@ -961,6 +964,7 @@ impl App {
             turn_fences,
             code_relay: std::sync::OnceLock::new(),
             machines: Arc::new(machine_service::Service::default()),
+            specialist_runs: Arc::new(specialist_runs::RunRegistry::new()),
             demand: Arc::new(snapshot::Demand::default()),
             retrieval_health: retrieval_health::State::default(),
             drive,
