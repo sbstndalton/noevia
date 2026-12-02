@@ -293,6 +293,14 @@ struct Rig {
 }
 
 async fn rig(operator_list: Option<&str>) -> Rig {
+    rig_with(operator_list, Some(CONTAINER), 200).await
+}
+
+async fn rig_with(
+    operator_list: Option<&str>,
+    engine_container: Option<&str>,
+    loader_status: u16,
+) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     lay(dir.path());
     let _db = seed(dir.path());
@@ -357,9 +365,27 @@ async fn rig(operator_list: Option<&str>) -> Rig {
         if !token {
             return (401, "{}".to_owned());
         }
-        if req.starts_with(&format!("GET /api/v1/backends/{CONTAINER}/logs")) {
+        if req.starts_with("GET /api/v1/backends ") {
+            return (
+                200,
+                json!({
+                    "backends": [
+                        {"name": "cowork-embed-1"},
+                        {"name": "cowork-rerank-1"},
+                        {"name": "cowork-llama-1"}
+                    ]
+                })
+                .to_string(),
+            );
+        }
+        if req.starts_with(&format!("GET /api/v1/backends/{CONTAINER}/logs"))
+            || req.starts_with("GET /api/v1/backends/cowork-llama-1/logs")
+        {
             let lines: Vec<String> = e.log_line.lock().unwrap().iter().cloned().collect();
-            return (200, json!({"ok": true, "lines": lines}).to_string());
+            return (
+                loader_status,
+                json!({"ok": loader_status < 400, "lines": lines}).to_string(),
+            );
         }
         (404, "{}".to_owned())
     })
@@ -372,7 +398,10 @@ async fn rig(operator_list: Option<&str>) -> Rig {
         ("EMBEDDING_MODEL", "syn-embed".to_owned()),
         ("INFERENCE_MEMORY_BUDGET_GIB", "100000".to_owned()),
         ("INFERENCE_RAM_CHECK", "off".to_owned()),
-        ("INFERENCE_ENGINE_CONTAINER", CONTAINER.to_owned()),
+        (
+            "INFERENCE_ENGINE_CONTAINER",
+            engine_container.unwrap_or_default().to_owned(),
+        ),
         // The engine build is looked at again at every ask (a minute in production).
         ("INFERENCE_ARCH_BUILD_CHECK_SECONDS", "0".to_owned()),
         ("MODEL_MANAGER_KIND", "llamacpp".to_owned()),
@@ -580,4 +609,149 @@ async fn a_failure_for_another_reason_is_not_a_verdict() {
     assert!(ink["loadProblem"].is_null(), "{ink}");
     assert!(!r.data.join("engine-architectures.json").exists());
     r.stop().await;
+}
+
+
+/// R1: when `INFERENCE_ENGINE_CONTAINER` is empty (compose default), auto-discover the llama
+/// backend via `/api/v1/backends` so self-learning still works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn empty_engine_container_auto_discovers_llama_backend_and_learns() {
+    let r = rig_with(None, None, 200).await;
+    let (st, body) = r.load("ink").await;
+    assert_eq!(st, 502, "{body}");
+    assert_eq!(r.engine.changes().len(), 1, "{:?}", r.engine.changes());
+    let ink = r
+        .until("ink", |row| row["loadProblem"] == "engine_unsupported")
+        .await;
+    assert_eq!(ink["servable"], false);
+    assert_eq!(ink["architecture"], "inkling2_loop");
+    let (st, body) = r.load("ink").await;
+    assert_eq!(st, 409, "{body}");
+    assert!(is_unsupported(&body), "{body}");
+    assert_eq!(r.engine.changes().len(), 1, "no further load or unload");
+    r.stop().await;
+}
+
+/// R2: a non-2xx loader log reply must not teach a verdict even if its JSON body carries `lines`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn non_ok_loader_log_reply_does_not_teach_verdict() {
+    let r = rig_with(None, Some(CONTAINER), 500).await;
+    let (st, body) = r.load("ink").await;
+    assert_eq!(st, 502, "{body}");
+    for _ in 0..5 {
+        let _ = r.installed().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let ink = r.row("ink").await;
+    assert!(ink["loadProblem"].is_null(), "{ink}");
+    assert!(!r.data.join("engine-architectures.json").exists());
+    r.stop().await;
+}
+
+/// R3: `log_names` rejects an empty architecture name.
+#[test]
+fn log_names_rejects_empty_architecture() {
+    use noevia_server::engine_architectures::log_names;
+    assert!(!log_names("unknown model architecture", ""));
+    assert!(!log_names("unknown model architecture: ''", ""));
+    assert!(!log_names(
+        "unknown model architecture: 'inkling2_loop'",
+        ""
+    ));
+    assert!(!log_names("unknown model architecture: ''", "   "));
+}
+
+/// B1: concurrent persists from many threads lose no verdicts and leave no temp files behind.
+#[test]
+fn concurrent_persist_keeps_every_verdict_and_leaves_no_temps() {
+    use noevia_server::engine_architectures::Verdicts;
+    use std::sync::Barrier;
+
+    let d = tempfile::tempdir().unwrap();
+    let v = Arc::new(Verdicts::from_lookup(
+        &|_| None,
+        Some(d.path().to_owned()),
+        None,
+    ));
+    let threads = 16usize;
+    let rounds = 4usize;
+    let barrier = Arc::new(Barrier::new(threads));
+    let mut handles = Vec::with_capacity(threads);
+    for t in 0..threads {
+        let v = Arc::clone(&v);
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            for r in 0..rounds {
+                barrier.wait();
+                v.learn(&format!("arch_{t}_{r}"), Some("b1".to_owned()));
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let reloaded = Verdicts::from_lookup(&|_| None, Some(d.path().to_owned()), None);
+    for t in 0..threads {
+        for r in 0..rounds {
+            let name = format!("arch_{t}_{r}");
+            assert!(reloaded.unsupported(&name), "lost verdict {name}");
+        }
+    }
+    let entries: Vec<String> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec!["engine-architectures.json".to_owned()]);
+}
+
+/// B1: persisted verdicts file has mode 0o600 on Unix.
+#[cfg(unix)]
+#[test]
+fn persisted_verdicts_file_has_mode_0600() {
+    use noevia_server::engine_architectures::Verdicts;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let d = tempfile::tempdir().unwrap();
+    let v = Verdicts::from_lookup(&|_| None, Some(d.path().to_owned()), None);
+    v.learn("inkling2_loop", Some("b1".to_owned()));
+    let mode = std::fs::metadata(d.path().join("engine-architectures.json"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "expected 0o600, got {mode:#o}");
+}
+
+/// B1: `read_file` refuses symlinks.
+#[cfg(unix)]
+#[test]
+fn read_file_refuses_symlink_verdicts_file() {
+    use noevia_server::engine_architectures::Verdicts;
+
+    let d = tempfile::tempdir().unwrap();
+    let target = d.path().join("real.json");
+    std::fs::write(
+        &target,
+        "{\"engineBuild\":\"b1\",\"architectures\":{\"inkling2_loop\":{\"at\":1}}}\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&target, d.path().join("engine-architectures.json")).unwrap();
+    let v = Verdicts::from_lookup(&|_| None, Some(d.path().to_owned()), None);
+    assert!(!v.unsupported("inkling2_loop"));
+    assert!(!v.has_learned());
+}
+
+/// B1: `read_file` caps reads at 64 KiB and treats oversize files as empty.
+#[test]
+fn read_file_refuses_oversize_verdicts_file() {
+    use noevia_server::engine_architectures::Verdicts;
+
+    let d = tempfile::tempdir().unwrap();
+    let prefix = "{\"engineBuild\":\"b1\",\"architectures\":{\"inkling2_loop\":{\"at\":1}}}";
+    let mut oversize = String::from(prefix);
+    oversize.push_str(&" ".repeat(64 * 1024 + 1 - prefix.len()));
+    std::fs::write(d.path().join("engine-architectures.json"), &oversize).unwrap();
+    let v = Verdicts::from_lookup(&|_| None, Some(d.path().to_owned()), None);
+    assert!(!v.unsupported("inkling2_loop"));
+    assert!(!v.has_learned());
 }

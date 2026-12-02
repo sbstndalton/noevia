@@ -401,14 +401,16 @@ impl Maint {
             let engine: Option<Arc<dyn crate::engine_architectures::Engine>> =
                 match (llama, router.as_ref()) {
                     (true, Some(r)) => {
-                        // The engine's log, through the model manager (`INFERENCE_ENGINE_CONTAINER`).
+                        // The engine's log, through the model manager (`INFERENCE_ENGINE_CONTAINER`,
+                        // or auto-discovered via `/api/v1/backends` when empty).
                         let loader = first(get, &["MODEL_LOADER_URL"]).and_then(|url| {
-                            let container = get("INFERENCE_ENGINE_CONTAINER")
+                            let containers: Vec<String> = get("INFERENCE_ENGINE_CONTAINER")
                                 .unwrap_or_default()
                                 .split(',')
                                 .map(str::trim)
-                                .find(|c| !c.is_empty())?
-                                .to_owned();
+                                .filter(|c| !c.is_empty())
+                                .map(str::to_owned)
+                                .collect();
                             Some(crate::engine_architectures::LoaderLogs {
                                 router: router::Router::new(url.trim_end_matches('/'), None)
                                     .ok()?,
@@ -419,7 +421,7 @@ impl Maint {
                                         t.set_sensitive(true);
                                         t
                                     }),
-                                container,
+                                containers,
                             })
                         });
                         Some(Arc::new(crate::engine_architectures::RouterEngine::new(
