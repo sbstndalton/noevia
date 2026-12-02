@@ -51,7 +51,7 @@ async fn an_explicit_retry_on_files_and_file_is_logged_with_class_only() {
         assert_eq!(
             lines,
             vec![format!(
-                "[diary] forwarding X-Cowork-Storage-Retry: 1 ({method} {shown}, user {ADMIN})"
+                "[diary] forwarding an explicit storage retry ({method} {shown}, user {ADMIN})"
             )]
         );
         let line = &lines[0];
