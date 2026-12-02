@@ -1595,3 +1595,20 @@ async fn features_endpoint_reports_specialist_runs_true() {
     assert_eq!(res.status, 200, "body={}", res.body);
     assert_eq!(res.json["flags"]["specialistRuns"], true);
 }
+
+#[tokio::test]
+async fn features_endpoint_reports_agents_false() {
+    let r = rig().await;
+    let res = send(
+        r.addr,
+        "GET",
+        "/api/features",
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(res.status, 200, "body={}", res.body);
+    assert_eq!(res.json["flags"]["agents"], false);
+}
