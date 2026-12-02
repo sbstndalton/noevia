@@ -162,6 +162,7 @@ pub mod project_routes;
 pub mod project_storage_io;
 pub mod project_store;
 pub mod provider_deployment;
+pub mod provider_drivers;
 pub mod provider_files;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_key;
@@ -171,6 +172,8 @@ pub mod provider_models_routes;
 pub mod provider_reseal;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_routes;
+#[cfg(feature = "rust-storage-reads")]
+pub mod provider_status;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_test_routes;
 pub mod prune_missing;
@@ -782,6 +785,8 @@ pub struct App {
     #[cfg(feature = "rust-storage-reads")]
     pub provider_models: provider_models_routes::Lists,
     #[cfg(feature = "rust-storage-reads")]
+    pub provider_status: Arc<provider_status::StatusCache>,
+    #[cfg(feature = "rust-storage-reads")]
     pub storage_metadata: Arc<storage_metadata_worker::Worker>,
     /// Storage list/read admission: four at once, one per account (#1368).
     #[cfg(feature = "rust-storage-browse")]
@@ -985,6 +990,7 @@ impl App {
             mcp_discovery: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]
             provider_models: provider_models_routes::Lists::default(),
+            provider_status: Arc::new(provider_status::StatusCache::default()),
             #[cfg(feature = "rust-storage-reads")]
             storage_metadata: Arc::new(storage_metadata_worker::Worker::default()),
             #[cfg(feature = "rust-storage-browse")]

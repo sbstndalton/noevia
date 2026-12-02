@@ -167,6 +167,8 @@ const PROVIDER_TEST: &str = "/api/providers/test";
 /// POST) and one row (PUT, DELETE). `DELETE /api/providers/chatgpt` and `PUT|DELETE
 /// /api/providers/test` are the same handler's, picked by method in [`dispatch_under`].
 pub(crate) const PROVIDERS_LIST: &str = "/api/providers";
+pub(crate) const PROVIDERS_DRIVERS: &str = "/api/providers/drivers";
+pub(crate) const PROVIDERS_STATUS: &str = "/api/providers/status";
 pub(crate) const PROVIDER_ONE: &str = "/api/providers/{id}";
 
 /// The routes [`Native::McpCredentials`] implements (sbstndalton/noevia#2202; routes.toml gives
@@ -456,7 +458,13 @@ fn compiled(route: &Route) -> bool {
         && (route.path != CHATGPT_STATUS || cfg!(feature = "rust-chatgpt-status"))
         && (!CHATGPT_OAUTH.contains(&route.path) || cfg!(feature = "rust-chatgpt-status"))
         && (route.path != PROVIDER_MODELS || cfg!(feature = "rust-storage-reads"))
-        && (![PROVIDERS_LIST, PROVIDER_ONE].contains(&route.path)
+        && (![
+            PROVIDERS_LIST,
+            PROVIDER_ONE,
+            PROVIDERS_DRIVERS,
+            PROVIDERS_STATUS,
+        ]
+        .contains(&route.path)
             || cfg!(feature = "rust-storage-reads"))
         && (!MCP_CREDENTIALS.contains(&route.path) || cfg!(feature = "rust-storage-reads"))
         && (!MCP_DIRECTORY.contains(&route.path) || cfg!(feature = "rust-storage-reads"))
@@ -524,7 +532,9 @@ pub fn native_for(route: &Route) -> Option<Native> {
         p if auth && crate::connector_routes::ROUTES.contains(&p) => {
             return Some(Native::Connectors)
         }
-        PROVIDERS_LIST | PROVIDER_ONE if auth => return Some(Native::Providers),
+        PROVIDERS_LIST | PROVIDER_ONE | PROVIDERS_DRIVERS | PROVIDERS_STATUS if auth => {
+            return Some(Native::Providers)
+        }
         p if auth && MCP_CREDENTIALS.contains(&p) => return Some(Native::McpCredentials),
         p if auth && MCP_DIRECTORY.contains(&p) => return Some(Native::McpDirectory),
         "/api/models/autotune/settings" if auth => return Some(Native::AutotuneSettings),

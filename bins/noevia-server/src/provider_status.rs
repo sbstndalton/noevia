@@ -1,0 +1,386 @@
+//! Provider status cache and background poller (`GET /api/providers/status`, `aiProviders`).
+//!
+//! Reuses `provider_test_routes::probe_models_endpoint` (no duplicate probe, all SSRF rules
+//! preserved). Never holds a lock across `.await`. At most one poller runs per process.
+
+use crate::provider_routes::{self, ViewRow};
+use crate::provider_test_routes::{self, or_empty, probe_models_endpoint, ProbeModelsError};
+use crate::App;
+use js_json::JValue;
+use server_projects::provider_rows;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+static POLLER_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Debug)]
+pub struct ModelStatus {
+    pub id: String,
+    pub kind: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct CachedStatus {
+    pub id: String,
+    pub status: &'static str,
+    pub checked_at: u64,
+    pub version: Option<String>,
+    pub models: Vec<ModelStatus>,
+    pub error: Option<String>,
+}
+
+impl CachedStatus {
+    fn to_json(&self) -> JValue {
+        let models = self
+            .models
+            .iter()
+            .map(|m| {
+                JValue::obj([
+                    ("id", JValue::Str(m.id.clone())),
+                    ("kind", JValue::Str(m.kind.into())),
+                ])
+            })
+            .collect();
+        let mut items = vec![
+            ("id".to_owned(), JValue::Str(self.id.clone())),
+            ("status".to_owned(), JValue::Str(self.status.into())),
+            ("checkedAt".to_owned(), JValue::Num(self.checked_at as f64)),
+            ("models".to_owned(), JValue::Arr(models)),
+        ];
+        if let Some(v) = &self.version {
+            items.push(("version".to_owned(), JValue::Str(v.clone())));
+        }
+        if let Some(e) = &self.error {
+            items.push(("error".to_owned(), JValue::Str(e.clone())));
+        }
+        JValue::obj(items)
+    }
+}
+
+#[derive(Default)]
+pub struct StatusCache {
+    entries: RwLock<HashMap<(Option<String>, String), CachedStatus>>,
+}
+
+impl StatusCache {
+    pub fn get(&self, owner: Option<&str>, id: &str) -> Option<CachedStatus> {
+        let key = (owner.map(str::to_owned), id.to_owned());
+        self.entries
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+            .cloned()
+    }
+
+    pub fn insert(&self, owner: Option<&str>, id: &str, status: CachedStatus) {
+        let key = (owner.map(str::to_owned), id.to_owned());
+        self.entries
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key, status);
+    }
+
+    pub fn invalidate(&self, owner: Option<&str>, id: &str) {
+        let key = (owner.map(str::to_owned), id.to_owned());
+        self.entries
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
+    }
+}
+
+fn non_engine_model_kind(item: &JValue) -> &'static str {
+    for key in ["kind", "type", "object", "capability"] {
+        if let Some(v) = item.get(key).as_str() {
+            if v.eq_ignore_ascii_case("embedding") || v.eq_ignore_ascii_case("embeddings") {
+                return "embedding";
+            }
+        }
+    }
+    "chat"
+}
+
+fn extract_models(body: &JValue, is_engine: bool) -> Vec<ModelStatus> {
+    let JValue::Arr(rows) = body.get("data") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for item in rows {
+        let id = match item.get("id") {
+            JValue::Str(s) => s3_sign::js_trim(s).to_string(),
+            _ => String::new(),
+        };
+        let units = id.encode_utf16().count();
+        if id.is_empty()
+            || units > 200
+            || id.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
+            || seen.contains(&id)
+        {
+            continue;
+        }
+        let kind = if is_engine {
+            crate::model_header_kind::cached_row_kind(&id)
+                .map(|k| k.as_str())
+                .unwrap_or("chat")
+        } else {
+            non_engine_model_kind(item)
+        };
+        seen.push(id.clone());
+        out.push(ModelStatus { id, kind });
+        if out.len() >= provider_test_routes::MODELS_MAX {
+            break;
+        }
+    }
+    out
+}
+
+async fn probe_row(
+    app: &Arc<App>,
+    owner_user: Option<&str>,
+    owner_admin: bool,
+    row: &ViewRow,
+    is_engine: bool,
+) -> CachedStatus {
+    let id = or_empty(row.raw.get("id"));
+    let checked_at = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+    if provider_routes::is_chatgpt(&row.raw) {
+        let conn = match owner_user {
+            Some(u) => provider_routes::connection_of(app, u).await,
+            None => None,
+        };
+        let connected = conn == Some("connected");
+        return CachedStatus {
+            id,
+            status: if connected { "ready" } else { "warning" },
+            checked_at,
+            version: None,
+            models: Vec::new(),
+            error: (!connected).then(|| "ChatGPT account not connected".to_owned()),
+        };
+    }
+    let base_url = or_empty(row.raw.get("baseUrl"));
+    match probe_models_endpoint(owner_admin, &base_url, &row.key).await {
+        Ok(body) => {
+            let version = body
+                .get("version")
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let models = extract_models(&body, is_engine);
+            CachedStatus {
+                id,
+                status: "ready",
+                checked_at,
+                version,
+                models,
+                error: None,
+            }
+        }
+        Err(ProbeModelsError::InvalidUrl(msg)) => CachedStatus {
+            id,
+            status: "error",
+            checked_at,
+            version: None,
+            models: Vec::new(),
+            error: Some(msg.to_owned()),
+        },
+        Err(ProbeModelsError::NotApproved) => CachedStatus {
+            id,
+            status: "error",
+            checked_at,
+            version: None,
+            models: Vec::new(),
+            error: Some(provider_test_routes::NOT_APPROVED.to_owned()),
+        },
+        Err(ProbeModelsError::ProviderStatus(status)) => CachedStatus {
+            id,
+            status: "error",
+            checked_at,
+            version: None,
+            models: Vec::new(),
+            error: Some(format!("provider returned {status}")),
+        },
+        Err(ProbeModelsError::Thrown(msg)) => CachedStatus {
+            id,
+            status: "error",
+            checked_at,
+            version: None,
+            models: Vec::new(),
+            error: Some(msg.to_owned()),
+        },
+    }
+}
+
+pub async fn status_for_caller(
+    app: &Arc<App>,
+    data_dir: PathBuf,
+    user: &str,
+    admin: bool,
+) -> JValue {
+    let chatgpt = provider_routes::chatgpt_on(app).await;
+    let user_owned = user.to_owned();
+    let rows = tokio::task::spawn_blocking(move || {
+        let dep = provider_routes::deployment();
+        let keys = crate::provider_deployment::load_keys(&data_dir);
+        let list = provider_routes::view(&data_dir, &user_owned, keys.as_ref(), &dep)
+            .into_iter()
+            .filter(|r| {
+                !provider_routes::is_chatgpt(&r.raw) || (chatgpt && !provider_routes::is_shared(r))
+            })
+            .collect::<Vec<_>>();
+        (dep.id, list)
+    })
+    .await;
+
+    let Ok((default_id, rows)) = rows else {
+        return JValue::obj([("providers", JValue::Arr(Vec::new()))]);
+    };
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = or_empty(row.raw.get("id"));
+        let is_default = id == default_id;
+        let shared = is_default || provider_routes::is_shared(&row);
+        let owner_key = if shared { None } else { Some(user) };
+        if let Some(cached) = app.provider_status.get(owner_key, &id) {
+            out.push(cached.to_json());
+            continue;
+        }
+        let owner_admin = if shared { true } else { admin };
+        let probed = probe_row(app, Some(user), owner_admin, &row, is_default).await;
+        app.provider_status.insert(owner_key, &id, probed.clone());
+        out.push(probed.to_json());
+    }
+    JValue::obj([("providers", JValue::Arr(out))])
+}
+
+fn is_user_admin(app: &App, user_id: &str) -> bool {
+    let Ok(store) = app.identity.store_blocking() else {
+        return false;
+    };
+    store
+        .read(|r| {
+            r.row(
+                "SELECT role FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
+                [user_id],
+                |row| row.get::<_, String>(0),
+            )
+        })
+        .ok()
+        .flatten()
+        .is_some_and(|role| role == "admin")
+}
+
+pub async fn refresh_all(app: &Arc<App>) {
+    let Some(data_dir) = app.config.data_dir.clone() else {
+        return;
+    };
+    let app_clone = Arc::clone(app);
+    let targets = tokio::task::spawn_blocking(move || {
+        let dep = provider_routes::deployment();
+        let keys = crate::provider_deployment::load_keys(&data_dir);
+        let mut items: Vec<(Option<String>, bool, bool, ViewRow)> = Vec::new();
+        for r in provider_routes::view(&data_dir, "", keys.as_ref(), &dep) {
+            let is_default = provider_routes::has_string_id(&r.raw, &dep.id);
+            items.push((None, true, is_default, r));
+        }
+        let users_dir = data_dir.join("users");
+        if let Ok(entries) = std::fs::read_dir(&users_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(uid) = name.to_str() else { continue };
+                let user_ok =
+                    uid.len() == 36 && uid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+                if !user_ok || !entry.path().join(provider_rows::FILE).exists() {
+                    continue;
+                }
+                let owner_admin = is_user_admin(&app_clone, uid);
+                for r in provider_routes::view(&data_dir, uid, keys.as_ref(), &dep) {
+                    let is_default = provider_routes::has_string_id(&r.raw, &dep.id);
+                    if is_default || provider_routes::is_shared(&r) {
+                        continue;
+                    }
+                    items.push((Some(uid.to_owned()), owner_admin, false, r));
+                }
+            }
+        }
+        items
+    })
+    .await;
+
+    let Ok(items) = targets else { return };
+    for (owner, owner_admin, is_default, row) in items {
+        let id = or_empty(row.raw.get("id"));
+        let probed = probe_row(app, owner.as_deref(), owner_admin, &row, is_default).await;
+        app.provider_status.insert(owner.as_deref(), &id, probed);
+    }
+}
+
+/// Spawn the single background status poller for this process.
+pub fn spawn(
+    app: Arc<App>,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !app.config.ai_providers {
+        return None;
+    }
+    if POLLER_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return None;
+    }
+    let interval = Duration::from_secs(app.config.provider_status_interval_secs.max(15));
+    Some(tokio::spawn(async move {
+        loop {
+            if *stop_rx.borrow() {
+                break;
+            }
+            refresh_all(&app).await;
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                _ = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+        POLLER_ACTIVE.store(false, Ordering::SeqCst);
+    }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::model_header_kind::{remember_row_kind, ModelKind};
+
+    #[test]
+    fn model_kind_uses_classifier_for_engine_and_metadata_only_for_others() {
+        remember_row_kind("engine-helper-1", ModelKind::Embedding);
+        remember_row_kind("engine-draft-1", ModelKind::Drafter);
+        let body = js_json::parse(
+            r#"{"data":[{"id":"engine-helper-1"},{"id":"engine-draft-1"},{"id":"engine-unclassified"}]}"#,
+        )
+        .unwrap();
+        let engine_models = extract_models(&body, true);
+        assert_eq!(engine_models[0].kind, "embedding");
+        assert_eq!(engine_models[1].kind, "drafter");
+        assert_eq!(engine_models[2].kind, "chat");
+
+        // Non-engine NEVER infers from model name, only from server metadata.
+        let ext_body = js_json::parse(
+            r#"{"data":[{"id":"text-embedding-3-large"},{"id":"m2","object":"embedding"}]}"#,
+        )
+        .unwrap();
+        let ext_models = extract_models(&ext_body, false);
+        assert_eq!(ext_models[0].kind, "chat");
+        assert_eq!(ext_models[1].kind, "embedding");
+    }
+}
