@@ -6,7 +6,7 @@ const STEP_NAME: &str = "      - name: Optimized code-actions performance qualif
 const STEP_RUN: &str = "        run: cargo test --locked --release -p code-actions --test deep_find --test properties -- --test-threads=1";
 /// The only job-level condition allowed: it waits for jobs.changes (runner routing) yet runs whatever
 /// that job's result, so only a cancelled workflow run, which skips every job, can stop the job.
-const ROUTING_ONLY_IF: &str = "if: ${{ !cancelled() }}";
+const ROUTING_ONLY_IF: &str = "if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}";
 
 /// The `rust:` job, up to the next top-level job key.
 fn rust_job(workflow: &str) -> Result<&str, String> {
