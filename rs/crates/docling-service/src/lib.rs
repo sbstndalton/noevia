@@ -341,19 +341,102 @@ impl Drop for Process {
     }
 }
 
+/// sbstndalton/noevia#2244: the worker's heartbeat, which `/health` reports while the worker itself is held by a
+/// conversion: whether a conversion is active and how long ago the worker last showed progress. Progress is a
+/// frame from the worker child, or (sampled when `/health` is asked) growth of the child's CPU time: a long
+/// conversion sends no frame until it is done but computes all along, while a hung worker does neither.
+#[derive(Default)]
+pub struct Heartbeat(std::sync::Mutex<Beat>);
+#[derive(Default)]
+struct Beat {
+    /// When the active conversion last showed progress; `None` when no conversion is active.
+    mark: Option<Instant>,
+    /// The worker child's PID and its CPU time when last sampled.
+    child: Option<(i32, Option<u64>)>,
+}
+impl Heartbeat {
+    fn beat(&self) -> std::sync::MutexGuard<'_, Beat> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn progress(&self) {
+        let mut beat = self.beat();
+        if beat.mark.is_some() {
+            beat.mark = Some(Instant::now());
+        }
+    }
+    fn child(&self, pid: Option<i32>) {
+        self.beat().child = pid.map(|pid| (pid, cpu_ticks(pid)));
+    }
+    /// `{"active": bool, "idleMs": number | null}`: the milliseconds since the active conversion last showed
+    /// progress, `null` when none is active.
+    pub fn report(&self) -> Value {
+        let mut beat = self.beat();
+        let Some(mark) = beat.mark else {
+            return json!({"active": false, "idleMs": null});
+        };
+        let mut mark = mark;
+        if let Some((pid, seen)) = beat.child {
+            let now = cpu_ticks(pid);
+            if now.is_some() && now != seen {
+                mark = Instant::now();
+                beat.mark = Some(mark);
+                beat.child = Some((pid, now));
+            }
+        }
+        let idle = u64::try_from(mark.elapsed().as_millis()).unwrap_or(u64::MAX);
+        json!({"active": true, "idleMs": idle})
+    }
+}
+/// Marks a conversion active for as long as it lives, including when its future is dropped mid-way.
+struct Active<'a>(&'a Heartbeat);
+impl<'a> Active<'a> {
+    fn begin(heartbeat: &'a Heartbeat) -> Self {
+        heartbeat.beat().mark = Some(Instant::now());
+        Self(heartbeat)
+    }
+}
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.0.beat().mark = None;
+    }
+}
+/// The CPU time (user and system, with that of reaped children) of process `pid`, in clock ticks, from
+/// `/proc/<pid>/stat`; `None` where there is no such file.
+fn cpu_ticks(pid: i32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name may hold spaces and parentheses; the fields that follow come after the last ')'.
+    let (_, fields) = stat.rsplit_once(')')?;
+    // After the name: state is field 3, so utime, stime, cutime and cstime (14-17) are the 12th-15th here.
+    fields
+        .split_whitespace()
+        .skip(11)
+        .take(4)
+        .map(|n| n.parse::<u64>().ok())
+        .sum()
+}
+
 pub struct Worker {
     config: Config,
     process: Option<Process>,
+    heartbeat: std::sync::Arc<Heartbeat>,
 }
 impl Worker {
     pub fn new(config: Config) -> Self {
         Self {
             config,
             process: None,
+            heartbeat: std::sync::Arc::default(),
         }
+    }
+    /// What `/health` reads while this worker is busy.
+    pub fn heartbeat(&self) -> std::sync::Arc<Heartbeat> {
+        std::sync::Arc::clone(&self.heartbeat)
     }
     pub async fn stop(&mut self) {
         if let Some(process) = self.process.take() {
+            self.heartbeat.child(None);
             process.stop().await;
         }
     }
@@ -383,6 +466,7 @@ impl Worker {
             killed: false,
         };
         self.process = Some(process);
+        self.heartbeat.child(Some(pid));
         let process = self.process.as_mut().ok_or(Failure::Unavailable)?;
         let ready_deadline = Instant::now()
             .checked_add(self.config.ready_timeout)
@@ -430,6 +514,8 @@ impl Worker {
         pages: Option<(u64, u64)>,
         deadline: Instant,
     ) -> Result<Value, Failure> {
+        let heartbeat = self.heartbeat();
+        let _active = Active::begin(&heartbeat);
         // Probe idle stdout without waiting or reaping. EOF means the warm worker
         // died; unsolicited bytes violate framing. Cleanup precedes a fresh start.
         // Never try_wait/reap before group cleanup: descendants may still exist.
@@ -514,6 +600,9 @@ impl Worker {
             .await
             .map_err(|_| Failure::Timeout)
             .and_then(|v| v);
+        if reply.is_ok() {
+            self.heartbeat.progress();
+        }
         match reply {
             Ok(Value::Object(mut object)) if object.len() == 1 && object.contains_key("ok") => {
                 Ok(Reply::Ok(object.remove("ok").ok_or(Failure::Conversion)?))
@@ -687,7 +776,9 @@ pub async fn serve_with_shutdown(
         api_key: config.api_key.clone(),
         allowed_hosts: config.allowed_hosts.clone(),
     });
-    let worker = Arc::new(tokio::sync::Mutex::new(Worker::new(config)));
+    let worker = Worker::new(config);
+    let heartbeat = worker.heartbeat();
+    let worker = Arc::new(tokio::sync::Mutex::new(worker));
     let mut tasks = tokio::task::JoinSet::new();
     tokio::pin!(shutdown);
     loop {
@@ -701,11 +792,11 @@ pub async fn serve_with_shutdown(
             drop(socket);
             continue;
         };
-        let worker = worker.clone();
+        let (worker, heartbeat) = (worker.clone(), heartbeat.clone());
         let security = security.clone();
         tasks.spawn(async move {
             let _permit = permit;
-            let _ = connection(socket, worker, header_timeout, ranged_cap, security).await;
+            let _ = connection(socket, worker, &heartbeat, header_timeout, ranged_cap, security).await;
         });
     }
     tasks.abort_all();
@@ -1067,6 +1158,7 @@ fn unsupported_format_error(suffix: &str) -> String {
 async fn connection(
     mut socket: tokio::net::TcpStream,
     worker: std::sync::Arc<tokio::sync::Mutex<Worker>>,
+    heartbeat: &Heartbeat,
     header_timeout: Duration,
     ranged_cap: usize,
     security: std::sync::Arc<Security>,
@@ -1113,8 +1205,9 @@ async fn connection(
             &mut socket,
             if headers.path == "/health" { 200 } else { 404 },
             if headers.path == "/health" {
-                // #1867: `ranges` and the ranged body cap; core asks before it sends a range.
-                json!({"service":"docling","formats":FORMATS,"ranges":true,"rangedMaxBytes":ranged_cap})
+                // #1867: `ranges` and the ranged body cap; core asks before it sends a range. #2244: `worker`, the
+                // heartbeat, so a client can give up on a conversion whose worker has stopped making progress.
+                json!({"service":"docling","formats":FORMATS,"ranges":true,"rangedMaxBytes":ranged_cap,"worker":heartbeat.report()})
             } else {
                 json!({"service":"docling"})
             },

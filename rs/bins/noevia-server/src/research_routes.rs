@@ -142,6 +142,9 @@ struct Live {
     cancel_attempted: Arc<std::sync::atomic::AtomicBool>,
     /// The job's task, to stop it at once ([`Research::abort_jobs`]).
     task: Option<tokio::task::AbortHandle>,
+    /// noevia#2222: the job's finished report `(id, run, result)`, from the moment the job has one until its
+    /// terminal write, so a task that dies in between still has it journalled by its abandon.
+    report: Option<(String, String, Value)>,
 }
 
 #[derive(Default)]
@@ -196,6 +199,23 @@ impl Research {
         match self.state.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
+        }
+    }
+
+    /// noevia#2222: keeps a live job's finished report until its terminal write.
+    fn keep_report(&self, id: &str, report: (String, String, Value)) {
+        if let Some(live) = self.state().live.get_mut(id) {
+            live.report = Some(report);
+        }
+    }
+
+    /// A job whose task ended in a `JoinError` leaves `live`; its abandon journals the finished report it kept.
+    fn died(&self, id: &str, user: String, request: String) -> Abandon {
+        let report = self.state().live.remove(id).and_then(|live| live.report);
+        Abandon {
+            user,
+            request,
+            report,
         }
     }
 
@@ -1462,6 +1482,10 @@ impl Account {
         let error: Option<String> = error.map(|e| e.chars().take(500).collect());
         let durable = result.clone().unwrap_or(Value::Null);
         let keep_report = report::has_report(&durable);
+        if keep_report {
+            self.research()
+                .keep_report(&id, (id.clone(), run.clone(), durable.clone()));
+        }
         let (i, r, d, e) = (id.clone(), run.clone(), durable.clone(), error.clone());
         let finished = self
             .store(move |ctx, o| {
@@ -1485,17 +1509,14 @@ impl Account {
 
     /// A job task that ends in a panic (or is aborted) never reaches its own last lines, which free the slot and write
     /// the terminal row. Node's async function caught everything; this task is the same safety net: on a `JoinError`
-    /// the job leaves `live` and its request is queued to be abandoned, so the row does not stay `running`.
+    /// the job leaves `live` and its request is queued to be abandoned, so the row does not stay `running`; a report
+    /// the job had finished is journalled with it (noevia#2222).
     fn watch(&self, task: tokio::task::JoinHandle<()>, id: String, request: String) {
         let account = self.clone();
         tokio::spawn(async move {
             if task.await.is_err() {
-                account.research().state().live.remove(&id);
-                account.queue_abandon(Abandon {
-                    user: account.user.clone(),
-                    request,
-                    report: None,
-                });
+                let abandon = account.research().died(&id, account.user.clone(), request);
+                account.queue_abandon(abandon);
             }
         });
     }
@@ -1649,6 +1670,7 @@ impl Account {
                 run: run.clone(),
                 cancel_attempted: Arc::clone(&cancel_attempted),
                 task: None,
+                report: None,
             },
         );
         // Everything from here on is the job's own task: a client that leaves cannot strand it.
@@ -2042,6 +2064,35 @@ mod tests {
         assert_eq!(parse("/api/projects/p/researches"), None);
         assert_eq!(parse("/api/projects//research"), None);
         assert_eq!(parse("/api/other/p/research"), None);
+    }
+
+    /// noevia#2222: a job task that dies (a `JoinError`) after its report was finished, before the terminal
+    /// write, hands that report to its abandon, which journals it for the retry; one that died before
+    /// having a report abandons with none.
+    #[test]
+    fn a_job_that_dies_after_its_report_abandons_with_the_report() {
+        let research = Research::new(Settings::default()).unwrap();
+        let live = || Live {
+            cancel: Cancel::new(),
+            run: "qa-run".into(),
+            cancel_attempted: Arc::default(),
+            task: None,
+            report: None,
+        };
+        research.state().live.insert("qa-job".into(), live());
+        research.state().live.insert("qa-early".into(), live());
+        let report = json!({ "markdown": "# QA synthetic report" });
+        research.keep_report("qa-job", ("qa-job".into(), "qa-run".into(), report.clone()));
+        let abandon = research.died("qa-job", "qa-user".into(), "qa-request".into());
+        assert_eq!(abandon.user, "qa-user");
+        assert_eq!(abandon.request, "qa-request");
+        assert_eq!(
+            abandon.report,
+            Some(("qa-job".into(), "qa-run".into(), report))
+        );
+        let early = research.died("qa-early", "qa-user".into(), "qa-request-2".into());
+        assert_eq!(early.report, None);
+        assert!(research.state().live.is_empty());
     }
 
     #[test]
