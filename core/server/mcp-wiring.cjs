@@ -508,7 +508,11 @@ function createMcpWiring({
         } finally {
           // Close it whatever happened. Nothing used to, so every tool call left a
           // session behind on the server for the life of the process.
-          await transport.disconnect(server.url, session, headers, undefined, signal);
+          // #3570: the close is not waited for. It is a best-effort DELETE of THIS call's own session: it is never
+          // reused (no session cache, see mcp.cjs disconnect), it carries only the headers of the call that opened
+          // it, it bounds itself (5 s, 1 s once the caller is gone), and a failure is swallowed there. So nothing
+          // after it can race it, and the tool result no longer waits one more round trip to the server.
+          try { Promise.resolve(transport.disconnect(server.url, session, headers, undefined, signal)).catch(() => {}); } catch { /* best effort */ }
         }
       };
       let result;

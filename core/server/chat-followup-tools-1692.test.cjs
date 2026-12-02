@@ -60,11 +60,11 @@ async function run(t, { message, route = 'fast', project = AUTO_PROJECT, nextclo
   res.writeHead = () => {}; res.write = (line) => { if (String(line).startsWith('data: ')) events.push(JSON.parse(String(line).slice(6))); };
   res.end = () => { res.writableEnded = true; res.emit('finish'); };
   const requests = [], ran = [], gateOffered = [], approvals = [];
-  // `replies`: the model's answer per request (a frame); after the list, plain text.
+  // `replies`: the model's answer per request (a frame, or an array of frames); after the list, plain text.
   const fetch = async (url, init) => {
     requests.push({ url: String(url), body: JSON.parse(init.body) });
     const scripted = replies && replies[requests.length - 1];
-    return stream(scripted || { choices: [{ delta: { content: 'synthetic reply' } }] });
+    return stream(...[].concat(scripted || { choices: [{ delta: { content: 'synthetic reply' } }] })); // a reply may be several frames (#3570)
   };
   const toolboxes = createToolboxes({
     boxes: [DRIVE_BOX],
@@ -328,4 +328,44 @@ test('#1704: an applied entry under an unknown tool name sends no name to the cl
   assert.doesNotMatch(wireText(declined), /123456789/);
   const known = await run(t, { message: 'And?', provider: MEMBER_CLOUD, project: ON_CLOUD, history: turn('nc_notes_search_notes') });
   assert.match(wireText(known), /\(a change was applied with nc_notes_search_notes\)/);
+});
+
+// ── #3570 ───────────────────────────────────────────────────────────────────
+
+test('#3570: the thinking cap is for the whole reply: each tool round gets what is left, and the last is cut to a forced answer', async (t) => {
+  // A search turn: three model rounds, each thinking 700 chars (5 x 140) before a tool call. Low effort caps thinking at
+  // 512 tokens per reply. What a round spent is counted at 4 chars a token (as noevia-rs does), the cap's cut at
+  // CHARS_PER_TOKEN. Before #3570 every round asked for 512; now round 2 asks for 335 (512 less the 177 tokens of
+  // the 708 chars round 1 wrote: the helper's call frame adds 8), round 3 for 158 and is cut after two chunks.
+  const think = () => Array.from({ length: 5 }, () => reasoning('x'.repeat(140)));
+  const replies = [
+    [...think(), callFrame('tavily_search', 'c1', { query: 'a' })],
+    [...think(), callFrame('tavily_search', 'c2', { query: 'b' })],
+    [...think(), callFrame('tavily_extract', 'c3', { urls: ['https://example.invalid/x'] })],
+    { choices: [{ delta: { content: 'Forced answer from the results.' } }] },
+  ];
+  const project = { ...AUTO_PROJECT, reasoningEffort: 'low' };
+  const r = await run(t, { message: FIRST, route: 'smart', project, gateOn: false, replies });
+  const caps = r.events.filter((e) => e.type === 'meta' && e.thinkingCap !== undefined).map((e) => e.thinkingCap);
+  assert.deepEqual(caps, [512, 335, 158], 'the cap shrinks by what the earlier rounds wrote');
+  const thoughtChars = r.events.filter((e) => e.type === 'reasoning').reduce((n, e) => n + e.text.length, 0);
+  assert.ok(thoughtChars < 1800, `the third round was cut: ${thoughtChars} reasoning chars reached the client (2,100 uncut)`);
+  assert.equal(r.requests.length, 4, 'three model rounds, then the forced answer');
+  const forced = r.requests[3].body;
+  assert.equal(forced.tools, undefined, 'the forced answer drops the tools');
+  assert.match(JSON.stringify(forced.messages.at(-1)), /thinking budget for this reply is used up/);
+  assert.equal(r.ran.length, 2, 'the cut round never ran its tool call');
+  assert.match(r.events.filter((e) => e.type === 'delta').map((e) => e.text).join(''), /Forced answer from the results\./);
+});
+
+test('#3570: a reply that stays inside its cap across rounds is not cut or changed', async (t) => {
+  const replies = [
+    [reasoning('x'.repeat(200)), callFrame('tavily_search', 'c1', { query: 'a' })],
+    [reasoning('x'.repeat(200)), { choices: [{ delta: { content: 'Answer.' } }] }],
+  ];
+  const project = { ...AUTO_PROJECT, reasoningEffort: 'low' };
+  const r = await run(t, { message: FIRST, route: 'smart', project, gateOn: false, replies });
+  assert.equal(r.requests.length, 2);
+  assert.deepEqual(r.events.filter((e) => e.type === 'meta' && e.thinkingCap !== undefined).map((e) => e.thinkingCap), [512, 460]);
+  assert.match(r.events.filter((e) => e.type === 'delta').map((e) => e.text).join(''), /Answer\./);
 });
