@@ -36,6 +36,7 @@ const SYSTEM_MODEL_LOAD_REASON: &str =
 const SIDECAR_MODEL_LOAD_REASON: &str = "A running sidecar (embedding or reranking) manages this model — it is not loaded or unloaded here";
 const MISSING_MODEL_FILE_REASON: &str =
     "This preset points at a model file that is not in the models folder — it cannot be loaded";
+const PROJECTOR_MISMATCH_REASON: &str = "This model's projector file does not fit its text model (different embedding sizes) - it cannot be loaded until its preset points at the right projector";
 const LOAD_UNCHECKED: &str = "The load could not be checked against the inference memory budget.";
 const START_WAIT: Duration = Duration::from_secs(120);
 const READY_WAIT: Duration = Duration::from_secs(120);
@@ -110,12 +111,16 @@ pub async fn run(app: &Arc<App>, verb: Verb, raw: &str) -> Answer {
     if verb == Verb::Load {
         // #545: a preset whose file is gone can only fail to load; an unreadable list skips the check.
         if let Ok(list) = crate::model_state_routes::installed_cached(app).await {
-            if list
-                .iter()
-                .find(|m| m.get("name").as_str() == Some(name))
-                .is_some_and(|m| m.get("missingFile").as_bool() == Some(true))
-            {
+            let row = list.iter().find(|m| m.get("name").as_str() == Some(name));
+            if row.is_some_and(|m| m.get("missingFile").as_bool() == Some(true)) {
                 return refuse(409, MISSING_MODEL_FILE_REASON);
+            }
+            // noevia#3551: the projector file cannot go with this text model; loading would evict the
+            // resident model and then fail.
+            if row.is_some_and(|m| {
+                m.get("loadProblem").as_str() == Some(crate::model_files_fit::PROJECTOR_MISMATCH)
+            }) {
+                return refuse(409, PROJECTOR_MISMATCH_REASON);
             }
         }
         if body.get("mtp").is_some() {
