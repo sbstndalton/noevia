@@ -254,13 +254,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "specialistRuns",
                 r,
             );
-            let r = crate::chat_model::set_flag(
-                &request.method,
-                &request.path,
-                "agents",
-                false,
-                r,
-            );
+            let r = crate::chat_model::set_flag(&request.method, &request.path, "agents", false, r);
             account_response(r)
         }
         Outcome::Pass => {
