@@ -48,7 +48,7 @@ const CORE_BRIDGE_DEADLINE: Duration = Duration::from_secs(5);
 /// queued and the authority's generations still record whether it reached the disk.
 pub const BRIDGE_REPLY: Duration = Duration::from_secs(4);
 // Core must have time left to read the answer: checked when the front is built.
-const _: () = assert!(BRIDGE_REPLY.as_secs() + 1 <= CORE_BRIDGE_DEADLINE.as_secs());
+const _: () = assert!(BRIDGE_REPLY.as_secs() < CORE_BRIDGE_DEADLINE.as_secs());
 
 const LOADED: &str = "A model is loaded. Unload it to apply the new settings.";
 const IN_PROGRESS: &str = "Requests are in progress. Try again when chats finish.";
