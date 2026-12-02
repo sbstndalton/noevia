@@ -833,7 +833,27 @@ struct StartRunRequest {
     space_ids: Option<Vec<String>>,
 }
 
-async fn ensure_specialist(
+async fn ensure_specialist_exists(
+    store: Store,
+    id: String,
+) -> Result<server_specialists::Specialist, Box<Response<Body>>> {
+    match tokio::task::spawn_blocking(move || {
+        let (_, specialist) = store.get_specialist(&id)?;
+        Ok::<_, Error>(specialist)
+    })
+    .await
+    {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(Box::new(answer(&e))),
+        Err(_) => Err(Box::new(reply::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal error",
+            true,
+        ))),
+    }
+}
+
+async fn ensure_specialist_with_history(
     store: Store,
     id: String,
 ) -> Result<(server_specialists::Specialist, Vec<js_json::JValue>), Box<Response<Body>>> {
@@ -883,7 +903,7 @@ async fn start_run(
             return invalid("model is invalid");
         }
     }
-    let (specialist, history) = match ensure_specialist(store, spec_id.clone()).await {
+    let (specialist, history) = match ensure_specialist_with_history(store, spec_id.clone()).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
@@ -894,19 +914,17 @@ async fn start_run(
             }
         }
     }
-    let chat_id = match req.chat_id {
-        Some(c) => {
-            let trimmed = c.trim();
-            if trimmed.is_empty() {
-                return invalid("chatId must not be empty");
-            }
-            trimmed.to_owned()
+    let backing_chat_id = specialist
+        .chat_id
+        .clone()
+        .unwrap_or_else(|| server_specialists::backing::chat_id_of(&spec_id));
+    if let Some(c) = req.chat_id.as_deref() {
+        let trimmed = c.trim();
+        if trimmed.is_empty() || trimmed != backing_chat_id {
+            return invalid("chatId must match the specialist's backing chatId");
         }
-        None => specialist
-            .chat_id
-            .clone()
-            .unwrap_or_else(|| server_specialists::backing::chat_id_of(&spec_id)),
-    };
+    }
+    let chat_id = backing_chat_id;
     let project_id = specialist
         .project_id
         .clone()
@@ -927,6 +945,13 @@ async fn start_run(
             }
             Err(crate::specialist_runs::ConflictKind::DuplicateRunId) => {
                 return failure(StatusCode::CONFLICT, "Duplicate runId", "run_conflict")
+            }
+            Err(crate::specialist_runs::ConflictKind::Busy) => {
+                return failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Too many specialist runs in progress or cached",
+                    "busy",
+                )
             }
         };
 
@@ -951,13 +976,24 @@ async fn start_run(
             if res.status() == StatusCode::OK && crate::chat_wire::is_ndjson(res.headers()) =>
         {
             let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
-            let (handle, summary) = reservation.commit(cancel_tx);
-            tokio::spawn(crate::specialist_runs::drive_run(
-                handle,
-                res.into_body(),
-                cancel_rx,
-            ));
-            ok(StatusCode::CREATED, &json!({ "run": summary }))
+            match reservation.commit(cancel_tx) {
+                crate::specialist_runs::CommitOutcome::Started(handle, summary) => {
+                    tokio::spawn(crate::specialist_runs::drive_run(
+                        handle,
+                        res.into_body(),
+                        cancel_rx,
+                    ));
+                    ok(StatusCode::CREATED, &json!({ "run": summary }))
+                }
+                crate::specialist_runs::CommitOutcome::CancelledBeforeStart(_) => {
+                    drop(res);
+                    failure(
+                        StatusCode::CONFLICT,
+                        "Run was cancelled before starting",
+                        "run_conflict",
+                    )
+                }
+            }
         }
         crate::chat_prepare_native::Outcome::Response(res) => {
             drop(reservation);
@@ -975,7 +1011,7 @@ async fn start_run(
 }
 
 async fn list_runs(app: &Arc<App>, store: Store, user_id: &str, spec_id: String) -> Response<Body> {
-    if let Err(r) = ensure_specialist(store, spec_id.clone()).await {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
         return *r;
     }
     let (runs, active_run_id) = app.specialist_runs.list(user_id, &spec_id);
@@ -992,7 +1028,7 @@ async fn get_run(
     spec_id: String,
     run_id: String,
 ) -> Response<Body> {
-    if let Err(r) = ensure_specialist(store, spec_id.clone()).await {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
         return *r;
     }
     let Some(run) = app.specialist_runs.get(user_id, &spec_id, &run_id) else {
@@ -1009,7 +1045,7 @@ async fn run_events(
     run_id: String,
     after: Option<&str>,
 ) -> Response<Body> {
-    if let Err(r) = ensure_specialist(store, spec_id.clone()).await {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
         return *r;
     }
     match app
@@ -1050,7 +1086,7 @@ async fn cancel_run(
     spec_id: String,
     run_id: String,
 ) -> Response<Body> {
-    if let Err(r) = ensure_specialist(store, spec_id.clone()).await {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
         return *r;
     }
     match app.specialist_runs.cancel(user_id, &spec_id, &run_id) {

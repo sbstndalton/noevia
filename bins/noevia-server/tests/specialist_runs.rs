@@ -68,6 +68,9 @@ struct MockEngine {
     hold_stream: AtomicBool,
     release: Notify,
     first_chunk_sent: Notify,
+    hold_models: AtomicBool,
+    models_entered: Notify,
+    models_release: Notify,
 }
 
 async fn mock_engine() -> Arc<MockEngine> {
@@ -77,6 +80,9 @@ async fn mock_engine() -> Arc<MockEngine> {
         hold_stream: AtomicBool::new(false),
         release: Notify::new(),
         first_chunk_sent: Notify::new(),
+        hold_models: AtomicBool::new(false),
+        models_entered: Notify::new(),
+        models_release: Notify::new(),
     });
     let e = Arc::clone(&eng);
     tokio::spawn(async move {
@@ -90,6 +96,10 @@ async fn mock_engine() -> Arc<MockEngine> {
                         let path = req.uri().path().to_owned();
                         let raw = req.collect().await.unwrap().to_bytes();
                         if path == "/models" || path == "/v1/models" {
+                            if e.hold_models.load(Ordering::SeqCst) {
+                                e.models_entered.notify_waiters();
+                                e.models_release.notified().await;
+                            }
                             return Ok::<_, std::io::Error>(json_res(
                                 200,
                                 json!({
@@ -256,9 +266,12 @@ fn shared_engine() -> Arc<MockEngine> {
 }
 
 async fn rig() -> Rig {
+    rig_with_engine(shared_engine()).await
+}
+
+async fn rig_with_engine(engine: Arc<MockEngine>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
-    let engine = shared_engine();
     let node_addr = dead_node().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -788,4 +801,253 @@ async fn auth_csrf_and_cross_account_ownership() {
     )
     .await;
     assert_eq!(missing.status, 404);
+}
+
+#[tokio::test]
+async fn pre_commit_cancel_race_returns_409_and_no_run_started_after_terminal() {
+    let engine = mock_engine().await;
+    engine.hold_models.store(true, Ordering::SeqCst);
+    let r = rig_with_engine(Arc::clone(&engine)).await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    let run_id = "00000000-0000-4000-8000-000000000777";
+
+    let addr = r.addr;
+    let spec_clone = spec_id.clone();
+    let post_fut = tokio::spawn(async move {
+        send(
+            addr,
+            "POST",
+            &format!("/api/specialists/{spec_clone}/runs"),
+            COOKIE_A,
+            Some(&json!({ "message": "hello", "runId": run_id, "model": "good" })),
+            Csrf::Valid,
+            &[],
+        )
+        .await
+    });
+
+    // Wait deterministically until try_serve is inside MockEngine (/models),
+    // which is strictly between reserve() and commit().
+    engine.models_entered.notified().await;
+
+    let cancel_res = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/cancel"),
+        COOKIE_A,
+        Some(&json!({})),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(cancel_res.status, 200);
+    assert_eq!(cancel_res.json["status"], "cancelled");
+
+    // Release try_serve so commit() executes.
+    engine.hold_models.store(false, Ordering::SeqCst);
+    engine.models_release.notify_waiters();
+
+    let post_res = post_fut.await.unwrap();
+    assert_eq!(post_res.status, 409);
+    assert_eq!(post_res.json["code"], "run_conflict");
+
+    // Event log must only contain RUN_ERROR(cancelled) at seq 0, never RUN_STARTED.
+    let sse = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(sse.status, 200);
+    let events = parse_sse(&sse.body);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, format!("{run_id}:0"));
+    assert_eq!(events[0].1["type"], "RUN_ERROR");
+    assert_eq!(events[0].1["code"], "cancelled");
+}
+
+#[tokio::test]
+async fn rejects_mismatched_chat_id_and_escalated_space_ids() {
+    let r = rig().await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+
+    let bad_chat = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "hello", "chatId": "some-other-chat", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(bad_chat.status, 400);
+    assert_eq!(bad_chat.json["code"], "invalid_request");
+
+    let bad_space = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({
+            "message": "hello",
+            "spaceIds": ["00000000-0000-4000-8000-000000000099"],
+            "model": "good"
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(bad_space.status, 400);
+    assert_eq!(bad_space.json["code"], "invalid_request");
+}
+
+#[tokio::test]
+async fn late_no_cursor_connect_replays_from_seq_0_and_last_event_id_wins() {
+    let r = rig().await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "hello", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    // Poll GET /runs/{runId} until finished before connecting to /events.
+    for _ in 0..100 {
+        let g = send(
+            r.addr,
+            "GET",
+            &format!("/api/specialists/{spec_id}/runs/{run_id}"),
+            COOKIE_A,
+            None,
+            Csrf::Valid,
+            &[],
+        )
+        .await;
+        assert_eq!(g.status, 200);
+        if g.json["run"]["status"] == "finished" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Late connect with no cursor must replay from seq 0 through RUN_FINISHED.
+    let sse = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(sse.status, 200);
+    let events = parse_sse(&sse.body);
+    assert!(
+        events.len() >= 4,
+        "expected >=4 events, got {}",
+        events.len()
+    );
+    assert_eq!(events[0].0, format!("{run_id}:0"));
+    assert_eq!(events[0].1["type"], "RUN_STARTED");
+    assert_eq!(events.last().unwrap().1["type"], "RUN_FINISHED");
+
+    // Last-Event-ID must take precedence over ?after query parameter.
+    let sse_resume = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/events?after={run_id}:0"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[("Last-Event-ID", &format!("{run_id}:2"))],
+    )
+    .await;
+    assert_eq!(sse_resume.status, 200);
+    let resumed = parse_sse(&sse_resume.body);
+    assert!(!resumed.is_empty());
+    assert_eq!(resumed[0].0, format!("{run_id}:3"));
+}
+
+#[tokio::test]
+async fn post_cancel_without_csrf_returns_403_and_cross_specialist_isolated() {
+    let r = rig().await;
+    let spec1 = create_specialist(r.addr, COOKIE_A).await;
+    let spec2 = create_specialist(r.addr, COOKIE_A).await;
+
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec1}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "hello", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    // POST /cancel without valid CSRF -> 403
+    let bad_csrf = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec1}/runs/{run_id}/cancel"),
+        COOKIE_A,
+        Some(&json!({})),
+        Csrf::WrongToken,
+        &[],
+    )
+    .await;
+    assert_eq!(bad_csrf.status, 403);
+
+    // Cross-specialist access on same account -> 404
+    let cross_get = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec2}/runs/{run_id}"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(cross_get.status, 404);
+
+    let cross_events = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec2}/runs/{run_id}/events"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(cross_events.status, 404);
+
+    let cross_cancel = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec2}/runs/{run_id}/cancel"),
+        COOKIE_A,
+        Some(&json!({})),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(cross_cancel.status, 404);
 }

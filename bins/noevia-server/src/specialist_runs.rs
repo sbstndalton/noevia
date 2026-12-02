@@ -29,6 +29,9 @@ pub const MAX_BUFFERED_EVENTS: usize = 2000;
 pub const FINISHED_RUN_TTL: Duration = Duration::from_secs(600);
 pub const LIST_RUNS_LIMIT: usize = 20;
 pub const PING_INTERVAL: Duration = Duration::from_secs(15);
+pub const MAX_TOTAL_BUCKETS: usize = 256;
+pub const MAX_TOTAL_RUNS: usize = 1024;
+const SWEEP_BUCKETS_PER_RESERVE: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -167,6 +170,15 @@ impl RunHandle {
             .clone()
     }
 
+    fn is_terminal(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .summary
+            .status
+            .is_terminal()
+    }
+
     fn is_expired(&self, now: Instant) -> bool {
         self.inner
             .lock()
@@ -195,25 +207,67 @@ impl SpecialistBucket {
             self.runs.remove(&id);
             self.order.retain(|x| x != &id);
         }
+        self.evict_excess_terminal();
+    }
+
+    fn evict_excess_terminal(&mut self) {
+        let mut terminal_count = self
+            .order
+            .iter()
+            .filter(|id| self.runs.get(*id).is_some_and(|h| h.is_terminal()))
+            .count();
+        if terminal_count <= LIST_RUNS_LIMIT {
+            return;
+        }
+        let mut to_remove = Vec::new();
+        for id in &self.order {
+            if terminal_count <= LIST_RUNS_LIMIT {
+                break;
+            }
+            if self.runs.get(id).is_some_and(|h| h.is_terminal()) {
+                to_remove.push(id.clone());
+                terminal_count -= 1;
+            }
+        }
+        if !to_remove.is_empty() {
+            for id in &to_remove {
+                self.runs.remove(id);
+            }
+            self.order.retain(|id| !to_remove.contains(id));
+        }
     }
 
     fn active_run_id(&self) -> Option<String> {
         self.order.iter().rev().find_map(|id| {
             let h = self.runs.get(id)?;
-            (!h.summary().status.is_terminal()).then(|| id.clone())
+            (!h.is_terminal()).then(|| id.clone())
         })
     }
 }
 
 #[derive(Default)]
+struct BucketsState {
+    buckets: HashMap<(String, String), SpecialistBucket>,
+    sweep_cursor: usize,
+}
+
 pub struct RunRegistry {
-    buckets: Mutex<HashMap<(String, String), SpecialistBucket>>,
+    state: Mutex<BucketsState>,
+    max_buckets: usize,
+    max_runs: usize,
+}
+
+impl Default for RunRegistry {
+    fn default() -> Self {
+        Self::with_limits(MAX_TOTAL_BUCKETS, MAX_TOTAL_RUNS)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictKind {
     ActiveRunExists,
     DuplicateRunId,
+    Busy,
 }
 
 pub struct RunReservation<'a> {
@@ -229,35 +283,49 @@ impl<'a> RunReservation<'a> {
         &self.run_id
     }
 
-    pub fn commit(mut self, cancel_tx: oneshot::Sender<()>) -> (Arc<RunHandle>, RunSummary) {
+    pub fn commit(mut self, cancel_tx: oneshot::Sender<()>) -> CommitOutcome {
         self.committed = true;
-        let summary = {
-            let mut inner = self
-                .handle
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.cancel_tx = Some(cancel_tx);
-            let start = inner.translator.start_event();
-            inner.push_event(&start);
-            let _ = self.handle.seq_watch.send_replace(inner.next_seq);
-            inner.summary.clone()
-        };
-        (Arc::clone(&self.handle), summary)
+        let mut inner = self
+            .handle
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.summary.status.is_terminal() {
+            drop(cancel_tx);
+            return CommitOutcome::CancelledBeforeStart(inner.summary.clone());
+        }
+        inner.cancel_tx = Some(cancel_tx);
+        let start = inner.translator.start_event();
+        inner.push_event(&start);
+        let _ = self.handle.seq_watch.send_replace(inner.next_seq);
+        let summary = inner.summary.clone();
+        drop(inner);
+        CommitOutcome::Started(Arc::clone(&self.handle), summary)
     }
+}
+
+pub enum CommitOutcome {
+    Started(Arc<RunHandle>, RunSummary),
+    CancelledBeforeStart(RunSummary),
 }
 
 impl Drop for RunReservation<'_> {
     fn drop(&mut self) {
         if !self.committed {
-            let mut buckets = self
+            let mut state = self
                 .registry
-                .buckets
+                .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(bucket) = buckets.get_mut(&self.key) {
+            let empty = if let Some(bucket) = state.buckets.get_mut(&self.key) {
                 bucket.runs.remove(&self.run_id);
                 bucket.order.retain(|x| x != &self.run_id);
+                bucket.runs.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                state.buckets.remove(&self.key);
             }
         }
     }
@@ -280,6 +348,41 @@ impl RunRegistry {
         Self::default()
     }
 
+    pub fn with_limits(max_buckets: usize, max_runs: usize) -> Self {
+        Self {
+            state: Mutex::new(BucketsState::default()),
+            max_buckets,
+            max_runs,
+        }
+    }
+
+    fn sweep_buckets(state: &mut BucketsState, now: Instant, max_to_sweep: usize) {
+        if state.buckets.is_empty() || max_to_sweep == 0 {
+            return;
+        }
+        let keys: Vec<(String, String)> = state.buckets.keys().cloned().collect();
+        let len = keys.len();
+        let count = max_to_sweep.min(len);
+        let start = state.sweep_cursor % len;
+        for i in 0..count {
+            let key = &keys[(start + i) % len];
+            let empty = if let Some(bucket) = state.buckets.get_mut(key) {
+                bucket.prune(now);
+                bucket.runs.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                state.buckets.remove(key);
+            }
+        }
+        state.sweep_cursor = (start + count) % len;
+    }
+
+    fn total_runs(state: &BucketsState) -> usize {
+        state.buckets.values().map(|b| b.runs.len()).sum()
+    }
+
     pub fn reserve(
         &self,
         user_id: &str,
@@ -288,18 +391,39 @@ impl RunRegistry {
         chat_id: String,
     ) -> Result<RunReservation<'_>, ConflictKind> {
         let key = (user_id.to_owned(), specialist_id.to_owned());
-        let mut buckets = self
-            .buckets
+        let now = Instant::now();
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bucket = buckets.entry(key.clone()).or_default();
-        bucket.prune(Instant::now());
-        if bucket.runs.contains_key(&run_id) {
-            return Err(ConflictKind::DuplicateRunId);
+        Self::sweep_buckets(&mut state, now, SWEEP_BUCKETS_PER_RESERVE);
+
+        if let Some(bucket) = state.buckets.get_mut(&key) {
+            bucket.prune(now);
+            if bucket.runs.contains_key(&run_id) {
+                return Err(ConflictKind::DuplicateRunId);
+            }
+            if bucket.active_run_id().is_some() {
+                return Err(ConflictKind::ActiveRunExists);
+            }
+            if bucket.runs.is_empty() {
+                state.buckets.remove(&key);
+            }
         }
-        if bucket.active_run_id().is_some() {
-            return Err(ConflictKind::ActiveRunExists);
+
+        let at_cap = |st: &BucketsState| -> bool {
+            let needs_bucket = !st.buckets.contains_key(&key);
+            (needs_bucket && st.buckets.len() >= self.max_buckets)
+                || Self::total_runs(st) >= self.max_runs
+        };
+        if at_cap(&state) {
+            let len = state.buckets.len();
+            Self::sweep_buckets(&mut state, now, len);
+            if at_cap(&state) {
+                return Err(ConflictKind::Busy);
+            }
         }
+
         let translator = LiveTranslator::new(specialist_id, &run_id);
         let summary = RunSummary {
             run_id: run_id.clone(),
@@ -324,6 +448,7 @@ impl RunRegistry {
             }),
             seq_watch,
         });
+        let bucket = state.buckets.entry(key.clone()).or_default();
         bucket.order.push(run_id.clone());
         bucket.runs.insert(run_id.clone(), Arc::clone(&handle));
         Ok(RunReservation {
@@ -337,14 +462,18 @@ impl RunRegistry {
 
     pub fn list(&self, user_id: &str, specialist_id: &str) -> (Vec<RunSummary>, Option<String>) {
         let key = (user_id.to_owned(), specialist_id.to_owned());
-        let mut buckets = self
-            .buckets
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(bucket) = buckets.get_mut(&key) else {
+        let Some(bucket) = state.buckets.get_mut(&key) else {
             return (Vec::new(), None);
         };
         bucket.prune(Instant::now());
+        if bucket.runs.is_empty() {
+            state.buckets.remove(&key);
+            return (Vec::new(), None);
+        }
         let active = bucket.active_run_id();
         let runs = bucket
             .order
@@ -358,23 +487,31 @@ impl RunRegistry {
 
     pub fn get(&self, user_id: &str, specialist_id: &str, run_id: &str) -> Option<RunSummary> {
         let key = (user_id.to_owned(), specialist_id.to_owned());
-        let mut buckets = self
-            .buckets
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bucket = buckets.get_mut(&key)?;
+        let bucket = state.buckets.get_mut(&key)?;
         bucket.prune(Instant::now());
+        if bucket.runs.is_empty() {
+            state.buckets.remove(&key);
+            return None;
+        }
         bucket.runs.get(run_id).map(|h| h.summary())
     }
 
     fn handle(&self, user_id: &str, specialist_id: &str, run_id: &str) -> Option<Arc<RunHandle>> {
         let key = (user_id.to_owned(), specialist_id.to_owned());
-        let mut buckets = self
-            .buckets
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bucket = buckets.get_mut(&key)?;
+        let bucket = state.buckets.get_mut(&key)?;
         bucket.prune(Instant::now());
+        if bucket.runs.is_empty() {
+            state.buckets.remove(&key);
+            return None;
+        }
         bucket.runs.get(run_id).cloned()
     }
 
@@ -580,8 +717,12 @@ pub async fn drive_run(
         let Some(frame) = frame_res else {
             break;
         };
-        let Ok(frame) = frame else {
-            break;
+        let frame = match frame {
+            Ok(f) => f,
+            Err(err) => {
+                eprintln!("specialist run NDJSON stream frame error: {err}");
+                break;
+            }
         };
         let Ok(data) = frame.into_data() else {
             continue;
@@ -591,14 +732,25 @@ pub async fn drive_run(
             let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
             let line = match std::str::from_utf8(&line_bytes) {
                 Ok(s) => s.trim(),
-                Err(_) => continue,
+                Err(err) => {
+                    eprintln!("specialist run skipped non-UTF-8 NDJSON line: {err}");
+                    continue;
+                }
             };
             if line.is_empty() {
                 continue;
             }
-            if let Ok(ev) = wtf16::parse(line) {
-                if handle.push_ndjson(&ev) {
-                    return;
+            match wtf16::parse(line) {
+                Ok(ev) => {
+                    if handle.push_ndjson(&ev) {
+                        return;
+                    }
+                }
+                Err(err) => {
+                    eprintln!(
+                        "specialist run skipped malformed NDJSON line (len={}): {err:?}",
+                        line.len()
+                    );
                 }
             }
         }
@@ -608,16 +760,179 @@ pub async fn drive_run(
         return;
     }
     if !buf.is_empty() {
-        if let Ok(s) = std::str::from_utf8(&buf) {
-            let line = s.trim();
-            if !line.is_empty() {
-                if let Ok(ev) = wtf16::parse(line) {
-                    if handle.push_ndjson(&ev) {
-                        return;
+        match std::str::from_utf8(&buf) {
+            Ok(s) => {
+                let line = s.trim();
+                if !line.is_empty() {
+                    match wtf16::parse(line) {
+                        Ok(ev) => {
+                            if handle.push_ndjson(&ev) {
+                                return;
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("specialist run skipped malformed trailing NDJSON line (len={}): {err:?}", line.len());
+                        }
                     }
                 }
+            }
+            Err(err) => {
+                eprintln!("specialist run skipped non-UTF-8 trailing NDJSON line: {err}");
             }
         }
     }
     handle.finish_eof();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+
+    #[test]
+    fn pre_commit_cancel_never_emits_run_started() {
+        let reg = RunRegistry::new();
+        let res = reg
+            .reserve("u1", "s1", "r1".into(), "c1".into())
+            .expect("reserve");
+        assert!(matches!(
+            reg.cancel("u1", "s1", "r1"),
+            CancelOutcome::Cancelled
+        ));
+        let (tx, _rx) = oneshot::channel();
+        match res.commit(tx) {
+            CommitOutcome::CancelledBeforeStart(summary) => {
+                assert_eq!(summary.status, RunStatus::Cancelled);
+            }
+            CommitOutcome::Started(_, _) => panic!("must not start after pre-commit cancel"),
+        }
+
+        let SubscribeOutcome::Stream(mut stream) = reg.subscribe("u1", "s1", "r1", None) else {
+            panic!("expected stream");
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let frames: Vec<String> = rt.block_on(async {
+            let mut out = Vec::new();
+            while let Some(item) = stream.next().await {
+                out.push(String::from_utf8(item.unwrap().to_vec()).unwrap());
+            }
+            out
+        });
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].contains("id: r1:0\n"));
+        assert!(frames[0].contains("\"type\":\"RUN_ERROR\""));
+        assert!(frames[0].contains("\"code\":\"cancelled\""));
+        assert!(!frames[0].contains("RUN_STARTED"));
+    }
+
+    #[test]
+    fn bucket_evicts_oldest_terminal_runs_beyond_limit() {
+        let reg = RunRegistry::new();
+        for i in 0..25usize {
+            let rid = format!("r-{i:02}");
+            let res = reg
+                .reserve("u1", "s1", rid.clone(), "c1".into())
+                .expect("reserve");
+            let (tx, _rx) = oneshot::channel();
+            assert!(matches!(res.commit(tx), CommitOutcome::Started(_, _)));
+            assert!(matches!(
+                reg.cancel("u1", "s1", &rid),
+                CancelOutcome::Cancelled
+            ));
+        }
+        let (runs, active) = reg.list("u1", "s1");
+        assert!(active.is_none());
+        assert_eq!(runs.len(), LIST_RUNS_LIMIT);
+        for i in 0..5usize {
+            assert!(reg.get("u1", "s1", &format!("r-{i:02}")).is_none());
+        }
+        for i in 5..25usize {
+            assert!(reg.get("u1", "s1", &format!("r-{i:02}")).is_some());
+        }
+    }
+
+    #[test]
+    fn empty_buckets_removed_on_drop_and_prune() {
+        let reg = RunRegistry::new();
+        {
+            let _res = reg
+                .reserve("u1", "s1", "r1".into(), "c1".into())
+                .expect("reserve");
+            assert_eq!(reg.state.lock().unwrap().buckets.len(), 1);
+        }
+        assert_eq!(reg.state.lock().unwrap().buckets.len(), 0);
+
+        let res = reg
+            .reserve("u1", "s1", "r2".into(), "c1".into())
+            .expect("reserve");
+        let (tx, _rx) = oneshot::channel();
+        let (handle, _) = match res.commit(tx) {
+            CommitOutcome::Started(h, s) => (h, s),
+            CommitOutcome::CancelledBeforeStart(_) => panic!("expected started"),
+        };
+        assert!(matches!(
+            reg.cancel("u1", "s1", "r2"),
+            CancelOutcome::Cancelled
+        ));
+        {
+            let mut inner = handle.inner.lock().unwrap();
+            inner.finished_instant =
+                Some(Instant::now() - FINISHED_RUN_TTL - Duration::from_secs(1));
+        }
+        let (runs, _) = reg.list("u1", "s1");
+        assert!(runs.is_empty());
+        assert_eq!(reg.state.lock().unwrap().buckets.len(), 0);
+    }
+
+    #[test]
+    fn amortized_cross_bucket_sweep_reaps_idle_expired_buckets() {
+        let reg = RunRegistry::new();
+        let mut handles = Vec::new();
+        for i in 0..8usize {
+            let sid = format!("s-{i}");
+            let rid = format!("r-{i}");
+            let res = reg
+                .reserve("u1", &sid, rid.clone(), "c1".into())
+                .expect("reserve");
+            let (tx, _rx) = oneshot::channel();
+            let CommitOutcome::Started(h, _) = res.commit(tx) else {
+                panic!("expected started");
+            };
+            assert!(matches!(
+                reg.cancel("u1", &sid, &rid),
+                CancelOutcome::Cancelled
+            ));
+            handles.push(h);
+        }
+        let expired_at = Instant::now() - FINISHED_RUN_TTL - Duration::from_secs(1);
+        for h in handles {
+            h.inner.lock().unwrap().finished_instant = Some(expired_at);
+        }
+        assert_eq!(reg.state.lock().unwrap().buckets.len(), 8);
+
+        let _res = reg
+            .reserve("u1", "s-fresh", "r-fresh".into(), "c1".into())
+            .expect("reserve");
+        // SWEEP_BUCKETS_PER_RESERVE = 16 >= 8, so all 8 expired idle buckets are reaped.
+        assert_eq!(reg.state.lock().unwrap().buckets.len(), 1);
+    }
+
+    #[test]
+    fn global_cap_returns_busy_after_pruning() {
+        let reg = RunRegistry::with_limits(2, 2);
+        let _r1 = reg
+            .reserve("u1", "s1", "r1".into(), "c1".into())
+            .expect("r1");
+        let _r2 = reg
+            .reserve("u1", "s2", "r2".into(), "c2".into())
+            .expect("r2");
+        let err = match reg.reserve("u1", "s3", "r3".into(), "c3".into()) {
+            Ok(_) => panic!("expected busy"),
+            Err(e) => e,
+        };
+        assert_eq!(err, ConflictKind::Busy);
+    }
 }
