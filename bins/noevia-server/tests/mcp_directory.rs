@@ -104,6 +104,44 @@ async fn the_routes_keep_the_sessions_gate_and_are_for_administrators() {
     assert_eq!(dir_count(&db), 0, "none of that wrote anything");
 }
 
+/// sbstndalton/noevia#2535: a directory add whose id equals an operator `MCP_SERVERS` id is refused and
+/// writes nothing, so the two can never share one id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_directory_add_cannot_take_an_operator_servers_id() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let up = upstream().await;
+    let s = synth(&up, ECHO);
+    *s.registry.lock().unwrap() = Some(registry_of(&up.base(), "io.test/weather", false));
+    let f = front_env(
+        d.path(),
+        true,
+        &[
+            ("NOEVIA_QA_MCP_REGISTRY", up.base()),
+            (
+                "MCP_SERVERS",
+                format!("dir-io-test-weather|{}/mcp|none", up.base()),
+            ),
+        ],
+    )
+    .await;
+    let (st, body) = write(
+        f.addr,
+        "POST",
+        LIST,
+        ADMIN,
+        r#"{"registryName":"io.test/weather"}"#,
+    )
+    .await;
+    assert_eq!(
+        (st, body["error"].as_str()),
+        (409, Some("A server with a similar name is already configured.")),
+        "{body}"
+    );
+    assert_eq!(dir_count(&db), 0, "nothing was written");
+    assert!(audits(&db, "mcp.directory.add").is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_registry_server_is_listed_by_the_front_itself_then_added_and_every_refusal_is_core_s_wording(
 ) {
