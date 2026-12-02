@@ -69,3 +69,22 @@ test('#1449 statusDetail keeps only well-formed fields from the server event', (
   assert.equal(labels.statusDetail('Synthetic-Model-7B-Q4'), undefined);
   assert.equal(labels.statusDetail({ expectedSeconds: NaN }), undefined);
 });
+
+// noevia-web#245: the stream's {type:"status", id:"searching"} is worded in every language; an id this build does not know still shows the server's own text, never a raw key.
+test('#245 the searching status line is worded in every language', () => {
+  const seen = new Set();
+  for (const locale of LOCALES) {
+    const line = labels.statusLineText(tFor(locale), 'searching', 'server text');
+    assert.notEqual(line, 'server text', `${locale}: worded from the catalogue`);
+    assert.doesNotMatch(line, /statusId|searching$/, `${locale}: not a raw key`);
+    seen.add(line);
+  }
+  assert.equal(labels.statusLineText(tFor('en-GB'), 'searching', 'x'), 'Searching…');
+  assert.ok(seen.size >= 8, 'translated, not copied');
+});
+
+test('#245 an unknown status id (before the server ships it) renders the server text, or nothing, safely', () => {
+  const t = tFor('en-GB');
+  assert.equal(labels.statusLineText(t, 'someFutureStatus', 'Doing a new thing…'), 'Doing a new thing…');
+  assert.equal(labels.statusLineText(t, 'someFutureStatus', undefined), '');
+});

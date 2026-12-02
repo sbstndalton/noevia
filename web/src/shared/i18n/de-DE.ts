@@ -1326,6 +1326,7 @@ export const DE_DE: Catalogue = {
   'chat.statusId.readingImages': "Bildquellen werden gelesen – Modell laden und Bildverarbeitung können einen Moment dauern …",
   'chat.statusId.loadingLongContext': "Das Profil mit hohem Kontext wird geladen – der Modellwechsel kann einen Moment dauern …",
   'chat.statusId.generating': "Antwort wird erstellt …",
+  'chat.statusId.searching': "Suche läuft …",
   'chat.statusId.loadingModel': "Das gewählte Modell wird geladen und seine Kontextzuteilung geprüft …",
   'chat.statusId.loadingModelFor': "{model} ({role}) wird geladen und seine Kontextzuteilung geprüft …",
   'chat.statusId.loadingModelNamed': "{model} wird geladen und seine Kontextzuteilung geprüft …",

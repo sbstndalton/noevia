@@ -1326,6 +1326,7 @@ export const NB_NO: Catalogue = {
   'chat.statusId.readingImages': "Leser bildekilder – lasting av modellen og bildebehandling kan ta litt tid …",
   'chat.statusId.loadingLongContext': "Laster profilen med høy kontekst – modellbyttet kan ta litt tid …",
   'chat.statusId.generating': "Genererer svaret …",
+  'chat.statusId.searching': "Søker …",
   'chat.statusId.loadingModel': "Laster den valgte modellen og kontrollerer kontekstallokeringen …",
   'chat.statusId.loadingModelFor': "Laster {model} ({role}) og sjekker kontekstallokeringen …",
   'chat.statusId.loadingModelNamed': "Laster {model} og sjekker kontekstallokeringen …",

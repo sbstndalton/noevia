@@ -1326,6 +1326,7 @@ export const SV_SE: Catalogue = {
   'chat.statusId.readingImages': "Läser bildkällor – det kan ta en stund att läsa in modellen och bearbeta bilderna …",
   'chat.statusId.loadingLongContext': "Läser in profilen med hög kontext – modellbytet kan ta en stund …",
   'chat.statusId.generating': "Genererar svaret …",
+  'chat.statusId.searching': "Söker …",
   'chat.statusId.loadingModel': "Läser in den valda modellen och kontrollerar dess kontextallokering …",
   'chat.statusId.loadingModelFor': "Läser in {model} ({role}) och kontrollerar kontextallokeringen …",
   'chat.statusId.loadingModelNamed': "Läser in {model} och kontrollerar kontextallokeringen …",

@@ -1326,6 +1326,7 @@ export const NL_NL: Catalogue = {
   'chat.statusId.readingImages': "Afbeeldingsbronnen lezen — het laden van het model en de beeldverwerking kunnen even duren…",
   'chat.statusId.loadingLongContext': "Het profiel met hoge context laden — wisselen van model kan even duren…",
   'chat.statusId.generating': "Antwoord genereren…",
+  'chat.statusId.searching': "Zoeken…",
   'chat.statusId.loadingModel': "Het gekozen model laden en de contexttoewijzing controleren…",
   'chat.statusId.loadingModelFor': "{model} ({role}) laden en de contexttoewijzing controleren…",
   'chat.statusId.loadingModelNamed': "{model} laden en de contexttoewijzing controleren…",

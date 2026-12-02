@@ -1337,6 +1337,7 @@ export const EN_GB = {
   'chat.statusId.readingImages': "Reading image sources — model loading and visual processing may take a moment…",
   'chat.statusId.loadingLongContext': "Loading the high-context profile — switching models may take a moment…",
   'chat.statusId.generating': "Generating response…",
+  'chat.statusId.searching': "Searching…",
   'chat.statusId.loadingModel': "Loading the selected model and checking its context allocation…",
   'chat.statusId.loadingModelFor': "Loading {model} ({role}) and checking its context allocation…",
   'chat.statusId.loadingModelNamed': "Loading {model} and checking its context allocation…",
