@@ -216,9 +216,48 @@ pub fn gtt_used_bytes(drm: &std::path::Path) -> Option<u64> {
     total
 }
 
-async fn read_fixed(path: &std::path::Path, first_line: bool) -> Result<String, &'static str> {
-    let path = path.to_owned();
+/// One /proc read at a time: while a read is still running on a blocking thread (it may hang on a
+/// stuck filesystem long after the sampler's timeout gave up on it), the sampler starts no other,
+/// so a hung /proc costs one blocking thread, not one more every backoff.
+pub async fn guarded<F>(
+    busy: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    work: F,
+) -> Result<String, &'static str>
+where
+    F: FnOnce() -> Result<String, &'static str> + Send + 'static,
+{
+    use std::sync::atomic::Ordering;
+    if busy.swap(true, Ordering::AcqRel) {
+        return Err("proc read still running");
+    }
+    // Reset by a drop guard: also when the job panics, or the pool drops it without running it.
+    struct Reset(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    let done = Reset(std::sync::Arc::clone(busy));
     crate::work::spawn_blocking(move || {
+        let _done = done;
+        work()
+    })
+    .await
+    .map_err(|_| "proc worker failed")?
+}
+
+#[cfg(test)]
+async fn read_fixed(path: &std::path::Path, first_line: bool) -> Result<String, &'static str> {
+    read_fixed_with(path, first_line, None).await
+}
+
+async fn read_fixed_with(
+    path: &std::path::Path,
+    first_line: bool,
+    busy: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<String, &'static str> {
+    let path = path.to_owned();
+    let work = move || {
         use std::io::{BufRead, Read};
         let file = std::fs::File::open(path).map_err(|_| "proc read failed")?;
         let mut reader = std::io::BufReader::new(file.take((PROC_CAP + 1) as u64));
@@ -241,12 +280,17 @@ async fn read_fixed(path: &std::path::Path, first_line: bool) -> Result<String, 
             }
         }
         String::from_utf8(bytes).map_err(|_| "proc encoding refused")
-    })
-    .await
-    .map_err(|_| "proc worker failed")?
+    };
+    match busy {
+        Some(busy) => guarded(busy, work).await,
+        None => crate::work::spawn_blocking(work)
+            .await
+            .map_err(|_| "proc worker failed")?,
+    }
 }
 
-/// A single sequential task bounds work: timeout ends sampling, never spawning more reads.
+/// A single sequential task bounds work: a timeout backs off (it never ends sampling for good)
+/// and a /proc read still running is never joined by another ([`guarded`]).
 /// Drop aborts the sampler immediately; a pending fixed-path filesystem operation has at most
 /// one bounded read outstanding in Tokio's blocking pool.
 ///
@@ -268,10 +312,23 @@ impl HostSampler {
     pub fn start(history: Arc<Mutex<HostHistory>>) -> Self {
         Self::start_with_gtt(
             history,
-            || async {
-                let stat = read_fixed(std::path::Path::new("/proc/stat"), true).await;
-                let mem = read_fixed(std::path::Path::new("/proc/meminfo"), false).await;
-                (stat, mem)
+            {
+                let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                move || {
+                    let busy = std::sync::Arc::clone(&busy);
+                    async move {
+                        let stat =
+                            read_fixed_with(std::path::Path::new("/proc/stat"), true, Some(&busy))
+                                .await;
+                        let mem = read_fixed_with(
+                            std::path::Path::new("/proc/meminfo"),
+                            false,
+                            Some(&busy),
+                        )
+                        .await;
+                        (stat, mem)
+                    }
+                }
             },
             || async {
                 crate::work::spawn_blocking(|| {
