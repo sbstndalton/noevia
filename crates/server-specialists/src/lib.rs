@@ -153,7 +153,7 @@ pub fn is_id(s: &str) -> bool {
         })
 }
 
-pub(crate) fn new_id() -> String {
+pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 

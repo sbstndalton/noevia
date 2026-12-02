@@ -31,10 +31,11 @@
 //! is the one on screen. Timestamps are left out, so a replay is the same bytes every time.
 
 use crate::{Error, Store};
+pub use ag_ui_core::event::Event;
 use ag_ui_core::event::{
-    BaseEvent, CustomEvent, Event, InterruptEvent, InterruptReason, RunErrorEvent,
-    RunFinishedEvent, RunStartedEvent, TextMessageContentEvent, TextMessageEndEvent,
-    TextMessageStartEvent, ThinkingEndEvent, ThinkingStartEvent, ThinkingTextMessageContentEvent,
+    BaseEvent, CustomEvent, InterruptEvent, InterruptReason, RunErrorEvent, RunFinishedEvent,
+    RunStartedEvent, TextMessageContentEvent, TextMessageEndEvent, TextMessageStartEvent,
+    ThinkingEndEvent, ThinkingStartEvent, ThinkingTextMessageContentEvent,
     ThinkingTextMessageEndEvent, ThinkingTextMessageStartEvent, ToolCallArgsEvent,
     ToolCallEndEvent, ToolCallResultEvent, ToolCallStartEvent,
 };
@@ -340,6 +341,321 @@ pub fn frame(event: &Event) -> Option<String> {
         .map(|json| format!("data: {json}\n\n"))
 }
 
+/// One event as a Server-Sent Events frame with an `id:` line: `id: <id>\ndata: <json>` and a
+/// blank line.
+pub fn frame_with_id(id: &str, event: &Event) -> Option<String> {
+    serde_json::to_string(event)
+        .ok()
+        .map(|json| format!("id: {id}\ndata: {json}\n\n"))
+}
+
+/// Stateful live translator from native chat NDJSON events (`crates/chat-turn`) to AG-UI
+/// [`Event`]s, sharing the exact mapping semantics of [`translate`].
+#[derive(Debug)]
+pub struct LiveTranslator {
+    thread_id: String,
+    run_id: String,
+    thinking_open: bool,
+    text_open: bool,
+    text_index: usize,
+    current_message_id: String,
+    next_tool_index: usize,
+    paused: Option<Value>,
+    terminal: bool,
+}
+
+impl LiveTranslator {
+    pub fn new(thread_id: impl Into<String>, run_id: impl Into<String>) -> Self {
+        let run_id = run_id.into();
+        Self {
+            thread_id: thread_id.into(),
+            current_message_id: run_id.clone(),
+            run_id,
+            thinking_open: false,
+            text_open: false,
+            text_index: 0,
+            next_tool_index: 0,
+            paused: None,
+            terminal: false,
+        }
+    }
+
+    /// Initial `RUN_STARTED` event for the run.
+    pub fn start_event(&self) -> Event {
+        Event::RunStarted(RunStartedEvent {
+            base: base(),
+            thread_id: ThreadId::new(&self.thread_id),
+            run_id: RunId::new(&self.run_id),
+        })
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        self.terminal
+    }
+
+    fn close_thinking(&mut self, out: &mut Vec<Event>) {
+        if self.thinking_open {
+            out.push(Event::ThinkingTextMessageEnd(ThinkingTextMessageEndEvent {
+                base: base(),
+            }));
+            out.push(Event::ThinkingEnd(ThinkingEndEvent { base: base() }));
+            self.thinking_open = false;
+        }
+    }
+
+    fn close_text(&mut self, out: &mut Vec<Event>) {
+        if self.text_open {
+            out.push(Event::TextMessageEnd(TextMessageEndEvent {
+                base: base(),
+                message_id: MessageId::new(&self.current_message_id),
+            }));
+            self.text_open = false;
+        }
+    }
+
+    fn push_thinking(&mut self, out: &mut Vec<Event>, text: &str) {
+        self.close_text(out);
+        if !self.thinking_open {
+            out.push(Event::ThinkingStart(ThinkingStartEvent {
+                base: base(),
+                title: None,
+            }));
+            out.push(Event::ThinkingTextMessageStart(
+                ThinkingTextMessageStartEvent { base: base() },
+            ));
+            self.thinking_open = true;
+        }
+        out.push(Event::ThinkingTextMessageContent(
+            ThinkingTextMessageContentEvent {
+                base: base(),
+                delta: text.to_owned(),
+            },
+        ));
+    }
+
+    /// Translate one NDJSON event from `chat_native` into zero or more AG-UI [`Event`]s.
+    pub fn push(&mut self, ev: &JValue) -> Vec<Event> {
+        let mut out = Vec::new();
+        if self.terminal {
+            return out;
+        }
+        match ev.get("type").as_str() {
+            Some("reasoning" | "preamble") => {
+                if let Some(text) = text_of(ev.get("text")) {
+                    self.push_thinking(&mut out, text);
+                }
+            }
+            Some("delta") => {
+                if let Some(text) = text_of(ev.get("text")) {
+                    self.close_thinking(&mut out);
+                    if !self.text_open {
+                        self.current_message_id = if self.text_index == 0 {
+                            self.run_id.clone()
+                        } else {
+                            format!("{}-{}", self.run_id, self.text_index)
+                        };
+                        self.text_index += 1;
+                        out.push(Event::TextMessageStart(TextMessageStartEvent {
+                            base: base(),
+                            message_id: MessageId::new(&self.current_message_id),
+                            role: Role::Assistant,
+                        }));
+                        self.text_open = true;
+                    }
+                    out.push(Event::TextMessageContent(TextMessageContentEvent {
+                        base: base(),
+                        message_id: MessageId::new(&self.current_message_id),
+                        delta: text.to_owned(),
+                    }));
+                }
+            }
+            Some("tool") => {
+                self.close_thinking(&mut out);
+                self.close_text(&mut out);
+                let index = ev
+                    .get("index")
+                    .as_num()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .map_or(self.next_tool_index, |n| n as usize);
+                self.next_tool_index = self.next_tool_index.max(index + 1);
+                let call_id = ToolCallId::new(format!("{}-call-{index}", self.run_id));
+                let name = ev.get("name").as_str().unwrap_or("").to_owned();
+                out.push(Event::ToolCallStart(ToolCallStartEvent {
+                    base: base(),
+                    tool_call_id: call_id.clone(),
+                    tool_call_name: name,
+                    parent_message_id: Some(MessageId::new(&self.run_id)),
+                }));
+                let args_str = match ev.get("args") {
+                    JValue::Str(s) => Some(s.clone()),
+                    other if !other.is_nullish() => js_json::stringify(other),
+                    _ => None,
+                };
+                if let Some(delta) = args_str.filter(|s| !s.is_empty()) {
+                    out.push(Event::ToolCallArgs(ToolCallArgsEvent {
+                        base: base(),
+                        tool_call_id: call_id.clone(),
+                        delta,
+                    }));
+                }
+                out.push(Event::ToolCallEnd(ToolCallEndEvent {
+                    base: base(),
+                    tool_call_id: call_id,
+                }));
+            }
+            Some("tool_pending") => {
+                self.close_thinking(&mut out);
+                self.close_text(&mut out);
+                let index = ev
+                    .get("index")
+                    .as_num()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .map_or(0, |n| n as usize);
+                let call_id = ToolCallId::new(format!("{}-call-{index}", self.run_id));
+                let name = ev.get("name").as_str().unwrap_or("").to_owned();
+                out.push(Event::Interrupt(InterruptEvent {
+                    base: base(),
+                    interrupt_id: format!("{}-interrupt-{index}", self.run_id),
+                    tool_call_id: call_id,
+                    tool_call_name: name,
+                    reason: InterruptReason::ApprovalPending,
+                    message: Some(interrupt_message(InterruptReason::ApprovalPending).to_owned()),
+                }));
+            }
+            Some("tool_result") => {
+                self.close_thinking(&mut out);
+                self.close_text(&mut out);
+                let index = ev
+                    .get("index")
+                    .as_num()
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .map_or(0, |n| n as usize);
+                let call_id = ToolCallId::new(format!("{}-call-{index}", self.run_id));
+                let name = ev.get("name").as_str().unwrap_or("").to_owned();
+                let not_run = ev.get("notRun").as_bool() == Some(true);
+                let declined = ev.get("declined").as_bool() == Some(true);
+                if declined || not_run {
+                    let reason = if declined {
+                        InterruptReason::Declined
+                    } else {
+                        InterruptReason::NotRun
+                    };
+                    out.push(Event::Interrupt(InterruptEvent {
+                        base: base(),
+                        interrupt_id: format!("{}-interrupt-{index}", self.run_id),
+                        tool_call_id: call_id,
+                        tool_call_name: name,
+                        reason,
+                        message: Some(interrupt_message(reason).to_owned()),
+                    }));
+                } else {
+                    let content = ev.get("text").as_str().unwrap_or("").to_owned();
+                    out.push(Event::ToolCallResult(ToolCallResultEvent {
+                        base: base(),
+                        message_id: MessageId::new(format!("{}-result-{index}", self.run_id)),
+                        tool_call_id: call_id,
+                        content: content.clone(),
+                        role: Role::Tool,
+                    }));
+                    if name == PAGE_SAVE_TOOL {
+                        if let Some(value) = saved_page(&content) {
+                            out.push(Event::Custom(CustomEvent {
+                                base: base(),
+                                name: PAGE_SAVED.to_owned(),
+                                value,
+                            }));
+                        }
+                    }
+                }
+            }
+            Some("paused") => {
+                let mut p = serde_json::Map::new();
+                p.insert(
+                    "reason".into(),
+                    json!(ev.get("reason").as_str().unwrap_or("")),
+                );
+                let applied = ev.get("applied").as_num().unwrap_or(0.0);
+                p.insert("applied".into(), json!(applied.max(0.0) as u64));
+                if let JValue::Arr(names) = ev.get("declined") {
+                    let names: Vec<&str> = names.iter().filter_map(JValue::as_str).collect();
+                    p.insert("declined".into(), json!(names));
+                }
+                self.paused = Some(Value::Object(p));
+            }
+            Some("error") => {
+                self.close_thinking(&mut out);
+                self.close_text(&mut out);
+                self.terminal = true;
+                let message = ev
+                    .get("text")
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("The reply failed.")
+                    .to_owned();
+                let code = ev
+                    .get("code")
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("failed")
+                    .to_owned();
+                out.push(Event::RunError(RunErrorEvent {
+                    base: base(),
+                    message,
+                    code: Some(code),
+                }));
+            }
+            Some("done") => {
+                self.close_thinking(&mut out);
+                self.close_text(&mut out);
+                self.terminal = true;
+                let result = self.paused.take().map(|p| json!({ "paused": p }));
+                out.push(Event::RunFinished(RunFinishedEvent {
+                    base: base(),
+                    thread_id: ThreadId::new(&self.thread_id),
+                    run_id: RunId::new(&self.run_id),
+                    result,
+                }));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Close any open spans and emit terminal `RUN_ERROR` with code `"cancelled"`.
+    pub fn cancel(&mut self) -> Vec<Event> {
+        let mut out = Vec::new();
+        if self.terminal {
+            return out;
+        }
+        self.close_thinking(&mut out);
+        self.close_text(&mut out);
+        self.terminal = true;
+        out.push(Event::RunError(RunErrorEvent {
+            base: base(),
+            message: "Run cancelled".to_owned(),
+            code: Some("cancelled".to_owned()),
+        }));
+        out
+    }
+
+    /// Close any open spans and emit terminal `RUN_ERROR` if the stream ended without a terminal event.
+    pub fn finish_eof(&mut self) -> Vec<Event> {
+        let mut out = Vec::new();
+        if self.terminal {
+            return out;
+        }
+        self.close_thinking(&mut out);
+        self.close_text(&mut out);
+        self.terminal = true;
+        out.push(Event::RunError(RunErrorEvent {
+            base: base(),
+            message: "The reply ended unexpectedly.".to_owned(),
+            code: Some("failed".to_owned()),
+        }));
+        out
+    }
+}
+
 impl Store {
     /// The stored messages of coworker `id`'s conversation, at most the history cap (the newest
     /// when there are more). [`Error::NotFound`] for an unknown id, which includes another
@@ -360,5 +676,89 @@ impl Store {
             messages.drain(..messages.len() - cap);
         }
         Ok(messages)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod live_tests {
+    use super::*;
+    use js_json::wtf16;
+
+    #[test]
+    fn live_translator_maps_thinking_tools_page_save_and_done() {
+        let mut tr = LiveTranslator::new("spec-1", "run-1");
+        let mut all = vec![tr.start_event()];
+        let page_json = serde_json::json!({
+            "type": "tool_result",
+            "index": 0,
+            "name": "space_page_save",
+            "text": serde_json::json!({
+                "pageId": "p1",
+                "spaceId": "s1",
+                "title": "T",
+                "link": "/spaces/s1/p1"
+            }).to_string()
+        })
+        .to_string();
+        let lines = [
+            r#"{"type":"reasoning","text":"Plan "}"#,
+            r#"{"type":"tool","index":0,"name":"space_page_save","args":{"title":"T","content":"C"}}"#,
+            page_json.as_str(),
+            r#"{"type":"delta","text":"Saved."}"#,
+            r#"{"type":"done","model":"m"}"#,
+        ];
+        for line in lines {
+            let v = wtf16::parse(line).unwrap();
+            all.extend(tr.push(&v));
+        }
+        assert!(tr.is_terminal());
+        let kinds: Vec<String> = all
+            .iter()
+            .map(|e| {
+                serde_json::to_value(e).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "RUN_STARTED",
+                "THINKING_START",
+                "THINKING_TEXT_MESSAGE_START",
+                "THINKING_TEXT_MESSAGE_CONTENT",
+                "THINKING_TEXT_MESSAGE_END",
+                "THINKING_END",
+                "TOOL_CALL_START",
+                "TOOL_CALL_ARGS",
+                "TOOL_CALL_END",
+                "TOOL_CALL_RESULT",
+                "CUSTOM",
+                "TEXT_MESSAGE_START",
+                "TEXT_MESSAGE_CONTENT",
+                "TEXT_MESSAGE_END",
+                "RUN_FINISHED",
+            ]
+        );
+    }
+
+    #[test]
+    fn live_translator_cancel_closes_open_text_and_emits_cancelled() {
+        let mut tr = LiveTranslator::new("spec-1", "run-1");
+        let v = wtf16::parse(r#"{"type":"delta","text":"Partial"}"#).unwrap();
+        let evs = tr.push(&v);
+        assert_eq!(evs.len(), 2);
+        let cancel = tr.cancel();
+        assert!(tr.is_terminal());
+        let last = serde_json::to_value(cancel.last().unwrap()).unwrap();
+        assert_eq!(last["type"], "RUN_ERROR");
+        assert_eq!(last["code"], "cancelled");
+        assert_eq!(
+            serde_json::to_value(&cancel[0]).unwrap()["type"],
+            "TEXT_MESSAGE_END"
+        );
+        assert!(tr.cancel().is_empty());
     }
 }

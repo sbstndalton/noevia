@@ -553,11 +553,16 @@ pub fn role_endpoint(facts: &JValue) -> Option<role_engine::Endpoint> {
 }
 
 impl FrontPipeline {
-    /// This start's Code role engine (core's `role` fact) and its key, or `None` without one.
+    /// This start's Code role engine (core's `role` fact) and the key its leak guard looks for (the
+    /// default provider's, never the role fact's: that one is held back for an external provider,
+    /// #2631), or `None` without a role.
     fn roles(&self, resolved: &Resolved) -> Option<(EngineRoles<FrontRoles>, Option<String>)> {
         let endpoint = role_endpoint(resolved.facts.as_ref()?)?;
         let client = model_stream::client().ok()?;
-        let engine_key = endpoint.api_key.clone();
+        let engine_key = self
+            .app
+            .upgrade()
+            .and_then(|app| app.config.code.facts.guard_key());
         let engine = role_engine::RoleEngine::new(FrontRoles {
             endpoint,
             app: self.app.clone(),
@@ -1360,6 +1365,41 @@ mod tests {
         assert!(!bare.external && !role_engine::supports_json_schema(&bare.provider));
         let external = role_endpoint(&facts(r#"{"external":true}"#)).unwrap();
         assert!(external.external);
+    }
+
+    /// sbstndalton/noevia#2631: the role fact holds the key back when the default provider counts as
+    /// external (and on its fault path), but the Planner's leak guard still needs it: it gets the
+    /// default provider's own key, as Node's Planner gives it, whatever the role fact says.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_leak_guard_keeps_the_providers_key_when_the_provider_counts_as_external() {
+        let (_dir, app) = front(&[("INFERENCE_API_KEY", "qa-provider-key")], &[]);
+        let setup = FrontPipeline {
+            app: Arc::downgrade(&app),
+            rt: tokio::runtime::Handle::current(),
+            verify: Arc::new(code_verify::Adapter::new(None)),
+        };
+        let resolved = |role: &str| Resolved {
+            facts: Some(wtf16::parse(&format!(r#"{{"engine":null,"role":{role}}}"#)).unwrap()),
+            ..Resolved::default()
+        };
+        let external = resolved(
+            r#"{"baseUrl":"https://qa-provider.invalid/v1","apiKey":null,"model":"qa","external":true,"jsonSchema":false}"#,
+        );
+        let (_, key) = setup.roles(&external).unwrap();
+        assert_eq!(key.as_deref(), Some("qa-provider-key"));
+        let local = resolved(
+            r#"{"baseUrl":"http://qa-provider.invalid:8080/v1","apiKey":"qa-provider-key","model":"qa","external":false,"jsonSchema":false}"#,
+        );
+        let (_, key) = setup.roles(&local).unwrap();
+        assert_eq!(key.as_deref(), Some("qa-provider-key"));
+        // No key configured: none to guard.
+        let (_dir, bare) = front(&[], &[]);
+        let setup = FrontPipeline {
+            app: Arc::downgrade(&bare),
+            ..setup
+        };
+        let (_, key) = setup.roles(&external).unwrap();
+        assert_eq!(key, None);
     }
 
     #[test]

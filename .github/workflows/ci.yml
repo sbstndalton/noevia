@@ -40,11 +40,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: runner.environment == 'github-hosted'
         with:
@@ -140,7 +135,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - run: python3 -m unittest -v tools/ci/test_changed_areas.py
+      - run: python3 -m unittest -v tools/ci/test_changed_areas.py tools/ci/test_workflow_cache.py
 
   laya-native:
     needs: changes
@@ -156,11 +151,6 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Verify actual merged worker and production interpreter
         env:
           NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
@@ -203,11 +193,6 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Verify actual merged worker and production interpreter
         env:
           NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
@@ -343,11 +328,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/rs-pin" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs-pin"
           "$RUNNER_TEMP/rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
           echo "$DAV_PARSE_WASM_SHA256  server/wasm/dav-parse.wasm" | sha256sum -c -
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo build --locked -p replay
       - name: Replay
         run: |
@@ -442,11 +422,6 @@ jobs:
       - uses: ./.github/actions/paired-core
         with:
           read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: |
           cargo build --locked -p replay -p noevia-server
           df -h /
@@ -572,11 +547,6 @@ jobs:
       - uses: ./.github/actions/paired-core
         with:
           read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo build --locked -p replay -p noevia-server
       # Ownership follows the current paired guard, not the historical behavior oracle.
       - name: Read the exact paired store-guard counterpart
@@ -719,11 +689,6 @@ jobs:
         # predates the sanitiser the fixture records. Needs node and jq; a missing jq fails the step
         # rather than comparing two empty sides.
         run: bash tools/check-history-sanitize-fixture.sh "$GITHUB_WORKSPACE/front-core"
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Build the front with both chat-list slices
         run: |
           set -euo pipefail
@@ -917,11 +882,6 @@ jobs:
           name: passkey-fixture
           path: ${{ runner.temp }}/simplewebauthn-v14.json
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Rust agrees with @simplewebauthn on the fresh output
         run: NOEVIA_PASSKEY_FIXTURE="$RUNNER_TEMP/simplewebauthn-v14.json" cargo test --locked -p passkey --test compat
 
@@ -965,11 +925,6 @@ jobs:
           name: node-auth-fixture
           path: ${{ runner.temp }}/node-auth.v1.json
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Rust agrees with the fresh Node output
         run: NOEVIA_AUTH_FIXTURE="$RUNNER_TEMP/node-auth.v1.json" cargo test --locked -p server-auth --test differential
       - name: The committed fixture is current
@@ -1007,11 +962,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Regenerate actual Python policy fixture without starting the app
         run: |
           cargo run --locked -q -p noevia-model-manager --bin generate-oracle -- legacy-services/model-manager/app/api.py > "$RUNNER_TEMP/logs.json"
@@ -1104,11 +1054,6 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r prompts-runtime/model-manager/requirements.txt
@@ -1197,11 +1142,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r settings-services/model-manager/requirements.txt
@@ -1249,11 +1189,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r downloads-services/model-manager/requirements.txt
@@ -1296,11 +1231,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r model-delete-services/model-manager/requirements.txt
@@ -1349,11 +1279,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r draft-heads-services/model-manager/requirements.txt
@@ -1409,11 +1334,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r search-services/model-manager/requirements.txt
@@ -1468,11 +1388,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r benchmark-overview-services/model-manager/requirements.txt
@@ -1518,11 +1433,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r check-updates-services/model-manager/requirements.txt
@@ -1569,11 +1479,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r bench-runner-services/model-manager/requirements.txt
@@ -1627,11 +1532,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r validation-services/model-manager/requirements.txt
@@ -1666,11 +1566,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r settings-write-services/model-manager/requirements.txt
@@ -1725,11 +1620,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r backends-services/model-manager/requirements.txt
@@ -1778,11 +1668,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r backend-control-services/model-manager/requirements.txt
@@ -1830,11 +1715,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r model-updates-services/model-manager/requirements.txt
@@ -1886,11 +1766,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r model-detail-services/model-manager/requirements.txt
@@ -1944,11 +1819,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r model-list-services/model-manager/requirements.txt
@@ -2002,11 +1872,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r section-autoconfig-services/model-manager/requirements.txt
@@ -2070,11 +1935,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r telemetry-services/model-manager/requirements.txt
@@ -2126,11 +1986,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r observe-services/model-manager/requirements.txt
@@ -2176,11 +2031,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r download-targets-services/model-manager/requirements.txt
@@ -2232,11 +2082,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r badges-services/model-manager/requirements.txt
@@ -2298,11 +2143,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r bench-runs-services/model-manager/requirements.txt
@@ -2365,11 +2205,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded oracle framework resolution
         run: |
           python3 -m pip install -r section-writes-services/model-manager/requirements.txt
@@ -2446,11 +2281,6 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Prepare immutable oracle and external locked Node dependencies
         run: |
           set -euo pipefail
@@ -2609,11 +2439,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install the real OCR/PDF engines
         if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y poppler-utils ghostscript tesseract-ocr tesseract-ocr-eng tesseract-ocr-deu
@@ -2704,11 +2529,6 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Build the independently checksum-pinned actual-core WASM
         env:
           NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
@@ -2793,11 +2613,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install the services requirements
         run: python3 -m pip install -r telemetry-services/model-manager/requirements.txt
       - name: Regenerate the actual Python telemetry oracle
@@ -2831,11 +2646,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: python3 -m pip install -r token-services/model-manager/requirements.txt
       - name: Regenerate actual Python validator oracle without network
         run: |
@@ -2883,11 +2693,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Regenerate actual Python fresh, legacy and repeated schemas
         run: |
           python3 -I tools/gen-db-init-oracle.py --db-file db-init-services/model-manager/app/db.py --services-ref eefbcbaeebd3f806c62dd5aea48036da8b20bfbf --output-root "$RUNNER_TEMP/db-init-oracle"
@@ -2924,11 +2729,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Regenerate actual Python plans, responses and files
         run: |
           python3 -m pip install -r safe-defaults-services/model-manager/requirements.txt
@@ -2989,11 +2789,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Install recorded actual-companion and SDK dependencies
         run: |
           echo "PYTHON=$(command -v python3)" >> "$GITHUB_ENV"
@@ -3034,11 +2829,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Actual Python planner oracle
         run: |
           python3 -m pip install -r download-plan-services/model-manager/requirements.txt
@@ -3075,11 +2865,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Actual pinned ASGI oracle, with endpoint execution stubbed only
         run: |
           python3 -m pip install -r routing-services/model-manager/requirements.txt
@@ -3150,10 +2935,6 @@ jobs:
       - name: The core's own browser routes and service reproduce the committed recording
         # Synthetic QA pages behind a scripted fake browser, a fake egress proxy, a fixed clock and counted ids; no network.
         run: node crates/browser-task/tools/gen-service-fixtures.cjs "$PWD/core/server" --check crates/browser-task/tests/fixtures/service-node.v1.json
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          save-if: ${{ github.event_name == 'push' }}
       - name: Provision zero-sudo headless Chromium cache on self-hosted runner
         if: runner.environment != 'github-hosted'
         run: |
@@ -3259,11 +3040,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p js-json -p noevia-server --all-targets -- -D warnings
       - name: Actual core route oracle reproduces the committed cases
@@ -3336,11 +3112,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p server-projects -p server-export -p noevia-server --all-targets -- -D warnings
       - name: Actual core route oracle reproduces the committed cases
@@ -3722,11 +3493,6 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p server-chatgpt-status -p server-auth -p server-storage-reads -p noevia-server --all-targets --features noevia-server/rust-chatgpt-status -- -D warnings
       - run: npm ci --no-fund --no-audit
@@ -3843,10 +3609,6 @@ jobs:
           python-version: "3.12"
       - uses: ./.github/actions/py-venv
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          save-if: ${{ github.event_name == 'push' }}
       - name: Record the frozen Python backends
         # Synthetic tenants, volumes and listings in fresh temporary directories; no network, no storage server.
         run: python3 -I crates/diary-corpus-backend/tests/generate_fixtures.py --source oracle-services/diary/agent --out "$RUNNER_TEMP/corpus-backend.json"
@@ -3982,11 +3744,6 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p server-export -p noevia-server --all-targets --features noevia-server/rust-export,noevia-server/rust-free-chats -- -D warnings
       - name: Actual core route oracle reproduces the committed corpus
@@ -4109,11 +3866,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: python3 tools/features/generate_catalog.py --check
       - run: node tools/features/check_core_catalog.cjs "$PWD/selected-core"
       - name: Actual selected-core feature service reproduces committed oracle
@@ -4163,11 +3915,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p server-auth -p noevia-server --all-targets -- -D warnings
       - name: Actual core route oracle reproduces the committed cases
@@ -4320,11 +4067,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p noevia-server --all-targets -- -D warnings
       - name: Actual core wiring reproduces the committed scenarios
@@ -4556,11 +4298,6 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p server-projects -p noevia-server --all-targets --features noevia-server/rust-project-writes -- -D warnings
       - run: npm ci --no-fund --no-audit
@@ -4683,11 +4420,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p server-routing-default -p noevia-server --all-targets --features rust-routing-default -- -D warnings
       - name: Actual core workspace oracle reproduces the committed corpus
@@ -4746,11 +4478,6 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - name: Build checksum-pinned actual-core WASM
         env:
           NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
@@ -4849,11 +4576,6 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p server-stats -p noevia-server --all-targets --features noevia-server/rust-stats -- -D warnings
       - name: Actual core handler oracle reproduces the committed corpus
@@ -5046,11 +4768,6 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
-        if: runner.environment == 'github-hosted'
-        with:
-          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
-          save-if: ${{ github.event_name == 'push' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p server-storage-reads -p noevia-server --all-targets --features noevia-server/rust-storage-browse -- -D warnings
       - name: Bounded engine, owner projection, oracle process and qualification-gate controls
