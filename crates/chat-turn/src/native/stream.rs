@@ -353,17 +353,9 @@ impl<H: Host> Turn<'_, H> {
         }
         // chat.cjs offers the tools here even on the final-answer round (requestTools() only).
         if let Some(tools) = tools {
-            js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));
-        }
-        if let Some(tool) = forced {
-            js::set(
-                &mut request,
-                "tool_choice",
-                js::obj([
-                    ("type", js::s("function")),
-                    ("function", js::obj([("name", js::s(tool))])),
-                ]),
-            );
+            if forced.is_none_or(|tool| !super::narrow_to_forced(tools, tool, &mut request)) {
+                js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));
+            }
         }
         let shown = self.exchange.shown_text;
         let error = |text: String| event("error", vec![("text", js::s(text))]);
