@@ -34,6 +34,7 @@ use std::sync::Mutex;
 
 use js_json::JValue;
 
+use crate::cap::remaining_cap;
 use crate::effort::Rejected;
 use crate::gate::{Call, RecentWrites, Tools};
 use crate::host::Host;
@@ -42,6 +43,7 @@ use crate::prepared::Prepared;
 use crate::round::{Exchange, Round, Slot};
 use crate::skills::Skills;
 use crate::sse::Utf8Stream;
+use crate::stages::Stages;
 use crate::taint::Taint;
 use crate::title::{self, AskFacts, AttemptCounter};
 use context::Fit;
@@ -139,6 +141,8 @@ pub(crate) struct Turn<'a, H: Host> {
     exchange_key: String,
     /// The turn's instruction skills (#272, #546).
     skills: &'a Skills,
+    /// #3570: the stages' milliseconds, logged as one line when the turn ends.
+    stages: Stages,
 }
 
 /// What index.cjs writes when a turn's handler throws after the stream began (a state file that cannot
@@ -163,6 +167,7 @@ pub async fn run<H: Host>(
         decoder: Utf8Stream::new(),
         exchange_key: host.uuid(),
         skills: &skills,
+        stages: Stages::default(),
     };
     let ended = match t.prepare().await {
         // chat.cjs: a compaction-only turn ends after its meter, with no round and no title.
@@ -173,6 +178,12 @@ pub async fn run<H: Host>(
         Ok(fit) => t.rounds(fit).await,
         Err(ended) => ended,
     };
+    if let Some(first) = t.exchange.first_token_ms {
+        t.stages.add("first", first);
+    }
+    if let Some(line) = t.stages.line() {
+        host.stage_log(&line);
+    }
     host.release_lease();
     ended
 }
@@ -245,6 +256,8 @@ struct Rounds {
     round_wrote: bool,
     /// The tool gate's one retry of a missed required tool was spent (chat.cjs `gateRetried`).
     gate_retried: bool,
+    /// #3570: reasoning (UTF-16 units) the earlier rounds of this reply wrote: the thinking budget they used.
+    spent_chars: u64,
     /// The gate's prefetch ran: nothing is forced (chat.cjs `forcedTool = null`).
     prefetched: bool,
     /// #740 chat.cjs `reasonerTrace`: the trace of a packet the reasoner handed on, and when (`handedAt`).
@@ -426,7 +439,11 @@ impl<H: Host> Turn<'_, H> {
     async fn rounds(&mut self, fit: Fit) -> Ended {
         let host = self.host;
         let p = self.p;
-        let cap = (!p.thinking_off)
+        // #3570: everything before the first model step: admission, the route decision, the context.
+        self.stages
+            .add("prepare", host.now_ms() - self.exchange.started_ms);
+        // #3570: one thinking budget for the whole reply; each round asks for what the earlier rounds left.
+        let reply_cap = (!p.thinking_off)
             .then(|| context_fit::thinking::thinking_cap(&p.effort, fit.max_tokens));
         let mut s = Rounds {
             messages: fit.messages.clone(),
@@ -434,6 +451,7 @@ impl<H: Host> Turn<'_, H> {
             widened: false,
             round_wrote: false,
             gate_retried: false,
+            spent_chars: 0,
             prefetched: false,
             reasoner_trace: None,
             next_routes: None,
@@ -538,6 +556,8 @@ impl<H: Host> Turn<'_, H> {
                 taint.ingest(&s.messages);
             }
             let mut body = self.body_for(&s, &fit, round);
+            // #3570: this round's share of the reply's thinking budget.
+            let cap = remaining_cap(reply_cap, s.spent_chars);
             // chat.cjs takes the round's start before its request (the prefill sample's clock).
             let started = host.now_ms();
             let offered = !s.final_pass && self.offers_tools(&s);
@@ -687,6 +707,13 @@ impl<H: Host> Turn<'_, H> {
                 )
                 .await;
             }
+            // #3570: what this round thought comes off the reply's budget; and where its time went.
+            s.spent_chars += js::len(&current.reasoning) as u64;
+            if let Some(first) = current.first_token_ms {
+                self.stages.add(&format!("round{round}.first"), first);
+            }
+            self.stages
+                .add(&format!("round{round}"), host.now_ms() - started);
             // The gate required a tool and the model answered without one: one retry of this turn (what it streamed
             // becomes narration), then whatever the second try gives is kept.
             if let Some(tool) = self.forced(&s, round) {
@@ -996,7 +1023,10 @@ impl<H: Host> Turn<'_, H> {
                 args: c.args.clone(),
                 too_large: c.too_large,
             };
+            let tool_started = host.now_ms();
             let outcome = gate.call(host, &call, self.exchange.tool_offset).await;
+            self.stages
+                .add(&format!("tool.{}", c.name), host.now_ms() - tool_started);
             s.round_wrote |= outcome.wrote;
             host.emit(&outcome.event);
             s.messages.push(outcome.message);
@@ -1049,6 +1079,11 @@ impl<H: Host> Turn<'_, H> {
             too_large: false,
         };
         let index = self.exchange.tool_offset;
+        // #3570 (noevia-web#245): a search takes seconds; say so before it starts. The next status or the first
+        // text replaces it in the client.
+        if call.name.to_lowercase().contains("search") {
+            host.emit(&status("Searching\u{2026}", "searching", None));
+        }
         host.emit(&event(
             "tool",
             vec![
@@ -1057,7 +1092,10 @@ impl<H: Host> Turn<'_, H> {
                 ("args", js::s(call.args.clone())),
             ],
         ));
+        let prefetch_started = host.now_ms();
         let (result, failed) = gate.prefetch(host, &call).await;
+        self.stages
+            .add("prefetch", host.now_ms() - prefetch_started);
         host.emit(&event(
             "tool_result",
             vec![
