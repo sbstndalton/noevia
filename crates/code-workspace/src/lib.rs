@@ -653,6 +653,8 @@ const ATTRIBUTES_WALK_ENTRIES: usize = 1_000_000;
 const ATTRIBUTES_WALK_PATHS: usize = 4 * 1024 * 1024;
 /// The most a clone's `.git/config` may weigh before the release refuses it.
 const CONFIG_MAX: usize = 1024 * 1024;
+/// The most of a clone's `.git/objects/info/alternates` read (it names one directory).
+const ALTERNATES_MAX: u64 = 64 * 1024;
 
 /// Node's error code for an OS error, as far as this crate names them.
 fn errno_code(e: &io::Error) -> Option<&'static str> {
@@ -1535,6 +1537,59 @@ impl Workspaces {
         ))
     }
 
+    /// Why a released clone's objects must not be fetched, or `None`. `git clone --shared` points
+    /// the clone's `.git/objects/info/alternates` at the source repository's objects, but the
+    /// harness owns the clone: pointed at another repository's objects, with a commit naming one of
+    /// them, the release's fetch would pack that object into the source, where a later round reads
+    /// it (sbstndalton/noevia#2540). So `.git/objects` and its `info` must be plain directories, and
+    /// every alternate must be the source repository's own objects directory. No file is fine: the
+    /// clone then has none of the source's objects and the fetch fails.
+    fn alternates_reason(&self, tree: &str, repo: &str) -> Option<String> {
+        let objects = join(tree, ".git/objects");
+        for (name, optional) in [(".git/objects", false), (".git/objects/info", true)] {
+            match fs::symlink_metadata(join(tree, name)) {
+                Ok(m) if m.is_dir() => {}
+                Err(e) if optional && e.kind() == io::ErrorKind::NotFound => return None,
+                _ => return Some(format!("the clone\u{2019}s {name} is not a plain directory")),
+            }
+        }
+        let file = join(&objects, "info/alternates");
+        let text = match fs::symlink_metadata(&file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+            Ok(m) if m.is_file() && m.len() <= ALTERNATES_MAX => fs::read_to_string(&file).ok(),
+            _ => None,
+        };
+        let Some(text) = text else {
+            return Some(format!("the clone\u{2019}s .git/objects/info/alternates is not a plain file of at most {ALTERNATES_MAX} bytes"));
+        };
+        let own = self
+            .run(&hostile(&["rev-parse", "--git-common-dir"]), Some(repo))
+            .ok()
+            .map(|d| {
+                let d = git::js_trim(&d).to_string();
+                if d.starts_with('/') {
+                    d
+                } else {
+                    join(repo, &d)
+                }
+            })
+            .and_then(|d| realpath(&join(&d, "objects")));
+        for line in text.split('\n') {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let named = if line.starts_with('/') {
+                line.to_string()
+            } else {
+                join(&objects, line)
+            };
+            if own.is_none() || realpath(&named) != own {
+                return Some("its .git/objects/info/alternates names objects outside the source repository".into());
+            }
+        }
+        None
+    }
+
     /// Why a released clone must not be touched by git, or `None` when it looks inert.
     fn hostile_reason(&self, tree: &str) -> Option<String> {
         let git_dir = join(tree, ".git");
@@ -1678,7 +1733,10 @@ impl Workspaces {
                     );
                 }
             }
-            if let Some(why) = self.hostile_reason(&path) {
+            if let Some(why) = self
+                .hostile_reason(&path)
+                .or_else(|| self.alternates_reason(&path, &repo))
+            {
                 return self.stuck(&record, format!("Refused to release the workspace: {why}. It was left in place for inspection."));
             }
             if let Err(e) = self.drop_pinned(&record) {

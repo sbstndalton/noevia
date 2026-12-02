@@ -1250,6 +1250,75 @@ fn a_huge_git_config_is_refused_not_read() {
     stuck_with(&release_n(&ws, 2), ".git/config is not a plain file");
 }
 
+/// sbstndalton/noevia#2540: the harness owns the clone's `.git/objects/info/alternates`. Pointed at
+/// another repository's objects, with a commit naming one of them, the release's fetch would pack
+/// that object into the source repository. The release refuses it instead, and the source never
+/// gets the object; a link in place of `.git/objects` is refused the same way.
+#[test]
+fn a_clone_whose_alternates_name_another_repository_is_not_released() {
+    let mut run = Run::new();
+    let ws = clone_store(&mut run);
+    // Another tenant's repository, with a blob the harness should never reach.
+    let other = run.base.join("other-tenant");
+    fs::create_dir_all(&other).unwrap();
+    shell(&["init", "-q"], &other);
+    fs::write(other.join("secret.txt"), "another tenant's secret\n").unwrap();
+    shell(&["add", "secret.txt"], &other);
+    shell(&["commit", "-q", "-m", "secret"], &other);
+    let blob = shell(&["rev-parse", "HEAD:secret.txt"], &other)
+        .trim()
+        .to_string();
+    let source = run.at("repos/qa-repo");
+    let in_source = |sha: &str| {
+        Command::new("git")
+            .args(["cat-file", "-e", sha])
+            .current_dir(&source)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(!in_source(&blob));
+
+    let tree = claim_n(&ws, &run, 1);
+    let alternates = tree.join(".git/objects/info/alternates");
+    let mut list = fs::read_to_string(&alternates).unwrap();
+    list.push_str(&format!("{}\n", other.join(".git/objects").display()));
+    fs::write(&alternates, list).unwrap();
+    shell(
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},leak.txt"),
+        ],
+        &tree,
+    );
+    shell(&["commit", "-q", "-m", "leak"], &tree);
+    stuck_with(&release_n(&ws, 1), ".git/objects/info/alternates");
+    assert!(tree.exists(), "the tree is kept for inspection");
+    assert!(!in_source(&blob), "the other repository's object was copied");
+
+    // `.git/objects` a link to the other repository's objects.
+    let tree = claim_n(&ws, &run, 2);
+    fs::rename(tree.join(".git/objects"), tree.join("objects-moved")).unwrap();
+    std::os::unix::fs::symlink(other.join(".git/objects"), tree.join(".git/objects")).unwrap();
+    stuck_with(&release_n(&ws, 2), ".git/objects is not a plain directory");
+
+    // The clone's own alternates, untouched, still release.
+    let tree = claim_n(&ws, &run, 3);
+    fs::write(tree.join("b.txt"), "b\n").unwrap();
+    let done = release_n(&ws, 3);
+    assert_eq!(
+        done.get("status").as_str(),
+        Some("released"),
+        "{}",
+        text(&done)
+    );
+    assert!(!in_source(&blob));
+}
+
 #[test]
 fn a_partial_clone_cannot_make_noevia_contact_the_remote_it_names() {
     for (n, (key, value)) in [
