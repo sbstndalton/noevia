@@ -349,10 +349,10 @@ impl Shared {
             .collect();
         for k in expired {
             st.open.remove(&k);
-            eprintln!(
-                "[models] a preset reload did not settle in time; the reload baseline is treated as unknown"
-            );
             self.push(st, TOMBSTONE.into(), Who::rust(ORIGIN_EXPIRED), None, None);
+            note(format_args!(
+                "a preset reload did not settle in time; the reload baseline is treated as unknown"
+            ));
         }
     }
 
@@ -372,6 +372,12 @@ impl Shared {
             .saturating_mul(writes)
             .saturating_add(Duration::from_secs(1))
     }
+}
+
+/// Logs a `[models]` line. Unlike `eprintln!` it cannot panic (a closed or broken stderr), so a
+/// log line between two steps of a state change can never skip the second one (#2339).
+fn note(msg: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr(), "[models] {msg}");
 }
 
 /// Runs when the writer ends, normally or by unwinding: nothing can be written any more, so the
@@ -397,10 +403,9 @@ impl Drop for WriterExit {
         }
         drop(st);
         if std::thread::panicking() {
-            let _ = writeln!(
-                std::io::stderr(),
-                "[models] the preset reload baseline writer stopped; the baseline is unknown until a restart"
-            );
+            note(format_args!(
+                "the preset reload baseline writer stopped; the baseline is unknown until a restart"
+            ));
         }
     }
 }
@@ -456,9 +461,9 @@ fn writer(shared: Arc<Shared>) {
                         node: job.who.node,
                         node_session: job.node_session.clone(),
                     });
-                    eprintln!(
-                        "[models] could not save the preset reload baseline; it is treated as unknown: {e}"
-                    );
+                    note(format_args!(
+                        "could not save the preset reload baseline; it is treated as unknown: {e}"
+                    ));
                 }
             }
         }
@@ -580,9 +585,9 @@ impl Guard {
                 .name("preset-baseline".into())
                 .spawn(move || writer(s));
             if let Err(e) = spawned {
-                eprintln!(
-                    "[models] the preset reload baseline has no writer, so it is unknown: {e}"
-                );
+                note(format_args!(
+                    "the preset reload baseline has no writer, so it is unknown: {e}"
+                ));
                 let mut st = shared.lock();
                 st.no_writer = true;
                 st.failed = Some(Failure {
@@ -786,9 +791,9 @@ impl Guard {
                 .filter(|f| f.node && f.node_session.as_deref() != Some(node_boot))
                 .map(|f| (f.gen, f.origin.clone()));
             if let Some((gen, origin)) = lifted {
-                eprintln!(
-                    "[models] Node restarted: its failed preset reload baseline write ({origin}) no longer counts"
-                );
+                note(format_args!(
+                    "Node restarted: its failed preset reload baseline write ({origin}) no longer counts"
+                ));
                 st.failed = None;
                 st.written = st.written.max(gen);
             }
@@ -859,7 +864,7 @@ impl Guard {
             json!({ "baseline": base.text, "current": current, "loaded": loaded }).to_string();
         let (status, reply) = preset_reload::check_json(&request);
         if status != 0 {
-            eprintln!("[models] preset reload check failed closed: {reply}");
+            note(format_args!("preset reload check failed closed: {reply}"));
             return unsafe_because("check_failed");
         }
         let v: Value = serde_json::from_str(&reply).unwrap_or(Value::Null);
@@ -1996,6 +2001,53 @@ mod tests {
         assert!(late.is_err(), "a late settle is stale");
         assert_eq!(disk(&file), "{}");
         assert!(!g.known());
+    }
+
+    /// #2339: an expired ticket's tombstone is queued before anything is logged, and the log
+    /// line cannot panic, so a broken stderr never leaves the old baseline on disk. Re-runs this
+    /// test in a child whose stderr is a pipe nobody reads (`eprintln!` panics on its EPIPE).
+    #[test]
+    fn an_expired_ticket_writes_its_tombstone_even_when_stderr_is_broken() {
+        const CHILD: &str = "NOEVIA_TEST_2339_CHILD_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let file = Path::new(&dir).join("native-preset-reload-x.json");
+            let g = Guard::with(
+                Some(file.clone()),
+                "",
+                timing(0, Duration::from_millis(150)),
+            );
+            let rows = vec![row("A", "loaded", "p")];
+            assert!(g.record(Some(BASE), &rows, Some(BASE)));
+            let _t = g.begin("node");
+            std::thread::sleep(Duration::from_millis(300));
+            // A request thread may sweep as well as the writer; neither may skip the write.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.known()));
+            wait_for("the expiry tombstone", || disk(&file) == "{}");
+            assert!(!g.known());
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "model_maint::reload::tests::an_expired_ticket_writes_its_tombstone_even_when_stderr_is_broken",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, d.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Nobody reads stderr: every write to it fails with a broken pipe.
+        drop(child.stderr.take());
+        let out = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("1 passed"),
+            "the child must run the test and pass: {stdout}"
+        );
+        assert!(out.status.success(), "child failed: {stdout}");
     }
 
     #[test]
