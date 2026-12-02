@@ -796,7 +796,15 @@ pub async fn serve_with_shutdown(
         let security = security.clone();
         tasks.spawn(async move {
             let _permit = permit;
-            let _ = connection(socket, worker, &heartbeat, header_timeout, ranged_cap, security).await;
+            let _ = connection(
+                socket,
+                worker,
+                &heartbeat,
+                header_timeout,
+                ranged_cap,
+                security,
+            )
+            .await;
         });
     }
     tasks.abort_all();
