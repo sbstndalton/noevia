@@ -147,11 +147,6 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
-    #[cfg(test)]
-    pub(crate) fn push_ndjson_for_test(&self, ev: &js_json::JValue) -> bool {
-        self.push_ndjson(ev)
-    }
-
     fn push_ndjson(&self, ev: &js_json::JValue) -> bool {
         let mut inner = self
             .inner
