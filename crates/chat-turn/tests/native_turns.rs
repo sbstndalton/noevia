@@ -1434,8 +1434,8 @@ fn the_native_continuation_is_node_after_the_cut() {
         ran.push(name);
     }
     eprintln!("native replay ran: {ran:?}");
-    // R15's 158, and track R16's five: a deleted chat, two Diary turns, two Diary extras preparations.
-    assert_eq!(ran.len(), 163, "{ran:?}");
+    // R15's 156 (2 obsolete 4xx-tool_choice-fallback cases removed in #3567), and track R16's five.
+    assert_eq!(ran.len(), 161, "{ran:?}");
 }
 
 /// A tool the account blocks is not offered: no request lists it, and the model's call of it anyway is
@@ -2828,4 +2828,41 @@ fn gate_require_wrong_tool_twice_logs_gate_miss_without_running() {
             .map(|e| serde_json::from_str(e).unwrap()),
     );
     chat_turn::sink::check_stream(&raw_events, false).expect("valid stream order");
+}
+
+/// noevia#3567: round 0 already sends `tool_choice: "required"` with only the required tool, so a
+/// 4xx naming `tool_choice` surfaces through the normal error path with a single engine request
+/// (no dead retry).
+#[test]
+fn gate_require_tool_choice_4xx_surfaces_without_retry() {
+    let f = fixture();
+    let mut case = case_named(&f, "gate_other_client_error");
+    let JValue::Arr(rounds) = field_mut(field_mut(&mut case, "input"), "rounds") else {
+        panic!()
+    };
+    rounds[0] = js::obj([
+        ("status", js::n(400.0)),
+        (
+            "body",
+            js::s(
+                r#"{"error":{"message":"QA engine: tool_choice must be auto, none or required","type":"invalid_request_error"}}"#,
+            ),
+        ),
+    ]);
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1, "no retry on 4xx naming tool_choice");
+    let events = sent(&script);
+    let errs: Vec<&str> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("error"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert_eq!(errs.len(), 1, "expected one error event: {events:?}");
+    assert!(
+        errs[0].contains("tool_choice"),
+        "expected provider error detail in error event: {}",
+        errs[0]
+    );
 }

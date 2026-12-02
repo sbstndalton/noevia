@@ -353,9 +353,7 @@ impl<H: Host> Turn<'_, H> {
         }
         // chat.cjs offers the tools here even on the final-answer round (requestTools() only).
         if let Some(tools) = tools {
-            if let Some(tool) = forced {
-                Self::narrow_to_forced(tools, tool, &mut request);
-            } else {
+            if forced.is_none_or(|tool| !super::narrow_to_forced(tools, tool, &mut request)) {
                 js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));
             }
         }

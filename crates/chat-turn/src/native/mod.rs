@@ -392,25 +392,12 @@ impl<H: Host> Turn<'_, H> {
         .then(|| tool.to_string())
     }
 
-    /// Narrow a request body's `tools` to only the gate-required tool and set `tool_choice: "required"`.
-    /// The string `"required"` form with a single tool works on both llama-server (which silently
-    /// downgrades named-object `tool_choice` to `"auto"` with HTTP 200) and OpenAI-compatible clouds (#3567).
-    pub(super) fn narrow_to_forced(tools: &[JValue], tool: &str, body: &mut JValue) {
-        let only: Vec<JValue> = tools
-            .iter()
-            .filter(|t| t.get("function").get("name").as_str() == Some(tool))
-            .cloned()
-            .collect();
-        js::set(body, "tools", JValue::Arr(only));
-        js::set(body, "tool_choice", js::s("required"));
-    }
-
     /// The round's request body (chat.cjs 2025), narrowed to the gate's required tool when forced (#3567).
     fn body_for(&self, s: &Rounds, fit: &Fit, round: i32) -> JValue {
         let mut body = self.body(s, fit);
         if !s.final_pass {
             if let Some(tool) = self.forced(s, round) {
-                Self::narrow_to_forced(&s.tools, &tool, &mut body);
+                narrow_to_forced(&s.tools, &tool, &mut body);
             }
         }
         body
@@ -635,30 +622,6 @@ impl<H: Host> Turn<'_, H> {
                     break;
                 }
             };
-            // Kept for compatibility with servers/recordings that answer a forced round with a 4xx
-            // naming `tool_choice`; `body_for` already sends the narrowed `"required"` form (#3567).
-            if let Some(tool) = self.forced(&s, round).filter(|_| !s.final_pass) {
-                if (400..500).contains(&answer.status)
-                    && answer
-                        .detail
-                        .as_deref()
-                        .is_some_and(|d| d.to_ascii_lowercase().contains("tool_choice"))
-                {
-                    Self::narrow_to_forced(&s.tools, &tool, &mut body);
-                    answer = match self
-                        .request(&body, &p.effort, cap, true, None, self.first_byte_ms())
-                        .await
-                    {
-                        Ok(a) => a,
-                        Err(e) => {
-                            if !host.left() {
-                                host.emit(&unreachable(&e));
-                            }
-                            break;
-                        }
-                    };
-                }
-            }
             // #1002: the engine refused the tools for the model's template: once more without them.
             if offered
                 && p.template_gate
@@ -1438,6 +1401,25 @@ impl<H: Host> Turn<'_, H> {
     }
 }
 
+/// Narrow a request body's `tools` to only the gate-required tool and set `tool_choice: "required"`.
+/// Returns `false` (leaving `body` unforced) if `tool` is not among `tools`, so we never send
+/// `tools: []` with `tool_choice: "required"`.
+/// The string `"required"` form with a single tool works on both llama-server (which silently
+/// downgrades named-object `tool_choice` to `"auto"` with HTTP 200) and OpenAI-compatible clouds (#3567).
+pub(super) fn narrow_to_forced(tools: &[JValue], tool: &str, body: &mut JValue) -> bool {
+    let only: Vec<JValue> = tools
+        .iter()
+        .filter(|t| t.get("function").get("name").as_str() == Some(tool))
+        .cloned()
+        .collect();
+    if only.is_empty() {
+        return false;
+    }
+    js::set(body, "tools", JValue::Arr(only));
+    js::set(body, "tool_choice", js::s("required"));
+    true
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
@@ -1460,5 +1442,29 @@ mod tests {
         };
         assert_eq!(next_offset(&[slot(0.0), slot(2.0)]), 3.0);
         assert!(next_offset(&[slot(f64::NAN), slot(1.0)]).is_nan());
+    }
+
+    #[test]
+    fn narrow_to_forced_skips_when_required_tool_absent() {
+        let tool_a = js::obj([("function", js::obj([("name", js::s("tool_a"))]))]);
+        let tool_b = js::obj([("function", js::obj([("name", js::s("tool_b"))]))]);
+        let offered = vec![tool_a.clone(), tool_b];
+
+        // Absent required tool: returns false, preserves offered tools, never sets tool_choice.
+        let mut body = js::obj([("tools", JValue::Arr(offered.clone()))]);
+        assert!(!narrow_to_forced(&offered, "missing_tool", &mut body));
+        assert_eq!(body.get("tools"), &JValue::Arr(offered.clone()));
+        assert_eq!(body.get("tool_choice"), &JValue::Undefined);
+
+        // Empty offered list: returns false, never sets tools: [] with tool_choice: "required".
+        let mut empty_body = JValue::Obj(Vec::new());
+        assert!(!narrow_to_forced(&[], "tool_a", &mut empty_body));
+        assert_eq!(empty_body.get("tools"), &JValue::Undefined);
+        assert_eq!(empty_body.get("tool_choice"), &JValue::Undefined);
+
+        // Present required tool: returns true, narrows tools and sets tool_choice: "required".
+        assert!(narrow_to_forced(&offered, "tool_a", &mut body));
+        assert_eq!(body.get("tools"), &JValue::Arr(vec![tool_a]));
+        assert_eq!(body.get("tool_choice").as_str(), Some("required"));
     }
 }
