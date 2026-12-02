@@ -1,4 +1,7 @@
 'use strict';
+// noevia#3059: these fakes stand in for the current front, which enforces the writeFence lease (rust-write-fence-v1)
+// and is confirmed so by the web supervisor; tool-write-fence-front-3059.test.cjs covers an older front.
+process.env.NOEVIA_FRONT_WRITE_FENCE = '1';
 // #2446 slice 4b: the coworker conversation's `space_page_save` through the real chat handler: it is offered in a
 // coworker's hidden project only, is asked about every time ("Allow for this chat" never covers it), and
 // reaches the Rust front with the ids of the conversation, never ids the model supplied. Synthetic only.
