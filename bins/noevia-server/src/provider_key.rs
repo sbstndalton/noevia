@@ -133,7 +133,9 @@ pub fn chat_row_key(
     provider_id: &str,
     ai_providers: bool,
 ) -> Option<Zeroizing<String>> {
-    chat_row_key_in(data_dir, keys, user, provider_id, |k| std::env::var(k).ok())
+    chat_row_key_in(data_dir, keys, user, provider_id, ai_providers, |k| {
+        std::env::var(k).ok()
+    })
 }
 
 /// [`chat_row_key`] over any environment lookup (the deployment's id and key).
@@ -142,6 +144,7 @@ pub fn chat_row_key_in(
     keys: Option<&SecretKeys>,
     user: &str,
     provider_id: &str,
+    ai_providers: bool,
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<Zeroizing<String>> {
     let deployment = crate::provider_deployment::deployment_from(env);
@@ -304,7 +307,7 @@ mod tests {
             }
         };
         let dflt = |key: Option<&'static str>, keys: Option<&SecretKeys>| {
-            chat_row_key_in(dir.path(), keys, A, "dflt", env(key)).map(|s| s.as_str().to_owned())
+            chat_row_key_in(dir.path(), keys, A, "dflt", true, env(key)).map(|s| s.as_str().to_owned())
         };
         assert_eq!(
             dflt(Some("sk-qa-deploy"), Some(&k)).as_deref(),
@@ -319,7 +322,7 @@ mod tests {
         }
         // A row id that is not the deployment's still reads its own row, never the deployment's key.
         assert_eq!(
-            chat_row_key_in(dir.path(), Some(&k), B, "prov-s", env(Some("sk-qa-deploy")))
+            chat_row_key_in(dir.path(), Some(&k), B, "prov-s", true, env(Some("sk-qa-deploy")))
                 .map(|s| s.as_str().to_owned())
                 .as_deref(),
             Some("sk-qa-shared")

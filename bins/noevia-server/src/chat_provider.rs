@@ -210,7 +210,7 @@ pub fn default_key_for(
         return None;
     }
     let id = crate::provider_deployment::deployment_from(&env).id;
-    crate::provider_key::chat_row_key_in(Path::new(""), None, "", &id, &env)
+    crate::provider_key::chat_row_key_in(Path::new(""), None, "", &id, true, &env)
 }
 
 /// An engine address without a trailing `/` or `/v1` (chat_prepare_native.rs `base_trimmed`).
