@@ -15,6 +15,9 @@ if (!require('node:fs').existsSync(process.env.DAV_PARSE_WASM || require('./dav-
 // "none") run here; the MCP boxes, their tools, the model and the provider are synthetic. Nothing is loaded and
 // no network is used.
 
+// #3570: these tests look at which tools the model is offered after the gate's prefetch; with answer-from-prefetch on, a
+// usable search prefetch leaves the model no tools (chat-answer-from-prefetch-3570.test.cjs covers that), so the rule is off here.
+process.env.NOEVIA_ANSWER_FROM_PREFETCH = '0';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
