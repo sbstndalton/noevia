@@ -294,7 +294,7 @@ function acquireEntry(
 export async function startChatStream(opts: {
   chatId: string;
   home: string | null;
-  chat: ChatRow | null;
+  getChat: () => ChatRow | null;
   modelChoice: ChatModelChoice | null;
   text: string;
   base?: Message[];
@@ -340,11 +340,6 @@ export async function startChatStream(opts: {
   const prior = entry.messages;
   // #223: the chat's own model choice, read now so a pick made while an earlier turn streams applies from this turn.
   const modelPick = opts.modelChoice;
-  await opts.upsertChat(home, chatId, (meta) => meta
-    ? { ...meta, ...(modelPick ? metaFields(modelPick, meta) : {}), title: titleAfterSend(meta.title, prior, opts.base, text), preview: text.slice(0, 200), updatedAt: sentAt }
-    : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt, ...(modelPick ? metaFields(modelPick, undefined) : {}) }).catch(() => undefined);
-  if (!isCurrentRun() || controller.signal.aborted) return;
-
   const startedAt = Date.now();
   let acc = '';
   let reasoning = '';
@@ -361,14 +356,21 @@ export async function startChatStream(opts: {
     emitEntry(entry);
     persistEntry(entry, entry.messages);
   };
-  // The composer's Web chip adds the web-search toolbox for this turn, when the server offers it to this account.
-  let turnToolboxes: string[] = [];
-  const wanted = readPref('webSearch', false) ? ['web-search'] : [];
-  if (wanted.length) {
-    try { turnToolboxes = turnBoxesFor(text, (await fetchPermittedTools(home, 'chat')).boxes, wanted); } catch { /* the reply still goes out without them */ }
-    if (!isCurrentRun() || controller.signal.aborted) return;
-  }
   try {
+    await opts.upsertChat(home, chatId, (meta) => meta
+      ? { ...meta, ...(modelPick ? metaFields(modelPick, meta) : {}), title: titleAfterSend(meta.title, prior, opts.base, text), preview: text.slice(0, 200), updatedAt: sentAt }
+      : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt, ...(modelPick ? metaFields(modelPick, undefined) : {}) }).catch(() => undefined);
+    if (!isCurrentRun()) return;
+    if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+
+    // The composer's Web chip adds the web-search toolbox for this turn, when the server offers it to this account.
+    let turnToolboxes: string[] = [];
+    const wanted = readPref('webSearch', false) ? ['web-search'] : [];
+    if (wanted.length) {
+      try { turnToolboxes = turnBoxesFor(text, (await fetchPermittedTools(home, 'chat')).boxes, wanted); } catch { /* the reply still goes out without them */ }
+      if (!isCurrentRun()) return;
+      if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    }
     for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages,
       ...(turnToolboxes.length ? { turnToolboxes } : {}),
       ...(turn.skill ? { skill: turn.skill } : {}),
@@ -419,7 +421,7 @@ export async function startChatStream(opts: {
         if (typeof ev.forceLocal === 'boolean') patch.forceLocal = ev.forceLocal;
         if (typeof ev.allowCloud === 'boolean') patch.allowCloud = ev.allowCloud;
         if (Object.keys(patch).length && isCurrentRun()) {
-          const row = opts.chat;
+          const row = opts.getChat();
           if (row) void opts.patchChat(row, patch).catch(() => undefined);
           else void opts.upsertChat(home, chatId, (meta) => ({ ...(meta ?? { id: chatId, title: deriveChatTitle(text), updatedAt: sentAt }), ...patch })).catch(() => undefined);
         }
@@ -444,7 +446,7 @@ export async function startChatStream(opts: {
         if (!isCurrentRun()) continue;
         const first = before.find((m) => m.role === 'user')?.content ?? text;
         const generated = ev.title;
-        const row = opts.chat;
+        const row = opts.getChat();
         if (row) {
           const title = adoptGeneratedTitle(row.title, first, generated);
           if (title) void opts.patchChat(row, { title }).catch(() => undefined);

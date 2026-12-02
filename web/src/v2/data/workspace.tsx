@@ -23,6 +23,8 @@ interface WorkspaceState {
   projects: Project[];
   /** Every chat the person can open: free chats and each project's chats, newest first. */
   chats: ChatRow[];
+  /** Look up the latest row for a chat directly from the live workspace refs (safe across switches and unmounts). */
+  findChat: (chatId: string) => ChatRow | null;
   refresh: () => Promise<void>;
   patchChat: (chat: ChatRow, patch: Partial<ChatMeta>) => Promise<void>;
   /** Insert or update a chat's meta in its list (the send path). */
@@ -168,8 +170,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }, [freeChats, projects]);
 
-  const value = useMemo(() => ({ loaded, error, projects, chats, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame }),
-    [loaded, error, projects, chats, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame]);
+  const findChat = useCallback((chatId: string): ChatRow | null => {
+    const free = freeRef.current.find((c) => c.id === chatId);
+    if (free) return { ...free, projectId: null };
+    for (const p of projectsRef.current) {
+      const found = p.chats?.find((c) => c.id === chatId);
+      if (found) return { ...found, projectId: p.id };
+    }
+    return null;
+  }, []);
+
+  const value = useMemo(() => ({ loaded, error, projects, chats, findChat, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame }),
+    [loaded, error, projects, chats, findChat, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame]);
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 }
 

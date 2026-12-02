@@ -40,9 +40,11 @@ import { machineDisplayName, mergeDuplicateMachines } from '../lib/machines-view
 import {
   buildDiscoveredBaseUrl,
   formatCheckedRelative,
+  formatDiscoveredAddress,
   formatProviderVersion,
   getProviderStatusSummary,
   isDefaultEnvProvider,
+  isExternalManagedProvider,
   isProviderEnabled,
   modelKindBadgeText,
   resolveDriverMeta,
@@ -417,7 +419,7 @@ export function AiSurface() {
                       ? machineDisplayName(machineObj, merged?.services ?? [], item.machineId)
                       : item.machineId;
                     const driverLabel = drivers.find((d) => d.id === item.driverGuess)?.label ?? item.driverGuess;
-                    const cleanAddr = `${item.address.replace(/\/+$/, '')}:${item.port}`;
+                    const cleanAddr = formatDiscoveredAddress(item.address, item.port);
                     const countText = item.models.length === 1
                       ? t('ai.providers.discover.modelCountOne')
                       : t('ai.providers.discover.modelCount', { count: item.models.length });
@@ -550,7 +552,7 @@ export function AiSurface() {
                           {selectedVersion && (
                             <code className="shrink-0 text-xs text-fg-subtle">{selectedVersion}</code>
                           )}
-                          {isAdmin && !isDefaultEnvProvider(selectedProvider) && (
+                          {isAdmin && !isDefaultEnvProvider(selectedProvider) && !isExternalManagedProvider(selectedProvider) && (
                             <div className="flex items-center gap-2">
                               <span className="text-xs text-fg-subtle">{t('ai.providers.enabledLabel')}</span>
                               <Switch
@@ -654,7 +656,7 @@ export function AiSurface() {
         machines={machines}
         prefill={wizardPrefill}
         onCreated={async (created) => {
-          await reloadProvidersAndStatus(created.id);
+          await reloadProvidersAndStatus(created?.id);
         }}
         renderDriverIcon={(icon, className) => <DriverIcon icon={icon} className={className} />}
       />

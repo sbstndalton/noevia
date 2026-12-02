@@ -48,7 +48,7 @@ const pinOf = (m: Message): { skill?: SkillPin } => { const pin = storablePin(m.
 
 /** `modelChoice` (#223) is the model chosen for this chat (a free chat, `perChatModel` on): every turn sends it and the chat's saved record keeps it. Null sends and saves nothing. */
 export function useChat(chatId: string, chat: ChatRow | null, existing: boolean, projectId: string | null, modelChoice: ChatModelChoice | null = null) {
-  const { upsertChat, patchChat } = useWorkspace();
+  const { upsertChat, patchChat, findChat } = useWorkspace();
   const home = chat?.projectId ?? projectId;
   const [messagesState, setMessagesState] = useState<Message[]>([]);
   const [loadingState, setLoading] = useState(false);
@@ -59,8 +59,6 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const revBox = useRef<{ chatId: string; rev: string | null }>({ chatId, rev: null });
   const saves = useRef<Promise<void>>(Promise.resolve());
   const loadedFor = useRef<string | null>(null);
-  const chatRef = useRef(chat);
-  chatRef.current = chat;
   const choiceRef = useRef(modelChoice);
   choiceRef.current = modelChoice;
 
@@ -153,7 +151,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     await startChatStream({
       chatId,
       home,
-      chat: chatRef.current,
+      getChat: () => findChat(chatId),
       modelChoice: choiceRef.current,
       text,
       base,
@@ -165,7 +163,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       upsertChat,
       patchChat,
     });
-  }, [chatId, home, patchChat, upsertChat]);
+  }, [chatId, findChat, home, patchChat, upsertChat]);
 
   /** Stop: start a deny post for each approval card the streaming reply waits on (not for one whose answer is already on its way),
    *  mark those cards declined, then abort the stream. The posts are not waited for, and one that fails is ignored. */

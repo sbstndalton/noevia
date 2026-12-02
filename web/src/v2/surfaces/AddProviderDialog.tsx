@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Machine, MachinesView } from '../../shared/machines-api';
 import { createProvider, type ProviderDriver, type ProviderDriverField } from '../../shared/providers-api';
 import type { Provider } from '../../shared/types';
@@ -14,11 +14,15 @@ import {
 } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { useFeature } from '../data/features';
+import { SessionContext } from '../data/session';
 import { useT } from '../i18n';
+import '../i18n/account';
 import '../i18n/engine';
 import { plainError } from '../lib/errors';
 import { machineDisplayName, mergeDuplicateMachines } from '../lib/machines-view';
 import { buildMachineBaseUrl } from '../lib/provider-status';
+import { ChatGptCard } from '../shell/ChatGptSection';
 
 export interface AddProviderPrefill {
   driverId: string;
@@ -33,7 +37,7 @@ export interface AddProviderDialogProps {
   drivers: readonly ProviderDriver[];
   machines: MachinesView | null;
   prefill: AddProviderPrefill | null;
-  onCreated: (created: Provider) => Promise<void> | void;
+  onCreated: (created?: Provider) => Promise<void> | void;
   renderDriverIcon: (icon: string, className?: string) => ReactNode;
 }
 
@@ -65,23 +69,48 @@ export function AddProviderDialog({
   renderDriverIcon,
 }: AddProviderDialogProps) {
   const t = useT();
+  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
+  const chatgptOAuthOn = useFeature('chatgptOAuth').on;
   const [pickedDriver, setPickedDriver] = useState<ProviderDriver | null>(null);
   const [showMore, setShowMore] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
+  const [shared, setShared] = useState(false);
   const [baseUrlAuto, setBaseUrlAuto] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [pendingCreated, setPendingCreated] = useState<Provider | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const pendingCreatedRef = useRef<Provider | null>(null);
+  const driversRef = useRef(drivers);
+  driversRef.current = drivers;
 
   const mergedMachines = useMemo(() => (machines ? mergeDuplicateMachines(machines) : null), [machines]);
   const machineList: readonly Machine[] = mergedMachines?.machines ?? [];
 
+  const clearFormState = (resetShowMore = false) => {
+    setPickedDriver(null);
+    setValues({});
+    setShared(false);
+    setBaseUrlAuto(true);
+    setError(null);
+    setSubmitting(false);
+    if (resetShowMore) setShowMore(false);
+    pendingCreatedRef.current = null;
+    setPendingCreated(null);
+  };
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      clearFormState(true);
+      return;
+    }
     setError(null);
     setSubmitting(false);
     setShowMore(false);
+    setShared(false);
+    pendingCreatedRef.current = null;
+    setPendingCreated(null);
     if (prefill) {
-      const driver = resolveDriverForPrefill(prefill.driverId, drivers);
+      const driver = resolveDriverForPrefill(prefill.driverId, driversRef.current);
       setPickedDriver(driver);
       setValues({
         label: prefill.label ?? '',
@@ -95,10 +124,14 @@ export function AddProviderDialog({
       setValues({});
       setBaseUrlAuto(true);
     }
-  }, [open, prefill, drivers]);
+  }, [open, prefill]);
 
-  const featuredDrivers = useMemo(() => drivers.filter((d) => d.featured), [drivers]);
-  const extraDrivers = useMemo(() => drivers.filter((d) => !d.featured), [drivers]);
+  const availableDrivers = useMemo(
+    () => (chatgptOAuthOn ? drivers : drivers.filter((d) => d.id !== 'chatgpt')),
+    [drivers, chatgptOAuthOn],
+  );
+  const featuredDrivers = useMemo(() => availableDrivers.filter((d) => d.featured), [availableDrivers]);
+  const extraDrivers = useMemo(() => availableDrivers.filter((d) => !d.featured), [availableDrivers]);
   const visibleDrivers = showMore || featuredDrivers.length === 0 ? [...featuredDrivers, ...extraDrivers] : featuredDrivers;
 
   const selectDriver = (driver: ProviderDriver) => {
@@ -110,7 +143,10 @@ export function AddProviderDialog({
       apiKey: '',
       machineId: '',
     });
+    setShared(false);
     setBaseUrlAuto(true);
+    pendingCreatedRef.current = null;
+    setPendingCreated(null);
   };
 
   const formFields = useMemo((): ProviderDriverField[] => {
@@ -185,41 +221,55 @@ export function AddProviderDialog({
     e.preventDefault();
     if (!pickedDriver || submitting) return;
 
-    for (const field of formFields) {
-      if (field.required && !(values[field.key] ?? '').trim()) {
-        setError(t('ai.providers.wizard.requiredField', { field: field.label }));
-        return;
-      }
-    }
-
     setSubmitting(true);
     setError(null);
     try {
-      const payload: Record<string, unknown> = {
-        label: (values.label ?? '').trim(),
-        baseUrl: (values.baseUrl ?? '').trim(),
-        driver: pickedDriver.id,
-        enabled: true,
-      };
-      const apiKey = (values.apiKey ?? '').trim();
-      if (apiKey) payload.apiKey = apiKey;
-      const machineId = (values.machineId ?? '').trim();
-      if (machineId) payload.machineId = machineId;
-
-      for (const field of formFields) {
-        if (CORE_KEYS.has(field.key)) continue;
-        const raw = (values[field.key] ?? '').trim();
-        if (!raw) continue;
-        if (field.kind === 'int') {
-          const num = Number.parseInt(raw, 10);
-          if (Number.isFinite(num)) payload[field.key] = num;
-        } else {
-          payload[field.key] = raw;
+      let created = pendingCreatedRef.current;
+      if (!created) {
+        for (const field of formFields) {
+          if (field.required && !(values[field.key] ?? '').trim()) {
+            setError(t('ai.providers.wizard.requiredField', { field: field.label }));
+            setSubmitting(false);
+            return;
+          }
         }
+
+        const payload: Record<string, unknown> = {
+          label: (values.label ?? '').trim(),
+          baseUrl: (values.baseUrl ?? '').trim(),
+          driver: pickedDriver.id,
+          enabled: true,
+          ...(isAdmin ? { shared } : {}),
+        };
+        const apiKey = (values.apiKey ?? '').trim();
+        if (apiKey) payload.apiKey = apiKey;
+        const machineId = (values.machineId ?? '').trim();
+        if (machineId) payload.machineId = machineId;
+
+        for (const field of formFields) {
+          if (CORE_KEYS.has(field.key)) continue;
+          const raw = (values[field.key] ?? '').trim();
+          if (!raw) continue;
+          if (field.kind === 'int') {
+            const num = Number.parseInt(raw, 10);
+            if (Number.isFinite(num)) payload[field.key] = num;
+          } else {
+            payload[field.key] = raw;
+          }
+        }
+
+        created = await createProvider(payload as Parameters<typeof createProvider>[0]);
+        pendingCreatedRef.current = created;
+        setPendingCreated(created);
+        // Clear secrets and form values immediately once createProvider resolves.
+        setValues({});
+        setShared(false);
+        setBaseUrlAuto(true);
       }
 
-      const created = await createProvider(payload as Parameters<typeof createProvider>[0]);
       await onCreated(created);
+      pendingCreatedRef.current = null;
+      setPendingCreated(null);
       onOpenChange(false);
     } catch (err: unknown) {
       setError(plainError(err, t('ai.providers.wizard.createFailed')));
@@ -277,8 +327,34 @@ export function AddProviderDialog({
               </Button>
             </DialogFooter>
           </>
+        ) : pickedDriver.id === 'chatgpt' ? (
+          <div className="flex flex-col gap-4" data-wizard-chatgpt>
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                {renderDriverIcon(pickedDriver.icon, 'size-5 shrink-0 text-fg-muted')}
+                <span>{pickedDriver.label}</span>
+              </DialogTitle>
+              <DialogDescription>{t('account.gpt.hint')}</DialogDescription>
+            </DialogHeader>
+            <ChatGptCard onChanged={() => { void onCreated(); }} />
+            <DialogFooter>
+              {!prefill && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  data-wizard-back
+                  onClick={() => clearFormState(false)}
+                >
+                  {t('ai.providers.wizard.back')}
+                </Button>
+              )}
+              <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+                {t('ai.providers.wizard.cancel')}
+              </Button>
+            </DialogFooter>
+          </div>
         ) : (
-          <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4" data-wizard-form>
+          <form noValidate onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4" data-wizard-form>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 {renderDriverIcon(pickedDriver.icon, 'size-5 shrink-0 text-fg-muted')}
@@ -326,6 +402,7 @@ export function AddProviderDialog({
                         data-wizard-field={field.key}
                         value={val}
                         required={field.required}
+                        disabled={submitting || Boolean(pendingCreated)}
                         onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
                       />
                     ) : (
@@ -337,6 +414,7 @@ export function AddProviderDialog({
                         step={field.kind === 'int' ? 1 : undefined}
                         value={val}
                         required={field.required}
+                        disabled={submitting || Boolean(pendingCreated)}
                         onChange={(e) => {
                           const nextVal = e.target.value;
                           if (field.key === 'baseUrl') setBaseUrlAuto(false);
@@ -347,6 +425,23 @@ export function AddProviderDialog({
                   </div>
                 );
               })}
+
+              {isAdmin && (
+                <label className="flex items-start gap-2 text-sm text-fg">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    data-wizard-field="shared"
+                    checked={shared}
+                    disabled={submitting || Boolean(pendingCreated)}
+                    onChange={(e) => setShared(e.target.checked)}
+                  />
+                  <span>
+                    {t('account.prov.share')}
+                    <span className="block text-xs text-fg-subtle">{t('account.prov.shareHint')}</span>
+                  </span>
+                </label>
+              )}
             </div>
 
             {error && (
@@ -362,10 +457,7 @@ export function AddProviderDialog({
                   variant="ghost"
                   data-wizard-back
                   disabled={submitting}
-                  onClick={() => {
-                    setPickedDriver(null);
-                    setError(null);
-                  }}
+                  onClick={() => clearFormState(false)}
                 >
                   {t('ai.providers.wizard.back')}
                 </Button>

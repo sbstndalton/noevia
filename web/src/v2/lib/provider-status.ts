@@ -281,20 +281,29 @@ export function isDefaultEnvProvider(provider: Provider): boolean {
   return Boolean(provider.isDefault) || (provider.id === 'default' && inferDriverId(provider) === 'noevia-engine');
 }
 
+/** True when the provider row is managed by an external sign-in (e.g. ChatGPT OAuth) and cannot be edited or toggled via PUT /api/providers/{id}. */
+export function isExternalManagedProvider(provider: Provider): boolean {
+  return provider.kind === 'chatgpt-oauth' || Boolean(provider.external) || provider.id === 'chatgpt-oauth';
+}
+
 export function isProviderEnabled(provider: Provider, status?: ProviderStatusEntry): boolean {
   if (typeof provider.enabled === 'boolean') return provider.enabled;
   return status?.status !== 'disabled';
 }
 
-export function buildDiscoveredBaseUrl(address: string, port: number): string {
+export function formatDiscoveredAddress(address: string, port: number): string {
   const trimmed = address.trim().replace(/\/+$/, '');
   const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
   try {
     const parsed = new URL(withScheme);
-    return `${parsed.protocol}//${parsed.hostname}:${port}/v1`;
+    return `${parsed.protocol}//${parsed.hostname}:${port}`;
   } catch {
-    return `${withScheme}:${port}/v1`;
+    return `${withScheme}:${port}`;
   }
+}
+
+export function buildDiscoveredBaseUrl(address: string, port: number): string {
+  return `${formatDiscoveredAddress(address, port)}/v1`;
 }
 
 export function buildMachineBaseUrl(machine: Machine, port: number): string {
