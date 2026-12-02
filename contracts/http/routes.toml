@@ -297,6 +297,11 @@ owner = "rust"
 client = false
 
 [[route]]
+path = "/api/specialists/{id}/runs/{runId}/interrupt"
+owner = "rust"
+client = false
+
+[[route]]
 path = "/api/spaces"
 owner = "rust"
 

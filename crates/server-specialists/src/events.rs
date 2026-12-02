@@ -31,14 +31,14 @@
 //! is the one on screen. Timestamps are left out, so a replay is the same bytes every time.
 
 use crate::{Error, Store};
-pub use ag_ui_core::event::Event;
 use ag_ui_core::event::{
-    BaseEvent, CustomEvent, InterruptEvent, InterruptReason, RunErrorEvent, RunFinishedEvent,
-    RunStartedEvent, TextMessageContentEvent, TextMessageEndEvent, TextMessageStartEvent,
-    ThinkingEndEvent, ThinkingStartEvent, ThinkingTextMessageContentEvent,
-    ThinkingTextMessageEndEvent, ThinkingTextMessageStartEvent, ToolCallArgsEvent,
-    ToolCallEndEvent, ToolCallResultEvent, ToolCallStartEvent,
+    BaseEvent, CustomEvent, InterruptEvent, RunErrorEvent, RunFinishedEvent, RunStartedEvent,
+    TextMessageContentEvent, TextMessageEndEvent, TextMessageStartEvent, ThinkingEndEvent,
+    ThinkingStartEvent, ThinkingTextMessageContentEvent, ThinkingTextMessageEndEvent,
+    ThinkingTextMessageStartEvent, ToolCallArgsEvent, ToolCallEndEvent, ToolCallResultEvent,
+    ToolCallStartEvent,
 };
+pub use ag_ui_core::event::{Event, InterruptReason};
 use ag_ui_core::types::{MessageId, Role, RunId, ThreadId, ToolCallId};
 use js_json::JValue;
 use serde_json::{json, Value};
@@ -153,6 +153,69 @@ fn saved_page(result: &str) -> Option<Value> {
     }))
 }
 
+fn push_tool_result(
+    out: &mut Vec<Event>,
+    message_id: String,
+    tool_call_id: ToolCallId,
+    name: &str,
+    content: &str,
+) {
+    out.push(Event::ToolCallResult(ToolCallResultEvent {
+        base: base(),
+        message_id: MessageId::new(message_id),
+        tool_call_id,
+        content: content.to_owned(),
+        role: Role::Tool,
+    }));
+    if name == PAGE_SAVE_TOOL {
+        if let Some(value) = saved_page(content) {
+            out.push(Event::Custom(CustomEvent {
+                base: base(),
+                name: PAGE_SAVED.to_owned(),
+                value,
+            }));
+        }
+    }
+}
+
+fn push_interrupt(
+    out: &mut Vec<Event>,
+    interrupt_id: String,
+    tool_call_id: ToolCallId,
+    tool_call_name: String,
+    reason: InterruptReason,
+) {
+    out.push(Event::Interrupt(InterruptEvent {
+        base: base(),
+        interrupt_id,
+        tool_call_id,
+        tool_call_name,
+        reason,
+        message: Some(interrupt_message(reason).to_owned()),
+    }));
+}
+
+fn paused_value(reason: &str, applied: u64, declined: Option<Vec<&str>>) -> Value {
+    let mut p = serde_json::Map::new();
+    p.insert("reason".into(), json!(reason));
+    p.insert("applied".into(), json!(applied));
+    if let Some(names) = declined {
+        p.insert("declined".into(), json!(names));
+    }
+    Value::Object(p)
+}
+
+fn paused_from_jvalue(paused: &JValue) -> Value {
+    let reason = paused.get("reason").as_str().unwrap_or("");
+    let applied = paused.get("applied").as_num().unwrap_or(0.0).max(0.0) as u64;
+    let declined = if let JValue::Arr(names) = paused.get("declined") {
+        Some(names.iter().filter_map(JValue::as_str).collect())
+    } else {
+        None
+    };
+    paused_value(reason, applied, declined)
+}
+
 fn tool_calls(out: &mut Vec<Event>, message: &str, calls: &[JValue]) {
     for (n, call) in calls.iter().enumerate() {
         let id = ToolCallId::new(format!("{message}-call-{n}"));
@@ -176,31 +239,11 @@ fn tool_calls(out: &mut Vec<Event>, message: &str, calls: &[JValue]) {
         }));
         match outcome(call) {
             Outcome::Result(result) => {
-                out.push(Event::ToolCallResult(ToolCallResultEvent {
-                    base: base(),
-                    message_id: MessageId::new(format!("{message}-result-{n}")),
-                    tool_call_id: id,
-                    content: result.to_owned(),
-                    role: Role::Tool,
-                }));
-                if name == PAGE_SAVE_TOOL {
-                    if let Some(value) = saved_page(result) {
-                        out.push(Event::Custom(CustomEvent {
-                            base: base(),
-                            name: PAGE_SAVED.to_owned(),
-                            value,
-                        }));
-                    }
-                }
+                push_tool_result(out, format!("{message}-result-{n}"), id, &name, result)
             }
-            Outcome::Interrupt(reason) => out.push(Event::Interrupt(InterruptEvent {
-                base: base(),
-                interrupt_id: format!("{message}-interrupt-{n}"),
-                tool_call_id: id,
-                tool_call_name: name,
-                reason,
-                message: Some(interrupt_message(reason).to_owned()),
-            })),
+            Outcome::Interrupt(reason) => {
+                push_interrupt(out, format!("{message}-interrupt-{n}"), id, name, reason)
+            }
         }
     }
 }
@@ -213,18 +256,7 @@ fn finish_result(m: &JValue) -> Option<Value> {
     }
     let paused = m.get("paused");
     if paused.is_object() {
-        let mut p = serde_json::Map::new();
-        p.insert(
-            "reason".into(),
-            json!(paused.get("reason").as_str().unwrap_or("")),
-        );
-        let applied = paused.get("applied").as_num().unwrap_or(0.0);
-        p.insert("applied".into(), json!(applied.max(0.0) as u64));
-        if let JValue::Arr(names) = paused.get("declined") {
-            let names: Vec<&str> = names.iter().filter_map(JValue::as_str).collect();
-            p.insert("declined".into(), json!(names));
-        }
-        out.insert("paused".into(), Value::Object(p));
+        out.insert("paused".into(), paused_from_jvalue(paused));
     }
     (!out.is_empty()).then_some(Value::Object(out))
 }
@@ -360,6 +392,7 @@ pub struct LiveTranslator {
     text_index: usize,
     current_message_id: String,
     next_tool_index: usize,
+    applied_count: u64,
     paused: Option<Value>,
     terminal: bool,
 }
@@ -375,6 +408,7 @@ impl LiveTranslator {
             text_open: false,
             text_index: 0,
             next_tool_index: 0,
+            applied_count: 0,
             paused: None,
             terminal: false,
         }
@@ -477,7 +511,7 @@ impl LiveTranslator {
                     .as_num()
                     .filter(|n| n.is_finite() && *n >= 0.0)
                     .map_or(self.next_tool_index, |n| n as usize);
-                self.next_tool_index = self.next_tool_index.max(index + 1);
+                self.next_tool_index = self.next_tool_index.max(index.saturating_add(1));
                 let call_id = ToolCallId::new(format!("{}-call-{index}", self.run_id));
                 let name = ev.get("name").as_str().unwrap_or("").to_owned();
                 out.push(Event::ToolCallStart(ToolCallStartEvent {
@@ -513,14 +547,13 @@ impl LiveTranslator {
                     .map_or(0, |n| n as usize);
                 let call_id = ToolCallId::new(format!("{}-call-{index}", self.run_id));
                 let name = ev.get("name").as_str().unwrap_or("").to_owned();
-                out.push(Event::Interrupt(InterruptEvent {
-                    base: base(),
-                    interrupt_id: format!("{}-interrupt-{index}", self.run_id),
-                    tool_call_id: call_id,
-                    tool_call_name: name,
-                    reason: InterruptReason::ApprovalPending,
-                    message: Some(interrupt_message(InterruptReason::ApprovalPending).to_owned()),
-                }));
+                push_interrupt(
+                    &mut out,
+                    format!("{}-interrupt-{index}", self.run_id),
+                    call_id,
+                    name,
+                    InterruptReason::ApprovalPending,
+                );
             }
             Some("tool_result") => {
                 self.close_thinking(&mut out);
@@ -540,47 +573,29 @@ impl LiveTranslator {
                     } else {
                         InterruptReason::NotRun
                     };
-                    out.push(Event::Interrupt(InterruptEvent {
-                        base: base(),
-                        interrupt_id: format!("{}-interrupt-{index}", self.run_id),
-                        tool_call_id: call_id,
-                        tool_call_name: name,
+                    push_interrupt(
+                        &mut out,
+                        format!("{}-interrupt-{index}", self.run_id),
+                        call_id,
+                        name,
                         reason,
-                        message: Some(interrupt_message(reason).to_owned()),
-                    }));
+                    );
                 } else {
-                    let content = ev.get("text").as_str().unwrap_or("").to_owned();
-                    out.push(Event::ToolCallResult(ToolCallResultEvent {
-                        base: base(),
-                        message_id: MessageId::new(format!("{}-result-{index}", self.run_id)),
-                        tool_call_id: call_id,
-                        content: content.clone(),
-                        role: Role::Tool,
-                    }));
-                    if name == PAGE_SAVE_TOOL {
-                        if let Some(value) = saved_page(&content) {
-                            out.push(Event::Custom(CustomEvent {
-                                base: base(),
-                                name: PAGE_SAVED.to_owned(),
-                                value,
-                            }));
-                        }
+                    let content = ev.get("text").as_str().unwrap_or("");
+                    if !content.starts_with("ERROR") {
+                        self.applied_count = self.applied_count.saturating_add(1);
                     }
+                    push_tool_result(
+                        &mut out,
+                        format!("{}-result-{index}", self.run_id),
+                        call_id,
+                        &name,
+                        content,
+                    );
                 }
             }
             Some("paused") => {
-                let mut p = serde_json::Map::new();
-                p.insert(
-                    "reason".into(),
-                    json!(ev.get("reason").as_str().unwrap_or("")),
-                );
-                let applied = ev.get("applied").as_num().unwrap_or(0.0);
-                p.insert("applied".into(), json!(applied.max(0.0) as u64));
-                if let JValue::Arr(names) = ev.get("declined") {
-                    let names: Vec<&str> = names.iter().filter_map(JValue::as_str).collect();
-                    p.insert("declined".into(), json!(names));
-                }
-                self.paused = Some(Value::Object(p));
+                self.paused = Some(paused_from_jvalue(ev));
             }
             Some("error") => {
                 self.close_thinking(&mut out);
@@ -618,6 +633,25 @@ impl LiveTranslator {
             }
             _ => {}
         }
+        out
+    }
+
+    /// Close any open spans and emit terminal `RUN_FINISHED` with `result.paused`.
+    pub fn interrupt(&mut self) -> Vec<Event> {
+        let mut out = Vec::new();
+        if self.terminal {
+            return out;
+        }
+        self.close_thinking(&mut out);
+        self.close_text(&mut out);
+        self.terminal = true;
+        let paused = paused_value("stopped", self.applied_count, None);
+        out.push(Event::RunFinished(RunFinishedEvent {
+            base: base(),
+            thread_id: ThreadId::new(&self.thread_id),
+            run_id: RunId::new(&self.run_id),
+            result: Some(json!({ "paused": paused })),
+        }));
         out
     }
 
@@ -760,5 +794,38 @@ mod live_tests {
             "TEXT_MESSAGE_END"
         );
         assert!(tr.cancel().is_empty());
+    }
+
+    #[test]
+    fn live_translator_interrupt_closes_open_spans_and_emits_paused() {
+        let mut tr = LiveTranslator::new("spec-1", "run-1");
+        let tool_res =
+            wtf16::parse(r#"{"type":"tool_result","index":0,"name":"read","text":"ok"}"#).unwrap();
+        let _ = tr.push(&tool_res);
+        let delta = wtf16::parse(r#"{"type":"delta","text":"Partial"}"#).unwrap();
+        let _ = tr.push(&delta);
+        let paused = tr.interrupt();
+        assert!(tr.is_terminal());
+        assert_eq!(
+            serde_json::to_value(&paused[0]).unwrap()["type"],
+            "TEXT_MESSAGE_END"
+        );
+        let last = serde_json::to_value(paused.last().unwrap()).unwrap();
+        assert_eq!(last["type"], "RUN_FINISHED");
+        assert_eq!(last["result"]["paused"]["reason"], "stopped");
+        assert_eq!(last["result"]["paused"]["applied"], 1);
+        assert!(tr.interrupt().is_empty());
+    }
+
+    #[test]
+    fn live_translator_large_tool_index_does_not_overflow() {
+        let mut tr = LiveTranslator::new("spec-1", "run-1");
+        let max_idx = usize::MAX as f64;
+        let ev = wtf16::parse(&format!(
+            r#"{{"type":"tool","index":{max_idx},"name":"read"}}"#
+        ))
+        .unwrap();
+        let out = tr.push(&ev);
+        assert_eq!(out.len(), 2);
     }
 }

@@ -17,7 +17,7 @@ use http_body_util::BodyExt;
 use js_json::wtf16;
 use serde::Serialize;
 use serde_json::Value;
-use server_specialists::events::{frame_with_id, Event, LiveTranslator};
+use server_specialists::events::{frame_with_id, Event, InterruptReason, LiveTranslator};
 use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -70,6 +70,14 @@ struct BufferedEvent {
     frame: String,
 }
 
+#[derive(Debug, Clone)]
+struct PendingInterrupt {
+    interrupt_id: String,
+    tool_call_id: String,
+    approval_id: String,
+    resolved: bool,
+}
+
 struct RunInner {
     summary: RunSummary,
     translator: LiveTranslator,
@@ -78,6 +86,7 @@ struct RunInner {
     next_seq: u64,
     finished_instant: Option<Instant>,
     cancel_tx: Option<oneshot::Sender<()>>,
+    pending_interrupts: Vec<PendingInterrupt>,
 }
 
 impl RunInner {
@@ -141,6 +150,40 @@ impl RunHandle {
         }
         let translated = inner.translator.push(ev);
         if !translated.is_empty() {
+            match ev.get("type").as_str() {
+                Some("tool_pending") => {
+                    let approval_id = ev.get("id").as_str().unwrap_or("").to_owned();
+                    for item in &translated {
+                        if let Event::Interrupt(int) = item {
+                            if int.reason == InterruptReason::ApprovalPending {
+                                inner.pending_interrupts.push(PendingInterrupt {
+                                    interrupt_id: int.interrupt_id.clone(),
+                                    tool_call_id: int.tool_call_id.to_string(),
+                                    approval_id: approval_id.clone(),
+                                    resolved: false,
+                                });
+                            }
+                        }
+                    }
+                }
+                Some("tool_result") => {
+                    for item in &translated {
+                        let cid = match item {
+                            Event::ToolCallResult(r) => Some(r.tool_call_id.as_ref()),
+                            Event::Interrupt(int) => Some(int.tool_call_id.as_ref()),
+                            _ => None,
+                        };
+                        if let Some(cid) = cid {
+                            for p in &mut inner.pending_interrupts {
+                                if p.tool_call_id == cid {
+                                    p.resolved = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
             inner.push_events(translated);
             let _ = self.seq_watch.send_replace(inner.next_seq);
         }
@@ -312,20 +355,36 @@ pub enum CommitOutcome {
 impl Drop for RunReservation<'_> {
     fn drop(&mut self) {
         if !self.committed {
-            let mut state = self
-                .registry
-                .state
+            {
+                let mut state = self
+                    .registry
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let empty = if let Some(bucket) = state.buckets.get_mut(&self.key) {
+                    bucket.runs.remove(&self.run_id);
+                    bucket.order.retain(|x| x != &self.run_id);
+                    bucket.runs.is_empty()
+                } else {
+                    false
+                };
+                if empty {
+                    state.buckets.remove(&self.key);
+                }
+            }
+            let mut inner = self
+                .handle
+                .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let empty = if let Some(bucket) = state.buckets.get_mut(&self.key) {
-                bucket.runs.remove(&self.run_id);
-                bucket.order.retain(|x| x != &self.run_id);
-                bucket.runs.is_empty()
-            } else {
-                false
-            };
-            if empty {
-                state.buckets.remove(&self.key);
+            if !inner.summary.status.is_terminal() {
+                inner.summary.status = RunStatus::Error;
+                inner.summary.finished_at = Some(now_ms());
+                inner.summary.error = Some("Run aborted before starting".to_owned());
+                inner.finished_instant = Some(Instant::now());
+                let events = inner.translator.finish_eof();
+                inner.push_events(events);
+                let _ = self.handle.seq_watch.send_replace(inner.next_seq);
             }
         }
     }
@@ -341,6 +400,20 @@ pub enum CancelOutcome {
     NotFound,
     AlreadyTerminal,
     Cancelled,
+}
+
+pub enum InterruptOutcome {
+    NotFound,
+    AlreadyTerminal,
+    Interrupted(RunStatus),
+}
+
+pub enum PrepareResumeOutcome {
+    NotFound,
+    AlreadyTerminal,
+    UnknownInterrupt,
+    AlreadyResolved,
+    Ready { approval_id: String },
 }
 
 impl RunRegistry {
@@ -385,6 +458,46 @@ impl RunRegistry {
         state.buckets.values().map(|b| b.runs.len()).sum()
     }
 
+    fn evict_oldest_terminal(
+        state: &mut BucketsState,
+        target_key: &(String, String),
+        max_buckets: usize,
+        max_runs: usize,
+    ) {
+        let mut candidates: Vec<(Instant, (String, String), String)> = Vec::new();
+        for (bkey, bucket) in &state.buckets {
+            for (rid, handle) in &bucket.runs {
+                let inner = handle
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if inner.summary.status.is_terminal() {
+                    let t = inner.finished_instant.unwrap_or_else(Instant::now);
+                    candidates.push((t, bkey.clone(), rid.clone()));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+        for (_, bkey, rid) in candidates {
+            let needs_bucket = !state.buckets.contains_key(target_key);
+            let at_cap = (needs_bucket && state.buckets.len() >= max_buckets)
+                || Self::total_runs(state) >= max_runs;
+            if !at_cap {
+                break;
+            }
+            let empty = if let Some(bucket) = state.buckets.get_mut(&bkey) {
+                bucket.runs.remove(&rid);
+                bucket.order.retain(|x| x != &rid);
+                bucket.runs.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                state.buckets.remove(&bkey);
+            }
+        }
+    }
+
     pub fn reserve(
         &self,
         user_id: &str,
@@ -422,7 +535,10 @@ impl RunRegistry {
             let len = state.buckets.len();
             Self::sweep_buckets(&mut state, now, len);
             if at_cap(&state) {
-                return Err(ConflictKind::Busy);
+                Self::evict_oldest_terminal(&mut state, &key, self.max_buckets, self.max_runs);
+                if at_cap(&state) {
+                    return Err(ConflictKind::Busy);
+                }
             }
         }
 
@@ -447,6 +563,7 @@ impl RunRegistry {
                 next_seq: 0,
                 finished_instant: None,
                 cancel_tx: None,
+                pending_interrupts: Vec::new(),
             }),
             seq_watch,
         });
@@ -543,6 +660,65 @@ impl RunRegistry {
             let _ = tx.send(());
         }
         CancelOutcome::Cancelled
+    }
+
+    pub fn interrupt(&self, user_id: &str, specialist_id: &str, run_id: &str) -> InterruptOutcome {
+        let Some(handle) = self.handle(user_id, specialist_id, run_id) else {
+            return InterruptOutcome::NotFound;
+        };
+        let (cancel_tx, status) = {
+            let mut inner = handle
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if inner.summary.status.is_terminal() {
+                return InterruptOutcome::AlreadyTerminal;
+            }
+            let cancel_tx = inner.cancel_tx.take();
+            let events = inner.translator.interrupt();
+            inner.push_events(events);
+            let status = inner.summary.status;
+            let _ = handle.seq_watch.send_replace(inner.next_seq);
+            (cancel_tx, status)
+        };
+        if let Some(tx) = cancel_tx {
+            let _ = tx.send(());
+        }
+        InterruptOutcome::Interrupted(status)
+    }
+
+    pub fn prepare_resume(
+        &self,
+        user_id: &str,
+        specialist_id: &str,
+        run_id: &str,
+        interrupt_id: &str,
+        tool_call_id: &str,
+    ) -> PrepareResumeOutcome {
+        let Some(handle) = self.handle(user_id, specialist_id, run_id) else {
+            return PrepareResumeOutcome::NotFound;
+        };
+        let mut inner = handle
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.summary.status.is_terminal() {
+            return PrepareResumeOutcome::AlreadyTerminal;
+        }
+        let Some(pending) = inner
+            .pending_interrupts
+            .iter_mut()
+            .find(|p| p.interrupt_id == interrupt_id && p.tool_call_id == tool_call_id)
+        else {
+            return PrepareResumeOutcome::UnknownInterrupt;
+        };
+        if pending.resolved {
+            return PrepareResumeOutcome::AlreadyResolved;
+        }
+        pending.resolved = true;
+        PrepareResumeOutcome::Ready {
+            approval_id: pending.approval_id.clone(),
+        }
     }
 
     pub fn subscribe(
@@ -942,5 +1118,126 @@ mod tests {
             Err(e) => e,
         };
         assert_eq!(err, ConflictKind::Busy);
+    }
+
+    #[test]
+    fn global_cap_evicts_oldest_terminal_runs_before_busy() {
+        let reg = RunRegistry::with_limits(2, 2);
+        let res1 = reg
+            .reserve("u1", "s1", "r1".into(), "c1".into())
+            .expect("r1");
+        let (tx1, _) = oneshot::channel();
+        let CommitOutcome::Started(h1, _) = res1.commit(tx1) else {
+            panic!("expected started");
+        };
+        assert!(matches!(
+            reg.cancel("u1", "s1", "r1"),
+            CancelOutcome::Cancelled
+        ));
+
+        let res2 = reg
+            .reserve("u1", "s2", "r2".into(), "c2".into())
+            .expect("r2");
+        let (tx2, _) = oneshot::channel();
+        let CommitOutcome::Started(h2, _) = res2.commit(tx2) else {
+            panic!("expected started");
+        };
+        assert!(matches!(
+            reg.cancel("u1", "s2", "r2"),
+            CancelOutcome::Cancelled
+        ));
+
+        // Make r1 strictly older than r2, both still inside TTL.
+        let now = Instant::now();
+        h1.inner.lock().unwrap().finished_instant = Some(now - Duration::from_secs(20));
+        h2.inner.lock().unwrap().finished_instant = Some(now - Duration::from_secs(5));
+
+        // Reserving s3/r3 should evict oldest terminal run r1 (and its bucket s1), keeping r2.
+        let _r3 = reg
+            .reserve("u1", "s3", "r3".into(), "c3".into())
+            .expect("r3");
+        assert!(reg.get("u1", "s1", "r1").is_none());
+        assert!(reg.get("u1", "s2", "r2").is_some());
+    }
+
+    #[tokio::test]
+    async fn uncommitted_reservation_drop_terminates_premature_subscriber() {
+        let reg = RunRegistry::new();
+        let res = reg
+            .reserve("u1", "s1", "r1".into(), "c1".into())
+            .expect("r1");
+        let SubscribeOutcome::Stream(mut stream) = reg.subscribe("u1", "s1", "r1", None) else {
+            panic!("expected stream");
+        };
+        drop(res);
+        let first = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("stream must not hang")
+            .expect("expected RUN_ERROR frame")
+            .unwrap();
+        let text = String::from_utf8_lossy(&first);
+        assert!(text.contains(r#""type":"RUN_ERROR""#));
+        let end = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("stream must close");
+        assert!(end.is_none());
+    }
+
+    #[test]
+    fn interrupt_active_run_emits_run_finished_paused() {
+        let reg = RunRegistry::new();
+        let res = reg
+            .reserve("u1", "s1", "r1".into(), "c1".into())
+            .expect("r1");
+        let (tx, mut rx) = oneshot::channel();
+        let CommitOutcome::Started(handle, _) = res.commit(tx) else {
+            panic!("expected started");
+        };
+        assert!(matches!(
+            reg.interrupt("u1", "s1", "r1"),
+            InterruptOutcome::Interrupted(RunStatus::Finished)
+        ));
+        assert!(rx.try_recv().is_ok());
+        assert!(matches!(
+            reg.interrupt("u1", "s1", "r1"),
+            InterruptOutcome::AlreadyTerminal
+        ));
+        let summary = handle.summary();
+        assert_eq!(summary.status, RunStatus::Finished);
+        assert_eq!(summary.result.unwrap()["paused"]["reason"], "stopped");
+    }
+
+    #[test]
+    fn prepare_resume_validates_unknown_and_double_resume() {
+        let reg = RunRegistry::new();
+        let res = reg
+            .reserve("u1", "s1", "r1".into(), "c1".into())
+            .expect("r1");
+        let (tx, _) = oneshot::channel();
+        let CommitOutcome::Started(handle, _) = res.commit(tx) else {
+            panic!("expected started");
+        };
+        let ev = wtf16::parse(
+            r#"{"type":"tool_pending","id":"q-1","index":0,"name":"space_page_save"}"#,
+        )
+        .unwrap();
+        assert!(!handle.push_ndjson(&ev));
+
+        assert!(matches!(
+            reg.prepare_resume("u1", "s1", "r1", "wrong", "r1-call-0"),
+            PrepareResumeOutcome::UnknownInterrupt
+        ));
+        assert!(matches!(
+            reg.prepare_resume("u1", "s1", "r1", "r1-interrupt-0", "wrong"),
+            PrepareResumeOutcome::UnknownInterrupt
+        ));
+        match reg.prepare_resume("u1", "s1", "r1", "r1-interrupt-0", "r1-call-0") {
+            PrepareResumeOutcome::Ready { approval_id } => assert_eq!(approval_id, "q-1"),
+            _ => panic!("expected Ready"),
+        }
+        assert!(matches!(
+            reg.prepare_resume("u1", "s1", "r1", "r1-interrupt-0", "r1-call-0"),
+            PrepareResumeOutcome::AlreadyResolved
+        ));
     }
 }

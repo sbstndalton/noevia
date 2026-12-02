@@ -71,6 +71,7 @@ struct MockEngine {
     hold_models: AtomicBool,
     models_entered: Notify,
     models_release: Notify,
+    tool_call_once: std::sync::Mutex<Option<(String, String)>>,
 }
 
 async fn mock_engine() -> Arc<MockEngine> {
@@ -83,6 +84,7 @@ async fn mock_engine() -> Arc<MockEngine> {
         hold_models: AtomicBool::new(false),
         models_entered: Notify::new(),
         models_release: Notify::new(),
+        tool_call_once: std::sync::Mutex::new(None),
     });
     let e = Arc::clone(&eng);
     tokio::spawn(async move {
@@ -97,7 +99,7 @@ async fn mock_engine() -> Arc<MockEngine> {
                         let raw = req.collect().await.unwrap().to_bytes();
                         if path == "/models" || path == "/v1/models" {
                             if e.hold_models.load(Ordering::SeqCst) {
-                                e.models_entered.notify_waiters();
+                                e.models_entered.notify_one();
                                 e.models_release.notified().await;
                             }
                             return Ok::<_, std::io::Error>(json_res(
@@ -147,6 +149,62 @@ async fn mock_engine() -> Arc<MockEngine> {
                                     .to_string(),
                                 ));
                             }
+                            let has_tool_msg = v
+                                .get("messages")
+                                .and_then(Value::as_array)
+                                .is_some_and(|msgs| {
+                                    msgs.iter().any(|m| {
+                                        m.get("role").and_then(Value::as_str) == Some("tool")
+                                    })
+                                });
+                            let pending_tool = if !has_tool_msg {
+                                e.tool_call_once.lock().unwrap().take()
+                            } else {
+                                None
+                            };
+                            if let Some((tname, targs)) = pending_tool {
+                                let tc_chunk = serde_json::json!({
+                                    "id": "qa-tc-1",
+                                    "object": "chat.completion.chunk",
+                                    "created": 0,
+                                    "model": model,
+                                    "choices": [{
+                                        "index": 0,
+                                        "delta": {
+                                            "role": "assistant",
+                                            "tool_calls": [{
+                                                "index": 0,
+                                                "id": "call_qa_1",
+                                                "type": "function",
+                                                "function": { "name": tname, "arguments": targs }
+                                            }]
+                                        },
+                                        "finish_reason": null
+                                    }]
+                                });
+                                let end_chunk = serde_json::json!({
+                                    "id": "qa-tc-1",
+                                    "object": "chat.completion.chunk",
+                                    "created": 0,
+                                    "model": model,
+                                    "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }],
+                                    "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+                                });
+                                let payload = format!(
+                                    "data: {tc_chunk}\n\ndata: {end_chunk}\n\ndata: [DONE]\n\n"
+                                );
+                                let s = stream::once(async move {
+                                    Ok::<_, std::io::Error>(hyper::body::Frame::data(Bytes::from(
+                                        payload,
+                                    )))
+                                });
+                                let body = BodyExt::boxed(http_body_util::StreamBody::new(s));
+                                return Ok(Response::builder()
+                                    .status(200)
+                                    .header("content-type", "text/event-stream")
+                                    .body(body)
+                                    .unwrap());
+                            }
                             let chunk1 = format!(
                                 "data: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"Hello \"}},\"finish_reason\":null}}]}}\n\n"
                             );
@@ -161,7 +219,7 @@ async fn mock_engine() -> Arc<MockEngine> {
                                 )))
                             })
                             .chain(stream::once(async move {
-                                e_clone.first_chunk_sent.notify_waiters();
+                                e_clone.first_chunk_sent.notify_one();
                                 if hold {
                                     e_clone.release.notified().await;
                                 }
@@ -200,6 +258,9 @@ async fn dead_node() -> SocketAddr {
                             200,
                             r#"{"token":"0f0e0d0c0b0a09080706050403020100"}"#.to_owned(),
                         ));
+                    }
+                    if req.uri().path() == "/internal/chat/tools/target" {
+                        return Ok::<_, std::io::Error>(json_res(200, "{}".to_owned()));
                     }
                     Ok::<_, std::io::Error>(json_res(
                         503,
@@ -277,6 +338,15 @@ async fn rig() -> Rig {
     let engine = shared_engine();
     engine.hold_stream.store(false, Ordering::SeqCst);
     engine.hold_models.store(false, Ordering::SeqCst);
+    *engine.tool_call_once.lock().unwrap() = None;
+    for n in [
+        &engine.release,
+        &engine.first_chunk_sent,
+        &engine.models_entered,
+        &engine.models_release,
+    ] {
+        let _ = futures_util::FutureExt::now_or_never(n.notified());
+    }
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
     let node_addr = dead_node().await;
@@ -304,8 +374,58 @@ async fn rig() -> Rig {
         ("NOEVIA_RUST_USAGE_WRITES", "1".to_string()),
         ("LLAMACPP_PRESETS_PATH", ini_path.display().to_string()),
         ("NOEVIA_RUST_CHAT_SAVES", "1".to_string()),
+        ("NOEVIA_RUST_TOOL_EXEC", "page-save,drive".to_string()),
+        ("NOEVIA_RUST_CHAT_GRANTS", "1".to_string()),
+        ("NOEVIA_RUST_TURN_FENCE", "1".to_string()),
+        ("NOEVIA_RUST_CHAT_FENCE", "1".to_string()),
     ]);
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    {
+        use server_account::feature_context::{
+            source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ChoiceReason,
+            ContextSource, Control, Registration, Reply, Snapshot, Uuid,
+        };
+        let layer = app.feature_context.clone().unwrap();
+        let controller = layer.controller();
+        let writer = app.writes.writer().unwrap();
+        let initial_snapshot = writer
+            .read(|r| {
+                Ok(Snapshot {
+                    decision: source_fingerprint(r, ContextSource::Decision)?,
+                    machines: source_fingerprint(r, ContextSource::InferenceMachines)?,
+                    choice: Some(ChoiceReason::Unconfigured),
+                    system_one_unconfigured: true,
+                })
+            })
+            .unwrap();
+        let facts = BootFacts {
+            env: [None; 23],
+            restart: [false, false],
+            browser: BrowserFact::Available,
+            code: false,
+            trust_proxy: false,
+        };
+        let cancel = Cancellation::default();
+        let control = Control {
+            request: Uuid::new_v4(),
+            deadline: std::time::Instant::now() + Duration::from_secs(5),
+            cancelled: cancel.signal(),
+        };
+        let reg = Registration {
+            boot: Uuid::new_v4(),
+            session: Uuid::new_v4(),
+            facts: facts.clone(),
+            snapshot: initial_snapshot,
+        };
+        assert!(matches!(
+            controller
+                .register(&writer, &control, reg, |tx| {
+                    startup::initialize(tx, &facts, 1_700_000_000_000)
+                })
+                .unwrap(),
+            Reply::Ready(_)
+        ));
+    }
     static LATCH: std::sync::Once = std::sync::Once::new();
     let maint = app.config.maint.clone();
     let autotune = app.config.autotune.clone();
@@ -618,6 +738,9 @@ async fn run_lifecycle_sse_and_reconnect_without_gaps_or_dups() {
 async fn concurrent_run_conflict_and_cancel_mid_run() {
     let r = rig().await;
     let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    let first_chunk = r.engine.first_chunk_sent.notified();
+    tokio::pin!(first_chunk);
+    first_chunk.as_mut().enable();
     r.engine.hold_stream.store(true, Ordering::SeqCst);
 
     let start = send(
@@ -635,7 +758,7 @@ async fn concurrent_run_conflict_and_cancel_mid_run() {
     assert_eq!(start.json["run"]["status"], "running");
 
     // Wait until the mock engine has sent the first chunk so the turn is actively streaming
-    tokio::time::timeout(Duration::from_secs(5), r.engine.first_chunk_sent.notified())
+    tokio::time::timeout(Duration::from_secs(5), first_chunk)
         .await
         .expect("engine did not reach first chunk");
 
@@ -714,7 +837,7 @@ async fn concurrent_run_conflict_and_cancel_mid_run() {
     assert_eq!(cancel_again.status, 409);
     assert_eq!(cancel_again.json["code"], "run_conflict");
 
-    r.engine.release.notify_waiters();
+    r.engine.release.notify_one();
 }
 
 #[tokio::test]
@@ -819,6 +942,9 @@ async fn pre_commit_cancel_race_returns_409_and_no_run_started_after_terminal() 
     let spec_id = create_specialist(r.addr, COOKIE_A).await;
     let run_id = "00000000-0000-4000-8000-000000000777";
 
+    let models_entered = engine.models_entered.notified();
+    tokio::pin!(models_entered);
+    models_entered.as_mut().enable();
     let addr = r.addr;
     let spec_clone = spec_id.clone();
     let mut post_fut = tokio::spawn(async move {
@@ -838,7 +964,7 @@ async fn pre_commit_cancel_race_returns_409_and_no_run_started_after_terminal() 
     // which is strictly between reserve() and commit(). If POST /runs returns
     // early (e.g. 404 on fail-before), fail immediately instead of hanging.
     tokio::select! {
-        _ = engine.models_entered.notified() => {}
+        _ = &mut models_entered => {}
         res = &mut post_fut => {
             let ans = res.unwrap();
             panic!("POST /runs exited before reaching MockEngine: status={} body={}", ans.status, ans.body);
@@ -863,7 +989,7 @@ async fn pre_commit_cancel_race_returns_409_and_no_run_started_after_terminal() 
 
     // Release try_serve so commit() executes.
     engine.hold_models.store(false, Ordering::SeqCst);
-    engine.models_release.notify_waiters();
+    engine.models_release.notify_one();
 
     let post_res = post_fut.await.unwrap();
     assert_eq!(post_res.status, 409);
@@ -1068,4 +1194,404 @@ async fn post_cancel_without_csrf_returns_403_and_cross_specialist_isolated() {
     )
     .await;
     assert_eq!(cross_cancel.status, 404);
+}
+
+async fn create_space_and_specialist(addr: SocketAddr, cookie: &str) -> (String, String) {
+    let sp = send(
+        addr,
+        "POST",
+        "/api/spaces",
+        cookie,
+        Some(&json!({ "name": "QA Space" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(sp.status, 201);
+    let space_id = sp.json["space"]["id"].as_str().unwrap().to_owned();
+
+    let cr = send(
+        addr,
+        "POST",
+        "/api/specialists",
+        cookie,
+        Some(&json!({
+            "name": "QA Writer",
+            "spaces": [space_id],
+            "defaultSpace": space_id
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(cr.status, 201);
+    let spec_id = cr.json["specialist"]["id"].as_str().unwrap().to_owned();
+    (space_id, spec_id)
+}
+
+async fn poll_events_until(
+    addr: SocketAddr,
+    spec_id: &str,
+    run_id: &str,
+    cookie: &str,
+    pred: impl Fn(&[(String, Value)]) -> bool,
+) -> Vec<(String, Value)> {
+    let mut last_events = Vec::new();
+    for _ in 0..40 {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            format!(
+                "GET /api/specialists/{spec_id}/runs/{run_id}/events HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(120);
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(rem, s.read(&mut tmp)).await {
+                Ok(Ok(0)) | Err(_) => break,
+                Ok(Ok(n)) => buf.extend_from_slice(&tmp[..n]),
+                Ok(Err(_)) => break,
+            }
+        }
+        let text = String::from_utf8_lossy(&buf);
+        if let Some((_, body)) = text.split_once("\r\n\r\n") {
+            let events = parse_sse(body);
+            if pred(&events) {
+                return events;
+            }
+            last_events = events;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timed out waiting for matching SSE events; last={last_events:?}");
+}
+
+#[tokio::test]
+async fn interrupt_active_run_pauses_with_run_finished_paused() {
+    let r = rig().await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    let first_chunk = r.engine.first_chunk_sent.notified();
+    tokio::pin!(first_chunk);
+    first_chunk.as_mut().enable();
+    r.engine.hold_stream.store(true, Ordering::SeqCst);
+
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "hello", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    tokio::time::timeout(Duration::from_secs(5), first_chunk)
+        .await
+        .expect("engine started streaming");
+
+    let int_res = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({ "action": "interrupt" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(int_res.status, 200, "body={}", int_res.body);
+    assert_eq!(int_res.json["ok"], true);
+    assert_eq!(int_res.json["runId"], run_id);
+    assert_eq!(int_res.json["status"], "finished");
+
+    // Second interrupt on terminal run -> 409 run_conflict.
+    let second = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({ "action": "interrupt" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(second.status, 409);
+    assert_eq!(second.json["code"], "run_conflict");
+
+    r.engine.release.notify_one();
+
+    let sse = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(sse.status, 200);
+    let events = parse_sse(&sse.body);
+    let last = events.last().unwrap();
+    assert_eq!(last.1["type"], "RUN_FINISHED");
+    assert_eq!(last.1["result"]["paused"]["reason"], "stopped");
+}
+
+#[tokio::test]
+async fn resume_approved_runs_space_page_save_and_continues_same_stream() {
+    let r = rig().await;
+    let (space_id, spec_id) = create_space_and_specialist(r.addr, COOKIE_A).await;
+    *r.engine.tool_call_once.lock().unwrap() = Some((
+        "space_page_save".to_owned(),
+        json!({ "spaceId": space_id, "title": "QA Plan", "content": "Hello world" }).to_string(),
+    ));
+
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "Save a page", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    let events_so_far = poll_events_until(r.addr, &spec_id, &run_id, COOKIE_A, |evs| {
+        evs.iter()
+            .any(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+    })
+    .await;
+    let int_ev = events_so_far
+        .iter()
+        .find(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+        .unwrap();
+    let interrupt_id = int_ev.1["interruptId"].as_str().unwrap().to_owned();
+    let tool_call_id = int_ev.1["toolCallId"].as_str().unwrap().to_owned();
+
+    // Unknown interruptId / toolCallId -> 400 invalid_request.
+    let bad_id = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({
+            "action": "resume",
+            "interruptId": "unknown-int",
+            "toolCallId": tool_call_id,
+            "approved": true
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(bad_id.status, 400);
+    assert_eq!(bad_id.json["code"], "invalid_request");
+
+    // Approved resume -> 200 and tool executes.
+    let ok_res = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({
+            "action": "resume",
+            "interruptId": interrupt_id,
+            "toolCallId": tool_call_id,
+            "approved": true
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(ok_res.status, 200, "body={}", ok_res.body);
+    assert_eq!(ok_res.json["ok"], true);
+    assert_eq!(ok_res.json["runId"], run_id);
+
+    // Double resume -> 409 run_conflict.
+    let dup = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({
+            "action": "resume",
+            "interruptId": interrupt_id,
+            "toolCallId": tool_call_id,
+            "approved": true
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(dup.status, 409);
+    assert_eq!(dup.json["code"], "run_conflict");
+
+    // Full stream on same runId ends with TOOL_CALL_RESULT, CUSTOM noevia.space_page_saved, RUN_FINISHED.
+    let sse = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(sse.status, 200);
+    let all = parse_sse(&sse.body);
+    assert!(all.iter().any(|(_, v)| v["type"] == "TOOL_CALL_RESULT"));
+    assert!(
+        all.iter()
+            .any(|(_, v)| v["type"] == "CUSTOM" && v["name"] == "noevia.space_page_saved"),
+        "expected CUSTOM noevia.space_page_saved in {all:?}"
+    );
+    assert_eq!(all.last().unwrap().1["type"], "RUN_FINISHED");
+    for (idx, (id, _)) in all.iter().enumerate() {
+        assert_eq!(id, &format!("{run_id}:{idx}"));
+    }
+}
+
+#[tokio::test]
+async fn resume_declined_emits_declined_interrupt_and_paused_finish() {
+    let r = rig().await;
+    let (space_id, spec_id) = create_space_and_specialist(r.addr, COOKIE_A).await;
+    *r.engine.tool_call_once.lock().unwrap() = Some((
+        "space_page_save".to_owned(),
+        json!({ "spaceId": space_id, "title": "QA Plan", "content": "Hello world" }).to_string(),
+    ));
+
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "Save a page", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    let events_so_far = poll_events_until(r.addr, &spec_id, &run_id, COOKIE_A, |evs| {
+        evs.iter()
+            .any(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+    })
+    .await;
+    let int_ev = events_so_far
+        .iter()
+        .find(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+        .unwrap();
+    let interrupt_id = int_ev.1["interruptId"].as_str().unwrap().to_owned();
+    let tool_call_id = int_ev.1["toolCallId"].as_str().unwrap().to_owned();
+
+    let decl = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({
+            "action": "resume",
+            "interruptId": interrupt_id,
+            "toolCallId": tool_call_id,
+            "approved": false
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(decl.status, 200, "body={}", decl.body);
+
+    let sse = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(sse.status, 200);
+    let all = parse_sse(&sse.body);
+    assert!(all
+        .iter()
+        .any(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "declined"));
+    let last = all.last().unwrap();
+    assert_eq!(last.1["type"], "RUN_FINISHED");
+    assert_eq!(last.1["result"]["paused"]["reason"], "declined");
+}
+
+#[tokio::test]
+async fn interrupt_route_enforces_csrf_403_and_other_account_404() {
+    let r = rig().await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    let run_id = "00000000-0000-4000-8000-000000000888";
+
+    let bad_csrf = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({ "action": "interrupt" })),
+        Csrf::WrongToken,
+        &[],
+    )
+    .await;
+    assert_eq!(bad_csrf.status, 403);
+
+    let foreign = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({ "action": "interrupt" })),
+        Csrf::ForeignOrigin,
+        &[],
+    )
+    .await;
+    assert_eq!(foreign.status, 403);
+
+    let other_acct = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_B,
+        Some(&json!({ "action": "interrupt" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(other_acct.status, 404);
+}
+
+#[tokio::test]
+async fn features_endpoint_reports_specialist_runs_true() {
+    let r = rig().await;
+    let res = send(
+        r.addr,
+        "GET",
+        "/api/features",
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(res.status, 200, "body={}", res.body);
+    assert_eq!(res.json["flags"]["specialistRuns"], true);
 }
