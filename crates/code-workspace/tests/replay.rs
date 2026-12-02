@@ -1250,42 +1250,38 @@ fn a_huge_git_config_is_refused_not_read() {
     stuck_with(&release_n(&ws, 2), ".git/config is not a plain file");
 }
 
-/// sbstndalton/noevia#2540: the harness owns the clone's `.git/objects/info/alternates`. Pointed at
-/// another repository's objects, with a commit naming one of them, the release's fetch would pack
-/// that object into the source repository. The release refuses it instead, and the source never
-/// gets the object; a link in place of `.git/objects` is refused the same way.
-#[test]
-fn a_clone_whose_alternates_name_another_repository_is_not_released() {
-    let mut run = Run::new();
-    let ws = clone_store(&mut run);
-    // Another tenant's repository, with a blob the harness should never reach.
-    let other = run.base.join("other-tenant");
+/// Another tenant's repository with one blob the harness must never reach: (its path, the blob).
+/// `packed`: the blob in a pack (with its index) instead of a loose object.
+fn other_tenant(run: &Run, name: &str, packed: bool) -> (std::path::PathBuf, String) {
+    let other = run.base.join(name);
     fs::create_dir_all(&other).unwrap();
     shell(&["init", "-q"], &other);
-    fs::write(other.join("secret.txt"), "another tenant's secret\n").unwrap();
+    fs::write(other.join("secret.txt"), format!("{name}'s secret\n")).unwrap();
     shell(&["add", "secret.txt"], &other);
     shell(&["commit", "-q", "-m", "secret"], &other);
+    if packed {
+        shell(&["repack", "-q", "-a", "-d"], &other);
+    }
     let blob = shell(&["rev-parse", "HEAD:secret.txt"], &other)
         .trim()
         .to_string();
-    let source = run.at("repos/qa-repo");
-    let in_source = |sha: &str| {
-        Command::new("git")
-            .args(["cat-file", "-e", sha])
-            .current_dir(&source)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .status()
-            .unwrap()
-            .success()
-    };
-    assert!(!in_source(&blob));
+    (other, blob)
+}
 
-    let tree = claim_n(&ws, &run, 1);
-    let alternates = tree.join(".git/objects/info/alternates");
-    let mut list = fs::read_to_string(&alternates).unwrap();
-    list.push_str(&format!("{}\n", other.join(".git/objects").display()));
-    fs::write(&alternates, list).unwrap();
+/// Whether the source repository holds `sha`.
+fn in_source(run: &Run, sha: &str) -> bool {
+    Command::new("git")
+        .args(["cat-file", "-e", sha])
+        .current_dir(run.at("repos/qa-repo"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// The harness commits a tree naming `blob` by id (it reads it through whatever it planted).
+fn commit_naming(tree: &Path, blob: &str) {
     shell(
         &[
             "update-index",
@@ -1293,33 +1289,145 @@ fn a_clone_whose_alternates_name_another_repository_is_not_released() {
             "--cacheinfo",
             &format!("100644,{blob},leak.txt"),
         ],
-        &tree,
+        tree,
     );
-    shell(&["commit", "-q", "-m", "leak"], &tree);
-    stuck_with(&release_n(&ws, 1), ".git/objects/info/alternates");
+    shell(&["commit", "-q", "-m", "leak"], tree);
+}
+
+/// sbstndalton/noevia#2540: the release's fetch runs upload-pack as noevia over the clone's object
+/// store, which the harness wrote. Nothing it plants there may make that fetch copy another
+/// repository's object into the source; each case below is refused (the tree kept for inspection)
+/// and the source never gets the object.
+fn object_store_rig(
+    name: &str,
+    packed: bool,
+) -> (Run, Arc<Workspaces>, std::path::PathBuf, String, String) {
+    let mut run = Run::new();
+    let ws = clone_store(&mut run);
+    let (other, blob) = other_tenant(&run, name, packed);
+    assert!(!in_source(&run, &blob));
+    let source_objects = format!("{}/.git/objects", run.at("repos/qa-repo").display());
+    (run, ws, other, blob, source_objects)
+}
+
+/// An alternate naming another repository's objects; the clone's own, untouched, still releases.
+#[test]
+fn a_clone_whose_alternates_name_another_repository_is_not_released() {
+    let (run, ws, other, blob, source_objects) = object_store_rig("other-tenant", false);
+    let tree = claim_n(&ws, &run, 1);
+    let alternates = tree.join(".git/objects/info/alternates");
+    assert_eq!(
+        fs::read_to_string(&alternates).unwrap(),
+        format!("{source_objects}\n"),
+        "the line git clone --shared wrote"
+    );
+    fs::write(
+        &alternates,
+        format!(
+            "{source_objects}\n{}\n",
+            other.join(".git/objects").display()
+        ),
+    )
+    .unwrap();
+    commit_naming(&tree, &blob);
+    stuck_with(&release_n(&ws, 1), ".git/objects/info/alternates names objects");
     assert!(tree.exists(), "the tree is kept for inspection");
-    assert!(
-        !in_source(&blob),
-        "the other repository's object was copied"
-    );
-
-    // `.git/objects` a link to the other repository's objects.
+    assert!(!in_source(&run, &blob));
     let tree = claim_n(&ws, &run, 2);
-    fs::rename(tree.join(".git/objects"), tree.join("objects-moved")).unwrap();
-    std::os::unix::fs::symlink(other.join(".git/objects"), tree.join(".git/objects")).unwrap();
-    stuck_with(&release_n(&ws, 2), ".git/objects is not a plain directory");
-
-    // The clone's own alternates, untouched, still release.
-    let tree = claim_n(&ws, &run, 3);
     fs::write(tree.join("b.txt"), "b\n").unwrap();
-    let done = release_n(&ws, 3);
+    let done = release_n(&ws, 2);
     assert_eq!(
         done.get("status").as_str(),
         Some("released"),
         "{}",
         text(&done)
     );
-    assert!(!in_source(&blob));
+}
+
+/// The source's objects spelled otherwise (relative through `..`, quoted): only the literal line
+/// `git clone --shared` wrote passes, so no directory on the way can be re-pointed later.
+#[test]
+fn an_alternates_line_other_than_the_one_clone_wrote_is_refused() {
+    let (run, ws, _other, _blob, source_objects) = object_store_rig("other-tenant", false);
+    let tree = claim_n(&ws, &run, 1);
+    fs::write(
+        tree.join(".git/objects/info/alternates"),
+        "../../../../repos/qa-repo/.git/objects\n",
+    )
+    .unwrap();
+    assert!(tree
+        .join(".git/objects/../../../../repos/qa-repo/.git/objects")
+        .is_dir());
+    stuck_with(&release_n(&ws, 1), ".git/objects/info/alternates names objects");
+    let tree = claim_n(&ws, &run, 2);
+    fs::write(
+        tree.join(".git/objects/info/alternates"),
+        format!("\"{source_objects}\"\n"),
+    )
+    .unwrap();
+    stuck_with(&release_n(&ws, 2), ".git/objects/info/alternates names objects");
+}
+
+/// A hard link to the alternates file: the seal leaves it the harness's to rewrite after the check.
+#[test]
+fn a_hard_linked_alternates_file_is_refused() {
+    let (run, ws, _other, _blob, _) = object_store_rig("other-tenant", false);
+    let tree = claim_n(&ws, &run, 1);
+    fs::hard_link(
+        tree.join(".git/objects/info/alternates"),
+        run.base.join("harness-alternates"),
+    )
+    .unwrap();
+    stuck_with(
+        &release_n(&ws, 1),
+        ".git/objects/info/alternates is a hard link",
+    );
+}
+
+/// `.git/objects` itself a link to another repository's objects.
+#[test]
+fn a_linked_object_store_is_refused() {
+    let (run, ws, other, _blob, _) = object_store_rig("other-tenant", false);
+    let tree = claim_n(&ws, &run, 1);
+    fs::rename(tree.join(".git/objects"), tree.join("objects-moved")).unwrap();
+    std::os::unix::fs::symlink(other.join(".git/objects"), tree.join(".git/objects")).unwrap();
+    stuck_with(&release_n(&ws, 1), ".git/objects is not a plain directory");
+}
+
+/// A link to another repository's loose object, the alternates untouched.
+#[test]
+fn a_link_to_another_repositorys_loose_object_is_refused() {
+    let (run, ws, other, blob, _) = object_store_rig("other-tenant", false);
+    let tree = claim_n(&ws, &run, 1);
+    let (dir, file) = blob.split_at(2);
+    fs::create_dir_all(tree.join(".git/objects").join(dir)).unwrap();
+    std::os::unix::fs::symlink(
+        other.join(".git/objects").join(dir).join(file),
+        tree.join(".git/objects").join(dir).join(file),
+    )
+    .unwrap();
+    commit_naming(&tree, &blob);
+    stuck_with(&release_n(&ws, 1), "is not a plain file or directory");
+    assert!(!in_source(&run, &blob), "the loose object was copied");
+}
+
+/// Links to another repository's pack and its index, the alternates untouched.
+#[test]
+fn a_link_to_another_repositorys_pack_is_refused() {
+    let (run, ws, other, blob, _) = object_store_rig("packed-tenant", true);
+    let tree = claim_n(&ws, &run, 1);
+    for entry in fs::read_dir(other.join(".git/objects/pack")).unwrap() {
+        let entry = entry.unwrap().path();
+        let name = entry.file_name().unwrap().to_owned();
+        let shown = name.to_string_lossy().into_owned();
+        if shown.ends_with(".pack") || shown.ends_with(".idx") {
+            std::os::unix::fs::symlink(&entry, tree.join(".git/objects/pack").join(&name))
+                .unwrap();
+        }
+    }
+    commit_naming(&tree, &blob);
+    stuck_with(&release_n(&ws, 1), "is not a plain file or directory");
+    assert!(!in_source(&run, &blob), "the packed object was copied");
 }
 
 #[test]
