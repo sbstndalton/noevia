@@ -1149,7 +1149,7 @@ const CASES = [
     rounds: [answer('Answered from the fetched file.')] },
   { name: 'gate_prefetch_failed', about: 'The prefetched read fails: its chip shows the error, the gate logs prefetch.failed and the tool is required instead.', gate: { tool: 'drive_read_file', mode: 'prefetch', args: { fileId: 'qa-file-g5' } },
     toolResults: { drive_read_file: 'ERROR: QA file not found.' },
-    rounds: [{ frames: [toolCall('drive_search_files', '{"query":"QA"}'), finish('tool_calls')] }, answer('Searched instead.')] },
+    rounds: [{ frames: [toolCall('drive_read_file', '{"fileId":"qa-file-g5-alt"}'), finish('tool_calls')] }, answer('Tried another file.')] },
   { name: 'gate_prefetch_not_allowed', about: 'The account asks before the prefetched read: it is not run, the gate logs prefetch.failed and requires it.', gate: { tool: 'drive_read_file', mode: 'prefetch', args: { fileId: 'qa-file-g6' } },
     policy: { drive_read_file: 'ask' },
     rounds: [{ frames: [toolCall('drive_read_file', '{"fileId":"qa-file-g6"}'), finish('tool_calls')] }, answer('Read after asking.')] },

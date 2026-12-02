@@ -1095,6 +1095,29 @@ fn headers_json(h: &[(String, String)]) -> String {
     ))
 }
 
+/// Named difference (noevia#3567): on a gate-required round, Rust narrows `tools` to only the required tool and sends
+/// `tool_choice: "required"` (accepted by llama-server and OpenAI-compatible clouds alike), where Node at the recorded
+/// pin sent all offered tools with an object `tool_choice` (silently downgraded to `"auto"` by llama-server).
+fn narrow_recorded_forced_choice(body: &mut JValue) {
+    let tool = body
+        .get("tool_choice")
+        .get("function")
+        .get("name")
+        .as_str()
+        .filter(|_| body.get("tool_choice").get("type").as_str() == Some("function"))
+        .map(str::to_string);
+    if let Some(tool) = tool {
+        if let JValue::Arr(tools) = body.get("tools").clone() {
+            let only: Vec<JValue> = tools
+                .into_iter()
+                .filter(|t| t.get("function").get("name").as_str() == Some(tool.as_str()))
+                .collect();
+            js::set(body, "tools", JValue::Arr(only));
+        }
+        js::set(body, "tool_choice", js::s("required"));
+    }
+}
+
 /// An event as sent, a `meta` event without its `thinkingCap` (noevia#3570: a round's share of the reply's budget).
 fn without_round_cap(event: &str) -> String {
     let parsed = wtf16::parse(event).unwrap();
@@ -1315,6 +1338,7 @@ fn the_native_continuation_is_node_after_the_cut() {
                 let tools = f.get("tools").get(key).clone();
                 js::set(&mut body, "tools", tools);
             }
+            narrow_recorded_forced_choice(&mut body);
             assert_eq!(s.body, js::stringify(&body), "{name} request {i} body");
             assert_eq!(
                 JValue::Bool(s.stream),
@@ -2467,7 +2491,7 @@ fn a_prefetch_that_is_not_a_search_or_a_turn_with_writes_keeps_its_rounds() {
 fn a_usable_search_prefetch_still_gives_a_write_its_round() {
     let f = fixture();
     let read = case_named(&f, "gate_prefetch");
-    let failed = case_named(&f, "gate_prefetch_failed");
+    let failed = case_named(&f, "supervise_two_rounds");
     let mut case = case_named(&f, "tool_approved");
     let JValue::Arr(search_exec) = js::obj([("b", failed.get("bridge").clone())])
         .get("b")
@@ -2532,4 +2556,276 @@ fn a_usable_search_prefetch_still_gives_a_write_its_round() {
             && !e.get("text").as_str().unwrap_or("").starts_with("Not run")
     });
     assert!(ran, "the write ran: {:?}", sent(&script));
+}
+
+// ── #3567: gate require-mode narrowing and wrong-tool miss-check ────────────
+
+fn sse_tool_call_chunks(name: &str, args: &str, id: &str) -> JValue {
+    let delta_frame = js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([
+            ("index", js::n(0.0)),
+            (
+                "delta",
+                js::obj([(
+                    "tool_calls",
+                    JValue::Arr(vec![js::obj([
+                        ("index", js::n(0.0)),
+                        ("id", js::s(id)),
+                        ("type", js::s("function")),
+                        (
+                            "function",
+                            js::obj([("name", js::s(name)), ("arguments", js::s(args))]),
+                        ),
+                    ])]),
+                )]),
+            ),
+            ("finish_reason", JValue::Null),
+        ])]),
+    )]);
+    let finish_frame = js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([
+            ("index", js::n(0.0)),
+            ("delta", JValue::Obj(Vec::new())),
+            ("finish_reason", js::s("tool_calls")),
+        ])]),
+    )]);
+    JValue::Arr(vec![
+        js::obj([(
+            "text",
+            js::s(format!("data: {}\n\n", js::stringify(&delta_frame))),
+        )]),
+        js::obj([(
+            "text",
+            js::s(format!("data: {}\n\n", js::stringify(&finish_frame))),
+        )]),
+        js::obj([("text", js::s("data: [DONE]\n\n"))]),
+    ])
+}
+
+fn gate_events(script: &Script) -> Vec<(String, String)> {
+    script
+        .stores
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.get("op").as_str() == Some("toolGate.record"))
+        .map(|s| {
+            (
+                s.get("event").as_str().unwrap_or("").to_string(),
+                s.get("tool").as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn tool_uses(script: &Script) -> Vec<String> {
+    script
+        .stores
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.get("op").as_str() == Some("recordToolUse"))
+        .map(|s| s.get("name").as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+/// noevia#3567: in require mode, round 0 (and its non-streaming fallback) sends ONLY the required tool
+/// with string `tool_choice: "required"`; round 1 restores all offered tools without `tool_choice`, and
+/// calling the required tool in round 0 proceeds as before.
+#[test]
+fn gate_require_round_zero_sends_only_required_tool_with_required_choice() {
+    let f = fixture();
+    let case = case_named(&f, "gate_require_called");
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2, "round 0 (required) + round 1 (answer)");
+    let req0 = wtf16::parse(&reqs[0].body).unwrap();
+    let req1 = wtf16::parse(&reqs[1].body).unwrap();
+    let offered = tools_offered(&script);
+    assert_eq!(offered[0], vec!["drive_read_file"]);
+    assert_eq!(req0.get("tool_choice").as_str(), Some("required"));
+    assert!(
+        offered[1].len() > 1 && offered[1].iter().any(|t| t == "get_current_time"),
+        "round 1 restores all tools: {:?}",
+        offered[1]
+    );
+    assert_eq!(req1.get("tool_choice"), &JValue::Undefined);
+    assert_eq!(tool_uses(&script), vec!["drive_read_file"]);
+    assert!(gate_events(&script).is_empty());
+    let text: String = sent(&script)
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert_eq!(text, "Read as required.");
+
+    // Non-streaming fallback on an empty round-0 stream uses the same narrowed required form.
+    let empty_case = case_named(&f, "gate_require_empty_stream");
+    let (script, ended) = replay(&f, &empty_case);
+    assert!(matches!(ended, Ended::Done));
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 3);
+    let offered = tools_offered(&script);
+    for (idx, req) in reqs[..2].iter().enumerate() {
+        let body = wtf16::parse(&req.body).unwrap();
+        assert_eq!(offered[idx], vec!["drive_read_file"], "request {idx}");
+        assert_eq!(
+            body.get("tool_choice").as_str(),
+            Some("required"),
+            "request {idx}"
+        );
+    }
+    let req2 = wtf16::parse(&reqs[2].body).unwrap();
+    assert!(offered[2].len() > 1, "round 1 restores all tools");
+    assert_eq!(req2.get("tool_choice"), &JValue::Undefined);
+}
+
+/// noevia#3567: if round 0 calls only a wrong tool (`get_current_time`) instead of the required tool,
+/// the wrong tool is not executed, its streamed `tool` event is settled with a `notRun` `tool_result`,
+/// `tool_offset` advances so retry indices do not collide, and `gate.retry` triggers a retry where the
+/// required tool runs.
+#[test]
+fn gate_require_wrong_tool_triggers_retry_and_settles_not_run() {
+    let f = fixture();
+    let mut case = case_named(&f, "gate_require_retry");
+    let JValue::Arr(chunks) = field_mut(field_mut(&mut case, "input"), "chunks") else {
+        panic!()
+    };
+    chunks[0] = sse_tool_call_chunks("get_current_time", "{}", "qa-wrong-1");
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let offered = tools_offered(&script);
+    assert_eq!(offered.len(), 3, "attempt 1, retry, answer");
+    assert_eq!(offered[0], vec!["drive_read_file"]);
+    assert_eq!(offered[1], vec!["drive_read_file"]);
+    assert!(offered[2].len() > 1);
+    assert_eq!(
+        gate_events(&script),
+        vec![("gate.retry".to_string(), "drive_read_file".to_string())]
+    );
+    assert_eq!(
+        tool_uses(&script),
+        vec!["drive_read_file"],
+        "wrong tool must never execute"
+    );
+    let events = sent(&script);
+    let tool_results: Vec<&JValue> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .collect();
+    assert_eq!(tool_results.len(), 2, "{tool_results:?}");
+    assert_eq!(tool_results[0].get("index").as_num(), Some(0.0));
+    assert_eq!(
+        tool_results[0].get("name").as_str(),
+        Some("get_current_time")
+    );
+    assert_eq!(tool_results[0].get("notRun"), &JValue::Bool(true));
+    assert!(
+        tool_results[0]
+            .get("text")
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Not run"),
+        "{:?}",
+        tool_results[0]
+    );
+    assert_eq!(tool_results[1].get("index").as_num(), Some(1.0));
+    assert_eq!(
+        tool_results[1].get("name").as_str(),
+        Some("drive_read_file")
+    );
+    assert_eq!(tool_results[1].get("notRun"), &JValue::Undefined);
+    let tool_events: Vec<(f64, String)> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool"))
+        .map(|e| {
+            (
+                e.get("index").as_num().unwrap(),
+                e.get("name").as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tool_events,
+        vec![
+            (0.0, "get_current_time".to_string()),
+            (1.0, "drive_read_file".to_string()),
+        ]
+    );
+    let JValue::Arr(pre) = case.get("events") else {
+        panic!()
+    };
+    let before = case.get("handoff").get("before").as_num().unwrap() as usize;
+    let mut raw_events: Vec<serde_json::Value> = pre[..before]
+        .iter()
+        .map(|e| serde_json::from_str(&js::stringify(e)).unwrap())
+        .collect();
+    raw_events.extend(
+        script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap()),
+    );
+    chat_turn::sink::check_stream(&raw_events, false).expect("valid stream order");
+}
+
+/// noevia#3567: if both round-0 attempts call only a wrong tool, neither wrong tool executes,
+/// both streamed chips are settled with `notRun` at distinct indices, and both `gate.retry` and
+/// `gate.miss` are recorded.
+#[test]
+fn gate_require_wrong_tool_twice_logs_gate_miss_without_running() {
+    let f = fixture();
+    let mut case = case_named(&f, "gate_require_miss");
+    let JValue::Arr(chunks) = field_mut(field_mut(&mut case, "input"), "chunks") else {
+        panic!()
+    };
+    chunks[0] = sse_tool_call_chunks("get_current_time", "{}", "qa-wrong-1");
+    chunks[1] = sse_tool_call_chunks("get_current_time", "{}", "qa-wrong-2");
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    assert_eq!(
+        gate_events(&script),
+        vec![
+            ("gate.retry".to_string(), "drive_read_file".to_string()),
+            ("gate.miss".to_string(), "drive_read_file".to_string()),
+        ]
+    );
+    assert!(
+        tool_uses(&script).is_empty(),
+        "wrong tools must never execute: {:?}",
+        tool_uses(&script)
+    );
+    let events = sent(&script);
+    let tool_results: Vec<&JValue> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .collect();
+    assert_eq!(tool_results.len(), 2, "{tool_results:?}");
+    for (want_idx, tr) in [(0.0, tool_results[0]), (1.0, tool_results[1])] {
+        assert_eq!(tr.get("index").as_num(), Some(want_idx));
+        assert_eq!(tr.get("name").as_str(), Some("get_current_time"));
+        assert_eq!(tr.get("notRun"), &JValue::Bool(true));
+    }
+    let JValue::Arr(pre) = case.get("events") else {
+        panic!()
+    };
+    let before = case.get("handoff").get("before").as_num().unwrap() as usize;
+    let mut raw_events: Vec<serde_json::Value> = pre[..before]
+        .iter()
+        .map(|e| serde_json::from_str(&js::stringify(e)).unwrap())
+        .collect();
+    raw_events.extend(
+        script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap()),
+    );
+    chat_turn::sink::check_stream(&raw_events, false).expect("valid stream order");
 }
