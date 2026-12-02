@@ -604,7 +604,10 @@ fn nothing_new_is_admitted_while_a_preset_reload_runs() {
         s.arrive(2, EMBED, WaitKind::Request, None, 10_000),
         Arrival::Refused(Refusal::EngineBusy)
     );
-    assert_eq!(s.admin_unload(3, CODE, true), Err(Refusal::EngineBusy));
+    // Only an admin force unload passes (sbstndalton/noevia#2133); it keeps the reload running.
+    assert_eq!(s.admin_unload(3, CODE, false), Err(Refusal::EngineBusy));
+    assert_eq!(s.admin_unload(3, CODE, true), Ok(()));
+    assert!(s.in_maintenance());
     for now in [10, 1_000, 5_000] {
         assert!(
             granted(&s.poll(now)).is_empty(),
