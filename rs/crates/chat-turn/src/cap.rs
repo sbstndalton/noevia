@@ -20,6 +20,24 @@ pub const CUT_FOR_CAP: &str =
 pub const CUT_FOR_NO_ANSWER: &str =
     "The model stopped after thinking without an answer, so the answer was requested again.";
 
+/// #3570: a later round never gets less than this many thinking tokens (thinking-budget.cjs
+/// `MIN_ROUND_THINKING_TOKENS`), which also keeps it above 0 (a cap of 0 means "no room to think").
+pub const MIN_ROUND_THINKING_TOKENS: u64 = 64;
+
+/// #3570: the thinking cap is one budget for the whole reply, not one per model round. A round gets the
+/// cap less what the reply's earlier rounds wrote (`spent_chars` of reasoning, UTF-16 units), at least
+/// [`MIN_ROUND_THINKING_TOKENS`] but never more than the cap. `None` (no cap) and `Some(0)` stay as they
+/// are, and the first round (nothing spent) has the whole cap, so a turn with no tools or one round is
+/// unchanged. Twin of thinking-budget.cjs `remainingThinkingCap`.
+pub fn remaining_cap(cap: Option<u64>, spent_chars: u64) -> Option<u64> {
+    let cap = cap?;
+    if cap == 0 {
+        return Some(0);
+    }
+    let spent = spent_chars.div_ceil(CHARS_PER_TOKEN);
+    Some(cap.min(MIN_ROUND_THINKING_TOKENS.max(cap.saturating_sub(spent))))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cut {
     /// The reasoning passed the cap.
@@ -199,6 +217,75 @@ mod tests {
 
     fn frame(delta: &str) -> Vec<u8> {
         format!("data: {{\"choices\":[{{\"delta\":{delta}}}]}}\n\n").into_bytes()
+    }
+
+    #[test]
+    fn a_later_round_gets_what_the_earlier_rounds_left_with_a_floor_never_above_the_cap() {
+        let chars = |tokens: u64| tokens * CHARS_PER_TOKEN;
+        assert_eq!(
+            remaining_cap(Some(512), 0),
+            Some(512),
+            "the first round has the whole cap"
+        );
+        assert_eq!(remaining_cap(Some(512), chars(252)), Some(260));
+        assert_eq!(
+            remaining_cap(Some(512), chars(504)),
+            Some(MIN_ROUND_THINKING_TOKENS),
+            "nearly spent: the floor"
+        );
+        assert_eq!(
+            remaining_cap(Some(512), chars(5000)),
+            Some(MIN_ROUND_THINKING_TOKENS),
+            "overspent: the floor, never 0"
+        );
+        assert_eq!(
+            remaining_cap(Some(40), chars(30)),
+            Some(40),
+            "a cap below the floor stays at the cap"
+        );
+        assert_eq!(
+            remaining_cap(Some(0), chars(10)),
+            Some(0),
+            "0 (no room to think) stays 0"
+        );
+        assert_eq!(remaining_cap(None, chars(10)), None, "no cap stays no cap");
+        assert_eq!(
+            remaining_cap(Some(512), 1),
+            Some(511),
+            "a started token counts"
+        );
+    }
+
+    /// #3570: three rounds that each want to think for ever, every one handed what the earlier ones left, write no
+    /// more than the one budget in total (plus the floor the two later rounds keep), where each with the whole cap
+    /// wrote three times as much.
+    #[test]
+    fn three_rounds_never_think_more_than_one_budget_in_total() {
+        let budget = 512u64;
+        let line = "x".repeat(100);
+        let delta = format!(r#"{{"reasoning_content":"{line}"}}"#);
+        let write = |round_cap: Option<u64>| -> u64 {
+            let mut cap = Cap::new(round_cap.unwrap());
+            let mut written = 0u64;
+            for _ in 0..200 {
+                match cap.step(Some(&frame(&delta))) {
+                    Step::Pass(_) => written += 100,
+                    _ => break,
+                }
+            }
+            written
+        };
+        let (mut spent, mut each) = (0u64, 0u64);
+        for _ in 0..3 {
+            spent += write(remaining_cap(Some(budget), spent));
+            each += write(Some(budget));
+        }
+        let allowed = (budget + 2 * MIN_ROUND_THINKING_TOKENS) * CHARS_PER_TOKEN;
+        assert!(
+            spent <= allowed,
+            "one budget across the rounds: {spent} chars, at most {allowed}"
+        );
+        assert!(each > allowed, "per-round caps write three budgets: {each}");
     }
 
     #[test]
