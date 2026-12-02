@@ -188,6 +188,12 @@ pub async fn run<H: Host>(
     ended
 }
 
+/// #3570: a tool whose name says it searches or extracts (the same rule as the "Searching" status).
+fn searches_or_extracts(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.contains("search") || name.contains("extract")
+}
+
 /// `Math.max(...keys) + 1` of a round's calls.
 fn next_offset(calls: &[(f64, Slot)]) -> f64 {
     calls
@@ -256,6 +262,10 @@ struct Rounds {
     round_wrote: bool,
     /// The tool gate's one retry of a missed required tool was spent (chat.cjs `gateRetried`).
     gate_retried: bool,
+    /// #3570: the most rounds that may end in a model-chosen tool call before the answer is asked for.
+    tool_rounds: i32,
+    /// #3570: the gate's prefetch ran but its result was empty.
+    prefetch_empty: bool,
     /// #3570: reasoning (UTF-16 units) the earlier rounds of this reply wrote: the thinking budget they used.
     spent_chars: u64,
     /// The gate's prefetch ran: nothing is forced (chat.cjs `forcedTool = null`).
@@ -431,6 +441,15 @@ impl<H: Host> Turn<'_, H> {
         body
     }
 
+    /// #3570: a write or action tool is on offer (the project's writes and edits among the offered tools).
+    fn offers_writes(&self, s: &Rounds) -> bool {
+        s.tools.iter().any(|t| {
+            t.get("function").get("name").as_str().is_some_and(|n| {
+                self.p.writes.iter().any(|w| w == n) || self.p.edit_tools.iter().any(|w| w == n)
+            })
+        })
+    }
+
     /// chat.cjs `requestTools().tools`.
     fn offers_tools(&self, s: &Rounds) -> bool {
         !s.tools_off && !s.tools.is_empty()
@@ -452,6 +471,8 @@ impl<H: Host> Turn<'_, H> {
             round_wrote: false,
             gate_retried: false,
             spent_chars: 0,
+            tool_rounds: 3,
+            prefetch_empty: false,
             prefetched: false,
             reasoner_trace: None,
             next_routes: None,
@@ -518,6 +539,32 @@ impl<H: Host> Turn<'_, H> {
                 s.prefetched = true;
             } else {
                 host.gate_record("prefetch.failed", tool);
+            }
+            // #3570: the prefetch already ran the search. With a usable result the model answers from it: no
+            // tools are offered and no model-chosen search or extract round follows (the round that would
+            // write one is the answer). With nothing, or an error, it gets one tool round, then the answer.
+            // Only for the gate's search or extract tools: any other read (a file, a calendar) is followed by
+            // whatever the person asked next. And a turn that offers a write or action tool keeps its action
+            // round: the search and extract tools are taken away, the rest is offered as before.
+            if host.answer_from_prefetch() && searches_or_extracts(tool) {
+                let writes = self.offers_writes(&s);
+                if s.prefetched && !s.prefetch_empty {
+                    if writes {
+                        s.tools.retain(|t| {
+                            !t.get("function")
+                                .get("name")
+                                .as_str()
+                                .is_some_and(searches_or_extracts)
+                        });
+                        s.tool_rounds = 2;
+                    } else {
+                        s.final_pass = true;
+                    }
+                    self.stages.add("rounds.skipped", 3.0);
+                } else if !writes {
+                    s.tool_rounds = 1;
+                    self.stages.add("rounds.skipped", 2.0);
+                }
             }
         }
         let mut round: i32 = 0;
@@ -741,7 +788,7 @@ impl<H: Host> Turn<'_, H> {
                 && current.tool_calls.is_empty()
                 && current.saw_anything
                 && !s.announced_retried
-                && round < 2
+                && round < s.tool_rounds - 1
                 && self.offers_tools(&s)
                 && !host.left()
                 && (self.helpers.announces_tool_action)(&current.content)
@@ -797,7 +844,7 @@ impl<H: Host> Turn<'_, H> {
                 break;
             }
             let needs_final = if calls > 0 {
-                round >= 2
+                round >= s.tool_rounds - 1
             } else {
                 round > 0 && !current.has_content
             };
@@ -814,7 +861,7 @@ impl<H: Host> Turn<'_, H> {
                 continue;
             }
             s.last = current;
-            if s.final_pass || round == 2 || calls == 0 {
+            if s.final_pass || round == s.tool_rounds - 1 || calls == 0 {
                 break;
             }
             if p.supervise {
@@ -1097,6 +1144,7 @@ impl<H: Host> Turn<'_, H> {
         ));
         let prefetch_started = host.now_ms();
         let (result, failed) = gate.prefetch(host, &call).await;
+        s.prefetch_empty = !js::has_text(&result);
         self.stages
             .add("prefetch", host.now_ms() - prefetch_started);
         host.emit(&event(
