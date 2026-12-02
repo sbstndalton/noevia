@@ -31,7 +31,6 @@ export interface ServiceAssignment {
 }
 /** #1665: a reranker this server can use: 'tei' or 'llamacpp:<preset>'. */
 export interface RerankerChoice { id: string; backend: 'tei' | 'llamacpp'; model: string }
-export interface RerankerSettings { enabled: boolean; choice: string | null; source: 'admin' | 'deployment'; options: RerankerChoice[] }
 /** #1816: the reranker choice to show and to send back. A saved choice is kept even when it is not in `choices` (a
  *  llama.cpp preset not currently offered); turning reranking off must not drop it. '' when nothing is saved. */
 export const rerankerCurrent = (svc: Pick<ServiceAssignment, 'choice' | 'choices'>): string =>
@@ -45,12 +44,6 @@ export async function fetchAssignments(): Promise<Assignments> {
   const v = await r.json() as Assignments;
   return { admin: v.admin === true, services: Array.isArray(v.services) ? v.services : [], available: v.available };
 }
-
-/** Embedding models a switch may target: only those the server reports a running embeddings
- *  endpoint really serves (#1660 review). A single-model sidecar serves only its own model, so a
- *  switch to anything else would embed with the wrong model; such options are never offered. */
-export const embeddingOptions = (s: ServiceAssignment | undefined): { model: string; profile: string }[] =>
-  (s?.options || []).filter((o): o is { model: string; profile: string; served: true } => typeof o === 'object' && !!o && typeof o.model === 'string' && (o as { served?: unknown }).served === true);
 
 /** How the Diary's half of a step went. 'none': no Diary on this server. */
 export type DiaryHalf = 'ok' | 'pending' | 'failed' | 'none';
@@ -119,15 +112,6 @@ export async function serviceSwitchEmbedding(target: { model: string; profile: s
   return finished([r, st, fin]);
 }
 
-/** #1668: stops the managed embedding service. Search and the Diary then say embedding is off. */
-export async function turnEmbeddingOff(): Promise<void> {
-  const r = await apiFetch('/api/embedding', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'service-off' }) });
-  if (!r.ok) {
-    const v = await r.json().catch(() => ({})) as { error?: string };
-    throw Error(v.error || `HTTP ${r.status}`);
-  }
-}
-
 /** Finishes a switch that was re-indexing (the overview's "Finish switch"). */
 export async function finishEmbeddingSwitch(): Promise<SwitchOutcome> {
   const sw = await embeddingAction({ action: 'switch' });
@@ -136,15 +120,3 @@ export async function finishEmbeddingSwitch(): Promise<SwitchOutcome> {
   if (!fin.ok) throw Error(fin.error || `HTTP ${fin.status}`);
   return finished([sw, fin]);
 }
-
-/** #1665: the reranker's runtime switch (admins only; the server refuses anyone else). */
-async function rerankerRequest(method: 'PUT' | 'DELETE', body?: Record<string, unknown>): Promise<RerankerSettings> {
-  const r = await apiFetch('/api/models/reranker', { method, ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
-  const v = await r.json().catch(() => ({})) as RerankerSettings & { error?: string; errorId?: string };
-  if (!r.ok) throw Object.assign(Error(v.error || `HTTP ${r.status}`), { id: v.errorId });
-  return v;
-}
-/** `choice` undefined sends no choice key at all: the server keeps the saved one (#1817: turning off a saved choice that is no longer offered). */
-export const saveReranker = (enabled: boolean, choice?: string | null): Promise<RerankerSettings> => rerankerRequest('PUT', choice === undefined ? { enabled } : { enabled, choice });
-/** Back to the deployment's reranker configuration ("Use deployment default"). */
-export const resetReranker = (): Promise<RerankerSettings> => rerankerRequest('DELETE');

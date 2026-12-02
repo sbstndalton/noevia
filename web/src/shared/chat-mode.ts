@@ -11,12 +11,6 @@ import { WIRE_CODE_TASK_MODE } from './legacy-wire-names';
 
 export type ChatMode = 'chat' | 'codeTask';
 
-export const MODE_LABELS: Record<ChatMode, { label: string; description: string }> = {
-  chat: { label: 'Chat', description: 'A conversational reply. Tools you allow may be called; writes ask first.' },
-  // #1502: the user-facing name is Task (translated per locale, see ModeSwitch's modeName); 'codeTask' is the internal id.
-  codeTask: { label: 'Task', description: 'A task on the coding harness in a project repository, with progress, approvals and cancel.' },
-};
-
 /** A stored value becomes a mode; anything unknown (older chats included) is Chat. Saved chat records hold the
  *  server's value for a code task (WIRE_CODE_TASK_MODE); the client's own id is read too. */
 export function parseMode(value: unknown): ChatMode {

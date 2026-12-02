@@ -916,6 +916,12 @@ export const ES_ES_SETTINGS: SettingsCatalogue = {
   'features.item.enginePlacementApply.description': "Permite a los administradores cambiar dónde se ejecuta un modelo, en la Vista del motor. El cambio se guarda en los ajustes del modelo. Necesita que la Vista del motor esté activada. Desactivada hasta que la actives.",
   'features.item.perChatModel.label': "Modelo por chat",
   'features.item.perChatModel.description': "Permite elegir un modelo, o Auto, para un solo chat, también para los chats libres. La elección se guarda con el chat. Si está desactivada, un chat libre usa tu enrutamiento predeterminado.",
+  'features.item.specialistRuns.label': "Ejecuciones en vivo de asistentes",
+  'features.item.specialistRuns.description': "Transmite la respuesta de un asistente directamente en la página de Asistentes con pasos en vivo, llamadas a herramientas y páginas de Space guardadas, en lugar de abrir un chat aparte. Desactivada hasta que se active.",
+  'features.item.agents.label': 'Agentes',
+  'features.item.agents.description': "Muestra el área Agentes cuando el servidor ejecuta agentes para esta cuenta. Desactivado hasta que el servidor lo active.",
+  'features.item.aiProviders.label': 'Proveedores de IA',
+  'features.item.aiProviders.description': "Muestra la sección Proveedores en la página IA para administradores. Desactivado hasta que el servidor lo active.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Máquinas de inferencia",
   "settings.keywords.machines": "máquinas máquina pi raspberry rock lan tailscale remoto host embedding reranker decisión",
@@ -1056,4 +1062,6 @@ export const ES_ES_SETTINGS: SettingsCatalogue = {
   "machines.error.invalidModel": "Elige el modelo que esta máquina ofrece para el rol.",
   "machines.error.unknownModel": "Esa máquina no ofrece este modelo en ese puerto. Vuelve a buscar sus modelos.",
   "machines.error.machineUnreachable": "La máquina no ha respondido en ese puerto. Comprueba que esté encendida y ofreciendo modelos allí.",
+  "features.item.aiPane.label": "Panel de IA",
+  "features.item.aiPane.description": "Muestra la vista única de IA para proveedores, modelos y enrutamiento de máquinas cuando el estado de proveedores está activado. Desactivada hasta que se active.",
 };

@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { ArrowUp, FileText, Square, FolderOpen, Globe, Paperclip, Plug, Plus, Wrench } from 'lucide-react';
 import { usePref } from '../lib/persist';
 import { go } from '../shell/routes';
@@ -23,12 +23,11 @@ import type { ChatAttachments } from '../data/chat-attachments';
 import { attachWhere, clipboardFiles, pastedName, pictureCapNote } from '../lib/chat-attach';
 import { useDraft } from '../data/chat-draft';
 import { SkillPinSelect } from './SkillPin';
-import { ToolsMenu } from './ToolsMenu';
 import type { SkillPinOption } from '../../shared/skill-pin-options';
 
 interface Props {
   placeholder?: string;
-  onSend?: (text: string, turn?: { files: string[]; turnImageIds: string[]; toolboxes?: string[] }) => void;
+  onSend?: (text: string, turn?: { files: string[]; turnImageIds: string[] }) => void;
   /** A chat's files and pictures: the attach button, paste, chips and progress. Without it (project page, Agents) nothing is attached here. */
   attachments?: ChatAttachments;
   /** G5: a strip fused to the composer's top edge (Agents: choose project). */
@@ -51,20 +50,16 @@ interface Props {
   chatModel?: ChatModelProp;
   /** C28: pin one skill to the next message (a project chat with reviewed skills). Without options nothing shows. */
   skillPin?: { options: SkillPinOption[]; value: string; onChange: (value: string) => void };
-  /** C11: offer the tool list (extra toolsets for the next message). `projectId` is the open chat's project. Without it nothing shows and nothing is asked. */
-  tools?: { projectId: string | null };
   /** C23: where the half-typed message is kept (a chat's id). Without it nothing is kept. */
   draftKey?: string;
   className?: string;
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder, onSend, topBar, chips, inline, showModel = true, showWebSearch = true, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, skillPin, tools, className }: Props) {
+export function Composer({ placeholder, onSend, topBar, chips, inline, showModel = true, showWebSearch = true, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, skillPin, className }: Props) {
   const t = useT();
   const { text, setText, clear: clearText } = useDraft(draftKey);
   const [web, setWeb] = usePref('webSearch', false);
-  // Toolsets added for the next message only (C11); cleared by a send.
-  const [addedTools, setAddedTools] = useState<string[]>([]);
   const { sendKey } = useAccountPreferences();
   const unfinished = useShowUnfinished();
   const { openSettings } = useShell();
@@ -73,8 +68,7 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
     const message = text.trim();
     if (!message || streaming || busy || attachments?.busy) return;
     const turn = attachments?.take();
-    onSend?.(message, addedTools.length ? { files: turn?.files ?? [], turnImageIds: turn?.turnImageIds ?? [], toolboxes: addedTools } : turn);
-    setAddedTools([]);
+    onSend?.(message, turn);
     clearText();
   };
   return (
@@ -173,7 +167,6 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
               <span className="hidden sm:inline">{t('chat.composer.web')}</span>
             </button>
           )}
-          {tools && <ToolsMenu projectId={tools.projectId} added={addedTools} onChange={setAddedTools} disabled={streaming} />}
           {skillPin && <SkillPinSelect options={skillPin.options} value={skillPin.value} onChange={skillPin.onChange} disabled={streaming || busy} />}
           {chips}
           </div>

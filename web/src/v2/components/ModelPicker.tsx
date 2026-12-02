@@ -1,18 +1,21 @@
-import { useEffect, useId, useState, type KeyboardEvent } from 'react';
+import { useContext, useEffect, useId, useState, type KeyboardEvent } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchReasoningSettings, saveProjectConfig } from '../../shared/api';
+import { fetchMachines } from '../../shared/machines-api';
 import { invalidateReasoningSettings } from '../../shared/model-reads';
 import { isChatModelRow } from '../../shared/model-kind';
 import { modelDisplayName } from '../../shared/model-display-name';
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
+import { engineHostName } from '../lib/machines-view';
 import { PICK_WORDS, activeProviderId, contextChoiceOffered, machineModels, modelSource } from '../lib/model-pick';
 import { AUTO_CHOICE, chipName, modelChoice, type ChatModelChoice } from '../lib/chat-model-choice';
 import { AccountModels, ContextChoice, HostedModel, MachineModelRows, ProviderChoice } from './ModelSources';
+import { SessionContext } from '../data/session';
 import { useWorkspace } from '../data/workspace';
 import { go } from '../shell/routes';
 import '../i18n/chat';
@@ -116,14 +119,17 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
   // A project chat can also run on a cloud service, on another machine, or with the long-context profile (C13): asked for only here, when the list is open.
   const [providers, setProviders] = useState<Provider[]>([]);
   const [roles, setRoles] = useState<Awaited<ReturnType<typeof fetchAutoRoles>> | null>(null);
+  const [engineHost, setEngineHost] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
   useEffect(() => {
     if (!project) return;
     let live = true;
     fetchProviders().then((r) => { if (live) setProviders(r.providers ?? []); }).catch(() => undefined);
     fetchAutoRoles().then((r) => { if (live) setRoles(r); }).catch(() => undefined);
+    if (isAdmin) fetchMachines().then((v) => { if (live) setEngineHost(engineHostName(v)); }).catch(() => undefined);
     return () => { live = false; };
-  }, [project?.id]);
+  }, [project?.id, isAdmin]);
   useEffect(() => {
     let live = true;
     fetchReasoningSettings(project?.id ?? null).then((s) => {
@@ -173,7 +179,7 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
       {!project && (perChat
         ? <p className="px-2 pt-1 pb-2 text-xs text-fg-muted">{t('chat.model.thisChat')}</p>
         : <p className="px-2 pt-1 pb-2 text-xs text-fg-subtle">{t('chat.model.freeChats')}</p>)}
-      {project && <ProviderChoice providers={providers} value={providerId} busy={busy} onPick={(id) => void save({ provider: id }, false)} />}
+      {project && <ProviderChoice providers={providers} value={providerId} busy={busy} engineHost={engineHost} onPick={(id) => void save({ provider: id }, false)} />}
       {!perChat && <button type="button" disabled={!project || busy} onClick={() => void pickModel(null)} className="flex items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover disabled:hover:bg-transparent">
         <span className="flex-1">
           <span className="block text-sm text-fg">{t('chat.model.auto')}</span>

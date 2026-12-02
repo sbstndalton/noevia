@@ -173,4 +173,6 @@ export const NB_NO_ASSISTANTS: AssistantsCatalogue = {
   'pageSave.group': "Lagre en side",
   'pageSave.checking': "Sjekker hvor den lagres…",
   'pageSave.unverified': "Kunne ikke sjekke målet (område-ID: {space}). Siden lagres bare hvis det er et av assistentens Områder.",
+  'pageSave.stoppedInFlight': "Stoppet under lagring. Siden kan allerede være lagret.",
+  'pageSave.openSpace': "Åpne Område",
 };

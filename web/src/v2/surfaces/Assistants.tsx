@@ -1,20 +1,27 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { MessageCircle, Plus, Settings as SettingsIcon } from 'lucide-react';
+import { FileText, MessageCircle, Plus, Settings as SettingsIcon } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { Composer } from '../components/Composer';
+import { ThinkingPanel, ToolCalls } from './Chat';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, goPath, useHashParts } from '../shell/routes';
 import { useSpaceList } from '../data/spaces-data';
-import { shortAge, useWorkspace } from '../data/workspace';
+import { shortAge } from '../data/workspace';
 import { queueProjectChat } from '../data/new-chat';
+import { fetchProjectChats } from '../../shared/api';
+import type { ChatMeta } from '../../shared/types';
 import { uid } from '../data/use-chat';
+import { useFeature } from '../data/features';
+import { useSpecialistRun } from '../data/use-specialist-run';
 import { listSpecialists, readSpecialist, type Specialist, type SpecialistList } from '../../shared/specialists-api';
+import { MarkdownPreview } from '../../shared/markdown-preview';
 import { statusOf, validId } from '../lib/spaces-model';
 import { assistantLoadFailed, statusLine } from '../lib/assistants-model';
 import { useT } from '../i18n';
 import '../i18n/spaces';
 import '../i18n/common';
+import '../i18n/chat';
 import { BackLink, Notice } from './space-parts';
 import { AssistantForm, type AssistantRecord } from './AssistantForm';
 import { AssistantMark } from './AssistantMark';
@@ -94,14 +101,160 @@ const AssistantCard = memo(function AssistantCard({ assistant: c, spaces, onOpen
 
 // ── One assistant ──────────────────────────────────────────────────────────────────────────────
 
+function runErrorText(t: ReturnType<typeof useT>, code: string | null, message: string | null): string {
+  if (code === 'interrupted') return t('spaces.asst.run.errorInterrupted');
+  if (code === 'rate_limited') return t('spaces.asst.run.errorRateLimited');
+  if (code === 'connection_lost') return t('spaces.asst.run.errorConnection');
+  return message || t('spaces.asst.run.errorFailed');
+}
+
+function SpecialistRunView({ run }: { run: ReturnType<typeof useSpecialistRun> }) {
+  const t = useT();
+  if (run.status === 'idle') return null;
+  return (
+    <div data-testid="specialist-run" className="flex min-w-0 flex-col gap-3 rounded-xl bg-surface/60 p-4">
+      {run.userMessage && (
+        <div className="self-end rounded-lg bg-elevated px-3 py-2 text-sm text-fg">
+          {run.userMessage}
+        </div>
+      )}
+      <div className="flex min-w-0 flex-col gap-2" data-role="assistant">
+        {run.thinking && (
+          <ThinkingPanel
+            m={{ content: run.text, reasoning: run.thinking, reasoningMs: run.thinkingMs }}
+            live={run.isActive}
+          />
+        )}
+        {run.toolCalls.length > 0 && <ToolCalls calls={run.toolCalls} />}
+        {run.pendingInterrupts.map((p) => (
+          <div
+            key={p.interruptId}
+            role="status"
+            data-testid="specialist-run-interrupt"
+            className="flex flex-col gap-2 rounded-md bg-warning/10 px-3 py-2 text-sm text-fg"
+          >
+            <span className="font-medium text-warning">{t('spaces.asst.run.approvalPendingTitle')}</span>
+            <span className="text-fg-muted">{p.message || t('spaces.asst.run.approvalPendingBody', { tool: p.toolCallName })}</span>
+            {run.interruptSupported && (
+              p.conflict ? (
+                <p data-testid="specialist-run-interrupt-conflict" className="text-xs text-fg-muted">
+                  {t('spaces.asst.run.approvalConflict')}
+                </p>
+              ) : p.decision ? (
+                <p data-testid="specialist-run-interrupt-decision" className="text-xs font-medium text-fg">
+                  {p.decision === 'approved' ? t('spaces.asst.run.approvalApproved') : t('spaces.asst.run.approvalDeclined')}
+                </p>
+              ) : (
+                <>
+                  {p.error !== undefined && p.error !== null && (
+                    <p role="alert" data-testid="specialist-run-interrupt-error" className="text-xs text-danger">
+                      {p.error || t('spaces.asst.run.approvalError')}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="brand"
+                      disabled={Boolean(p.submitting)}
+                      aria-label={t('spaces.asst.run.approveAria', { tool: p.toolCallName })}
+                      onClick={() => { void run.respondInterrupt(p.interruptId, true); }}
+                    >
+                      {t('spaces.asst.run.approve')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={Boolean(p.submitting)}
+                      aria-label={t('spaces.asst.run.declineAria', { tool: p.toolCallName })}
+                      onClick={() => { void run.respondInterrupt(p.interruptId, false); }}
+                    >
+                      {t('spaces.asst.run.decline')}
+                    </Button>
+                  </div>
+                </>
+              )
+            )}
+          </div>
+        ))}
+        {run.savedPages.length > 0 && (
+          <ul className="flex flex-wrap gap-2">
+            {run.savedPages.map((p, idx) => {
+              const hasRoute =
+                typeof p.spaceId === 'string' && p.spaceId.length > 0 &&
+                typeof p.pageId === 'string' && p.pageId.length > 0;
+              const label = `${t('spaces.asst.run.savedPage')}: ${p.title || p.pageId || ''}`;
+              if (!hasRoute) {
+                return (
+                  <li
+                    key={`${p.pageId || 'page'}-${idx}`}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-elevated px-2.5 py-1.5 text-sm text-fg"
+                  >
+                    <FileText className="size-3.5 shrink-0 text-fg-muted" />
+                    <span>{label}</span>
+                  </li>
+                );
+              }
+              const href = `#/spaces/${encodeURIComponent(p.spaceId)}/${encodeURIComponent(p.pageId)}`;
+              return (
+                <li key={p.pageId}>
+                  <a
+                    href={href}
+                    onClick={(e) => { e.preventDefault(); goPath('spaces', p.spaceId, p.pageId); }}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-elevated px-2.5 py-1.5 text-sm text-fg hover:bg-hover"
+                  >
+                    <FileText className="size-3.5 shrink-0 text-fg-muted" />
+                    <span>{label}</span>
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {run.isActive && !run.text && !run.thinking && run.toolCalls.length === 0 && (
+          <p className="text-sm text-fg-subtle animate-pulse">{t('chat.waitingModel')}</p>
+        )}
+        {run.reconnecting && (
+          <p role="status" className="text-xs text-fg-subtle">{t('spaces.asst.run.reconnecting')}</p>
+        )}
+        {run.text && (
+          <div dir="auto" className="break-words text-prose text-fg">
+            <MarkdownPreview text={run.text} autolink />
+          </div>
+        )}
+        {run.status === 'paused' && run.pausedNote && (
+          <p role="status" data-testid="specialist-run-paused" className="text-sm text-fg-muted">
+            {run.pausedNote}
+          </p>
+        )}
+        {run.status === 'stopped' && (
+          <p role="status" data-testid="specialist-run-stopped" className="text-sm text-fg-muted">
+            {t('chat.stoppedByYou')}
+          </p>
+        )}
+        {run.status === 'error' && (
+          <div role="alert" data-testid="specialist-run-error" className="rounded-md bg-danger/10 px-3 py-2 text-sm text-danger">
+            {runErrorText(t, run.errorCode, run.errorMessage)}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function AssistantPage({ id }: { id: string }) {
   const t = useT();
+  const { on: specialistRuns } = useFeature('specialistRuns');
+  const run = useSpecialistRun(id);
   const [record, setRecord] = useState<AssistantRecord | null>(null);
   const [problem, setProblem] = useState<'missing' | 'failed' | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [chatsAttempt, setChatsAttempt] = useState(0);
+  const [projectChats, setProjectChats] = useState<ChatMeta[]>([]);
+  const [chatsFailed, setChatsFailed] = useState(false);
   const [editing, setEditing] = useState(false);
   const spaces = useSpaceList();
-  const { projects } = useWorkspace();
   useEffect(() => {
     const c = new AbortController();
     setProblem(null);
@@ -110,15 +263,24 @@ function AssistantPage({ id }: { id: string }) {
   }, [id, attempt]);
 
   const c = record?.specialist ?? null;
-  const project = useMemo(() => (c?.projectId ? projects.find((p) => p.id === c.projectId) ?? null : null), [c?.projectId, projects]);
-  const chats = useMemo(() => [...(project?.chats ?? [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 12), [project]);
+  const projectId = c?.projectId ?? null;
+  useEffect(() => {
+    if (!projectId) { setProjectChats([]); setChatsFailed(false); return; }
+    const ac = new AbortController();
+    setChatsFailed(false);
+    fetchProjectChats(projectId, ac.signal)
+      .then((list) => { if (!ac.signal.aborted) setProjectChats(list); })
+      .catch(() => { if (!ac.signal.aborted) { setProjectChats([]); setChatsFailed(true); } });
+    return () => ac.abort();
+  }, [projectId, chatsAttempt]);
+
+  const chats = useMemo(() => [...projectChats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 12), [projectChats]);
   const grants = useMemo(() => (c ? c.spaces.map((sid) => ({ id: sid, name: spaces.list?.spaces.find((s) => s.id === sid)?.name })) : []), [c, spaces.list]);
 
   if (problem === 'missing') return <Missing />;
   if (problem === 'failed') return <><BackLink label={t('spaces.asst.all')} onClick={() => goPath('assistants')} /><Notice alert title={assistantLoadFailed()} action={<Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>{t('common.tryAgain')}</Button>}>{t('spaces.asst.pageFailedBody')}</Notice></>;
   if (!c || !record) return <p role="status" className="py-6 text-sm text-fg-subtle">{t('spaces.asst.loadingOne')}</p>;
 
-  const projectId = c.projectId;
   return (
     <>
       <BackLink label={t('spaces.asst.all')} onClick={() => goPath('assistants')} />
@@ -136,12 +298,29 @@ function AssistantPage({ id }: { id: string }) {
         <h2 className="text-sm font-medium text-fg">{t('spaces.asst.message', { name: c.name })}</h2>
         {projectId ? (
           <>
-            <Composer placeholder={t('spaces.asst.ask', { name: c.name })} project={project} onSend={(text) => { const chatId = uid(); queueProjectChat({ chatId, projectId, text }); go('chat', chatId); }} />
+            <Composer
+              placeholder={t('spaces.asst.ask', { name: c.name })}
+              streaming={specialistRuns ? run.isActive : false}
+              onStop={specialistRuns ? () => { void run.stop(); } : undefined}
+              onSend={(text) => {
+                if (specialistRuns) {
+                  void run.start(text, { chatId: c.chatId });
+                } else {
+                  const chatId = uid();
+                  queueProjectChat({ chatId, projectId, text });
+                  go('chat', chatId);
+                }
+              }}
+            />
+            {specialistRuns && <SpecialistRunView run={run} />}
             {c.chatId && <div><Button variant="outline" size="sm" onClick={() => go('chat', c.chatId!)}><MessageCircle /> {t('spaces.asst.openOngoing')}</Button></div>}
           </>
         ) : <Notice title={t('spaces.asst.notReadyTitle')}>{t('spaces.asst.notReadyBody')}</Notice>}
       </section>
 
+      {chatsFailed && (
+        <Notice alert title={t('spaces.asst.chatsFailedTitle')} action={<Button variant="outline" onClick={() => setChatsAttempt((n) => n + 1)}>{t('common.tryAgain')}</Button>}>{t('spaces.asst.chatsFailedBody')}</Notice>
+      )}
       {chats.length > 0 && (
         <section aria-label={t('spaces.asst.chatsWith', { name: c.name })} className="flex min-w-0 flex-col gap-2">
           <h2 className="text-sm font-medium text-fg">{t('spaces.asst.chatsWith', { name: c.name })}</h2>

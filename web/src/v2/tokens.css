@@ -634,6 +634,36 @@
 :root[data-layout="mobile"][data-device="desktop"] body { display: flex; justify-content: center; background: var(--surface); }
 :root[data-layout="mobile"][data-device="desktop"] #root { width: min(100%, 430px); border-inline: 1px solid var(--border); overflow: hidden; }
 
+/* S3a AI Providers card: stacked below 48rem container width, 17rem list + detail beside it at >= 48rem (T3 pattern). */
+.ai-providers-container {
+  container-type: inline-size;
+  container-name: ai-providers;
+}
+@container ai-providers (min-width: 48rem) {
+  .ai-providers-grid {
+    display: grid;
+    grid-template-columns: 17rem minmax(0, 1fr);
+    height: min(44rem, calc(100dvh - 11rem));
+    min-height: 32rem;
+  }
+  .ai-providers-list {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--border);
+    border-bottom: 0;
+  }
+  .ai-providers-scroll {
+    min-height: 0;
+    flex: 1 1 0%;
+  }
+  .ai-providers-detail {
+    min-height: 0;
+  }
+  .ai-providers-detail-scroll {
+    height: 100%;
+  }
+}
 /* #230 Phone baseline: every control a thumb can hit is at least 44 x 44 px (WCAG 2.5.5, Apple 44 pt), whatever class it was written with.
    Low specificity and inside the base layer, so a utility on the control (`phone:min-h-0`, `phone:size-11`) still wins. Opt out with
    data-tap="own" where the control makes its own bigger hit area (a `phone:tap` ::after) because a bigger box would look wrong, e.g. the small

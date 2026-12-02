@@ -170,7 +170,7 @@ export interface ToolCallView {
   /** Write tools wait for a human before they run (step 16). 'pending' means
    *  the model has asked and the user has not answered yet; the id is what the
    *  approval is posted against. Reads never enter this state. */
-  status?: 'running' | 'pending' | 'done' | 'denied' | 'stopped';
+  status?: 'running' | 'pending' | 'done' | 'denied' | 'stopped' | 'error';
   approvalId?: string;
   /** A pending project file edit: the full stored path of the file it would change (#648); for a
    *  Google Drive write, the Drive file's name and id (#659). Kept on the chip once it ran. */
@@ -321,6 +321,10 @@ export interface Provider {
   kind?: 'chatgpt-oauth';
   external?: boolean;
   connection?: ChatGptConnectionState;
+  /** S2a/S2b: registered driver id, assigned machine id, and enabled state when `aiProviders` is enabled. */
+  driver?: string;
+  machineId?: string | null;
+  enabled?: boolean;
 }
 
 export type ChatGptConnectionState = 'connected' | 'reconnect' | 'disconnected';
@@ -494,10 +498,6 @@ export interface DiaryCorpus {
   standing: string;
 }
 
-export interface RouteRule {
-  task: string;
-  model: string;
-}
 
 /** Optional live statistics supplied by a model-management adapter. */
 export interface LiveStats {
@@ -517,19 +517,6 @@ export interface LiveStats {
   memoryGb: number | null;
 }
 
-/** Request-local telemetry for one chat reply. Unlike LiveStats, these values
- * come from that reply's SSE stream, so an engine-wide poll cannot replace
- * them with another account's request or with an unavailable native gauge. */
-export interface ReplyTelemetry {
-  phase: 'waiting' | 'streaming' | 'complete' | 'stopped' | 'error';
-  model: string | null;
-  timeToFirstToken: number | null;
-  inputTokens: number | null;
-  outputTokens: number | null;
-  totalTokens: number | null;
-  tokensPerSecond: number | null;
-  mtp: { model: string; source: 'last response'; rate: number; drafted: number; accepted: number }[];
-}
 
 /** Aggregate usage for the signed-in user, from GET /api/usage. Days are a
  *  dense series (zeros included) covering the retention window, oldest first,

@@ -145,15 +145,6 @@ export const ENGINE_MODELS = [
   { id: 'embed', name: 'Embedding small', quant: 'F16', size: '0.6 GB', ctx: '8K', roles: ['embedding'], status: 'ready' as const },
 ];
 
-export const CARD_DEFAULTS = [
-  { key: 'temperature', card: '0.7', override: '' },
-  { key: 'top_p', card: '0.8', override: '' },
-  { key: 'top_k', card: '20', override: '40' },
-  { key: 'min_p', card: '0.0', override: '' },
-  { key: 'ctx_size', card: '262144', override: '131072' },
-  { key: 'chat template', card: 'from GGUF', override: '' },
-];
-
 export const DOWNLOADS = [
   { id: 'd1', name: 'owner/chat-27B-GGUF · Q6_K', progress: 62, fit: 'Fits GPU0+GPU1' },
   { id: 'd2', name: 'Flint-2 · Q8_0', progress: 8, fit: 'Fits GPU0' },

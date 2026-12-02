@@ -3,7 +3,7 @@ import { apiFetch } from '../../shared/api';
 import {
   describeAgentsError, hasLiveRun, parseFeed, parseRunReason, parseRuns, parseSettings, parseSummary, pollDelayMs, sinceToSend,
   POLL_FAST_AFTER_RUN_MS,
-  type QueuedReason, type ParsedAuditEntry, type ParsedFeedItem, type ParsedRun, type ParsedSettings, type ParsedSummary,
+  type QueuedReason, type ParsedFeedItem, type ParsedRun, type ParsedSettings, type ParsedSummary,
 } from './agents-parse';
 import { safeLocal } from '../../shared/safe-storage';
 import { t } from '../i18n';
@@ -12,7 +12,6 @@ export type AgentsSummary = ParsedSummary;
 export type ApiFeedItemBase = ParsedFeedItem;
 export type ApiAgentRun = ParsedRun;
 export type AgentsSettings = ParsedSettings;
-export type AgentsAuditEntry = ParsedAuditEntry;
 export type ApprovalState = 'open' | 'approved' | 'rejected' | 'expired';
 
 export interface AgentsFeedResponse { items: ApiFeedItemBase[]; next: number | null }

@@ -89,13 +89,44 @@ export function mergeDuplicateMachines(view: MachinesView): MergedMachinesView {
   };
 }
 
-/** Real display name for a machine card: prefers explicit name, then host/address, never "This machine" or "This server". */
+export type MachineRoleKind = 'server' | 'engine' | 'legacy-local' | 'other';
+
+/** Single owner of host/machine identity classification across S1-BE ('server' vs 'engine') and legacy ('local') payloads. */
+export function machineRoleKind(m: Pick<Machine, 'id' | 'builtIn' | 'kind' | 'engineHost' | 'roles'>): MachineRoleKind {
+  if (m.kind === 'server' || m.id === 'web') return 'server';
+  if (m.engineHost === true || m.roles?.includes('engine') || (m.id === 'engine' && m.builtIn === true)) return 'engine';
+  if (m.builtIn === true) return 'legacy-local';
+  return 'other';
+}
+
+/** True for the web app server host (and legacy 'local' which hosted both app and engine). */
+export function isAppServer(m: Pick<Machine, 'id' | 'builtIn' | 'kind' | 'engineHost' | 'roles'>): boolean {
+  const k = machineRoleKind(m);
+  return k === 'server' || k === 'legacy-local';
+}
+
+/** True for the primary inference engine host (and legacy 'local'). */
+export function isEngineHost(m: Pick<Machine, 'id' | 'builtIn' | 'kind' | 'engineHost' | 'roles'>): boolean {
+  const k = machineRoleKind(m);
+  return k === 'engine' || k === 'legacy-local';
+}
+
+/** Tooltip key for a machine card title: 'Primary — this app runs here' only for the app server, 'Inference engine host' for the engine host. */
+export function machineTitleTipKey(m: Pick<Machine, 'id' | 'builtIn' | 'kind' | 'engineHost' | 'roles'>): 'engine.mach.primaryTip' | 'engine.mach.engineTip' | null {
+  const k = machineRoleKind(m);
+  if (k === 'server' || k === 'legacy-local') return 'engine.mach.primaryTip';
+  if (k === 'engine') return 'engine.mach.engineTip';
+  return null;
+}
+
+/** Real display name for a machine card: prefers explicit name, then hostname/host/address, never "This machine" or "This server". */
 export function machineDisplayName(
-  m: Pick<Machine, 'id' | 'builtIn' | 'name' | 'address' | 'host'>,
+  m: Pick<Machine, 'id' | 'builtIn' | 'name' | 'hostname' | 'address' | 'host'>,
   services: readonly MachineService[] = [],
   fallback = 'Primary host',
 ): string {
   if (m.name && m.name.trim()) return m.name.trim();
+  if (m.hostname && m.hostname.trim()) return m.hostname.trim();
   if (m.host && m.host.trim() && m.host !== 'local' && m.host !== 'web') return m.host.trim();
   const addrHost = hostOfAddress(m.address);
   if (addrHost) return addrHost;
@@ -143,25 +174,25 @@ export function serviceHostLabel(sv: MachineService, view: MergedMachinesView, f
 export function engineHostName(view: MachinesView | null): string | null {
   if (!view || view.machines.length === 0) return null;
   const merged = mergeDuplicateMachines(view);
-  const byRole = merged.machines.find((m) => m.roles?.includes('engine'));
-  if (byRole) {
-    const name = byRole.name?.trim() || hostOfAddress(byRole.address) || (byRole.host && byRole.host !== 'local' ? byRole.host.trim() : null);
+  const byEngine = merged.machines.find((m) => isEngineHost(m) && m.kind !== 'server' && m.id !== 'local');
+  if (byEngine) {
+    const name = byEngine.name?.trim() || byEngine.hostname?.trim() || hostOfAddress(byEngine.address) || (byEngine.host && byEngine.host !== 'local' && byEngine.host !== 'web' ? byEngine.host.trim() : null);
     if (name) return name;
   }
   const chatSvc = merged.services.find((s) => s.id === 'chatSmart' || s.id === 'chatFast');
   if (chatSvc) {
     const ownerId = merged.idMap[chatSvc.host ?? chatSvc.machine] ?? (chatSvc.host ?? chatSvc.machine);
-    const owner = merged.machines.find((m) => m.id === ownerId) ?? (ownerId === 'local' ? merged.machines.find((m) => m.builtIn) : undefined);
+    const owner = merged.machines.find((m) => m.id === ownerId) ?? (ownerId === 'local' ? merged.machines.find((m) => isEngineHost(m)) : undefined);
     if (owner) {
-      const name = owner.name?.trim() || hostOfAddress(owner.address) || hostOfAddress(chatSvc.where) || hostOfAddress(chatSvc.url);
+      const name = owner.name?.trim() || owner.hostname?.trim() || hostOfAddress(owner.address) || hostOfAddress(chatSvc.where) || hostOfAddress(chatSvc.url);
       if (name) return name;
     }
     const where = hostOfAddress(chatSvc.where) ?? hostOfAddress(chatSvc.url);
     if (where) return where;
   }
-  const builtIn = merged.machines.find((m) => m.builtIn);
-  if (builtIn) {
-    return builtIn.name?.trim() || hostOfAddress(builtIn.address) || null;
+  const legacyLocal = merged.machines.find((m) => isEngineHost(m));
+  if (legacyLocal) {
+    return legacyLocal.name?.trim() || legacyLocal.hostname?.trim() || hostOfAddress(legacyLocal.address) || null;
   }
   return null;
 }

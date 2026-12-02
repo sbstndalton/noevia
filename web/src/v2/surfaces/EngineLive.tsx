@@ -6,7 +6,7 @@ import { StatusDot, type DotState } from '../components/StatusDot';
 import { Sparkline } from '../components/Sparkline';
 import { fetchAutoRoles, fetchInstalledModels, fetchStats } from '../../shared/api';
 import { fetchMachines, type Machine, type MachineService } from '../../shared/machines-api';
-import { machineDisplayName, mergeDuplicateMachines } from '../lib/machines-view';
+import { isAppServer, machineDisplayName, machineTitleTipKey, mergeDuplicateMachines } from '../lib/machines-view';
 import { fetchAssignments } from '../../shared/models/assignments';
 import { formatBinaryUnit } from '../../shared/number-format';
 import { isResident } from '../../shared/model-residency';
@@ -162,16 +162,17 @@ function MachineCard({ card, machine = null, services = [], bar, statsUp, device
   const name = machine
     ? machineDisplayName(machine, services, t('engine.mach.primaryHost'))
     : machineDisplayName({ id: card.id, builtIn: card.builtIn, name: card.name, address: null }, [], t('engine.mach.primaryHost'));
-  // The machine this server runs on has no health from the machines route when the reader is not an administrator (the server refuses it): its state
+  // The engine host has no health from the machines route when the reader is not an administrator (the server refuses it): its state
   // is the engine's own reading, the same one the Engine tile above shows, so a card never says "Not measured" beside a "Running" tile.
-  const own = card.builtIn && card.health === 'unknown' && statsUp != null;
+  const own = card.isEngine && card.health === 'unknown' && statsUp != null;
   // The server's own name for each device of this machine: the layer strip names devices from the data, and shows a device's id when the server named none.
   const deviceNames = useMemo(() => Object.fromEntries((devices?.devices ?? []).filter((d) => d.name).map((d) => [d.id, d.name as string])), [devices]);
   const dot: DotState = own ? (statsUp ? 'running' : 'disconnected') : HEALTH_DOT[card.health];
+  const tipKey = machineTitleTipKey(machine ?? card);
   return (
     <Card data-machine={card.id}>
       <CardHeader>
-        <CardTitle title={card.builtIn ? t('engine.mach.primaryTip') : undefined}>{name}</CardTitle>
+        <CardTitle title={tipKey ? t(tipKey) : undefined}>{name}</CardTitle>
         <span className="flex items-center gap-1.5 text-xs text-fg-muted">
           <span aria-hidden className="flex"><StatusDot state={dot} /></span>
           {own ? (statsUp ? t('engine.live.up') : t('engine.live.down')) : card.health === 'unknown' ? <NotMeasured /> : t(HEALTH_KEY[card.health])}
@@ -179,7 +180,7 @@ function MachineCard({ card, machine = null, services = [], bar, statsUp, device
       </CardHeader>
       <section className="flex flex-col gap-1.5">
         <h3 className="text-xs font-medium text-fg-muted">{t('engine.live.mem.title')}</h3>
-        {card.builtIn
+        {card.isEngine
           ? (bar ? <MemoryBarView bar={bar} machine={name} /> : <p className="text-xs text-fg-muted"><NotMeasured /></p>)
           : <p className="text-xs text-fg-muted">{t('engine.live.mem.none')}</p>}
       </section>
@@ -202,7 +203,7 @@ function MachineCard({ card, machine = null, services = [], bar, statsUp, device
                 )}
                 {(() => {
                   // Only a model the server gave a trustworthy per-layer list for gets a strip: without one nothing is shown (never drawn from a guess).
-                  const p = placementFor(placement, card.id, e.name) ?? (card.builtIn ? placementFor(placement, 'local', e.name) : null);
+                  const p = placementFor(placement, card.id, e.name) ?? (card.isEngine ? placementFor(placement, 'local', e.name) : null);
                   return p?.layers ? <ModelLayers model={e.name} layers={p.layers} names={deviceNames} source={p.source} layersSource={p.layersSource} /> : null;
                 })()}
               </li>
@@ -263,10 +264,12 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTER
   const rawView = machines.data;
   const view = useMemo(() => (rawView ? mergeDuplicateMachines(rawView) : null), [rawView]);
   const cards = useMemo(() => buildCards({
-    machines: view ? view.machines.map((m) => ({ id: m.id, builtIn: m.builtIn, name: m.name })) : [{ id: 'local', builtIn: true, name: null }],
+    machines: view ? view.machines.map((m) => ({ id: m.id, builtIn: m.builtIn, kind: m.kind, engineHost: m.engineHost, roles: m.roles, name: m.name })) : [{ id: 'local', builtIn: true, name: null }],
     services: view ? view.services.map((s) => ({ id: s.id, machine: s.host ?? s.machine, model: s.model })) : [],
     health: view?.health?.machines ?? null, roles: liveRoles, assigned, installed,
   }), [view, liveRoles, assigned, installed]);
+  const serverEntry = view?.machines.find((m) => isAppServer(m) && m.id !== 'local') ?? null;
+  const serverHostName = serverEntry ? machineDisplayName(serverEntry, view?.services ?? [], '') || null : null;
   const bar = useMemo(() => memoryBar({ resident: installed.filter((m) => m.resident), vramGib: reading?.vramGib ?? null, budgetGib: budget.data?.budgetGib ?? null }), [installed, reading, budget.data]);
 
   const deviceReading = devices.data?.available ? devices.data.reading : null;
@@ -309,11 +312,11 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTER
           : null}
         {(server || machineCards) && (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {server && <ServerCard machine={server} stale={stale} />}
+            {server && <ServerCard machine={server} stale={stale} hostName={serverHostName} />}
             {machineCards && cards.map((c) => {
               const machine = view?.machines.find((m) => m.id === c.id) ?? null;
-              const dev = byMachine.get(c.id) ?? (c.builtIn ? byMachine.get('local') : undefined);
-              return <MachineCard key={c.id} card={c} machine={machine} services={view?.services} bar={c.builtIn ? bar : null} statsUp={reading ? reading.up : null} devices={deviceFor(dev)} stale={stale} placement={placementReading} />;
+              const dev = byMachine.get(c.id) ?? (c.isEngine ? byMachine.get('local') : undefined);
+              return <MachineCard key={c.id} card={c} machine={machine} services={view?.services} bar={c.isEngine ? bar : null} statsUp={reading ? reading.up : null} devices={deviceFor(dev)} stale={stale} placement={placementReading} />;
             })}
           </div>
         )}

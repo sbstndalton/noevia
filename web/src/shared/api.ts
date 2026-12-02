@@ -10,7 +10,6 @@ import type {
   ChatMeta,
   ContextMeter,
   DiaryCorpus,
-  HealthState,
   HistoryEntry,
   InstalledModel,
   LiveStats,
@@ -61,6 +60,16 @@ export class AccountChangedError extends Error {
     this.reason = reason;
   }
 }
+
+export async function readApiJson<T>(response: Response): Promise<T> {
+  let body: unknown = null;
+  try { body = await response.json(); } catch { /* empty */ }
+  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status });
+  return body as T;
+}
+
+export const postApiJson = (url: string, body?: unknown) =>
+  apiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
 
 export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   // The cookie every request carries is already the new account's; this tab's state and drafts are not.
@@ -182,8 +191,6 @@ export const startNextcloud = (baseUrl: string) => nextcloudCall<{ flowId: strin
 export const cancelNextcloud = (flowId: string) => nextcloudCall<{ cancelled: boolean }>('/api/integrations/storage/nextcloud/cancel', { flowId });
 /** An empty corpusRoot keeps the folder already saved (the server falls back to it, then to the default Diary folder). */
 export const pollNextcloud = (flowId: string, corpusRoot: string) => nextcloudCall<StorageSaveResult & { pending?: boolean }>('/api/integrations/storage/nextcloud/poll', { flowId, corpusRoot });
-export interface StorageEntry { name: string; path: string; isDir: boolean; size: number | null; ext: string }
-export const browseStorage = (path: string) => getJson<{ entries: StorageEntry[] }>(`/api/integrations/storage/files${path ? `/${path.split('/').map(encodeURIComponent).join('/')}` : ''}`);
 export const deleteProjectImage = (id: string, assetId: string) =>
   apiFetch(`/api/projects/${encodeURIComponent(id)}/assets/${encodeURIComponent(assetId)}`, { method: 'DELETE' })
     .then((r) => { if (!r.ok) throw new Error('could not remove that image'); });
@@ -304,10 +311,6 @@ export const syncProjectSources = (id: string, options: { storageRetry?: boolean
   postJson<{ files: { name: string; source: string | null; bytes: number }[]; skipped: { folder: string; file?: string; reason: string; code?: string; retained?: boolean }[] }>(
     `/api/projects/${encodeURIComponent(id)}/sources/sync?background=1`, {},
     options.storageRetry ? { [STORAGE_RETRY_HEADER]: '1' } : {});
-/** Create one directory in connected storage. */
-export const createStorageFolder = (path: string) =>
-  postJson<{ path: string; existed: boolean }>('/api/integrations/storage/folder', { path });
-export const readStorageFile = (path: string) => postJson<{ name: string; content: string; truncated: boolean }>('/api/integrations/storage/file', { path });
 export const completeRecovery = (token: string, password: string) => postJson<{ ok: true }>('/api/auth/recovery/complete', { token, password });
 
 /** Prefer the server's own {error} message over a bare status code — the
@@ -316,9 +319,10 @@ export const completeRecovery = (token: string, password: string) => postJson<{ 
 /** The longest wait (seconds) shown for a throttle, whatever the server or a proxy asks (#2255). */
 export const RETRY_AFTER_CAP_SECONDS = 86400;
 /** The error for a failed request: the server's message, and its stable `code` when it sent one (#1428). */
-async function failureFromResponse(res: Response, fallback: string): Promise<Error & { code?: string; retryAfter?: number }> {
+async function failureFromResponse(res: Response, fallback: string): Promise<Error & { code?: string; retryAfter?: number; status?: number }> {
   const payload = await res.clone().json().catch(() => null) as { error?: unknown; code?: unknown; retryAfter?: unknown } | null;
-  const err: Error & { code?: string; retryAfter?: number } = failureWithCode(typeof payload?.error === 'string' && payload.error ? payload.error : `${fallback}: ${res.status}`, payload?.code);
+  const err: Error & { code?: string; retryAfter?: number; status?: number } = failureWithCode(typeof payload?.error === 'string' && payload.error ? payload.error : `${fallback}: ${res.status}`, payload?.code);
+  err.status = res.status;
   // #2252: a throttle's wait in seconds (storageThrottled: body field, and the Retry-After header) so the screen can say how long.
   const raw = res.headers?.get?.('retry-after');
   // Plain decimal seconds only: Number() would also read '0x10', '1e3' and ' 5 ' (an HTTP date is not a wait here).
@@ -338,14 +342,14 @@ async function describeFailure(res: Response, fallback: string): Promise<string>
   return `${fallback}: ${res.status}`;
 }
 
-async function getJson<T>(url: string): Promise<T> {
+export async function getJson<T>(url: string): Promise<T> {
   const res = await apiFetch(url);
   // Keeps the server's stable `code` (#2232: `diaryUnavailable`) so the screen can word it itself.
   if (!res.ok) throw await failureFromResponse(res, `GET ${url} failed`);
   return res.json() as Promise<T>;
 }
 
-async function postJson<T>(url: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
+export async function postJson<T>(url: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
   const res = await apiFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
@@ -367,7 +371,7 @@ async function postJson<T>(url: string, body: unknown, headers: Record<string, s
   return res.json() as Promise<T>;
 }
 
-async function putJson<T>(url: string, body: unknown): Promise<T> {
+export async function putJson<T>(url: string, body: unknown): Promise<T> {
   const res = await apiFetch(url, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -390,7 +394,7 @@ export function fetchProviders(): Promise<{ providers: Provider[] }> {
   return getJson<unknown>('/api/providers').then(parseProviders);
 }
 
-export function createProvider(body: { label: string; baseUrl: string; apiKey?: string; defaultModel?: string; shared?: boolean; contextTokens?: number | null; capabilities?: ProviderCapabilities }): Promise<Provider> {
+export function createProvider(body: { label: string; baseUrl: string; apiKey?: string; defaultModel?: string; shared?: boolean; contextTokens?: number | null; capabilities?: ProviderCapabilities; driver?: string | null; machineId?: string | null; enabled?: boolean }): Promise<Provider> {
   return postJson('/api/providers', body);
 }
 /** Edit in place (#535). Leave `apiKey` out to keep the stored key; `contextTokens: null` clears it. */
@@ -518,24 +522,6 @@ export type RoutingModeId = 'local' | 'cloud' | 'hybrid';
 /** #1007: a chat's or project's own routing mode (the cloud provider and models stay the account's). */
 export interface ProjectRoutingMode { mode: RoutingModeId; whenSensitive: 'ask' | 'local' }
 
-/** #1009: a stored provider's model ids, fetched and cached by the server with the stored key.
- *  `refresh` skips the server's cache. The key itself never reaches the browser. */
-export async function fetchProviderModels(providerId: string, refresh = false): Promise<{ models: string[]; cached?: boolean; fetchedAt?: number; throttled?: boolean }> {
-  // #1862: the ChatGPT connection's plain list is the one shared read above, not a second request for the same data.
-  if (!refresh && providerId === 'chatgpt-oauth') { const r = await fetchChatGptModels(); return { models: Array.isArray(r.models) ? r.models.filter((m): m is string => typeof m === 'string') : [], cached: r.cached, fetchedAt: r.fetchedAt }; }
-  if (refresh && providerId === 'chatgpt-oauth') invalidateCached(CHATGPT_MODELS_KEY);
-  const r = await apiFetch(`/api/providers/${encodeURIComponent(providerId)}/models${refresh ? '?refresh=1' : ''}`);
-  const body = await r.json().catch(() => ({})) as { models?: unknown; cached?: boolean; fetchedAt?: number; error?: string; throttled?: unknown };
-  // #1857: a refresh pressed again within the server's window is "wait", not a failure (as for the model popup, #1306).
-  if (refresh && r.status === 429) return { models: [], throttled: true };
-  if (!r.ok) throw new Error(body.error || `provider models ${r.status}`);
-  return { models: Array.isArray(body.models) ? body.models.filter((m): m is string => typeof m === 'string') : [], cached: body.cached, fetchedAt: body.fetchedAt, ...(body.throttled === true ? { throttled: true } : {}) };
-}
-
-export async function saveAllowedRoutingModes(allowed: ('local' | 'cloud' | 'hybrid')[]): Promise<{ allowed: ('local' | 'cloud' | 'hybrid')[] }> {
-  return putJson('/api/routing-mode/allowed', { allowed });
-}
-
 export interface McpServerStatus {
   checkedAt?: number | null;
   missingCurated?: number;
@@ -602,6 +588,14 @@ export async function setAutoRoles(roles: AutoRoles): Promise<{ configured: bool
 /** A whole-list chat save; `skipped` lists ids another list holds, which were not saved (#765). */
 export type ListSaveResult = { ok: true; skipped?: string[] };
 
+export async function fetchProjectChats(projectId: string, signal?: AbortSignal): Promise<ChatMeta[]> {
+  const url = `/api/projects/${encodeURIComponent(projectId)}/chats`;
+  const res = await apiFetch(url, { signal });
+  if (!res.ok) throw await failureFromResponse(res, `GET ${url} failed`);
+  const data = await res.json() as { chats?: ChatMeta[] };
+  return Array.isArray(data?.chats) ? data.chats : [];
+}
+
 export function saveProjectChats(projectId: string, chats: ChatMeta[]): Promise<ListSaveResult> {
   return postJson(`/api/projects/${encodeURIComponent(projectId)}/chats`, { chats });
 }
@@ -618,13 +612,6 @@ export function deleteChat(projectId: string, chatId: string): Promise<{ ok: tru
 
 export function fetchStats(): Promise<LiveStats> {
   return getJson('/api/stats');
-}
-
-export function fetchHealth(): Promise<HealthState> {
-  return getJson<HealthState>('/api/health').then((health) => ({
-    ...health,
-    inferenceUp: health.inferenceUp ?? health.lemonadeUp ?? null,
-  }));
 }
 
 export function fetchInstalledModels(): Promise<InstalledModel[]> {

@@ -128,10 +128,10 @@ export function DeviceSection({ machine, name, stale = false }: { machine: Devic
   );
 }
 
-/** The card for the computer this app runs on: its own readings, named as this server, with a line saying chat models may run elsewhere. */
-export function ServerCard({ machine, stale = false }: { machine: DeviceMachine; stale?: boolean }) {
+/** The card for the computer this app runs on: its own readings, named from the server host when known or "This server" on older servers, with a line saying chat models may run elsewhere. */
+export function ServerCard({ machine, stale = false, hostName = null }: { machine: DeviceMachine; stale?: boolean; hostName?: string | null }) {
   const t = useT();
-  const name = t('engine.dev.thisServer');
+  const name = hostName?.trim() || t('engine.dev.thisServer');
   return (
     <Card data-device-card="server">
       <CardHeader><CardTitle>{name}</CardTitle></CardHeader>

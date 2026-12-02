@@ -8,9 +8,10 @@ import {
 } from '../components/ui/alert-dialog';
 import { commitStorageImport, fetchStorageKind, fetchStorageStatus, previewStorageImport } from '../data/diary-api';
 import {
-  backupLine, filesText, healthOf, importConsequence, showsImportOffer, sizeText, storageNotice,
+  backupLine, filesText, healthOf, importConsequence, showsImportOffer, storageNotice,
   type Health, type ImportPreview,
 } from '../lib/diary-storage-model';
+import { sizeText } from '../lib/upload-words';
 import { storagePollDelayMs } from '../../shared/diary-storage-poll';
 import { ShellContext } from '../shell/shell-context';
 import { formatDateTime } from '../i18n/format';

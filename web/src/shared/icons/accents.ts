@@ -68,9 +68,3 @@ export const ICON_ACCENTS: Record<string, IconAccent> = {
   'search-x': { stroke: [0, 1] },                 // the cross in the lens
 };
 
-/** Glyphs that are one shape (or only arrows/marks): no inner part, one colour in both tones. */
-export const PLAIN_GLYPHS: readonly string[] = [
-  'paperclip', 'wrench', 'message-square', 'code', 'plus', 'search', 'puzzle', 'folder-open', 'arrow-left', 'arrow-right',
-  'arrow-up', 'arrow-down', 'x', 'user', 'user-round', 'chevron-down', 'chevron-left', 'chevron-right', 'moon', 'ellipsis',
-  'activity', 'lock', 'circle', 'check', 'refresh-cw', 'hand', 'list',
-];

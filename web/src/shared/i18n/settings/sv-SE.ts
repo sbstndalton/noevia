@@ -916,6 +916,12 @@ export const SV_SE_SETTINGS: SettingsCatalogue = {
   'features.item.enginePlacementApply.description': "Låter administratörer ändra var en modell körs, i Motorvyn. Ändringen sparas i modellens inställningar. Kräver att Motorvyn är påslagen. Av tills du slår på den.",
   'features.item.perChatModel.label': "Modell per chatt",
   'features.item.perChatModel.description': "Låter dig välja en modell, eller Auto, för en enskild chatt, även fria chattar. Valet sparas med chatten. När funktionen är avstängd följer en fri chatt din standardroutning.",
+  'features.item.specialistRuns.label': "Direktkörningar för assistenter",
+  'features.item.specialistRuns.description': "Strömmar en assistents svar direkt på Assistent-sidan med pågående steg, verktygsanrop och sparade Space-sidor, i stället för att öppna en separat chatt. Av tills den slås på.",
+  'features.item.agents.label': 'Agenter',
+  'features.item.agents.description': "Visar området Agenter när servern kör agenter för det här kontot. Av tills servern slår på det.",
+  'features.item.aiProviders.label': 'AI-leverantörer',
+  'features.item.aiProviders.description': "Visar avsnittet Leverantörer på AI-sidan för administratörer. Av tills servern slår på det.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inferensmaskiner",
   "settings.keywords.machines": "maskiner maskin pi raspberry rock lan tailscale fjärr värd embedding reranker beslut",
@@ -1056,4 +1062,6 @@ export const SV_SE_SETTINGS: SettingsCatalogue = {
   "machines.error.invalidModel": "Välj modellen som den här maskinen erbjuder för rollen.",
   "machines.error.unknownModel": "Den maskinen erbjuder inte den här modellen på den porten. Hitta modellerna igen.",
   "machines.error.machineUnreachable": "Maskinen svarade inte på den porten. Kontrollera att den är på och erbjuder modeller där.",
+  "features.item.aiPane.label": "AI-panel",
+  "features.item.aiPane.description": "Visar den samlade AI-ytan för leverantörer, modeller och maskinrouting när leverantörsstatus är aktiverad. Av tills den slås på.",
 };

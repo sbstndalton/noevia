@@ -5,7 +5,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { PREFERENCES_CHANGED, currentPreferences } from '../../shared/user-preferences';
 import { resolveInterfaceLocale } from '../../shared/i18n/core';
 import { startInterfaceLanguage } from '../../shared/i18n';
-import { BASE_LOCALE, getVersion, isReady, subscribe, translate, translatePlural, wantLocale, whenReady } from './registry';
+import { BASE_LOCALE, getVersion, isReady, subscribe, translate, translatePlural, wantLocale } from './registry';
 import type { Params } from './registry';
 import type { V2Key, V2PluralKey } from './keys';
 
@@ -81,8 +81,5 @@ export function startLanguage(): void {
   window.addEventListener(PREFERENCES_CHANGED, apply);
   window.addEventListener('languagechange', apply);
 }
-
-/** Resolves when the current language's translations are in memory (or have failed), within a timeout. */
-export function languageReady(timeoutMs?: number): Promise<boolean> { return whenReady(activeLocale(), timeoutMs); }
 
 export { BASE_LOCALE };

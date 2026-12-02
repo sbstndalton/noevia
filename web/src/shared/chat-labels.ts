@@ -15,9 +15,6 @@ export const AUTO_PENDING_LABEL = 'Auto (Fast/Smart)';
  *  LEGACY_CODE_TASK_SENDER instead; both are drawn the same. */
 export const CODE_TASK_SENDER = 'Task';
 export const CODE_TASK_SENDERS: readonly string[] = [CODE_TASK_SENDER, LEGACY_CODE_TASK_SENDER];
-/** Every language-neutral sender token the app stores or draws: the routed Auto labels, the
- *  pending Auto label and the Stopped token (#626, #643). Each one has a translation. */
-export const SENDER_TOKENS: readonly string[] = [...ROUTES.map((r) => `Auto (${r})`), AUTO_PENDING_LABEL, 'Stopped', ...CODE_TASK_SENDERS];
 
 /** "Auto (fast)" -> "Auto (Schnell)"; "Auto (Fast/Smart)" -> "Auto (Schnell/Smart)"; "Stopped" -> "Gestoppt";
  *  any other label (a model name) as it is. */

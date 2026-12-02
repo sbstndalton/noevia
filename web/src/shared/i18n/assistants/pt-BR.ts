@@ -173,4 +173,6 @@ export const PT_BR_ASSISTANTS: AssistantsCatalogue = {
   'pageSave.group': "Salvar uma página",
   'pageSave.checking': "Verificando onde será salva…",
   'pageSave.unverified': "Não foi possível verificar o destino (id do Espaço: {space}). Só é salva se for um dos Espaços deste assistente.",
+  'pageSave.stoppedInFlight': "Interrompido ao salvar. A página já pode ter sido salva.",
+  'pageSave.openSpace': "Abrir Espaço",
 };

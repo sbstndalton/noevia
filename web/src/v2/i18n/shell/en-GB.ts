@@ -110,5 +110,6 @@ export const EN_GB_SHELL = {
   "shell.more.app": "App",
   "shell.signOutFailed": "Could not sign out. Please retry.",
   "rail.searchChatsFailed": "Could not search chats. Try again.",
+  "shell.nav.ai": "AI",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

@@ -62,20 +62,3 @@ export function startInterfaceLanguage(): void {
   window.addEventListener(PREFERENCES_CHANGED, apply);
   window.addEventListener('languagechange', apply);
 }
-
-/** Key names as printed on this locale's keyboards (Strg, Maj, Intro…); Apple uses symbols. */
-export function keyNames(t: Translate, apple: boolean): { mod: string; newline: string; enter: string } {
-  const enter = t('keys.enter');
-  return apple ? { mod: '⌘', newline: `⇧${enter}`, enter } : { mod: `${t('keys.ctrl')}+`, newline: `${t('keys.shift')}+${enter}`, enter };
-}
-
-/** Rewrites an English key combination (Ctrl+Shift+K, Shift+Enter) with the locale's key names. */
-export function localiseKeys(t: Translate, keys: string): string {
-  return keys.replace(/\bCtrl\+/g, `${t('keys.ctrl')}+`).replace(/\bShift\+/g, `${t('keys.shift')}+`).replace(/\bEnter\b/g, t('keys.enter'));
-}
-
-/** The composer's send hint in the interface language, with the locale's key names. */
-export function sendHintText(t: Translate, sendKey: 'enter' | 'mod-enter', apple: boolean): string {
-  const k = keyNames(t, apple);
-  return sendKey === 'enter' ? t('composer.hintEnter', { newline: k.newline }) : t('composer.hintMod', { mod: k.mod });
-}

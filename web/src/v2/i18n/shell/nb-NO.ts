@@ -111,4 +111,5 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.more.app": "App",
   "shell.signOutFailed": "Kunne ikke logge ut. Prøv igjen.",
   "rail.searchChatsFailed": "Kunne ikke søke i chattene. Prøv igjen.",
+  "shell.nav.ai": "KI",
 };

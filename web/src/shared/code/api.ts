@@ -1,4 +1,4 @@
-import { apiFetch } from '../api';
+import { apiFetch, postApiJson, readApiJson } from '../api';
 import { cached } from '../request-cache';
 import { announceCodeTaskAnswer } from './active-tasks';
 
@@ -116,22 +116,15 @@ export interface StartTask {
   approvePlan?: boolean;
 }
 
-async function read<T>(response: Response): Promise<T> {
-  let body: unknown = null;
-  try { body = await response.json(); } catch { /* empty */ }
-  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status });
-  return body as T;
-}
 const base = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/code`;
 /** Hiding a button is cosmetic; the server's 403 is the control. This is the second line: start, approve and cancel are never sent for an account
  *  that is not an administrator (a member can read a project's Code tab, nothing more). Off until the signed-in account says it is one. */
 let mayAct = false;
 export const setCodeActor = (isAdmin: boolean) => { mayAct = isAdmin; };
 const NOT_ADMIN = 'Only an administrator can start or answer tasks.';
-const act = (url: string, body?: unknown) => (mayAct ? post(url, body) : Promise.reject(Object.assign(new Error(NOT_ADMIN), { status: 403 })));
-const post = (url: string, body?: unknown) => apiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+const act = (url: string, body?: unknown) => (mayAct ? postApiJson(url, body) : Promise.reject(Object.assign(new Error(NOT_ADMIN), { status: 403 })));
 
-export const fetchCode = (projectId: string) => apiFetch(base(projectId)).then(r => read<CodeState>(r));
+export const fetchCode = (projectId: string) => apiFetch(base(projectId)).then(r => readApiJson<CodeState>(r));
 /** #458: `useCodeAccess` mounts once from `CodingWorkspace` and once from `Sidebar` on the same
  *  `/code` load, each independently calling `fetchCode(projectId)` to answer the same yes/no
  *  question for the same id — doubling every request in the probe sequence #450 already
@@ -141,13 +134,13 @@ export const fetchCode = (projectId: string) => apiFetch(base(projectId)).then(r
  *  `fetchCode` itself stays uncached: `CodePanel`'s own polling of task status needs a fresh
  *  answer every call, not a briefly-stale one. */
 export const fetchCodeAccess = (projectId: string) => cached(`noevia:code-access:${projectId}`, () => fetchCode(projectId));
-export const startTask = (projectId: string, body: StartTask) => act(base(projectId), body).then(r => read<{ taskId: string; branch: string }>(r));
-export const fetchTask = (projectId: string, id: string) => apiFetch(`${base(projectId)}/${id}`).then(r => read<CodeTask | UnreadableTask>(r));
+export const startTask = (projectId: string, body: StartTask) => act(base(projectId), body).then(r => readApiJson<{ taskId: string; branch: string }>(r));
+export const fetchTask = (projectId: string, id: string) => apiFetch(`${base(projectId)}/${id}`).then(r => readApiJson<CodeTask | UnreadableTask>(r));
 /** Both answers tell the header banner and the sidebar list at once (#2599), so they stop showing the task as waiting. */
-export const cancelTask = (projectId: string, id: string) => act(`${base(projectId)}/${id}/cancel`).then(r => read<CodeTask>(r)).then(task => { announceCodeTaskAnswer({ taskId: id, answer: 'cancel' }); return task; });
+export const cancelTask = (projectId: string, id: string) => act(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<CodeTask>(r)).then(task => { announceCodeTaskAnswer({ taskId: id, answer: 'cancel' }); return task; });
 /** Answers one named approval. A 409 means that card is gone: refresh and show what is waiting now. */
 export const decideTask = (projectId: string, id: string, approvalId: string, decision: 'approve' | 'approve_all' | 'deny') =>
-  act(`${base(projectId)}/${id}/approve`, { decision, approvalId }).then(r => read<{ ok: true }>(r)).then(done => { announceCodeTaskAnswer({ taskId: id, answer: decision }); return done; });
+  act(`${base(projectId)}/${id}/approve`, { decision, approvalId }).then(r => readApiJson<{ ok: true }>(r)).then(done => { announceCodeTaskAnswer({ taskId: id, answer: decision }); return done; });
 
 /** What a networked task reached through the egress proxy, and what it was refused, by host. */
 export type NetworkActivity = {

@@ -35,6 +35,14 @@ H=$HOME/noevia-work; D=$H/wt/noevia-web-ci; C=$H/ci-cache/noevia-web-ci; TOKF=$H
 PCRUN=$HOME/bin/pcrun
 mark() { echo "@@STEP $1 $2 $3"; }
 now() { date +%s; }
+# One run at a time: every run lays out and installs into the same $D and $C, so a second run deleted node_modules
+# under the first (2026-12-02, test:client failed with "Cannot find module 'react'"). The lock is held until this
+# script exits; a second run waits for it (up to an hour) instead of clobbering the first.
+mkdir -p "$H/locks"; exec 9>"$H/locks/noevia-web-ci.lock"
+if ! flock -n 9; then
+  echo "ci-dapc: another run is using $D; waiting for it to finish"
+  flock -w 3600 9 || { echo "ci-dapc: still busy after an hour"; mark "lock (MS02)" FAIL 3600; exit 1; }
+fi
 
 # --- Stage 1: fetch the four repos from GitHub and lay out the noevia-shaped workspace (same as ci.yml's step) -------
 t0=$(now)

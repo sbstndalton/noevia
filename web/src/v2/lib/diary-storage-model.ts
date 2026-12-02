@@ -3,7 +3,7 @@
 // is GET /api/diary/storage-status, the import is POST /api/diary/storage-import (first without a body to look, then with the
 // fingerprint it returned to copy), and the offer is only for an old Diary kept on the server's own disk.
 
-import { formatSize } from '../i18n/format';
+import { sizeText } from './upload-words';
 import { t, tPlural } from '../i18n';
 import '../i18n/diary';
 
@@ -92,7 +92,6 @@ export function readPreview(value: unknown): ImportPreview | null {
 }
 
 export const filesText = (n: number): string => tPlural('diary.st.files', n);
-export const sizeText = (bytes: number): string => formatSize(bytes);
 
 /** What the confirm box says before anything is copied: the consequence in plain words. */
 export function importConsequence(p: ImportPreview): string {

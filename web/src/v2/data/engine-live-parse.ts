@@ -95,7 +95,7 @@ export function sparkRuns(points: readonly SparkPoint[], windowMs: number, gapMs
 // ---------- Machines, models and role chips ----------
 
 export interface LiveModel { name: string; sizeGB: number | null; /** Holding its weights in memory now (loaded and not asleep). */ resident: boolean; /** The server's own system-model flag. */ system: boolean }
-export interface LiveMachine { id: string; builtIn?: boolean; name: string | null }
+export interface LiveMachine { id: string; builtIn?: boolean; kind?: 'server' | 'engine'; engineHost?: boolean; roles?: string[]; name: string | null }
 export interface LiveService { id: string; machine: string; model?: string | null }
 export type LiveRoles = Partial<Record<'fast' | 'smart' | 'vision' | 'code' | 'creative', string | null | undefined>>;
 export type LiveAssigned = Partial<Record<'embedding' | 'reranker' | 'decision' | 'sensitivity', string | null | undefined>>;
@@ -103,7 +103,7 @@ export type LiveHealth = 'up' | 'down' | 'unreachable' | 'idle' | 'unknown';
 
 /** `resident` is null when the model is not in this server's installed list (a model on another machine): loaded or not is then not known here. */
 export interface LiveEntry { name: string; chips: ChipId[]; resident: boolean | null; sizeGB: number | null }
-export interface LiveCard { id: string; name: string | null; builtIn: boolean; health: LiveHealth; entries: LiveEntry[] }
+export interface LiveCard { id: string; name: string | null; builtIn: boolean; kind?: 'server' | 'engine'; engineHost?: boolean; roles?: string[]; isEngine: boolean; health: LiveHealth; entries: LiveEntry[] }
 
 const SERVICE_CHIP: Record<string, ChipId> = { chatFast: 'fast', chatSmart: 'smart', chatCode: 'code', chatCreative: 'creative', vision: 'vision', embedding: 'embedding', reranker: 'reranker', decision: 'decision', sensitivity: 'decision' };
 
@@ -126,23 +126,30 @@ function localModelFor(service: string, roles: LiveRoles | null, assigned: LiveA
 
 const healthOf = (v: unknown): LiveHealth => (v === 'up' || v === 'down' || v === 'unreachable' || v === 'idle' ? v : 'unknown');
 
+function isEngineHostMachine(m: LiveMachine): boolean {
+  if (m.kind === 'server' || m.id === 'web') return false;
+  if (m.engineHost === true || m.roles?.includes('engine') || (m.id === 'engine' && m.builtIn === true)) return true;
+  return m.builtIn === true;
+}
+
 /** One card per machine. A machine lists the models its services use (with the chip for each role) and, for the machine this server runs on, the
  *  models loaded now. The system chip is the server's flag on the installed row, found by the model's name; a name alone never makes one. */
 export function buildCards(input: { machines: readonly LiveMachine[]; services: readonly LiveService[]; health?: Record<string, string> | null; roles: LiveRoles | null; assigned: LiveAssigned; installed: readonly LiveModel[] }): LiveCard[] {
   const byName = new Map(input.installed.map((m) => [m.name, m] as const));
   return input.machines.map((machine) => {
     const builtIn = machine.builtIn === true;
-    const here = input.services.filter((s) => s.machine === machine.id || (builtIn && s.machine === 'local'));
+    const isEngine = isEngineHostMachine(machine);
+    const here = input.services.filter((s) => s.machine === machine.id || (isEngine && s.machine === 'local'));
     const found = new Map<string, Set<ChipId>>();
     const add = (name: string, chip?: ChipId) => { let set = found.get(name); if (!set) { set = new Set(); found.set(name, set); } if (chip) set.add(chip); };
     for (const s of here) {
       const chip = SERVICE_CHIP[s.id];
       if (!chip) continue;
-      const name = typeof s.model === 'string' && s.model ? s.model : builtIn ? localModelFor(s.id, input.roles, input.assigned) : null;
+      const name = typeof s.model === 'string' && s.model ? s.model : isEngine ? localModelFor(s.id, input.roles, input.assigned) : null;
       if (name) add(name, chip);
     }
-    if (builtIn) {
-      // What this machine has loaded now, with the roles the server says that model holds (a role set without a machine service still counts).
+    if (isEngine) {
+      // What the engine host has loaded now, with the roles the server says that model holds (a role set without a machine service still counts).
       for (const m of input.installed) {
         if (!m.resident) continue;
         add(m.name);
@@ -158,7 +165,17 @@ export function buildCards(input: { machines: readonly LiveMachine[]; services: 
       if (row?.system) set.add('system');
       return { name, chips: CHIP_ORDER.filter((c) => set.has(c)), resident: row ? row.resident : null, sizeGB: row ? row.sizeGB : null };
     }).sort((a, b) => Number(b.resident === true) - Number(a.resident === true) || a.name.localeCompare(b.name));
-    return { id: machine.id, name: machine.name, builtIn, health: healthOf(input.health?.[machine.id]), entries };
+    return {
+      id: machine.id,
+      name: machine.name,
+      builtIn,
+      ...(machine.kind ? { kind: machine.kind } : {}),
+      ...(machine.engineHost !== undefined ? { engineHost: machine.engineHost } : {}),
+      ...(machine.roles ? { roles: machine.roles } : {}),
+      isEngine,
+      health: healthOf(input.health?.[machine.id]),
+      entries,
+    };
   });
 }
 

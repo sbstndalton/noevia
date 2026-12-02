@@ -916,6 +916,12 @@ export const PT_BR_SETTINGS: SettingsCatalogue = {
   'features.item.enginePlacementApply.description': "Permite que administradores mudem onde um modelo roda, na Visão do motor. A mudança é salva nas configurações do modelo. Exige que a Visão do motor esteja ativada. Desativada até você ativá-la.",
   'features.item.perChatModel.label': "Modelo por chat",
   'features.item.perChatModel.description': "Permite escolher um modelo, ou Auto, para um único chat, inclusive chats livres. A escolha é salva com o chat. Quando está desativada, um chat livre usa seu roteamento padrão.",
+  'features.item.specialistRuns.label': "Execuções ao vivo de assistentes",
+  'features.item.specialistRuns.description': "Transmite a resposta de um assistente diretamente na página Assistentes com etapas ao vivo, chamadas de ferramentas e páginas de Space salvas, em vez de abrir um chat separado. Desativada até ser ativada.",
+  'features.item.agents.label': 'Agentes',
+  'features.item.agents.description': "Mostra a área Agentes quando o servidor executa agentes para esta conta. Desativado até o servidor ativá-lo.",
+  'features.item.aiProviders.label': 'Provedores de IA',
+  'features.item.aiProviders.description': "Mostra a seção Provedores na página IA para administradores. Desativado até o servidor ativá-lo.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Máquinas de inferência",
   "settings.keywords.machines": "máquinas máquina pi raspberry rock lan tailscale remoto host embedding reranker decisão",
@@ -1056,4 +1062,6 @@ export const PT_BR_SETTINGS: SettingsCatalogue = {
   "machines.error.invalidModel": "Escolha o modelo que esta máquina oferece para a função.",
   "machines.error.unknownModel": "Essa máquina não oferece este modelo nessa porta. Busque os modelos de novo.",
   "machines.error.machineUnreachable": "A máquina não respondeu nessa porta. Verifique se está ligada e oferecendo modelos ali.",
+  "features.item.aiPane.label": "Painel de IA",
+  "features.item.aiPane.description": "Mostra a tela única de IA para provedores, modelos e roteamento de máquinas quando o status de provedores está ativado. Desativada até ser ativada.",
 };

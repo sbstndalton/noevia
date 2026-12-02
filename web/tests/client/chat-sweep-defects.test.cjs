@@ -7,24 +7,30 @@ const path = require('node:path');
 
 const read = (p) => fs.readFileSync(path.join(__dirname, '../../', p), 'utf8');
 const hook = read('src/v2/data/use-chat.ts');
+const streams = read('src/v2/data/chat-streams.ts');
 const chat = read('src/v2/surfaces/Chat.tsx');
 const en = read('src/v2/i18n/chat/en-GB.ts');
 const sendBody = hook.slice(hook.indexOf('const send = useCallback'), hook.indexOf('const stop = useCallback'));
 // The part of send() that runs before its first await: the guard and the stream start must both be here.
-const sendHead = sendBody.slice(0, sendBody.indexOf('await upsertChat('));
+const sendHead = sendBody.slice(0, sendBody.indexOf('await startChatStream('));
+const streamSendBody = streams.slice(streams.indexOf('export async function startChatStream'), streams.indexOf('export function stopChatStream'));
+const streamSendHead = streamSendBody.slice(0, streamSendBody.indexOf('await opts.upsertChat('));
 
-test('defect 1: a save is gated on the chat that is open, so a reply that ends after a chat switch saves nothing', () => {
-  assert.match(hook, /const persist = useCallback\(\(id: string, msgs: Message\[\]\) => \{\s*\n\s*if \(loadedFor\.current !== id\) return;/);
+test('defect 1: each stream persists under its own entry chatId and revision, and switching chats never aborts or drops it', () => {
+  assert.doesNotMatch(hook, /abort\.current\?\.abort\(\)/);
+  assert.doesNotMatch(hook, /if \(loadedFor\.current !== id\) return;/);
+  assert.match(streams, /function persistEntry\(entry: ChatStreamEntry, msgs: Message\[\]\): void \{[\s\S]*?chatId: entry\.chatId,[\s\S]*?getRevision: \(\) => entry\.revision,/);
 });
 
 test('defect 2: the streaming guard is set before the await that saves the user turn', () => {
-  assert.ok(sendHead.includes('abort.current = controller'), 'the controller is registered before the first await');
-  assert.match(sendHead, /setStreaming\(true\)/);
-  assert.doesNotMatch(sendHead, /&& streaming\)/, 'the guard reads the ref, not the render-time state');
+  assert.ok(streamSendHead.includes('acquireEntry(chatId, initialMessages, controller'), 'the controller is registered before the first await');
+  assert.match(streamSendHead, /markChatStreaming\(chatId, true\)/);
+  assert.doesNotMatch(sendHead, /&& streaming\)/, 'the guard reads the manager, not the render-time state');
+  assert.match(sendHead, /if \(isChatStreaming\(chatId\)\) return;/);
 });
 
 test('defect 3: three save conflicts surface through the save error path instead of dropping the save', () => {
-  assert.match(hook, /attempt\+\+\) \{[\s\S]*?\}\s*(\/\/[^\n]*\n\s*)*throw new Error\(/);
+  assert.match(streams, /attempt\+\+\) \{[\s\S]*?\}\s*(\/\/[^\n]*\n\s*)*throw new Error\(/);
 });
 
 test('defect 4: switching from a loading chat to a new chat clears the loading flag', () => {

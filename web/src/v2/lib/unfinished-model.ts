@@ -16,7 +16,7 @@ export function effectiveShowUnfinished(stored: boolean, isAdmin: boolean): bool
   return stored && isAdmin;
 }
 
-export type SurfaceId = 'chat' | 'agents' | 'projects' | 'diary' | 'engine' | 'spaces' | 'assistants';
+export type SurfaceId = 'chat' | 'agents' | 'projects' | 'diary' | 'engine' | 'spaces' | 'assistants' | 'ai';
 
 export interface NavFacts {
   /** The effective switch (stored value and administrator). */
@@ -29,6 +29,8 @@ export interface NavFacts {
   spacesAvailable?: boolean;
   /** Same for `/api/specialists` (Assistants). */
   assistantsAvailable?: boolean;
+  /** Admin-only single-pane AI surface: `aiPane` + `aiProviders` on and `/api/providers/drivers` + `/status` answered. */
+  aiAvailable?: boolean;
 }
 
 /**
@@ -42,11 +44,12 @@ export function surfaceVisible(surface: SurfaceId, f: NavFacts): boolean {
     case 'diary': return f.unfinished || f.diaryEnabled;
     case 'spaces': return f.spacesAvailable === true;
     case 'assistants': return f.assistantsAvailable === true;
+    case 'ai': return f.isAdmin && f.aiAvailable === true;
     default: return true;
   }
 }
 
-const SURFACE_NAMES: [SurfaceId, string][] = [['chat', 'Chat'], ['agents', 'Agents'], ['projects', 'Projects'], ['diary', 'Diary'], ['spaces', 'Spaces'], ['assistants', 'Assistants'], ['engine', 'Engine']];
+const SURFACE_NAMES: [SurfaceId, string][] = [['chat', 'Chat'], ['agents', 'Agents'], ['projects', 'Projects'], ['diary', 'Diary'], ['spaces', 'Spaces'], ['assistants', 'Assistants'], ['ai', 'AI'], ['engine', 'Engine']];
 
 /** The surfaces this person can open, in rail order, as one line ("Chat, Projects, Diary, Engine"): what Settings > Layout lists under Surfaces. */
 export function surfaceListHint(f: NavFacts, nameOf: (id: SurfaceId) => string = (id) => SURFACE_NAMES.find(([s]) => s === id)?.[1] ?? id): string {

@@ -6,6 +6,7 @@ import { invalidateCached } from '../../shared/request-cache';
 import { enqueueKeyed, upsertChatMeta } from '../../shared/chat-save';
 import { skippedChatIds, withoutSkipped } from '../../shared/list-save';
 import type { ChatFrame, ChatMeta, Project } from '../../shared/types';
+import { cancelChatStream } from './chat-streams';
 import '../i18n/shell';
 import { t } from '../i18n';
 import { formatMonthDay, formatWeekday } from '../i18n/format';
@@ -135,16 +136,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     await writeList(projectId, upsertChatMeta(list, chatId, make));
   }), []);
 
-  const deleteChat = useCallback((chat: ChatRow) => run(chat.projectId, async () => {
-    await (chat.projectId ? deleteProjectChat(chat.projectId, chat.id) : deleteFreeChat(chat.id));
-    // Before the first successful read, bumping would drop the read that waiting writers depend on (a pre-load read may still show the chat until the next read).
-    if (listsReady.current) request.current += 1;
-    if (chat.projectId === null) { freeRef.current = freeRef.current.filter((c) => c.id !== chat.id); setFreeChats(freeRef.current); }
-    else {
-      projectsRef.current = projectsRef.current.map((p) => (p.id === chat.projectId ? { ...p, chats: (p.chats || []).filter((c) => c.id !== chat.id) } : p));
-      setProjects(projectsRef.current);
-    }
-  }), []);
+  const deleteChat = useCallback((chat: ChatRow) => {
+    cancelChatStream(chat.id);
+    return run(chat.projectId, async () => {
+      await (chat.projectId ? deleteProjectChat(chat.projectId, chat.id) : deleteFreeChat(chat.id));
+      // Before the first successful read, bumping would drop the read that waiting writers depend on (a pre-load read may still show the chat until the next read).
+      if (listsReady.current) request.current += 1;
+      if (chat.projectId === null) { freeRef.current = freeRef.current.filter((c) => c.id !== chat.id); setFreeChats(freeRef.current); }
+      else {
+        projectsRef.current = projectsRef.current.map((p) => (p.id === chat.projectId ? { ...p, chats: (p.chats || []).filter((c) => c.id !== chat.id) } : p));
+        setProjects(projectsRef.current);
+      }
+    });
+  }, []);
 
   const moveChat = useCallback((chat: ChatRow, projectId: string | null) => run(chat.projectId, async () => {
     await moveChatToProject(chat.id, projectId);

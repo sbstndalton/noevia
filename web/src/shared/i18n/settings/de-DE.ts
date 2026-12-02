@@ -916,6 +916,12 @@ export const DE_DE_SETTINGS: SettingsCatalogue = {
   'features.item.enginePlacementApply.description': "Erlaubt Administratoren, in der Engine-Ansicht zu ändern, wo ein Modell läuft. Die Änderung wird in den Einstellungen des Modells gespeichert. Setzt voraus, dass die Engine-Ansicht eingeschaltet ist. Aus, bis du es einschaltest.",
   'features.item.perChatModel.label': "Modell pro Chat",
   'features.item.perChatModel.description': "Erlaubt es, für einen einzelnen Chat ein Modell oder Auto zu wählen, auch für freie Chats. Die Auswahl wird mit dem Chat gespeichert. Ist die Funktion aus, folgt ein freier Chat deiner Standard-Weiterleitung.",
+  'features.item.specialistRuns.label': "Live-Läufe für Assistenten",
+  'features.item.specialistRuns.description': "Streamt die Antwort eines Assistenten direkt auf der Assistenten-Seite mit Live-Schritten, Werkzeugaufrufen und gespeicherten Space-Seiten, statt einen eigenen Chat zu öffnen. Aus, bis eingeschaltet.",
+  'features.item.agents.label': 'Agenten',
+  'features.item.agents.description': "Zeigt den Bereich Agenten, wenn der Server Agenten für dieses Konto ausführt. Aus, bis der Server ihn einschaltet.",
+  'features.item.aiProviders.label': 'KI-Anbieter',
+  'features.item.aiProviders.description': "Zeigt für Administratoren den Bereich Anbieter auf der KI-Seite. Aus, bis der Server ihn einschaltet.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inferenz-Rechner",
   "settings.keywords.machines": "rechner maschine pi raspberry rock lan tailscale entfernt host embedding reranker entscheidung",
@@ -1056,4 +1062,6 @@ export const DE_DE_SETTINGS: SettingsCatalogue = {
   "machines.error.invalidModel": "Wähle das Modell, das dieser Rechner für die Rolle bereitstellt.",
   "machines.error.unknownModel": "Dieser Rechner stellt dieses Modell an diesem Port nicht bereit. Suche seine Modelle erneut.",
   "machines.error.machineUnreachable": "Der Rechner hat an diesem Port nicht geantwortet. Prüfe, ob er läuft und dort Modelle bereitstellt.",
+  "features.item.aiPane.label": "KI-Bereich",
+  "features.item.aiPane.description": "Zeigt die zentrale KI-Oberfläche für Anbieter, Modelle und Rechnerzuordnung, wenn Anbieterstatus aktiv ist. Aus, bis eingeschaltet.",
 };

@@ -14,14 +14,21 @@ export function dateInText(text: string): string | null {
   const d = new Date(`${result}T12:00:00`);
   return !Number.isNaN(d.valueOf()) && localDay(d) === result ? result : null;
 }
+/** A month log or day file split by day. A `# `/`## ` line with a date opens that day. An undated `## ` line closes the
+ *  day only when a `## ` date line opened it (a month file's `## Open questions` after `## July 9`); under a `# ` date
+ *  line it is a section inside the day (`## Notes` under the server's `# 2026-12-01`, noevia-services#255 R1). An
+ *  undated `# ` line never closes a day, and nothing closes the day of a file named by its date (`fallback`). */
 export function splitDays(text: string, fallback: string | null = null): Record<string, string> {
   const result: Record<string, string> = {};
   let current = fallback;
+  let dayLevel = 0; // level of the heading that opened `current`; 0 = no heading (the fallback day)
   for (const line of text.split('\n')) {
-    if (/^#{1,2} /.test(line)) {
+    const heading = /^(#{1,2}) /.exec(line);
+    if (heading) {
+      const level = heading[1].length;
       const date = dateInText(line);
-      if (date) current = date;
-      else if (/^## /.test(line)) current = null;
+      if (date) { current = date; dayLevel = level; }
+      else if (level === 2 && dayLevel === 2) current = null;
     }
     if (current) result[current] = (result[current] || '') + line + '\n';
   }

@@ -21,6 +21,11 @@ function makeWorld({ spaces = true, assistants = true, workspace } = {}) {
   w.handler = (rel, method, body) => {
     const u = new URL(rel, 'http://x'); const p = u.pathname;
     if (p === '/api/workspace') return w.workspace;
+    const pc = /^\/api\/projects\/([^/]+)\/chats$/.exec(p);
+    if (pc && method === 'GET') {
+      const proj = (w.workspace.projects || []).find((x) => x.id === decodeURIComponent(pc[1]));
+      return proj ? { chats: proj.chats || [] } : json({ error: 'no such project' }, 404);
+    }
     if (p.startsWith('/api/spaces') || p.startsWith('/api/specialists')) w.calls.push({ method, url: rel, body });
     if (p === '/api/toolboxes') return { toolboxes: [{ id: 'web', label: 'Web search', description: 'Search the web', source: 'builtin', toolCount: 1, estTokens: 10 }, { id: 'files', label: 'Files', description: 'Read files', source: 'builtin', toolCount: 2, estTokens: 20 }], mcp: {} };
     if (p === '/api/spaces' || p.startsWith('/api/spaces/')) {

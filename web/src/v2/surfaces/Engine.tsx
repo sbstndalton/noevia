@@ -24,7 +24,7 @@ import type { InstalledModel, UsageSummary } from '../../shared/types';
 import type { AutoRoles } from '../../shared/api';
 import { isResident, isSleeping } from '../../shared/model-residency';
 import { drafterTargetOf, helperKindOf, isChatKindRow, isChatModelRow } from '../../shared/model-kind';
-import { engineHostName, machineDisplayName, mergeDuplicateMachines, servicesOnMachine } from '../lib/machines-view';
+import { engineHostName, machineDisplayName, machineTitleTipKey, mergeDuplicateMachines, servicesOnMachine } from '../lib/machines-view';
 import { useShowUnfinished } from '../lib/unfinished';
 import { t, useT } from '../i18n';
 import { formatDay, formatFixed, formatSizeGB } from '../i18n/format';
@@ -616,9 +616,10 @@ function RealMachines() {
         {merged.machines.map((m) => {
           const here = servicesOnMachine(m, merged.services, merged.idMap);
           const label = machineDisplayName(m, merged.services, t('engine.mach.primaryHost'));
+          const tipKey = machineTitleTipKey(m);
           return (
             <Card key={m.id}>
-              <CardHeader><CardTitle title={m.builtIn ? t('engine.mach.primaryTip') : undefined}>{label}</CardTitle></CardHeader>
+              <CardHeader><CardTitle title={tipKey ? t(tipKey) : undefined}>{label}</CardTitle></CardHeader>
               {m.address && <span className="text-xs text-fg-subtle">{m.address}</span>}
               <div className="flex flex-col gap-1 pt-1">
                 {here.length === 0 && <span className="text-sm text-fg-subtle">{t('engine.mach.nothing')}</span>}

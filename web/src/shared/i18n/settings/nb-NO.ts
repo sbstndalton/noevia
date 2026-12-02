@@ -916,6 +916,12 @@ export const NB_NO_SETTINGS: SettingsCatalogue = {
   'features.item.enginePlacementApply.description': "Lar administratorer endre hvor en modell kjører, i Motorvisning. Endringen lagres i modellens innstillinger. Krever at Motorvisning er slått på. Av til du slår den på.",
   'features.item.perChatModel.label': "Modell per chat",
   'features.item.perChatModel.description': "Lar folk velge en modell, eller Auto, for én enkelt chat, også for frie chatter. Valget lagres sammen med chatten. Når funksjonen er av, bruker en fri chat standardrutingen din.",
+  'features.item.specialistRuns.label': "Direktekjøringer for assistenter",
+  'features.item.specialistRuns.description': "Strømmer svaret fra en assistent direkte på Assistenter-siden med fortløpende steg, verktøykall og lagrede Space-sider, i stedet for å åpne en egen chat. Av til den slås på.",
+  'features.item.agents.label': 'Agenter',
+  'features.item.agents.description': "Viser Agenter-området når serveren kjører agenter for denne kontoen. Av til serveren slår det på.",
+  'features.item.aiProviders.label': 'KI-leverandører',
+  'features.item.aiProviders.description': "Viser Leverandører-delen på KI-siden for administratorer. Av til serveren slår det på.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inferensmaskiner",
   "settings.keywords.machines": "maskiner maskin pi raspberry rock lan tailscale ekstern vert embedding reranker beslutning",
@@ -1056,4 +1062,6 @@ export const NB_NO_SETTINGS: SettingsCatalogue = {
   "machines.error.invalidModel": "Velg modellen denne maskinen tilbyr for rollen.",
   "machines.error.unknownModel": "Den maskinen tilbyr ikke denne modellen på den porten. Finn modellene igjen.",
   "machines.error.machineUnreachable": "Maskinen svarte ikke på den porten. Sjekk at den er på og tilbyr modeller der.",
+  "features.item.aiPane.label": "KI-panel",
+  "features.item.aiPane.description": "Viser den samlede KI-flaten for leverandører, modeller og maskinruting når leverandørstatus er slått på. Av til den slås på.",
 };

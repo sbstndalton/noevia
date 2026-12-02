@@ -916,6 +916,12 @@ export const NL_NL_SETTINGS: SettingsCatalogue = {
   'features.item.enginePlacementApply.description': "Laat beheerders in de Engine-weergave aanpassen waar een model draait. De wijziging wordt opgeslagen in de instellingen van het model. Vereist dat de Engine-weergave aan staat. Uit totdat je het aanzet.",
   'features.item.perChatModel.label': "Model per chat",
   'features.item.perChatModel.description': "Laat je een model, of Auto, kiezen voor één chat, ook voor losse chats. De keuze wordt bij de chat bewaard. Als dit uit staat, volgt een losse chat je standaardroutering.",
+  'features.item.specialistRuns.label': "Live-uitvoeringen voor assistenten",
+  'features.item.specialistRuns.description': "Streamt het antwoord van een assistent rechtstreeks op de Assistenten-pagina met live stappen, toolaanroepen en opgeslagen Space-pagina’s, in plaats van een aparte chat te openen. Uit totdat dit wordt aangezet.",
+  'features.item.agents.label': 'Agents',
+  'features.item.agents.description': "Toont het onderdeel Agents wanneer de server agents voor dit account uitvoert. Uit tot de server het aanzet.",
+  'features.item.aiProviders.label': 'AI-providers',
+  'features.item.aiProviders.description': "Toont de sectie Providers op de AI-pagina voor beheerders. Uit tot de server het aanzet.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inferentiemachines",
   "settings.keywords.machines": "machines machine pi raspberry rock lan tailscale extern host embedding reranker beslissing",
@@ -1056,4 +1062,6 @@ export const NL_NL_SETTINGS: SettingsCatalogue = {
   "machines.error.invalidModel": "Kies het model dat deze machine voor de rol aanbiedt.",
   "machines.error.unknownModel": "Die machine biedt dit model niet aan op die poort. Zoek de modellen opnieuw.",
   "machines.error.machineUnreachable": "De machine reageerde niet op die poort. Controleer of hij aanstaat en daar modellen aanbiedt.",
+  "features.item.aiPane.label": "AI-paneel",
+  "features.item.aiPane.description": "Toont het centrale AI-overzicht voor providers, modellen en machineroutering wanneer providerstatus is ingeschakeld. Uit totdat dit wordt aangezet.",
 };

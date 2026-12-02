@@ -87,13 +87,6 @@ export function drafterTargetOf(row: Pick<ChatKindRow, 'name' | 'targetModel'>):
   return m && m[1] ? m[1].trim() : null;
 }
 
-/** #1895: the installed models a chat could answer with. The composer pill's label is picked from this list only, so an
- *  embedding, reranking or system model that happens to be loaded is never shown as the chat's model. Same rule as
- *  pickInspectorModel (inspector-model.ts). Null (catalogue unknown) stays null. */
-export function chatGenerationModels<T extends ChatKindRow>(models: readonly T[] | null | undefined): T[] | null {
-  return models ? models.filter((m) => isChatModelRow(m)) : null;
-}
-
 /** Split benchmark sections into chat models and the rest, using the installed
  *  list's labels where a section appears there. */
 export function splitChatSections(sections: readonly string[], installed: readonly ChatKindRow[]): { chat: string[]; excluded: string[] } {

@@ -21,7 +21,7 @@ import { ProvidersSection } from '../shell/ProvidersSection';
 import { ChatGptCard } from '../shell/ChatGptSection';
 import { useFeature } from '../data/features';
 import { useChatGptAccountModels } from '../data/chatgpt-models';
-import { machineDisplayName, mergeDuplicateMachines, serviceHostLabel, servicesOnMachine } from '../lib/machines-view';
+import { isEngineHost, machineDisplayName, machineTitleTipKey, mergeDuplicateMachines, serviceHostLabel, servicesOnMachine } from '../lib/machines-view';
 import { useT, type V2Key } from '../i18n';
 import { formatCount } from '../i18n/format';
 import '../i18n/engine';
@@ -252,12 +252,13 @@ function MachinesPanel({ onChanged }: { onChanged: (v: MachinesView) => void }) 
             const here = servicesOnMachine(m, merged.services, merged.idMap);
             const h = health(m.id);
             const label = machineDisplayName(m, merged.services, t('engine.mach.primaryHost'));
+            const tipKey = machineTitleTipKey(m);
             return (
               <li key={m.id} className="flex min-w-0 flex-col gap-2 rounded-lg bg-field p-3">
                 <div className="flex min-w-0 items-start gap-2">
                   <StatusDot state={h === 'up' ? 'connected' : h === 'down' || h === 'unreachable' ? 'busy' : 'idle'} className="mt-1.5" />
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="text-sm font-medium text-fg" title={m.builtIn ? t('engine.mach.primaryTip') : undefined}>{label}</span>
+                    <span className="text-sm font-medium text-fg" title={tipKey ? t(tipKey) : undefined}>{label}</span>
                     {m.address && <span className="break-all font-mono text-xs text-fg-subtle">{m.address}</span>}
                     {h && h !== 'idle' && <span className={note}>{h === 'up' ? t('engine.mach.up') : t('engine.mach.down')}</span>}
                   </span>
@@ -324,7 +325,7 @@ function WhoAnswers({ machines, roles, models, routing, providers }: { machines:
   const isEngineLocal = (sv: MachinesView['services'][number]) => {
     const id = merged.idMap[sv.host ?? sv.machine] ?? (sv.host ?? sv.machine);
     const m = merged.machines.find((x) => x.id === id);
-    return id === 'local' || !!m?.builtIn;
+    return id === 'local' || (m ? isEngineHost(m) : false);
   };
   const rows = merged.services.filter((sv) => sv.enabled !== false).map((sv) => {
     const role = CHAT_SERVICE[sv.id];

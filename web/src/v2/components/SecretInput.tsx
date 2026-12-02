@@ -9,7 +9,7 @@ import '../i18n/account';
 const MASK = { WebkitTextSecurity: 'disc' } as CSSProperties;
 
 // Checked at render, not at load, so the answer is the browser's own. Where the mask is not drawn (older Firefox) the typed key would show in
-// clear text, so the box falls back to type=password with autocomplete=new-password: that keeps the key hidden and stops saved logins being offered.
+// clear text, so the box falls back to type=password with autocomplete=off: that keeps the key hidden without offering a generated password or saving it as a login.
 function canMaskWithCss(): boolean {
   try {
     return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc');
@@ -28,7 +28,7 @@ export function SecretInput(props: Omit<ComponentProps<typeof Input>, 'type'>) {
         {...props}
         type={cssMask || shown ? 'text' : 'password'}
         name="provider-key"
-        autoComplete={cssMask ? 'off' : 'new-password'}
+        autoComplete="off"
         autoCorrect="off"
         autoCapitalize="none"
         spellCheck={false}

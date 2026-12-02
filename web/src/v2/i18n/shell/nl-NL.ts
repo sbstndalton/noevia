@@ -111,4 +111,5 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.more.app": "App",
   "shell.signOutFailed": "Kon niet uitloggen. Probeer het opnieuw.",
   "rail.searchChatsFailed": "Chats konden niet worden doorzocht. Probeer het opnieuw.",
+  "shell.nav.ai": "AI",
 };

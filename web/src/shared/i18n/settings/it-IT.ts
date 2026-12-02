@@ -916,6 +916,12 @@ export const IT_IT_SETTINGS: SettingsCatalogue = {
   'features.item.enginePlacementApply.description': "Permette agli amministratori di cambiare dove gira un modello, nella Vista del motore. La modifica viene salvata nelle impostazioni del modello. Richiede che la Vista del motore sia attiva. Disattivata finché non la attivi.",
   'features.item.perChatModel.label': "Modello per chat",
   'features.item.perChatModel.description': "Permette di scegliere un modello, o Auto, per una sola chat, comprese le chat libere. La scelta viene salvata con la chat. Se è disattivata, una chat libera usa il tuo instradamento predefinito.",
+  'features.item.specialistRuns.label': "Esecuzioni live degli assistenti",
+  'features.item.specialistRuns.description': "Trasmette la risposta di un assistente direttamente nella pagina Assistenti con passaggi live, chiamate agli strumenti e pagine Space salvate, invece di aprire una chat separata. Disattivata finché non viene attivata.",
+  'features.item.agents.label': 'Agenti',
+  'features.item.agents.description': "Mostra l’area Agenti quando il server esegue agenti per questo account. Disattivato finché il server non lo attiva.",
+  'features.item.aiProviders.label': 'Fornitori IA',
+  'features.item.aiProviders.description': "Mostra la sezione Provider nella pagina IA per gli amministratori. Disattivato finché il server non lo attiva.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Macchine di inferenza",
   "settings.keywords.machines": "macchine macchina pi raspberry rock lan tailscale remoto host embedding reranker decisione",
@@ -1056,4 +1062,6 @@ export const IT_IT_SETTINGS: SettingsCatalogue = {
   "machines.error.invalidModel": "Scegli il modello che questa macchina offre per il ruolo.",
   "machines.error.unknownModel": "Quella macchina non offre questo modello su quella porta. Cerca di nuovo i suoi modelli.",
   "machines.error.machineUnreachable": "La macchina non ha risposto su quella porta. Controlla che sia accesa e che offra modelli lì.",
+  "features.item.aiPane.label": "Pannello IA",
+  "features.item.aiPane.description": "Mostra la vista unica IA per provider, modelli e instradamento delle macchine quando lo stato dei provider è attivo. Disattivata finché non viene attivata.",
 };

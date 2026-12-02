@@ -173,4 +173,6 @@ export const SV_SE_ASSISTANTS: AssistantsCatalogue = {
   'pageSave.group': "Spara en sida",
   'pageSave.checking': "Kontrollerar var den sparas…",
   'pageSave.unverified': "Det gick inte att kontrollera målet (utrymmes-id: {space}). Sidan sparas bara om det är ett av assistentens Utrymmen.",
+  'pageSave.stoppedInFlight': "Stoppades under sparning. Sidan kan redan vara sparad.",
+  'pageSave.openSpace': "Öppna Utrymme",
 };

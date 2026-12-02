@@ -173,4 +173,6 @@ export const DE_DE_ASSISTANTS: AssistantsCatalogue = {
   'pageSave.group': "Eine Seite speichern",
   'pageSave.checking': "Ziel wird geprüft…",
   'pageSave.unverified': "Das Ziel konnte nicht geprüft werden (Bereichs-ID: {space}). Es wird nur gespeichert, wenn es einer der Bereiche dieses Assistenten ist.",
+  'pageSave.stoppedInFlight': "Beim Speichern gestoppt. Die Seite wurde möglicherweise bereits gespeichert.",
+  'pageSave.openSpace': "Bereich öffnen",
 };

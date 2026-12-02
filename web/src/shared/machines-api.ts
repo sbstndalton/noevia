@@ -11,6 +11,12 @@ export type MachineHealthState = 'up' | 'down' | 'unreachable' | 'idle';
 export interface Machine {
   id: string;
   builtIn?: boolean;
+  /** S1-BE: 'server' for the web app host, 'engine' for inference hosts. */
+  kind?: 'server' | 'engine';
+  /** S1-BE: true on the active inference engine host (standalone 'engine' or merged added record). */
+  engineHost?: boolean;
+  /** S1-BE: model-loader self-reported hostname when available. */
+  hostname?: string | null;
   /** Real machine name when reported by the server; may be null on older servers for the built-in entry. */
   name: string | null;
   address: string | null;
@@ -49,8 +55,6 @@ export interface MachineTuneResult {
   speculative: { measured: boolean; drafted: number; accepted: number; acceptance: number | null };
   recommendations: { key: 'contextTokens' | 'speculative'; value: number | string; flag: string; reason: string; fillSeconds?: number; acceptance?: number }[];
 }
-export type MachineTuneState = 'running' | 'done' | 'aborted' | 'interrupted' | 'failed';
-export interface MachineTuneStatus { id: string; service: MachineServiceId; machine: { id: string; name: string }; model: string; state: MachineTuneState; step: string | null; stepIndex: number; steps: number; startedAt: string; finishedAt?: string; code?: string }
 export interface MachineMeasured { contextTokens: number | null; thinking: boolean | null; vision: boolean | null; /** Engine-only measurements never taken on a machine. */ notMeasured?: string[]; /** #1880 */ tune?: MachineTuneResult }
 export interface MachinesHealth { services: Partial<Record<MachineServiceId | 'engine', { state: HealthState; reason?: string }>>; machines: Record<string, MachineHealthState>; /** #1856: why a machine is not healthy (its worst service's reason). */ reasons?: Record<string, string>; /** #1861: the service behind that reason ('engine' = this machine's own engine). */ failing?: Record<string, string>; /** #1854: per chat role on a machine that answers. */ measured?: Partial<Record<MachineServiceId, MachineMeasured>> }
 export interface MachinesView { machines: Machine[]; services: MachineService[]; health?: MachinesHealth }
@@ -89,36 +93,4 @@ export async function machineAction(body: MachineAction): Promise<MachinesView> 
   const v = await r.json().catch(() => null) as (MachinesView & { error?: string; code?: string; target?: EmbeddingTarget }) | null;
   if (!r.ok) throw new MachineError(v?.error || `HTTP ${r.status}`, r.status, v?.code, v?.target);
   return shape(v);
-}
-
-/** #1840: the models a machine's OpenAI-compatible server lists at `port` (its /v1/models), asked through the server. */
-export async function fetchMachineModels(machine: string, port: number): Promise<string[]> {
-  const r = await apiFetch(`${MACHINES_PATH}?models=${encodeURIComponent(machine)}&port=${port}`);
-  const v = await r.json().catch(() => null) as { models?: unknown; error?: string; code?: string } | null;
-  if (!r.ok) throw new MachineError(v?.error || `HTTP ${r.status}`, r.status, v?.code);
-  return Array.isArray(v?.models) ? v!.models.filter((m): m is string => typeof m === 'string') : [];
-}
-
-/** A port as typed: a whole number from 1 to 65535, else null. */
-export function parsePort(text: string): number | null {
-  const t = text.trim();
-  if (!/^\d{1,5}$/.test(t)) return null;
-  const n = Number(t);
-  return n >= 1 && n <= 65535 ? n : null;
-}
-
-/** #1880: the measurement in progress, or the last one since the server started (null: none). */
-export async function fetchMachineTune(): Promise<MachineTuneStatus | null> {
-  const r = await apiFetch(`${MACHINES_PATH}?tune=1`);
-  const v = await r.json().catch(() => null) as { tune?: MachineTuneStatus | null; error?: string } | null;
-  if (!r.ok) throw new MachineError(v?.error || `HTTP ${r.status}`, r.status);
-  return v?.tune ?? null;
-}
-
-/** #1880: start (administrator, confirmed) or stop the measurement of a chat role's model on its machine. */
-export async function machineTuneAction(body: { action: 'tune'; service: MachineServiceId; confirm: true } | { action: 'tuneAbort' }): Promise<MachineTuneStatus | null> {
-  const r = await apiFetch(MACHINES_PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const v = await r.json().catch(() => null) as { tune?: MachineTuneStatus | null; error?: string; code?: string } | null;
-  if (!r.ok) throw new MachineError(v?.error || `HTTP ${r.status}`, r.status, v?.code);
-  return v?.tune ?? null;
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
-  Sparkles, SquarePen, Sun, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon,
+  SlidersHorizontal, Sparkles, SquarePen, Sun, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
@@ -51,9 +51,11 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
   engine: { icon: Cpu },
   spaces: { icon: Library },
   assistants: { icon: Users },
+  ai: { icon: SlidersHorizontal },
 };
 
 const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'spaces', 'assistants', 'engine'];
+const RAIL_ORDER: Surface[] = [...ORDER.slice(0, -1), 'ai', ORDER[ORDER.length - 1]];
 
 type Nav = (s: Surface, sub?: string) => void;
 
@@ -117,7 +119,7 @@ function Surfaces({ surface, collapsed, nav, hideProjects, hideChat }: { surface
   const t = useT();
   return (
     <section aria-label={t('rail.surfaces')} className="flex flex-col gap-0.5">
-      {ORDER.filter((s) => !(hideProjects && s === 'projects') && !(hideChat && s === 'chat') && surfaceVisible(s, facts)).map((s) => (
+      {RAIL_ORDER.filter((s) => !(hideProjects && s === 'projects') && !(hideChat && s === 'chat') && surfaceVisible(s, facts)).map((s) => (
         <RailRow
           key={s}
           icon={SURFACE_META[s].icon}

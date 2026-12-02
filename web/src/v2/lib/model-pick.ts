@@ -22,8 +22,8 @@ export function modelSource(provider: Provider | undefined): ModelSource {
   return !provider || provider.managed || provider.isDefault ? 'local' : 'hosted';
 }
 
-/** The name of a provider for a person: the built-in one is "This server". */
-export const providerName = (p: Provider) => (p.isDefault || /^lemonade$/i.test(p.label) ? t('chat.model.thisServer') : p.label);
+/** The name of a provider for a person: the built-in engine uses the engine host name when known, else "This server". */
+export const providerName = (p: Provider, engineHost?: string | null) => (p.isDefault || /^lemonade$/i.test(p.label) ? (engineHost?.trim() || t('chat.model.thisServer')) : p.label);
 
 /** Models other machines serve, shown after this machine's own (the server decides which names route to a machine, so this shows what it sent). */
 export const machineModels = (rows: unknown): MachineModel[] => machineModelRows(rows);

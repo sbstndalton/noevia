@@ -18,10 +18,13 @@ import { t as sharedT } from '../../shared/i18n';
 import { statsLine } from '../lib/reply-stats';
 import { Later, lazyNamed } from '../shell/lazy';
 const TaskCard = lazyNamed(() => import('../components/TaskCard'), 'TaskCard');
+const PageSaveCard = lazyNamed(() => import('../components/PageSaveCard'), 'PageSaveCard');
+const StoppedPageSaveNote = lazyNamed(() => import('../components/PageSaveCard'), 'StoppedPageSaveNote');
 import { ModeCaption, ModeToggle } from '../components/ModeSwitch';
 import { useTaskAccess } from '../data/task-access';
 import { decideDispatch, modeWithAccess, sessionMode, switchNeedsNewSession, wireMode, type ChatMode } from '../../shared/chat-mode';
 import { senderLabelText } from '../lib/sender-label';
+import { isEmptyAnswer } from '../lib/reply-retry';
 import { modeName } from '../components/ModeSwitch';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
@@ -115,40 +118,65 @@ function Stepper({ kind, index, count, onPick, disabled }: { kind: 'answer' | 'v
   );
 }
 
-const TOOL_STATUS = { running: 'chat.tool.running', pending: 'chat.tool.pending', done: 'chat.tool.done', denied: 'chat.tool.denied', stopped: 'chat.tool.stopped' } as const satisfies Record<NonNullable<ToolCallView['status']>, string>;
+const TOOL_STATUS = { running: 'chat.tool.running', pending: 'chat.tool.pending', done: 'chat.tool.done', denied: 'chat.tool.denied', stopped: 'chat.tool.stopped', error: 'chat.tool.error' } as const satisfies Record<NonNullable<ToolCallView['status']>, string>;
 
-function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide: (approvalId: string, d: 'approve' | 'deny' | 'approve_all') => void }) {
+function ProvenanceNotes({ provenance }: { provenance: ToolCallView['provenance'] }) {
+  const t = useT();
+  if (!provenance?.length) return null;
+  return (
+    <>
+      {provenance.map((p, i) => (
+        <p key={i} role="note" data-testid="tool-approval-provenance" className="border-t border-border px-2.5 py-2 text-xs text-warning">
+          {p.unchecked ? t('chat.approval.provenanceUnchecked') : t('chat.approval.provenance', { source: showDirectionControls(p.source || ''), field: showDirectionControls(p.field || '') })}
+        </p>
+      ))}
+    </>
+  );
+}
+
+export function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide?: (approvalId: string, d: 'approve' | 'deny' | 'approve_all') => void }) {
   const t = useT();
   return (
     <ul aria-label={t('chat.toolsUsed')} className="flex flex-col gap-1">
-      {calls.map((c, i) => (
-        <li key={`${c.name}-${i}`} className="rounded-md bg-surface text-sm">
-          <Collapsible>
-            <CollapsibleTrigger className="group/tool flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-fg-muted hover:text-fg">
-              <Wrench className="size-3.5 shrink-0" strokeWidth={1.75} />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs">{c.name}{c.target ? ` · ${c.target}` : ''}</span>
-              <span className={cn('shrink-0 text-xs', c.status === 'pending' ? 'text-warning' : 'text-fg-subtle')}>{t(TOOL_STATUS[c.status ?? 'done'])}</span>
-              <ChevronRight className="size-3.5 shrink-0 transition-transform duration-fast group-data-[state=open]/tool:rotate-90" />
-            </CollapsibleTrigger>
-            <CollapsibleContent className="border-t border-border px-2.5 py-2">
-              {c.args && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg-muted">{c.args}</pre>}
-              {c.result && <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg">{c.result}</pre>}
-            </CollapsibleContent>
-          </Collapsible>
-          {c.status === 'pending' && c.provenance?.map((p, i) => (
-            <p key={i} role="note" data-testid="tool-approval-provenance" className="border-t border-border px-2.5 py-2 text-xs text-warning">
-              {p.unchecked ? t('chat.approval.provenanceUnchecked') : t('chat.approval.provenance', { source: showDirectionControls(p.source || ''), field: showDirectionControls(p.field || '') })}
-            </p>
-          ))}
-          {c.status === 'pending' && c.approvalId && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-border px-2.5 py-2">
-              <Button size="sm" variant="brand" onClick={() => onDecide(c.approvalId!, 'approve')}>{t('chat.approval.approve')}</Button>
-              {!c.once && <Button size="sm" variant="secondary" onClick={() => onDecide(c.approvalId!, 'approve_all')}>{t('chat.approval.allowChat')}</Button>}
-              <Button size="sm" variant="ghost" onClick={() => onDecide(c.approvalId!, 'deny')}>{t('chat.approval.deny')}</Button>
-            </div>
-          )}
-        </li>
-      ))}
+      {calls.map((c, i) => {
+        if (c.name === 'space_page_save' && c.status === 'pending') {
+          return (
+            <Later key={`${c.name}-${i}`} fallback={null}>
+              <PageSaveCard call={c} onDecide={onDecide} pendingLabel={t(TOOL_STATUS.pending)} provenanceNode={<ProvenanceNotes provenance={c.provenance} />} />
+            </Later>
+          );
+        }
+        const stoppedInFlightPageSave = c.name === 'space_page_save' && c.status === 'stopped' && !c.notRun;
+        return (
+          <li key={`${c.name}-${i}`} className="rounded-md bg-surface text-sm">
+            <Collapsible>
+              <CollapsibleTrigger className="group/tool flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-fg-muted hover:text-fg">
+                <Wrench className="size-3.5 shrink-0" strokeWidth={1.75} />
+                <span className="min-w-0 flex-1 truncate font-mono text-xs">{c.name}{c.target ? ` · ${c.target}` : ''}</span>
+                <span className={cn('shrink-0 text-xs', c.status === 'pending' ? 'text-warning' : 'text-fg-subtle')}>{t(TOOL_STATUS[c.status ?? 'done'])}</span>
+                <ChevronRight className="size-3.5 shrink-0 transition-transform duration-fast group-data-[state=open]/tool:rotate-90" />
+              </CollapsibleTrigger>
+              <CollapsibleContent className="border-t border-border px-2.5 py-2">
+                {c.args && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg-muted">{c.args}</pre>}
+                {c.result && <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg">{c.result}</pre>}
+              </CollapsibleContent>
+            </Collapsible>
+            {stoppedInFlightPageSave && (
+              <Later fallback={null}>
+                <StoppedPageSaveNote call={c} />
+              </Later>
+            )}
+            {c.status === 'pending' && <ProvenanceNotes provenance={c.provenance} />}
+            {c.status === 'pending' && c.approvalId && onDecide && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-border px-2.5 py-2">
+                <Button size="sm" variant="brand" onClick={() => onDecide(c.approvalId!, 'approve')}>{t('chat.approval.approve')}</Button>
+                {!c.once && <Button size="sm" variant="secondary" onClick={() => onDecide(c.approvalId!, 'approve_all')}>{t('chat.approval.allowChat')}</Button>}
+                <Button size="sm" variant="ghost" onClick={() => onDecide(c.approvalId!, 'deny')}>{t('chat.approval.deny')}</Button>
+              </div>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -174,7 +202,7 @@ function WaitingApproval({ chat }: { chat: ChatApi }) {
 type ChatApi = ReturnType<typeof useChat>;
 
 /** The model's reasoning: open while it thinks, folds itself away once the answer starts, and stays re-openable. */
-function ThinkingPanel({ m, live }: { m: Message; live: boolean }) {
+export function ThinkingPanel({ m, live }: { m: { content?: string; reasoning?: string; reasoningMs?: number }; live: boolean }) {
   const t = useT();
   const thinking = live && !m.content;
   // Open while thinking and whenever no answer text exists (a reply that ended mid-thought shows its thoughts);
@@ -221,7 +249,7 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
           </span>
         </div>
       )}
-      {!live && !m.content && !m.error && !cutOff && !(m.toolCalls && m.toolCalls.length > 0) && !m.routePending && !m.paused && !m.ui && (
+      {!live && !cutOff && isEmptyAnswer(m) && (
         <div className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
           <span className="flex-1">{m.reasoning ? t('chat.noAnswerThinking') : t('chat.noAnswer')}</span>
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
@@ -448,7 +476,7 @@ export function ChatSurface() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const send = (text: string, turn?: { files: string[]; turnImageIds: string[]; toolboxes?: string[] }) => {
+  const send = (text: string, turn?: { files: string[]; turnImageIds: string[] }) => {
     // A new chat gets its address now, without a remount, so its reply keeps streaming.
     if (!sub) window.history.replaceState(null, '', `#/chat/${chatId}`);
     stick.current = true;
@@ -500,7 +528,7 @@ export function ChatSurface() {
                     : t('chat.askAdminToAdd')}
                 </p>
               )}
-              <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} tools={mode === 'chat' ? { projectId: project?.id ?? null } : undefined} draftKey={draftKey} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
+              <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
               {unfinished && layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="flex w-full flex-col gap-0.5 px-1 pt-2">
                 {(unfinished ? SUGGESTIONS : STARTERS).map((g) => {
@@ -556,7 +584,7 @@ export function ChatSurface() {
           <Column width="composer" className="pb-4 print:hidden">
             {/* A chat whose history did not load cannot take a message: inert, so nothing typed here is sent and lost. The error above says why. */}
             <div inert={chat.historyFailed} className={chat.historyFailed ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} tools={mode === 'chat' ? { projectId: project?.id ?? null } : undefined} draftKey={draftKey} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
+              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
             </div>
           </Column>
         </>

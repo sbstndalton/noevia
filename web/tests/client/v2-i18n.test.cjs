@@ -515,12 +515,12 @@ test('the connection, device and data helper sentences, and the import summary, 
 const CONVERTED = [
   { file: 'shell/SignIn.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
   { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
-  { file: 'surfaces/Chat.tsx' }, { file: 'data/use-chat.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
+  { file: 'surfaces/Chat.tsx' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx', allow: ['Add files', 'Open a project to add files', 'Project context', 'Not available in v2 yet', 'From the vault', 'Connectors (MCP)…'] },
   { file: 'components/ContextMeter.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelSources.tsx' }, { file: 'components/ModeSwitch.tsx' },
-  { file: 'components/ToolsMenu.tsx' }, { file: 'components/FrameChips.tsx' }, { file: 'components/ChatLinks.tsx' }, { file: 'components/AttachmentChips.tsx' },
+  { file: 'components/FrameChips.tsx' }, { file: 'components/ChatLinks.tsx' }, { file: 'components/AttachmentChips.tsx' },
   { file: 'components/SecretInput.tsx' }, { file: 'components/SkillPin.tsx' }, { file: 'components/RouteWhy.tsx' }, { file: 'components/QuickToggles.tsx' }, { file: 'components/ui/dialog.tsx' }, { file: 'components/ui/sheet.tsx' },
-  { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/tools-model.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
+  { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
   // The Unfinished-features switch is an administrator's developer tool (sample data), not translated: its two sentences stay English.
   { file: 'shell/SettingsDialog.tsx', allow: ['Agent workspace mode', 'How the Agents surface looks. Switch any time; it is also in the Agents header.'] },
   { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane', 'IntegrationsPane'] },
@@ -553,6 +553,7 @@ const CONVERTED = [
   { file: 'surfaces/Spaces.tsx' }, { file: 'surfaces/SpacePageEditor.tsx' }, { file: 'surfaces/space-parts.tsx' }, { file: 'lib/spaces-model.ts' },
   { file: 'surfaces/Assistants.tsx' }, { file: 'surfaces/AssistantForm.tsx' }, { file: 'lib/assistants-model.ts' },
   { file: 'data/open-approvals.ts' }, { file: 'genui/Renderer.tsx' },
+  { file: 'surfaces/Ai.tsx' }, { file: 'surfaces/AddProviderDialog.tsx' }, { file: 'lib/provider-status.ts', registeredBy: 'surfaces/Ai.tsx' },
 ];
 
 test('converted files hold no English sentence in JSX text, text attributes, status setters or plainError fallbacks (the rule behind phases B and C)', () => {
@@ -567,7 +568,7 @@ test('converted files hold no English sentence in JSX text, text attributes, sta
 });
 
 test('a converted file imports every catalogue area whose keys it writes (a key from an area nobody imported shows nothing)', () => {
-  const AREA_OF = { settingsPage: 'shell', rail: 'shell', age: 'shell' };
+  const AREA_OF = { settingsPage: 'shell', rail: 'shell', age: 'shell', ai: 'engine' };
   const missing = [];
   for (const c of CONVERTED) {
     const full = read('src', 'v2', c.file);

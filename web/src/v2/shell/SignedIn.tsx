@@ -7,6 +7,7 @@ import { WorkspaceProvider } from '../data/workspace';
 import { ActiveTasksProvider } from '../data/active-tasks';
 import { UnfinishedProvider } from '../lib/unfinished';
 import { AgentsAvailabilityProvider } from '../data/agents-availability';
+import { AiAvailabilityProvider } from '../data/ai-availability';
 import { AreasProvider } from '../data/areas';
 
 /** Holds the app back for a moment (the mark shows) until the interface language is known and its words are in memory: the account's saved choice
@@ -37,9 +38,11 @@ export function SignedInApp() {
         <WorkspaceProvider>
           <ActiveTasksProvider>
             <AgentsAvailabilityProvider>
-              <AreasProvider>
-                <AppShell />
-              </AreasProvider>
+              <AiAvailabilityProvider>
+                <AreasProvider>
+                  <AppShell />
+                </AreasProvider>
+              </AiAvailabilityProvider>
             </AgentsAvailabilityProvider>
           </ActiveTasksProvider>
         </WorkspaceProvider>

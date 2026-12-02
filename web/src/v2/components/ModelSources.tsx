@@ -18,14 +18,14 @@ import { useT } from '../i18n';
 
 const row = 'flex items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover disabled:hover:bg-transparent';
 
-export function ProviderChoice({ providers, value, busy, onPick }: { providers: Provider[]; value: string; busy: boolean; onPick: (id: string) => void }) {
+export function ProviderChoice({ providers, value, busy, engineHost, onPick }: { providers: Provider[]; value: string; busy: boolean; engineHost?: string | null; onPick: (id: string) => void }) {
   useT();
   if (providers.length < 2) return null;
   return (
     <label className="flex flex-col gap-1 px-2 pb-2 text-xs text-fg-subtle">
       <span>{PICK_WORDS.provider}</span>
       <select aria-label={PICK_WORDS.provider} value={value} disabled={busy} onChange={(e) => onPick(e.target.value)} className="min-h-touch w-full rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">
-        {providers.map((p) => <option key={p.id} value={p.id}>{providerName(p)}</option>)}
+        {providers.map((p) => <option key={p.id} value={p.id}>{providerName(p, engineHost)}</option>)}
       </select>
       <span>{PICK_WORDS.providerHint}</span>
     </label>

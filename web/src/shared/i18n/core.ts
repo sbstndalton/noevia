@@ -103,26 +103,3 @@ export function translatePlural(locale: string, key: string, count: number, para
   try { form = new Intl.PluralRules(locale).select(count) === 'one' ? 'one' : 'other'; } catch { form = count === 1 ? 'one' : 'other'; }
   return translate(locale, `${key}.${form}` as MessageKey, { count, ...params });
 }
-
-export type Coverage = { locale: string; translated: number; total: number; missing: string[]; extra: string[]; placeholderMismatch: string[] };
-
-const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join();
-
-/** How complete a catalogue is against English, and anything it has that English does not.
- *  With no segment it covers the base and every segment present; with one, only that part. */
-export function coverage(locale: string, segment?: 'base' | Segment): Coverage {
-  const parts = (table: Record<string, Catalogue>) => (table[locale] ?? {}) as Record<string, string>;
-  const english = (table: Record<string, Catalogue>) => (table[BASE_LOCALE] ?? {}) as Record<string, string>;
-  const tables: Record<string, Catalogue>[] = segment === 'base' ? [CATALOGUES] : segment ? [SEGMENTS[segment]] : [CATALOGUES, ...SEGMENT_NAMES.map((s) => SEGMENTS[s])];
-  const base: Record<string, string> = Object.assign({}, ...tables.map(english));
-  const own: Record<string, string> = Object.assign({}, ...tables.map(parts));
-  const keys = Object.keys(base);
-  return {
-    locale,
-    translated: keys.filter((k) => typeof own[k] === 'string' && own[k] !== '').length,
-    total: keys.length,
-    missing: keys.filter((k) => typeof own[k] !== 'string' || own[k] === ''),
-    extra: Object.keys(own).filter((k) => !(k in base)),
-    placeholderMismatch: Object.keys(own).filter((k) => k in base && placeholders(own[k]) !== placeholders(base[k])),
-  };
-}

@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Cpu, FolderKanban, Library, MoreHorizontal, Settings, Users } from 'lucide-react';
+import { Cpu, FolderKanban, Library, MoreHorizontal, Settings, SlidersHorizontal, Users } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
@@ -15,6 +15,7 @@ import { go, hashIsUnknownSurface, useSurface, type Surface } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsProbeSettled } from '../data/agents-availability';
+import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
 import { Later, lazyNamed } from './lazy';
@@ -29,6 +30,7 @@ const AgentsSurface = lazyNamed(() => import('../surfaces/Agents'), 'AgentsSurfa
 const ProjectsSurface = lazyNamed(() => import('../surfaces/Projects'), 'ProjectsSurface');
 const DiarySurface = lazyNamed(() => import('../surfaces/Diary'), 'DiarySurface');
 const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
+const AiSurface = lazyNamed(() => import('../surfaces/Ai'), 'AiSurface');
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const SettingsDialog = lazyNamed(() => import('./SettingsDialog'), 'SettingsDialog');
@@ -43,7 +45,7 @@ import { surfaceLabel } from '../i18n/labels';
 // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More. Projects lives under More.
 const TABS: Surface[] = ['chat', 'agents', 'diary'];
 /** Surfaces the phone's More button holds (the tab bar has no room for them). */
-const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'assistants'];
+const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'assistants', 'ai'];
 
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
@@ -51,6 +53,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'projects': return <ProjectsSurface />;
     case 'diary': return <DiarySurface />;
     case 'engine': return <EngineSurface />;
+    case 'ai': return <AiSurface />;
     case 'spaces': return <SpacesSurface />;
     case 'assistants': return <AssistantsSurface />;
     default: return <ChatSurface />;
@@ -65,9 +68,10 @@ export function AppShell() {
   const urlSurface = useSurface();
   const surface = resolveSurface(urlSurface, facts);
   const agentsProbed = useAgentsProbeSettled();
+  const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
-  // A deep link to a surface the server may not have (Agents, Spaces, Assistants) waits for that surface's probe instead of flashing Chat.
-  const probed = urlSurface === 'agents' ? agentsProbed : urlSurface === 'spaces' || urlSurface === 'assistants' ? areasSettled : true;
+  // A deep link to a surface the server may not have (Agents, Spaces, Assistants, AI) waits for that surface's probe instead of flashing Chat.
+  const probed = urlSurface === 'agents' ? agentsProbed : urlSurface === 'ai' ? aiProbed : urlSurface === 'spaces' || urlSurface === 'assistants' ? areasSettled : true;
   // Keep the address honest too: `#/agents/tasks` would otherwise open Chat with a chat id of "tasks".
   useEffect(() => {
     // An old Assistants address (`#/<old>/<id>`) reads as Chat here, so apply the rename first: the check below would send it to Chat before the listener further down renames it.
@@ -267,6 +271,11 @@ export function AppShell() {
                   {surfaceVisible('assistants', facts) && (
                     <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('assistants'); setMoreOpen(false); }}>
                       <Users className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'assistants')}
+                    </button>
+                  )}
+                  {surfaceVisible('ai', facts) && (
+                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('ai'); setMoreOpen(false); }}>
+                      <SlidersHorizontal className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'ai')}
                     </button>
                   )}
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('engine'); setMoreOpen(false); }}>

@@ -8,7 +8,8 @@ import {
 } from '../components/ui/alert-dialog';
 import { applyZip, exportWorkspace, previewZip, type ZipPreview } from '../data/diary-api';
 import { saveBlob } from '../lib/download';
-import { filesText, sizeText } from '../lib/diary-storage-model';
+import { filesText } from '../lib/diary-storage-model';
+import { sizeText } from '../lib/upload-words';
 import { tPlural, useT } from '../i18n';
 import '../i18n/diary';
 

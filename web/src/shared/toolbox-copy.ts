@@ -36,24 +36,3 @@ export function toolboxCopy(t: Translator, box: BoxCopy): { label: string; descr
     description: (TOOLBOX_DESCRIPTION_IDS as readonly string[]).includes(box.id) ? t(`toolbox.desc.${box.id}` as MessageKey) : box.description,
   };
 }
-
-/** Reason codes the server sends beside its English `reason` for an unavailable box or tool
- *  (server/toolboxes-permitted.cjs REASONS). A code this build has no wording for keeps the text. */
-export const TOOL_REASON_CODES = [
-  'connect', 'signIn', 'diaryOff', 'blocked', 'notConnected',
-  'codeNeedsCowork', 'codeAdminOnly', 'codeOff', 'codeNeedsProject', 'codeNoRepository', 'unchecked',
-] as const;
-/** The coding harness's own tools, worded by name. */
-export const CODE_TOOL_NAMES = ['read_repository', 'edit_file', 'execute_command'] as const;
-
-/** Why a box or tool is unavailable, in the interface language. */
-export function toolReasonText(t: Translator, reasonCode: string | null | undefined, reason: string | null): string | null {
-  if (reasonCode && (TOOL_REASON_CODES as readonly string[]).includes(reasonCode)) return t(`tools.reason.${reasonCode}` as MessageKey);
-  return reason;
-}
-
-/** A tool row's description: the coding harness's fixed tools come from the catalogue, every other
- *  tool keeps the server's own wording (MCP servers write theirs). */
-export function toolDescriptionText(t: Translator, boxId: string, inApp: boolean, name: string, description: string): string {
-  return boxId === 'code' && inApp && (CODE_TOOL_NAMES as readonly string[]).includes(name) ? t(`toolbox.tool.${name}` as MessageKey) : description;
-}

@@ -544,7 +544,7 @@ test('Secret key box: where text-security is unsupported it falls back to type=p
   await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: st.handler }, async (d) => {
     const key = await openKeyBox(d, () => false);
     assert.equal(key.getAttribute('type'), 'password');
-    assert.equal(key.getAttribute('autocomplete'), 'new-password');
+    assert.equal(key.getAttribute('autocomplete'), 'off');
     assert.equal(key.getAttribute('name'), 'provider-key');
     assert.ok(key.hasAttribute('data-1p-ignore'));
     assert.equal(key.getAttribute('data-lpignore'), 'true');

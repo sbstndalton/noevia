@@ -88,13 +88,13 @@ test('the classic client is gone: no classic entry, config or page is left, and 
   assert.deepEqual(fs.readdirSync(path.join(ROOT, 'src')).sort(), ['global.d.ts', 'shared', 'v2']);
 });
 
-test('the five core surfaces, the two the server may add (Spaces, Assistants), and the mobile tab bar are fixed', () => {
+test('the five core surfaces, the server-gated ones (Spaces, Assistants, AI), and the mobile tab bar are fixed', () => {
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
-  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants'\]/);
+  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More; Projects sits under More with the other surfaces.
   assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);
-  assert.match(shell, /const MORE_SURFACES: Surface\[\] = \['projects', 'engine', 'spaces', 'assistants'\]/);
+  assert.match(shell, /const MORE_SURFACES: Surface\[\] = \['projects', 'engine', 'spaces', 'assistants', 'ai'\]/);
   assert.match(shell, /More/);
 });
 
@@ -296,8 +296,8 @@ test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream)
   for (const call of ['probeSession', 'passwordLogin', 'logout', "'noevia:unauthorized'"]) assert.ok(session.includes(call), call);
   const ws = fs.readFileSync(path.join(V2, 'data', 'workspace.tsx'), 'utf8');
   for (const call of ['fetchWorkspace', 'saveFreeChats', 'saveProjectChats', 'moveChatToProject', 'deleteFreeChat', 'enqueueKeyed']) assert.ok(ws.includes(call), call);
-  const chat = fs.readFileSync(path.join(V2, 'data', 'use-chat.ts'), 'utf8');
-  for (const call of ['streamChat(', 'saveChatHistory(', 'fetchChatHistoryRevision(', 'planRegenerate(', 'editBase(', 'rerunBase(', 'selectAnswer(', 'selectBranch(', 'abort.current?.abort()', "chat.interrupted.continuePrompt"]) assert.ok(chat.includes(call), call);
+  const chat = fs.readFileSync(path.join(V2, 'data', 'use-chat.ts'), 'utf8') + '\n' + fs.readFileSync(path.join(V2, 'data', 'chat-streams.ts'), 'utf8');
+  for (const call of ['streamChat(', 'saveChatHistory(', 'fetchChatHistoryRevision(', 'planRegenerate(', 'editBase(', 'rerunBase(', 'selectAnswer(', 'selectBranch(', 'entry.controller?.abort()', "chat.interrupted.continuePrompt"]) assert.ok(chat.includes(call), call);
   const view = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
   for (const label of ['chat.editRerun', 'chat.saveRerun', 'chat.regenerate', 'kind="answer"', 'kind="version"', 'chat.jumpToLatest', "t('chat.interrupted.continue')", 'chat.approval.allowChat']) assert.ok(view.includes(label), label);
   for (const mock of ['RECENT_CHATS', 'PINNED_PROJECTS', 'MODELS']) {
@@ -389,7 +389,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(projects, /deleteProject\(/);
   assert.doesNotMatch(projects, /PROJECTS\b/);
   // The Web chip adds the web-search toolbox to the turn; the + menu has no inert items.
-  assert.match(read('data', 'use-chat.ts'), /readPref\('webSearch'[\s\S]*'web-search'[\s\S]*turnBoxesFor\(text,[\s\S]*wanted/);
+  assert.match(read('data', 'chat-streams.ts'), /readPref\('webSearch'[\s\S]*'web-search'[\s\S]*turnBoxesFor\(text,[\s\S]*wanted/);
   // "Add files" is real inside a project (it uploads into the project); the disabled entries remain only for the unfinished switch.
   assert.match(read('components', 'Composer.tsx'), /chat\.composer\.addToProject/);
   assert.doesNotMatch(read('components', 'Composer.tsx'), /Attach files in the classic chat for now/);

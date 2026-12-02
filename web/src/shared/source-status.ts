@@ -68,10 +68,6 @@ export function storageCodeText(code: unknown, t?: Translate): string {
   if (!entry) return '';
   return t ? t(entry.key) : entry.en;
 }
-/** True when a toast message reports a rejected storage login, so it can link to Settings. */
-export function mentionsStorageLogin(message: string | null | undefined, t?: Translate): boolean {
-  return !!message && message.includes(storageLoginText(t));
-}
 
 /** #849: what to show for a failed upload. The server tags a refused storage login with
  *  `code: 'storageLoginRejected'`; that gets the same sentence the refresh toast uses (#770), in the

@@ -25,6 +25,10 @@ const WIRE_TOKENS = ['coworkTask', 'coworkRepository', 'codeNeedsCowork'];
 // Exactly the legacy strings the public layout script may still read (and then remove).
 const PUBLIC_ALLOWED = { 'public/layout-mode.js': ["'cowork-layout-mode'"] };
 
+// tests/ holds this repo's own tests only; the DaPC CI workspace (qa/ci-dapc.sh, ci.yml) overlays noevia-core's
+// tests/server/ next to them, which is that repo's code and not this guard's to judge.
+const ownTests = () => walk('tests').filter((f) => !f.startsWith('tests/server/'));
+
 function walk(dir) {
   const out = [];
   for (const entry of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
@@ -79,7 +83,7 @@ test('the legacy wire-name list holds only what still has to work during the ser
 });
 
 test('the Assistants feature\'s old name appears nowhere in the client, its QA stub, docs or tests, outside the legacy address list', () => {
-  const files = [...walk('src'), ...walk('public'), ...walk('scripts'), ...walk('qa'), ...walk('docs'), ...walk('tests'), 'package.json', 'ui-v2.html'];
+  const files = [...walk('src'), ...walk('public'), ...walk('scripts'), ...walk('qa'), ...walk('docs'), ...ownTests(), 'package.json', 'ui-v2.html'];
   assert.ok(files.some((f) => f.startsWith('tests/')) && files.some((f) => f.startsWith('docs/')), 'the walk found tests and docs');
   assert.deepEqual(offenders(files, () => [], [OLD_FEATURE]), []);
 });

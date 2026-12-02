@@ -173,4 +173,6 @@ export const NL_NL_ASSISTANTS: AssistantsCatalogue = {
   'pageSave.group': "Een pagina opslaan",
   'pageSave.checking': "Bestemming controleren…",
   'pageSave.unverified': "De bestemming kon niet worden gecontroleerd (ruimte-id: {space}). De pagina wordt alleen opgeslagen als dit een van de Ruimtes van deze assistent is.",
+  'pageSave.stoppedInFlight': "Gestopt tijdens opslaan. De pagina is mogelijk al opgeslagen.",
+  'pageSave.openSpace': "Ruimte openen",
 };

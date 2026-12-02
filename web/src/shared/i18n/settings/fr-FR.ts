@@ -916,6 +916,12 @@ export const FR_FR_SETTINGS: SettingsCatalogue = {
   'features.item.enginePlacementApply.description': "Permet aux administrateurs de changer l’endroit où un modèle s’exécute, dans la Vue du moteur. Le changement est enregistré dans les réglages du modèle. Nécessite que la Vue du moteur soit activée. Désactivée tant que vous ne l’activez pas.",
   'features.item.perChatModel.label': "Modèle par discussion",
   'features.item.perChatModel.description': "Permet de choisir un modèle, ou Auto, pour une seule discussion, y compris une discussion libre. Le choix est enregistré avec la discussion. Lorsque cette option est désactivée, une discussion libre suit votre routage par défaut.",
+  'features.item.specialistRuns.label': "Exécutions en direct des assistants",
+  'features.item.specialistRuns.description': "Diffuse la réponse d’un assistant directement sur la page Assistants avec les étapes en direct, les appels d’outils et les pages d’Espace enregistrées, au lieu d’ouvrir une discussion séparée. Désactivé jusqu’à activation.",
+  'features.item.agents.label': 'Agents',
+  'features.item.agents.description': "Affiche l’espace Agents lorsque le serveur exécute des agents pour ce compte. Désactivé jusqu’à ce que le serveur l’active.",
+  'features.item.aiProviders.label': 'Fournisseurs d’IA',
+  'features.item.aiProviders.description': "Affiche la section Fournisseurs sur la page IA pour les administrateurs. Désactivé jusqu’à ce que le serveur l’active.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Machines d’inférence",
   "settings.keywords.machines": "machines machine pi raspberry rock lan tailscale distant hôte embedding reranker décision",
@@ -1056,4 +1062,6 @@ export const FR_FR_SETTINGS: SettingsCatalogue = {
   "machines.error.invalidModel": "Choisissez le modèle que cette machine sert pour ce rôle.",
   "machines.error.unknownModel": "Cette machine ne sert pas ce modèle sur ce port. Cherchez à nouveau ses modèles.",
   "machines.error.machineUnreachable": "La machine n’a pas répondu sur ce port. Vérifiez qu’elle est allumée et qu’elle y sert des modèles.",
+  "features.item.aiPane.label": "Panneau IA",
+  "features.item.aiPane.description": "Affiche l’interface unique IA pour les fournisseurs, modèles et le routage machine lorsque l’état des fournisseurs est activé. Désactivé jusqu’à activation.",
 };

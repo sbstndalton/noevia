@@ -11,6 +11,7 @@ import { AccountChangedScreen } from '../shell/GetIn';
 import { StartupMark } from '../shell/StartupMark';
 import { signInWithPasskey } from './passkeys';
 import { setCodeActor } from '../../shared/code/api';
+import { clearChatStreams } from './streaming-state';
 import { readSetupState } from './setup-api';
 import { modeForUser, type WizardMode } from '../lib/setup-core';
 
@@ -125,12 +126,13 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
       if (phaseKind.current === 'signed-out') return;
       // The session is gone, so what this account typed or opened must not wait on the device for the next person (as signing out does).
       clearDeviceState();
+      clearChatStreams();
       setPhase({ kind: 'signed-out', error: t('auth.session.ended') });
     };
     // #1643: another tab signed in as someone else. Nothing of this tab's account stays on screen while the page reloads; if the
     // reload is declined, the screen says why this tab is empty.
-    const changed = () => setPhase({ kind: 'account-changed', blocked: false });
-    const reloadBlocked = () => setPhase({ kind: 'account-changed', blocked: true });
+    const changed = () => { clearChatStreams(); setPhase({ kind: 'account-changed', blocked: false }); };
+    const reloadBlocked = () => { clearChatStreams(); setPhase({ kind: 'account-changed', blocked: true }); };
     window.addEventListener('noevia:unauthorized', dropped);
     window.addEventListener(ACCOUNT_CHANGED_EVENT, changed);
     window.addEventListener(ACCOUNT_RELOAD_BLOCKED_EVENT, reloadBlocked);
@@ -193,6 +195,7 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
   // person can retry. logout (api.ts) releases the tab's account and device state only on success.
   const signOut = useCallback(async () => {
     await logout();
+    clearChatStreams();
     setPhase({ kind: 'signed-out' });
   }, []);
 
@@ -215,11 +218,13 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
     const out = phase.kind === 'signed-out' ? phase : undefined;
     return <>{signIn({ onSubmit, onPasskey, onAcceptInvite, onResetPassword, onLeaveLink, error: out?.error, notice: out?.notice, checking: phase.kind === 'checking', passkeys, link })}</>;
   }
-  return <SessionContext.Provider value={{ user: phase.user, signOut, setDiaryEnabled }}><CodeActor admin={phase.user.role === 'admin'} />{children}</SessionContext.Provider>;
+  return <SessionContext.Provider value={{ user: phase.user, signOut, setDiaryEnabled }}><CodeActor admin={phase.user.role === 'admin'} userId={phase.user.id} />{children}</SessionContext.Provider>;
 }
 
-/** Tells the Code request helpers whether this account may start or answer tasks (they refuse to send those for anyone else). */
-function CodeActor({ admin }: { admin: boolean }) {
+/** Tells the Code request helpers whether this account may start or answer tasks (they refuse to send those for anyone else),
+ *  and clears any background chat streams when the signed-in account tree unmounts or switches users. */
+function CodeActor({ admin, userId }: { admin: boolean; userId: string }) {
   useEffect(() => { setCodeActor(admin); return () => setCodeActor(false); }, [admin]);
+  useEffect(() => () => clearChatStreams(), [userId]);
   return null;
 }

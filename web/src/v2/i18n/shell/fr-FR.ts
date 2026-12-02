@@ -111,4 +111,5 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.more.app": "Application",
   "shell.signOutFailed": "Impossible de se déconnecter. Veuillez réessayer.",
   "rail.searchChatsFailed": "Impossible de rechercher les discussions. Réessayez.",
+  "shell.nav.ai": "IA",
 };

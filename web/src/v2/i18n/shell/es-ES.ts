@@ -111,4 +111,5 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.more.app": "Aplicación",
   "shell.signOutFailed": "No se pudo cerrar sesión. Vuelve a intentarlo.",
   "rail.searchChatsFailed": "No se pudieron buscar los chats. Inténtalo de nuevo.",
+  "shell.nav.ai": "IA",
 };

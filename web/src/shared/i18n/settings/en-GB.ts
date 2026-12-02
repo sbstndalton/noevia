@@ -921,6 +921,12 @@ export const EN_GB_SETTINGS = {
   'features.item.enginePlacementApply.description': "Lets administrators change where a model runs, in the Engine view. The change is saved to the model’s settings. Needs the Engine view to be on. Off until you turn it on.",
   'features.item.perChatModel.label': "Model per chat",
   'features.item.perChatModel.description': "Lets people choose a model, or Auto, for a single chat, including free chats. The choice is saved with the chat. When this is off, a free chat follows your routing default.",
+  'features.item.specialistRuns.label': "Live assistant runs",
+  'features.item.specialistRuns.description': "Streams an assistant’s reply directly on the Assistants page with live steps, tool calls and saved Space pages, instead of opening a separate chat. Off until turned on.",
+  'features.item.agents.label': 'Agents',
+  'features.item.agents.description': "Shows the Agents area when the server runs agents for this account. Off until the server turns it on.",
+  'features.item.aiProviders.label': 'AI providers',
+  'features.item.aiProviders.description': "Shows the Providers section on the AI page for administrators. Off until the server turns it on.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inference machines",
   "settings.keywords.machines": "machines machine pi raspberry rock lan tailscale remote host embedding reranker decision",
@@ -1061,6 +1067,8 @@ export const EN_GB_SETTINGS = {
   "machines.error.invalidModel": "Choose the model this machine serves for the role.",
   "machines.error.unknownModel": "That machine does not serve this model at that port. Find its models again.",
   "machines.error.machineUnreachable": "The machine did not answer at that port. Check it is on and serving models there.",
+  "features.item.aiPane.label": "AI pane",
+  "features.item.aiPane.description": "Shows the single-pane AI surface for providers, models and machine routing when provider status is enabled. Off until turned on.",
 } as const;
 
 export type SettingsKey = keyof typeof EN_GB_SETTINGS;

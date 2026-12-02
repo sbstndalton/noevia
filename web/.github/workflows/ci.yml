@@ -27,16 +27,19 @@ jobs:
         with:
           repository: sbstndalton/noevia
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: ws
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: sib/noevia-core
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: sib/noevia-services
       - name: Lay out the noevia-shaped workspace
         # The job default (ws/apps/web or ws/services/...) only exists after this step: since the
@@ -98,6 +101,7 @@ jobs:
         with:
           repository: sbstndalton/noevia
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: ws
           # Full history: rs-pins/<ref>/ is git-archived from the noevia-rs commit the core lock pins.
           fetch-depth: 0
@@ -105,11 +109,13 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: sib/noevia-core
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: sib/noevia-services
       - name: Lay out the noevia-shaped workspace
         # The job default (ws/apps/web or ws/services/...) only exists after this step: since the

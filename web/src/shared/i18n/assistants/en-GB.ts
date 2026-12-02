@@ -174,6 +174,8 @@ export const EN_GB_ASSISTANTS = {
   'pageSave.group': 'Save a page',
   'pageSave.checking': 'Checking where this will be saved…',
   'pageSave.unverified': 'Could not check the destination (Space id: {space}). It is saved only if that is one of this assistant’s Spaces.',
+  'pageSave.stoppedInFlight': 'Stopped while saving. The page may already be saved.',
+  'pageSave.openSpace': 'Open Space',
 } as const;
 
 export type AssistantsKey = keyof typeof EN_GB_ASSISTANTS;

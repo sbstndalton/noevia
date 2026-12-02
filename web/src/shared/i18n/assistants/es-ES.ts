@@ -173,4 +173,6 @@ export const ES_ES_ASSISTANTS: AssistantsCatalogue = {
   'pageSave.group': "Guardar una página",
   'pageSave.checking': "Comprobando dónde se guardará…",
   'pageSave.unverified': "No se pudo comprobar el destino (id del Espacio: {space}). Solo se guarda si es uno de los Espacios de este asistente.",
+  'pageSave.stoppedInFlight': "Detenido al guardar. Es posible que la página ya se haya guardado.",
+  'pageSave.openSpace': "Abrir Espacio",
 };

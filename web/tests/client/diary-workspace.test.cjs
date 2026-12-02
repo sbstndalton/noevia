@@ -26,6 +26,15 @@ test('days stay separate and standing notes are not a diary day',()=>{
   assert.match(parsed['2026-07-08'],/first/); assert.doesNotMatch(parsed['2026-07-08'],/second/); assert.doesNotMatch(parsed['2026-07-09'],/question/);
   assert.equal(dates.dateInText('2026-02-30'),null);
 });
+test('splitDays keeps an undated section heading inside its day (noevia-services#255 R1)',()=>{
+  const server=dates.splitDays('# 2026-12-01\n\n## Notes\nbody one\n# 2026-12-02\n\n# My Title\nbody two');
+  assert.match(server['2026-12-01'],/## Notes\nbody one/);
+  assert.match(server['2026-12-02'],/My Title\nbody two/);
+  const named=dates.splitDays('## Notes\nbody', '2026-12-03');
+  assert.match(named['2026-12-03'],/## Notes\nbody/);
+  const month=dates.splitDays('## July 9, 2026\nday\n## Open questions\nq');
+  assert.doesNotMatch(month['2026-07-09'],/q$/m, 'a same-level undated heading still ends a month-file day');
+});
 test('submission timestamp uses current local wall-clock date with offset',()=>{
   const now=new Date(2026,8,7,0,5,4);
   assert.equal(dates.localDay(now),'2026-09-07');

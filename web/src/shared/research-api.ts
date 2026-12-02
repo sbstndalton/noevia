@@ -1,4 +1,4 @@
-import { apiFetch } from './api';
+import { apiFetch, postApiJson, readApiJson } from './api';
 
 export interface ResearchBudget { maxWebCalls: number; maxMs: number; resultsPerQuery: number }
 export interface ResearchJob {
@@ -11,17 +11,10 @@ export interface ResearchJob {
 }
 export interface ResearchState { budget: ResearchBudget; available: boolean; reason: string | null; jobs: ResearchJob[] }
 
-async function read<T>(response: Response): Promise<T> {
-  let body: unknown = null;
-  try { body = await response.json(); } catch { /* empty */ }
-  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status });
-  return body as T;
-}
 const base = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/research`;
-const post = (url: string, body?: unknown) => apiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
 
-export const fetchResearch = (projectId: string) => apiFetch(base(projectId)).then(r => read<ResearchState>(r));
-export const proposePlan = (projectId: string, question: string) => post(`${base(projectId)}/plan`, { question }).then(r => read<{ subQuestions: string[] }>(r)).then(b => b.subQuestions);
-export const startResearch = (projectId: string, body: { question: string; plan: 'skipped' | 'proposed' | 'edited'; subQuestions?: string[] }) => post(base(projectId), body).then(r => read<ResearchJob>(r));
-export const cancelResearch = (projectId: string, id: string) => post(`${base(projectId)}/${id}/cancel`).then(r => read<ResearchJob>(r));
-export const savePartialResearch = (projectId: string, id: string) => post(`${base(projectId)}/${id}/save`).then(r => read<ResearchJob>(r));
+export const fetchResearch = (projectId: string) => apiFetch(base(projectId)).then(r => readApiJson<ResearchState>(r));
+export const proposePlan = (projectId: string, question: string) => postApiJson(`${base(projectId)}/plan`, { question }).then(r => readApiJson<{ subQuestions: string[] }>(r)).then(b => b.subQuestions);
+export const startResearch = (projectId: string, body: { question: string; plan: 'skipped' | 'proposed' | 'edited'; subQuestions?: string[] }) => postApiJson(base(projectId), body).then(r => readApiJson<ResearchJob>(r));
+export const cancelResearch = (projectId: string, id: string) => postApiJson(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<ResearchJob>(r));
+export const savePartialResearch = (projectId: string, id: string) => postApiJson(`${base(projectId)}/${id}/save`).then(r => readApiJson<ResearchJob>(r));

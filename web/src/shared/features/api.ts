@@ -1,7 +1,7 @@
 import { apiFetch } from '../api';
 import { cached, invalidateCached } from '../request-cache';
 
-export type FeatureName = 'stepSupervision' | 'systemOneRouting' | 'toolGate' | 'previews' | 'diaryMcpWrite' | 'deepResearch' | 'offsiteBackup' | 'toolRouter' | 'codeHarness' | 'plannerReview' | 'browserExecutor' | 'kiwix' | 'chatgptOAuth' | 'nativeClientAuth' | 'chatFraming' | 'routingModes' | 'engineView' | 'enginePlacementApply' | 'perChatModel';
+export type FeatureName = 'stepSupervision' | 'systemOneRouting' | 'toolGate' | 'previews' | 'diaryMcpWrite' | 'deepResearch' | 'offsiteBackup' | 'toolRouter' | 'codeHarness' | 'plannerReview' | 'browserExecutor' | 'kiwix' | 'chatgptOAuth' | 'nativeClientAuth' | 'chatFraming' | 'routingModes' | 'engineView' | 'enginePlacementApply' | 'perChatModel' | 'specialistRuns' | 'agents' | 'aiProviders' | 'aiPane';
 export type FeatureFlags = Partial<Record<FeatureName, boolean>>;
 /** `id` is the flag name and the stable key the label and description are translated by
  *  (features.item.<id>.*, #618); `label`, `description` and `unavailable` are the server's English,
@@ -40,15 +40,3 @@ export const fetchFeatureSettings = () => apiFetch('/api/admin/features').then(r
 export const saveFeature = (name: FeatureName, enabled: boolean) => apiFetch(`/api/admin/features/${encodeURIComponent(name)}`, {
   method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
 }).then(r => read<FeatureInfo>(r, 'Could not save the feature')).then(v => { invalidateCached(FEATURES_KEY); return v; });
-
-// #1666: `model` is the decision model chosen here (absent or '' = automatic, the deployment's).
-export interface DecisionSettings { url: string; timeoutMs: number; source?: string; model?: string }
-export const fetchDecisionSettings = () => apiFetch('/api/admin/decision-settings').then(r => read<DecisionSettings>(r, 'Could not load decision settings'));
-export const saveDecisionSettings = (value: DecisionSettings) => apiFetch('/api/admin/decision-settings', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(value) }).then(r => read<DecisionSettings>(r, 'Could not save decision settings'));
-// #1666: the decision model ids an administrator can choose and the deployment's own, from the admin's Decision row of
-// /api/models/assignments (read directly: the model manager modules stay in their lazy chunk).
-export const fetchDecisionChoices = () => apiFetch('/api/models/assignments').then(r => read<{ services?: { id: string; models?: unknown; deploymentModel?: unknown }[] }>(r, 'Could not load decision models'))
-  .then(b => { const row = (b.services || []).find(s => s.id === 'decision'); return { models: Array.isArray(row?.models) ? row.models.filter((m): m is string => typeof m === 'string') : [], deploymentModel: typeof row?.deploymentModel === 'string' ? row.deploymentModel : undefined }; });
-// #1765: forgets the address saved in Settings; the deployment's decision service applies again.
-export const resetDecisionSettings = () => apiFetch('/api/admin/decision-settings', { method:'DELETE' }).then(r => read<DecisionSettings>(r, 'Could not reset decision settings'));
-export const testDecisionSettings = (value: DecisionSettings) => apiFetch('/api/admin/decision-settings/test', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(value) }).then(r => read<{ok:boolean;message:string;messageId?:string}>(r, 'Could not reach decision service'));

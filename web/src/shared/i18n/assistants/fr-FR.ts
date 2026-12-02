@@ -173,4 +173,6 @@ export const FR_FR_ASSISTANTS: AssistantsCatalogue = {
   'pageSave.group': "Enregistrer une page",
   'pageSave.checking': "Vérification de la destination…",
   'pageSave.unverified': "Impossible de vérifier la destination (id de l’Espace : {space}). La page n’est enregistrée que s’il s’agit d’un des Espaces de cet assistant.",
+  'pageSave.stoppedInFlight': "Arrêté pendant l’enregistrement. La page est peut-être déjà enregistrée.",
+  'pageSave.openSpace': "Ouvrir l’Espace",
 };
