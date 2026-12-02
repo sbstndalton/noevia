@@ -2442,5 +2442,8 @@ fn a_set_aside_exchange_is_an_error_whose_row_is_still_announced() {
     assert!(row_journaled(&Ok("xid".into())));
     assert!(row_journaled(&Err((true, "pending".into()))));
     // A failure before the row exists announces nothing.
-    assert!(!row_journaled(&Err((false, "backup settlement uncertain".into()))));
+    assert!(!row_journaled(&Err((
+        false,
+        "backup settlement uncertain".into()
+    ))));
 }
