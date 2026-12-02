@@ -117,6 +117,17 @@ pub fn with_flag(
     path: &str,
     reply: server_account::Reply,
 ) -> server_account::Reply {
+    with_flag_named(enabled, method, path, "perChatModel", reply)
+}
+
+/// Sets `flags.<name> = true` in a 200 `GET /api/features` reply when `enabled` is true.
+pub fn with_flag_named(
+    enabled: bool,
+    method: &str,
+    path: &str,
+    name: &str,
+    reply: server_account::Reply,
+) -> server_account::Reply {
     if !enabled || method != "GET" || path != "/api/features" || reply.status != 200 {
         return reply;
     }
@@ -129,7 +140,7 @@ pub fn with_flag(
     let Some((_, JValue::Obj(flags))) = top.iter_mut().find(|(k, _)| k == "flags") else {
         return reply;
     };
-    wtf16::set(flags, "perChatModel", JValue::Bool(true));
+    wtf16::set(flags, name, JValue::Bool(true));
     match wtf16::stringify(&doc) {
         Some(body) => server_account::Reply { body, ..reply },
         None => reply,

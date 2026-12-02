@@ -37,6 +37,8 @@ pub const RUNS: &str = "/api/specialists/{id}/runs";
 pub const RUN: &str = "/api/specialists/{id}/runs/{runId}";
 pub const RUN_EVENTS: &str = "/api/specialists/{id}/runs/{runId}/events";
 pub const RUN_CANCEL: &str = "/api/specialists/{id}/runs/{runId}/cancel";
+pub const RUN_INTERRUPT: &str = "/api/specialists/{id}/runs/{runId}/interrupt";
+pub const RUNS_ROUTES: &[&str] = &[RUNS, RUN, RUN_EVENTS, RUN_CANCEL, RUN_INTERRUPT];
 pub const ROUTES: &[&str] = &[
     SPECIALISTS,
     SPECIALIST,
@@ -45,11 +47,17 @@ pub const ROUTES: &[&str] = &[
     RUN,
     RUN_EVENTS,
     RUN_CANCEL,
+    RUN_INTERRUPT,
     SPACES,
     SPACE,
     PAGES,
     PAGE,
 ];
+
+/// Single owner check for whether the specialist runs API routes are mounted/served.
+pub fn serves_runs() -> bool {
+    RUNS_ROUTES.iter().all(|r| ROUTES.contains(r))
+}
 
 /// Bodies other than a page's: a few small fields.
 const SMALL_BODY: usize = 64 * 1024;
@@ -65,6 +73,7 @@ enum Target {
     Run(String, String),
     RunEvents(String, String),
     RunCancel(String, String),
+    RunInterrupt(String, String),
     Spaces,
     Space(String),
     Pages(String),
@@ -78,7 +87,7 @@ impl Target {
                 &[Method::GET, Method::POST]
             }
             Target::Events(_) | Target::Run(..) | Target::RunEvents(..) => &[Method::GET],
-            Target::RunCancel(..) => &[Method::POST],
+            Target::RunCancel(..) | Target::RunInterrupt(..) => &[Method::POST],
             Target::Specialist(_) | Target::Space(_) => {
                 &[Method::GET, Method::PATCH, Method::DELETE]
             }
@@ -109,6 +118,9 @@ fn target(path: &str) -> Option<Target> {
         ["specialists", id, "runs", run_id, "cancel"] => {
             Some(Target::RunCancel((*id).to_owned(), (*run_id).to_owned()))
         }
+        ["specialists", id, "runs", run_id, "interrupt"] => {
+            Some(Target::RunInterrupt((*id).to_owned(), (*run_id).to_owned()))
+        }
         ["spaces"] => Some(Target::Spaces),
         ["spaces", id] => Some(Target::Space((*id).to_owned())),
         ["spaces", id, "pages"] => Some(Target::Pages((*id).to_owned())),
@@ -128,6 +140,7 @@ fn ids_ok(t: &Target) -> bool {
         Target::Run(a, b)
         | Target::RunEvents(a, b)
         | Target::RunCancel(a, b)
+        | Target::RunInterrupt(a, b)
         | Target::Page(a, b) => server_specialists::is_id(a) && server_specialists::is_id(b),
     }
 }
@@ -344,6 +357,9 @@ pub async fn serve(
         }
         (Target::RunCancel(spec_id, run_id), _) => {
             cancel_run(app, store, &id.user.id, spec_id, run_id).await
+        }
+        (Target::RunInterrupt(spec_id, run_id), _) => {
+            interrupt_run(app, store, &id.user.id, spec_id, run_id, body).await
         }
         (Target::Specialists, Method::GET) => {
             run(store, |s| {
@@ -949,10 +965,8 @@ async fn start_run(
         Err(r) => return *r,
     };
     if let Some(space_ids) = req.space_ids.as_ref() {
-        for sid in space_ids {
-            if !server_specialists::is_id(sid) || !specialist.spaces.contains(sid) {
-                return invalid("spaceIds must be a subset of the specialist's granted spaces");
-            }
+        if !space_ids.is_empty() {
+            return invalid("spaceIds narrowing is not supported yet");
         }
     }
     let backing_chat_id = specialist
@@ -1141,6 +1155,159 @@ async fn cancel_run(
             StatusCode::OK,
             &json!({ "ok": true, "runId": run_id, "status": "cancelled" }),
         ),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+enum InterruptRequest {
+    Interrupt,
+    Resume {
+        #[serde(rename = "interruptId")]
+        interrupt_id: String,
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        approved: bool,
+        #[serde(default)]
+        #[allow(dead_code)]
+        answer: Option<Value>,
+    },
+}
+
+enum ApprovalResolveError {
+    Missing,
+    Choice,
+    Unavailable,
+}
+
+async fn resolve_approval(
+    app: &Arc<App>,
+    user_id: &str,
+    approval_id: &str,
+    approved: bool,
+) -> Result<(), ApprovalResolveError> {
+    use crate::approval_registry::DecideError;
+    let app = Arc::clone(app);
+    let user = user_id.to_owned();
+    let id = approval_id.to_owned();
+    let decision = if approved { "approve" } else { "deny" };
+    match tokio::task::spawn_blocking(move || -> Result<(), ApprovalResolveError> {
+        let writer = app
+            .writes
+            .writer()
+            .map_err(|_| ApprovalResolveError::Unavailable)?;
+        writer
+            .write(|tx| {
+                let active = tx.reader().row(
+                    "SELECT id FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
+                    [&user],
+                    |row| row.get::<_, String>(0),
+                )?;
+                if active.is_none() {
+                    return Ok(Err(ApprovalResolveError::Missing));
+                }
+                Ok(
+                    match app.approvals.decide(&user, &id, decision, false, None) {
+                        Ok(()) => Ok(()),
+                        Err(DecideError::Missing) => Err(ApprovalResolveError::Missing),
+                        Err(DecideError::Choice) => Err(ApprovalResolveError::Choice),
+                        Err(DecideError::Unavailable) => Err(ApprovalResolveError::Unavailable),
+                    },
+                )
+            })
+            .map_err(|_| ApprovalResolveError::Unavailable)?
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => Err(ApprovalResolveError::Unavailable),
+    }
+}
+
+async fn interrupt_run(
+    app: &Arc<App>,
+    store: Store,
+    user_id: &str,
+    spec_id: String,
+    run_id: String,
+    body: Body,
+) -> Response<Body> {
+    let req: InterruptRequest = match json_body(body, SMALL_BODY).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
+        return *r;
+    }
+    match req {
+        InterruptRequest::Interrupt => {
+            match app.specialist_runs.interrupt(user_id, &spec_id, &run_id) {
+                crate::specialist_runs::InterruptOutcome::NotFound => not_found(),
+                crate::specialist_runs::InterruptOutcome::AlreadyTerminal => failure(
+                    StatusCode::CONFLICT,
+                    "Run is already terminal",
+                    "run_conflict",
+                ),
+                crate::specialist_runs::InterruptOutcome::Interrupted(status) => ok(
+                    StatusCode::OK,
+                    &json!({ "ok": true, "runId": run_id, "status": status }),
+                ),
+            }
+        }
+        InterruptRequest::Resume {
+            interrupt_id,
+            tool_call_id,
+            approved,
+            answer: _,
+        } => {
+            if interrupt_id.trim().is_empty() || tool_call_id.trim().is_empty() {
+                return invalid("interruptId and toolCallId are required");
+            }
+            let approval_id = match app.specialist_runs.prepare_resume(
+                user_id,
+                &spec_id,
+                &run_id,
+                &interrupt_id,
+                &tool_call_id,
+            ) {
+                crate::specialist_runs::PrepareResumeOutcome::NotFound => return not_found(),
+                crate::specialist_runs::PrepareResumeOutcome::AlreadyTerminal => {
+                    return failure(
+                        StatusCode::CONFLICT,
+                        "Run is already terminal",
+                        "run_conflict",
+                    )
+                }
+                crate::specialist_runs::PrepareResumeOutcome::UnknownInterrupt => {
+                    return invalid("Unknown interruptId or toolCallId")
+                }
+                crate::specialist_runs::PrepareResumeOutcome::AlreadyResolved => {
+                    return failure(
+                        StatusCode::CONFLICT,
+                        "Interrupt already resolved",
+                        "run_conflict",
+                    )
+                }
+                crate::specialist_runs::PrepareResumeOutcome::Ready { approval_id } => approval_id,
+            };
+            match resolve_approval(app, user_id, &approval_id, approved).await {
+                Ok(()) => ok(
+                    StatusCode::OK,
+                    &json!({ "ok": true, "runId": run_id, "status": "running" }),
+                ),
+                Err(ApprovalResolveError::Missing) => failure(
+                    StatusCode::CONFLICT,
+                    "Approval is no longer pending",
+                    "run_conflict",
+                ),
+                Err(ApprovalResolveError::Choice) => invalid("Invalid approval decision"),
+                Err(ApprovalResolveError::Unavailable) => failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Tool approval state is unavailable right now",
+                    "unavailable",
+                ),
+            }
+        }
     }
 }
 
