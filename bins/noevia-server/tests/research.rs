@@ -592,7 +592,10 @@ async fn a_project_with_its_own_model_is_available_without_a_smart_role_or_a_loa
     )
     .unwrap();
     let (_, v) = f.call("GET", "/api/projects/p1/research", "").await;
-    assert_eq!(v["available"], false, "Auto's leftover model does not count: {v}");
+    assert_eq!(
+        v["available"], false,
+        "Auto's leftover model does not count: {v}"
+    );
     // The project's own (manual) pick is what its steps run with, so research is available.
     std::fs::write(
         &path,
