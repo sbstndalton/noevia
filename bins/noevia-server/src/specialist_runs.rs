@@ -147,7 +147,7 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
-    pub fn push_ndjson(&self, ev: &js_json::JValue) -> bool {
+    fn push_ndjson(&self, ev: &js_json::JValue) -> bool {
         let mut inner = self
             .inner
             .lock()

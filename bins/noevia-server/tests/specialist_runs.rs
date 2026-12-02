@@ -299,7 +299,6 @@ struct Rig {
     _dir: tempfile::TempDir,
     addr: SocketAddr,
     engine: Arc<MockEngine>,
-    app: Arc<App>,
 }
 
 async fn rig() -> Rig {
@@ -431,7 +430,7 @@ async fn rig() -> Rig {
     });
     tokio::spawn(serve(
         listener,
-        Arc::clone(&app),
+        app,
         Limits::default(),
         std::future::pending(),
     ));
@@ -439,7 +438,6 @@ async fn rig() -> Rig {
         _dir: dir,
         addr,
         engine,
-        app,
     }
 }
 
@@ -1594,49 +1592,49 @@ async fn features_endpoint_reports_specialist_runs_true() {
 
 #[tokio::test]
 async fn resume_failed_decide_rolls_back_and_allows_retry() {
-    use noevia_server::approval_registry::{Kind, Question};
-    use noevia_server::specialist_runs::CommitOutcome;
-
     let r = rig().await;
-    let spec_id = create_specialist(r.addr, COOKIE_A).await;
-    let run_id = "00000000-0000-4000-8000-000000000901";
+    let (space_id, spec_id) = create_space_and_specialist(r.addr, COOKIE_A).await;
+    *r.engine.tool_call_once.lock().unwrap() = Some((
+        "space_page_save".to_owned(),
+        json!({ "spaceId": space_id, "title": "Rollback", "content": "Body" }).to_string(),
+    ));
 
-    r.app
-        .approvals
-        .open(Question {
-            id: "q-route-1".to_owned(),
-            user: USER_A.to_owned(),
-            kind: Kind::Route,
-            chat: None,
-            scope: None,
-            binding: None,
-            once: true,
-        })
-        .unwrap();
-
-    let res = r
-        .app
-        .specialist_runs
-        .reserve(USER_A, &spec_id, run_id.to_owned(), "chat-1".to_owned())
-        .expect("reserve");
-    let (tx, _rx) = tokio::sync::oneshot::channel();
-    let CommitOutcome::Started(handle, _) = res.commit(tx) else {
-        panic!("expected started");
-    };
-    let ev = js_json::wtf16::parse(
-        r#"{"type":"tool_pending","id":"q-route-1","index":0,"name":"route_choice"}"#,
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "Save a page", "model": "good" })),
+        Csrf::Valid,
+        &[],
     )
-    .unwrap();
-    assert!(!handle.push_ndjson(&ev));
+    .await;
+    assert_eq!(start.status, 201);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    let events_so_far = poll_events_until(r.addr, &spec_id, &run_id, COOKIE_A, |evs| {
+        evs.iter()
+            .any(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+    })
+    .await;
+    let int_ev = events_so_far
+        .iter()
+        .find(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+        .unwrap();
+    let interrupt_id = int_ev.1["interruptId"].as_str().unwrap().to_owned();
+    let tool_call_id = int_ev.1["toolCallId"].as_str().unwrap().to_owned();
 
     let body = json!({
         "action": "resume",
-        "interruptId": format!("{run_id}-interrupt-0"),
-        "toolCallId": format!("{run_id}-call-0"),
+        "interruptId": interrupt_id,
+        "toolCallId": tool_call_id,
         "approved": true
     });
 
-    // First resume fails with 400 Choice (Route approval rejects "approve"/"deny").
+    // Hold the SQLite write lock so resolve_approval hits BUSY_TIMEOUT -> 503 Unavailable.
+    let locker = Connection::open(server_store::db_path(r._dir.path())).unwrap();
+    locker.execute_batch("BEGIN IMMEDIATE").unwrap();
+
     let first = send(
         r.addr,
         "POST",
@@ -1647,11 +1645,14 @@ async fn resume_failed_decide_rolls_back_and_allows_retry() {
         &[],
     )
     .await;
-    assert_eq!(first.status, 400, "body={}", first.body);
-    assert_eq!(first.json["code"], "invalid_request");
+    assert_eq!(first.status, 503, "body={}", first.body);
+    assert_eq!(first.json["code"], "unavailable");
 
-    // Second resume must ALSO return 400 invalid_request (not 409 run_conflict), proving rollback.
-    let second = send(
+    // Release the SQLite write lock; retry must succeed (200) and continue the stream.
+    locker.execute_batch("ROLLBACK").unwrap();
+    drop(locker);
+
+    let retry = send(
         r.addr,
         "POST",
         &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
@@ -1661,8 +1662,27 @@ async fn resume_failed_decide_rolls_back_and_allows_retry() {
         &[],
     )
     .await;
-    assert_eq!(second.status, 400, "body={}", second.body);
-    assert_eq!(second.json["code"], "invalid_request");
+    assert_eq!(retry.status, 200, "body={}", retry.body);
+    assert_eq!(retry.json["ok"], true);
+    assert_eq!(retry.json["status"], "running");
+
+    let sse = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(sse.status, 200);
+    let all = parse_sse(&sse.body);
+    assert!(all.iter().any(|(_, v)| v["type"] == "TOOL_CALL_RESULT"));
+    assert!(all
+        .iter()
+        .any(|(_, v)| v["type"] == "CUSTOM" && v["name"] == "noevia.space_page_saved"));
+    assert_eq!(all.last().unwrap().1["type"], "RUN_FINISHED");
 }
 
 #[tokio::test]
