@@ -43,7 +43,12 @@ git -C "$root" archive --format=tar "$rs_ref" > "$work/expected.tar"
 archive_sum=$(python3 "$root/deploy/tools/verify-egress-source-archive.py" "$work/expected.tar" "$work/ctx/rs-pins/$rs_ref.tar" "noevia-rs-$rs_ref")
 [[ "$archive_sum" == "$rs_sha" ]] || { echo "staged egress source sha256 $archive_sum is not the Dockerfile's $rs_sha" >&2; exit 1; }
 image="$name:native"
-docker build --target native-control --build-arg "NOEVIA_RS_REF=$rs_ref" --build-arg "NOEVIA_RS_SHA256=$archive_sum" -t "$image" "$work/ctx"
+oci_rev="$(git -C "$root" rev-parse HEAD)"
+oci_args=()
+while IFS= read -r line; do
+  oci_args+=("$line")
+done < <(bash "$root/deploy/tools/oci-build-args.sh" "$oci_rev")
+docker build --target native-control --build-arg "NOEVIA_RS_REF=$rs_ref" --build-arg "NOEVIA_RS_SHA256=$archive_sum" "${oci_args[@]}" -t "$image" "$work/ctx"
 # Prepare only the new owned synthetic profile; never repair an old operator volume.
 sudo install -d -m 0750 -o 0 -g 1006 "$work/key"
 CODE_EGRESS_CONTROL_KEY_DIR="$work/key" CODE_EGRESS_KEY_UID=0 CODE_EGRESS_KEY_GID=1006 CODE_EGRESS_IMPL=rust CODE_EGRESS_PORT=8040 \

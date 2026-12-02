@@ -257,7 +257,12 @@ jobs:
           set -euo pipefail
           ctx="$RUNNER_TEMP/egress-ctx"; rm -rf "$ctx"; cp -R deploy/egress-proxy "$ctx"
           bash deploy/tools/stage-rs-pins.sh "$ctx"
-          docker build -t noevia-egress-rs:ci "$ctx"
+          oci_args=()
+          while IFS= read -r line; do
+            oci_args+=("$line")
+          done < <(bash deploy/tools/oci-build-args.sh "${{ github.sha }}")
+          docker build "${oci_args[@]}" -t noevia-egress-rs:ci "$ctx"
+          bash deploy/tools/check-oci-labels.sh noevia-egress-rs:ci
           # Refuses to start without grants or a key (exit 2), proving the binary runs on the base.
           set +e; docker run --rm noevia-egress-rs:ci > /tmp/egress.out 2>&1; code=$?; set -e
           cat /tmp/egress.out
@@ -570,7 +575,12 @@ jobs:
           TREE: ${{ steps.assemble.outputs.tree }}
         run: |
           set -euo pipefail
-          docker build -t noevia-code-sandbox:ci "$TREE/core/code-sandbox"
+          oci_args=()
+          while IFS= read -r line; do
+            oci_args+=("$line")
+          done < <(bash "$TREE/noevia/deploy/tools/oci-build-args.sh" "${{ steps.assemble.outputs.sha }}")
+          docker build "${oci_args[@]}" -t noevia-code-sandbox:ci "$TREE/core/code-sandbox"
+          bash "$TREE/noevia/deploy/tools/check-oci-labels.sh" noevia-code-sandbox:ci
           bash "$TREE/core/code-sandbox/tests/check-image-interpreters.sh" noevia-code-sandbox:ci
 
   # #2707/#2782: the code-sandbox entrypoint selector (CODE_SANDBOX_SUPERVISOR_IMPL, fail closed, no fallback)
