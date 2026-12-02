@@ -276,8 +276,13 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             let long_loaded = long_variant
                 .as_deref()
                 .is_some_and(|lv| router_loaded.contains(lv));
+            // noevia#3551: a row whose projector does not fit its text model can only fail to load. The
+            // list request's cached answer (a map lookup, no file read) makes Auto and a chat's saved
+            // choice fall back with the existing "model gone" note instead of failing the turn.
+            let failed = crate::model_state_routes::router_failed(row)
+                || crate::model_files_fit::cached_mismatch(&id);
             out.push(CatalogueRow {
-                failed: crate::model_state_routes::router_failed(row),
+                failed,
                 name: id,
                 labels,
                 loaded,

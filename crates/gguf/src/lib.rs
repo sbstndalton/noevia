@@ -16,8 +16,8 @@ mod summary;
 
 pub use json::{Json, PyInt};
 pub use raw::{
-    read_raw, read_raw_bytes, read_raw_stream, read_raw_stream_with_limits,
-    read_raw_with_tensor_dims, GgufError, LimitedError, Raw, ReadLimits, TensorDims, Value,
+    read_raw, read_raw_bytes, read_raw_stream, read_raw_stream_with_limits, read_raw_until,
+    read_raw_with_tensor_dims, GgufError, LimitedError, Raw, ReadLimits, StopFn, TensorDims, Value,
     MAX_ARRAY_DEPTH, MAX_ARRAY_ELEMENTS_KEPT, MAX_BYTES_READ, MAX_KEY_LEN, MAX_KV_COUNT,
     MAX_PER_LAYER_KEPT, MAX_PER_LAYER_VALUES, MAX_RETAINED_CHARS, MAX_RETAINED_VALUES,
     MAX_STRING_LEN,

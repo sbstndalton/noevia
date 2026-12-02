@@ -115,6 +115,18 @@ pub mod model_downloads_native;
 pub mod model_downloads_read;
 pub mod model_facts_native;
 pub(crate) mod model_files_fit;
+/// Seams for the integration tests of noevia#3551 only.
+#[doc(hidden)]
+pub mod model_files_fit_testing {
+    /// What the installed list's last request cached for `model` (a map lookup).
+    pub fn cached_mismatch(model: &str) -> bool {
+        crate::model_files_fit::cached_mismatch(model)
+    }
+    /// Cache a Mismatch for `model`, as the installed list does when its projector does not fit.
+    pub fn seed_mismatch(model: &str) {
+        crate::model_files_fit::seed_mismatch(model);
+    }
+}
 pub mod model_kind;
 pub mod model_maint;
 pub mod model_manager_routes;

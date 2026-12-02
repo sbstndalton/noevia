@@ -501,16 +501,21 @@ fn read_raw_inner<R: Read + Seek>(
     inner: R,
     limits: Option<LimitedControl>,
 ) -> Result<Raw, GgufError> {
-    read_raw_inner_dims(inner, limits, &[]).map(|(raw, _)| raw)
+    read_raw_inner_dims(inner, limits, &[], None).map(|(raw, _)| raw)
 }
 
 /// One tensor-info entry kept by name: its dimensions as stored (`ne[0]` first).
 pub type TensorDims = (String, Vec<u64>);
 
+/// Asked before each KV value is read, with what was read so far and the next key: `true` stops the
+/// read there (the tensor-info block is then skipped too).
+pub type StopFn<'a> = dyn FnMut(&Raw, &str) -> bool + 'a;
+
 fn read_raw_inner_dims<R: Read + Seek>(
     inner: R,
     limits: Option<LimitedControl>,
     wanted: &[&str],
+    mut stop: Option<&mut StopFn<'_>>,
 ) -> Result<(Raw, Vec<TensorDims>), GgufError> {
     let mut found: Vec<TensorDims> = Vec::new();
     let mut src = Source::new(inner, limits).map_err(|e| GgufError(e.to_string()))?;
@@ -543,17 +548,27 @@ fn read_raw_inner_dims<R: Read + Seek>(
         );
         return Ok((out, found));
     }
+    let mut stopped = false;
     for _ in 0..kv_count {
-        let kv = (|| -> Result<(String, Value), Fault> {
+        let kv = (|| -> Result<Option<(String, Value)>, Fault> {
             let key = src.read_string(MAX_KEY_LEN)?;
+            if let Some(stop) = stop.as_deref_mut() {
+                if stop(&out, &key) {
+                    return Ok(None);
+                }
+            }
             let vtype = src.u32()?;
             src.per_layer = per_layer_len(&out);
             let value = src.read_value(vtype, 0)?;
-            Ok((key, value))
+            Ok(Some((key, value)))
         })();
         match kv {
-            Ok((k, v)) => {
+            Ok(Some((k, v))) => {
                 out.insert(k, v);
+            }
+            Ok(None) => {
+                stopped = true;
+                break;
             }
             Err(f) => {
                 out.insert(
@@ -570,7 +585,7 @@ fn read_raw_inner_dims<R: Read + Seek>(
             Value::Str("stopped at KV read: array runs past the end of the data".into()),
         );
     }
-    if !out.contains_key("_error") && tensor_count > 0 {
+    if !stopped && !out.contains_key("_error") && tensor_count > 0 {
         // #1197: read only after the KV pairs were read whole; a block cut short leaves no count.
         match tensor_params(&mut src, tensor_count, wanted, &mut found) {
             Ok(total) => {
@@ -589,6 +604,7 @@ fn read_raw_inner_dims<R: Read + Seek>(
 
 /// The header as [`read_raw_stream_with_limits`] reads it (`limits` of `None` reads as
 /// [`read_raw_stream`] does), plus the dimensions of the tensor-info entries named in `wanted`.
+/// A `wanted` entry ending in `*` matches every tensor whose name starts with the rest.
 /// Only the header is read, never tensor data. An entry cut short or past the tensor-info
 /// bounds leaves `_tensor_params_error` in the raw map and its (and later) entries out of the list.
 pub fn read_raw_with_tensor_dims<R: Read + Seek>(
@@ -596,8 +612,28 @@ pub fn read_raw_with_tensor_dims<R: Read + Seek>(
     limits: Option<ReadLimits>,
     wanted: &[&str],
 ) -> Result<(Raw, Vec<TensorDims>), LimitedError> {
+    read_limited(inner, limits, wanted, None)
+}
+
+/// The KV pairs only, stopping before the first key `stop` answers `true` for (it sees what was read so
+/// far): the tensor-info block is not read, so `_tensor_params` is absent. Nothing from the stop key on
+/// (a tokenizer's arrays, say) is read.
+pub fn read_raw_until<R: Read + Seek>(
+    inner: R,
+    limits: Option<ReadLimits>,
+    stop: &mut StopFn<'_>,
+) -> Result<Raw, LimitedError> {
+    read_limited(inner, limits, &[], Some(stop)).map(|(raw, _)| raw)
+}
+
+fn read_limited<R: Read + Seek>(
+    inner: R,
+    limits: Option<ReadLimits>,
+    wanted: &[&str],
+    stop: Option<&mut StopFn<'_>>,
+) -> Result<(Raw, Vec<TensorDims>), LimitedError> {
     let Some(limits) = limits else {
-        return read_raw_inner_dims(inner, None, wanted).map_err(LimitedError::Metadata);
+        return read_raw_inner_dims(inner, None, wanted, stop).map_err(LimitedError::Metadata);
     };
     if limits.header_bytes > MAX_BYTES_READ
         || limits.retained_string_bytes > MAX_RETAINED_CHARS
@@ -616,6 +652,7 @@ pub fn read_raw_with_tensor_dims<R: Read + Seek>(
             hit: hit.clone(),
         }),
         wanted,
+        stop,
     );
     if hit.load(std::sync::atomic::Ordering::Relaxed) {
         Err(LimitedError::Budget)
@@ -665,7 +702,10 @@ fn tensor_params<R: Read + Seek>(
             .ok_or_else(|| Fault::Meta("parameter count overflows".into()))?;
         src.skip(4 + 8)?; // ggml type, data offset
         if let Some(name) = name {
-            if wanted.contains(&name.as_str()) {
+            if wanted.iter().any(|w| match w.strip_suffix('*') {
+                Some(prefix) => name.starts_with(prefix),
+                None => *w == name,
+            }) {
                 found.push((name, ne));
             }
         }

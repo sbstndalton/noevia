@@ -608,7 +608,7 @@ async fn installed_list_with(
 ) -> Result<Vec<JValue>, ListFault> {
     let raw = data_rows(listing).ok_or(ListFault::Engine)?;
     let rows: Vec<&Value> = raw.iter().filter(|r| id_of(r).is_some()).collect();
-    let (pairs, roles) = {
+    let (pairs, roles, presets) = {
         let sizing = Arc::clone(sizing);
         let listing = listing.clone();
         tokio::task::spawn_blocking(move || {
@@ -616,6 +616,7 @@ async fn installed_list_with(
             (
                 long_pairs(data_rows(&listing).unwrap_or(&[]), presets.as_ref()),
                 crate::model_kind::roles_beside(sizing.presets_path()),
+                presets,
             )
         })
         .await
@@ -689,7 +690,18 @@ async fn installed_list_with(
         rows.iter()
             .filter(listed)
             .filter(|r| string_at(r, "source").as_deref() == Some("preset"))
-            .filter_map(|r| Some((id_of(r)?, args_of(r))))
+            .filter_map(|r| {
+                let name = id_of(r)?;
+                // The presets read above: the fit never reads models.ini again.
+                let (preset_model, preset_mmproj) =
+                    presets.as_ref().map(|p| p.files(&name)).unwrap_or_default();
+                Some(crate::model_files_fit::Row {
+                    args: args_of(r),
+                    name,
+                    preset_model,
+                    preset_mmproj,
+                })
+            })
             .collect(),
     )
     .await;
