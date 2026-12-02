@@ -21,6 +21,9 @@ url = "2"
 # The binding's MAC and the key fingerprint. MIT OR Apache-2.0; both already in Cargo.lock.
 hmac = "0.12"
 sha2 = "0.10"
+# The row key as `Rows::key` hands it out is wiped on drop (noevia#2996 review R5). Same pin as
+# every other crate here; already in Cargo.lock.
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 proptest = "1"

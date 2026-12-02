@@ -91,6 +91,45 @@ fn bind_prefix_cannot_be_forged() {
     assert!(BIND_PREFIX.contains(&b'|'));
 }
 
+/// noevia#2996 review R3: the `open` primitive itself refuses a `bind1|` user, so no raw caller
+/// (wasm `secret_open`, `SecretKeys::open`, a future one) can open a bound value by naming its
+/// binding context as the account id. Only `open_bound` opens a bound value.
+#[test]
+fn open_refuses_a_binding_context_user() {
+    let b = Binding::provider_key(Owner::Account(A), "prov-1").unwrap();
+    let bound = units(&seal_bound(&KEY, &[5; 12], b"sk-qa-a1", &b).unwrap());
+    assert_eq!(
+        open(&KEY, None, &bound, Some(b.as_bytes())).unwrap_err(),
+        Error::Unopenable
+    );
+    // With a previous key configured as well.
+    assert_eq!(
+        open(&[9; 32], Some(&KEY), &bound, Some(b.as_bytes())).unwrap_err(),
+        Error::Unopenable
+    );
+    // The prefix alone is the refusal: an `enc:v1` value and plaintext are refused too.
+    let v1 = units(&seal(&KEY, &[6; 12], b"sk-qa-v1", None).unwrap());
+    for user in [&b"bind1|"[..], b"bind1|x", b.as_bytes()] {
+        assert_eq!(
+            open(&KEY, None, &v1, Some(user)).unwrap_err(),
+            Error::Unopenable
+        );
+        assert_eq!(
+            open(&KEY, None, &units("plain"), Some(user)).unwrap_err(),
+            Error::Unopenable
+        );
+    }
+    // The bound value still opens through `open_bound` with its own binding.
+    let (_, plain) = open_bound(&KEY, None, &bound, Some(&b)).unwrap();
+    assert_eq!(&plain[..], b"sk-qa-a1");
+    // Lookalikes are ordinary account ids.
+    for user in [&b"bind1"[..], b"Bind1|x", b"xbind1|", A.as_bytes()] {
+        let sealed = units(&seal(&KEY, &[7; 12], b"sk-qa", Some(user)).unwrap());
+        let (_, plain) = open(&KEY, None, &sealed, Some(user)).unwrap();
+        assert_eq!(&plain[..], b"sk-qa");
+    }
+}
+
 #[test]
 fn a_bound_value_opens_only_for_its_own_row() {
     let a1 = Binding::provider_key(Owner::Account(A), "prov-1").unwrap();

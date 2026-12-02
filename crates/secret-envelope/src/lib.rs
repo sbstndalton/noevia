@@ -221,7 +221,26 @@ impl KeyUsed {
 /// JS `open`: `units` is the stored value as UTF-16 units; `user` is `Some(String(userId))` when
 /// the JS `hasUser(userId)`. Tries `current`, then `previous`. Plaintext is empty for
 /// [`KeyUsed::None`].
+///
+/// A `user` that starts with [`BIND_PREFIX`] is refused ([`Error::Unopenable`]) before anything
+/// is read (noevia#2996): a binding context names a row's provider key, and a bound value opens
+/// only through [`open_bound`], so no caller can open another row's key by passing its context
+/// as an account id.
 pub fn open(
+    current: &[u8],
+    previous: Option<&[u8]>,
+    units: &[u16],
+    user: Option<&[u8]>,
+) -> Result<(KeyUsed, Zeroizing<Vec<u8>>), Error> {
+    if user.is_some_and(is_binding_context) {
+        return Err(Error::Unopenable);
+    }
+    open_unchecked(current, previous, units, user)
+}
+
+/// [`open`] without the binding-context refusal: [`open_bound`]'s path, whose `user` is a
+/// [`Binding`]'s context.
+fn open_unchecked(
     current: &[u8],
     previous: Option<&[u8]>,
     units: &[u16],
@@ -381,7 +400,7 @@ pub fn open_bound(
 ) -> Result<(KeyUsed, Zeroizing<Vec<u8>>), Error> {
     match version_of(units) {
         2 => match binding {
-            Some(b) => open(current, previous, units, Some(b.as_bytes())),
+            Some(b) => open_unchecked(current, previous, units, Some(b.as_bytes())),
             None => {
                 if units.len() > MAX_ENVELOPE_UNITS {
                     return Err(Error::TooLarge);
@@ -389,7 +408,7 @@ pub fn open_bound(
                 Err(Error::Bound)
             }
         },
-        _ => open(current, previous, units, None),
+        _ => open_unchecked(current, previous, units, None),
     }
 }
 

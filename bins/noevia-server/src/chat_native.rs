@@ -755,10 +755,39 @@ async fn drive_prepared(
             crate::chat_provider::Setup::Provider(turn) => Some(turn),
         }
     };
+    // noevia#2996 R2: a turn on the default row whose deployment has a key sends it as its bearer, read
+    // through provider_key.rs `chat_row_key`, with a client that follows no redirect (Node's
+    // `redirect: 'error'`), so the key never follows a 3xx elsewhere.
     #[cfg(feature = "rust-storage-reads")]
-    let client = provider
-        .as_ref()
-        .map_or_else(engine_client, |turn| turn.client());
+    let default_key = provider.is_none().then(|| {
+        crate::chat_provider::DefaultKey::for_turn(
+            app.config.chat_providers == ChatProviders::On,
+            &p,
+        )
+    });
+    #[cfg(feature = "rust-storage-reads")]
+    let default_key = default_key.flatten();
+    #[cfg(feature = "rust-storage-reads")]
+    let client = match (&provider, &default_key) {
+        (Some(turn), _) => turn.client(),
+        (None, Some(_)) => {
+            let Some(c) = crate::chat_provider::provider_client() else {
+                eprintln!(
+                    "chat native: default-row turn not run: {}",
+                    crate::chat_provider::NO_CLIENT
+                );
+                Journal::fail(&app, &user, p.diary_journal.clone());
+                let e = js::obj([
+                    ("type", js::s("error")),
+                    ("text", js::s(native::FAILED_TEXT)),
+                ]);
+                let _ = tx.send(Bytes::from(format!("{}\n", js::stringify(&e))));
+                return;
+            };
+            c
+        }
+        (None, None) => engine_client(),
+    };
     #[cfg(not(feature = "rust-storage-reads"))]
     let client = engine_client();
     // #2936: where this turn's user message sits in the transcript when the turn starts; a card answered
@@ -794,6 +823,8 @@ async fn drive_prepared(
         lease_model: Mutex::new(None),
         approvals,
         client,
+        #[cfg(feature = "rust-storage-reads")]
+        default_key,
         hold: tokio::sync::watch::Sender::new(false),
         answers,
         turn_fence: p.turn_fence.clone(),
@@ -1240,6 +1271,9 @@ pub(crate) struct FrontHost {
     lease_model: Mutex<Option<String>>,
     approvals: Arc<dyn Approvals>,
     client: reqwest::Client,
+    /// noevia#2996 R2: the default row's deployment key for this turn's `upstreamUrl` (switch on only).
+    #[cfg(feature = "rust-storage-reads")]
+    default_key: Option<crate::chat_provider::DefaultKey>,
     /// True while the turn waits on an open card, and then runs the call it approves, after its client
     /// left (#2936, #2490): the turn is not "left" meanwhile. Cleared once that call ran or was refused.
     hold: tokio::sync::watch::Sender<bool>,
@@ -1310,6 +1344,19 @@ impl TurnMark {
     }
 }
 
+/// Whether a held call's card answer is still current (#2936, #3002): the transcript ends where the turn started
+/// (`at` is where it did, `now` where it does) AND no newer native turn took a mark in the chat since.
+fn held_answer_current(at: Option<usize>, now: Option<usize>, mark: &TurnMark) -> bool {
+    at.is_some() && now == at && mark.latest()
+}
+
+/// [`Host::left`]: the client is gone, unless a held call (a card answered after the client left) keeps the turn,
+/// which it does only while this turn is still the chat's newest (`mark`: `None` when the turn keeps no record).
+fn turn_is_left(client_gone: bool, hold: bool, mark: Option<&TurnMark>) -> bool {
+    let held = hold && mark.is_some_and(TurnMark::latest);
+    client_gone && !held
+}
+
 impl Drop for TurnMark {
     fn drop(&mut self) {
         if let Ok(mut turns) = TURNS.lock() {
@@ -1337,6 +1384,14 @@ impl FrontHost {
     ) -> Result<(reqwest::Response, Option<String>), String> {
         let current = self.lease_token.lock().ok().and_then(|t| t.clone());
         let mut r = self.client.post(&request.url).body(request.body.clone());
+        #[cfg(feature = "rust-storage-reads")]
+        if let Some(bearer) = self
+            .default_key
+            .as_ref()
+            .and_then(|k| k.header(&request.url))
+        {
+            r = r.header(header::AUTHORIZATION, bearer);
+        }
         let mut sent = None;
         for (k, v) in &request.headers {
             if k.eq_ignore_ascii_case(LEASE_HEADER) {
@@ -1472,9 +1527,15 @@ impl FrontHost {
     /// [`Host::execute_tool`]). A card answered after the client
     /// left was checked when its answer arrived ([`Self::wait_after_leaving`]); the gate then awaits its own
     /// target, binding and skill checks, and a newer turn, a newer message or a deleted chat during those must
-    /// still stop the call. So the transcript's position is read again and then, with no await after it, the
-    /// newest-turn mark. False: the hold is over (the turn is left) and the call must not run. A call that is
-    /// not held (its client is there, or it needed no card) has nothing to check.
+    /// still stop the call. So the transcript's position is read again and then, with no await between the two,
+    /// the newest-turn mark ([`held_answer_current`]). False: the hold is over (the turn is left) and the call
+    /// must not run. A call that is not held (its client is there, or it needed no card) has nothing to check.
+    ///
+    /// This is a check-then-act, as in the original JS: awaits remain AFTER it before core's execute bridge sees
+    /// the call (`run_tool`: the read_project_file and current_time `spawn_blocking` paths, the recorded runtime
+    /// read, then the HTTP send). What a newer turn does in that window is core's turn fence's to refuse
+    /// (noevia-rs#566, up to its outbound write); a newer turn core keeps itself takes no mark here and, writing
+    /// in that window, is not seen by this check (noevia#3002).
     async fn held_call_current(&self) -> bool {
         if !*self.hold.borrow() {
             return true;
@@ -1489,7 +1550,7 @@ impl FrontHost {
                 .await
                 .ok()
                 .flatten();
-                at.is_some() && now == at && mark.latest()
+                held_answer_current(at, now, &mark)
             }
             None => false,
         };
@@ -1645,12 +1706,11 @@ impl Host for FrontHost {
     fn left(&self) -> bool {
         // A held call (a card answered after the client left) keeps the turn only while it is still the
         // chat's newest: a newer turn started since makes it left at once, at every check the gate makes.
-        let held = *self.hold.borrow()
-            && self
-                .answers
-                .as_ref()
-                .is_some_and(|(_, _, _, mark)| mark.latest());
-        self.tx.is_closed() && !held
+        turn_is_left(
+            self.tx.is_closed(),
+            *self.hold.borrow(),
+            self.answers.as_ref().map(|(_, _, _, mark)| mark.as_ref()),
+        )
     }
 
     fn now_ms(&self) -> f64 {
@@ -3108,6 +3168,37 @@ mod tests {
         let latest: Vec<_> = marks.iter().filter(|m| m.latest()).collect();
         let top = marks.iter().map(|m| m.turn).max().unwrap();
         assert_eq!(latest.iter().map(|m| m.turn).collect::<Vec<_>>(), [top]);
+    }
+
+    /// noevia#3002: the newest-turn half of the late-approval recheck, with the transcript position unchanged: a
+    /// newer native turn that took a mark in the chat (any retry, regenerate or resend) makes the held call stale,
+    /// and `left` ends the old turn at once, though nothing was written to the transcript.
+    #[test]
+    fn a_newer_turns_mark_alone_makes_a_held_call_stale_and_the_turn_left() {
+        let old = TurnMark::start("qa-user-3002", "qa-chat-1");
+        // Nothing newer: the position is the same and the mark is the latest, so the call stays current and the
+        // held turn is not left though its client is gone.
+        assert!(held_answer_current(Some(4), Some(4), &old));
+        assert!(!turn_is_left(true, true, Some(&old)));
+        // The position check still counts on its own: moved, or never known.
+        assert!(!held_answer_current(Some(4), Some(5), &old));
+        assert!(!held_answer_current(None, None, &old));
+        // A newer native turn starts in the chat DURING the gate's awaits: only its mark changed.
+        let newer = TurnMark::start("qa-user-3002", "qa-chat-1");
+        assert!(
+            !held_answer_current(Some(4), Some(4), &old),
+            "the stale mark stops the call"
+        );
+        assert!(held_answer_current(Some(4), Some(4), &newer));
+        assert!(
+            turn_is_left(true, true, Some(&old)),
+            "and the old turn is left at once"
+        );
+        assert!(!turn_is_left(true, true, Some(&newer)));
+        // No hold, or the client still there: the mark does not matter; a turn with no record is never held.
+        assert!(!turn_is_left(false, true, Some(&old)));
+        assert!(turn_is_left(true, false, Some(&newer)));
+        assert!(turn_is_left(true, true, None));
     }
 
     #[test]
