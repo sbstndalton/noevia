@@ -880,8 +880,9 @@ mod tests {
 
     #[test]
     fn concurrent_persist_loses_no_verdicts_and_leaves_no_temps() {
-        let threads = 16usize;
-        for _ in 0..8 {
+        let threads = 32usize;
+        let pad = "x".repeat(384);
+        for _ in 0..12 {
             let d = tempfile::tempdir().unwrap();
             let v = Arc::new(verdicts(None, d.path(), None));
             let barrier = Arc::new(Barrier::new(threads));
@@ -889,9 +890,10 @@ mod tests {
             for t in 0..threads {
                 let v = Arc::clone(&v);
                 let barrier = Arc::clone(&barrier);
+                let name = format!("arch_{t:02}_{pad}");
                 handles.push(std::thread::spawn(move || {
                     barrier.wait();
-                    v.learn(&format!("arch_{t}"), Some("b1".to_owned()));
+                    v.learn(&name, Some("b1".to_owned()));
                 }));
             }
             for h in handles {
@@ -899,8 +901,8 @@ mod tests {
             }
             let reloaded = verdicts(None, d.path(), None);
             for t in 0..threads {
-                let name = format!("arch_{t}");
-                assert!(reloaded.unsupported(&name), "lost verdict {name}");
+                let name = format!("arch_{t:02}_{pad}");
+                assert!(reloaded.unsupported(&name), "lost verdict arch_{t:02}");
             }
             let entries: Vec<String> = std::fs::read_dir(d.path())
                 .unwrap()

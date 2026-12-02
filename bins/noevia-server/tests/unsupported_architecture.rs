@@ -666,8 +666,9 @@ fn concurrent_persist_keeps_every_verdict_and_leaves_no_temps() {
     use noevia_server::engine_architectures::Verdicts;
     use std::sync::Barrier;
 
-    let threads = 16usize;
-    for _ in 0..8 {
+    let threads = 32usize;
+    let pad = "x".repeat(384);
+    for _ in 0..12 {
         let d = tempfile::tempdir().unwrap();
         let v = Arc::new(Verdicts::from_lookup(
             &|_| None,
@@ -679,9 +680,10 @@ fn concurrent_persist_keeps_every_verdict_and_leaves_no_temps() {
         for t in 0..threads {
             let v = Arc::clone(&v);
             let barrier = Arc::clone(&barrier);
+            let name = format!("arch_{t:02}_{pad}");
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                v.learn(&format!("arch_{t}"), Some("b1".to_owned()));
+                v.learn(&name, Some("b1".to_owned()));
             }));
         }
         for h in handles {
@@ -689,8 +691,8 @@ fn concurrent_persist_keeps_every_verdict_and_leaves_no_temps() {
         }
         let reloaded = Verdicts::from_lookup(&|_| None, Some(d.path().to_owned()), None);
         for t in 0..threads {
-            let name = format!("arch_{t}");
-            assert!(reloaded.unsupported(&name), "lost verdict {name}");
+            let name = format!("arch_{t:02}_{pad}");
+            assert!(reloaded.unsupported(&name), "lost verdict arch_{t:02}");
         }
         let entries: Vec<String> = std::fs::read_dir(d.path())
             .unwrap()
