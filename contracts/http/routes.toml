@@ -1086,6 +1086,16 @@ owner = "rust"
 methods = ["POST", "PUT", "DELETE"]
 
 [[route]]
+# S2a (aiProviders): provider driver registry.
+path = "/api/providers/drivers"
+owner = "rust"
+
+[[route]]
+# S2a (aiProviders): provider status poller view.
+path = "/api/providers/status"
+owner = "rust"
+
+[[route]]
 # sbstndalton/noevia#2190 round 6 (rust-providers): edit and remove one row.
 path = "/api/providers/{id}"
 owner = "rust"

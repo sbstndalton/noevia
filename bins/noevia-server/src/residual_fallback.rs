@@ -691,6 +691,9 @@ fn provider(method: &str, path: &str) -> Option<Kind> {
     if path == "/api/providers/test" && method == "POST" {
         return None;
     }
+    if path == crate::routes::PROVIDERS_DRIVERS || path == crate::routes::PROVIDERS_STATUS {
+        return None;
+    }
     if let Some(rest) = path.strip_prefix("/api/providers/") {
         if !rest.is_empty()
             && !rest.contains('/')

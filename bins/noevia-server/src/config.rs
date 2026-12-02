@@ -21,6 +21,8 @@ pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
 /// The `perChatModel` flag (see [`Config::per_chat_model`]); not one of the pinned 23-flag catalog,
 /// so it has no admin toggle, only this operator switch.
 pub const PER_CHAT_MODEL: &str = "NOEVIA_FEATURE_PER_CHAT_MODEL";
+pub const AI_PROVIDERS: &str = "NOEVIA_FEATURE_AI_PROVIDERS";
+pub const PROVIDER_STATUS_INTERVAL_SECS: &str = "NOEVIA_PROVIDER_STATUS_INTERVAL_SECS";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -69,6 +71,10 @@ pub struct Config {
     /// `NOEVIA_FEATURE_PER_CHAT_MODEL` (the `perChatModel` flag, default off): a chat may hold its own
     /// `routing` / `model` (see `chat_model.rs`). Off is today's behaviour, and the rollback switch.
     pub per_chat_model: bool,
+    /// `NOEVIA_FEATURE_AI_PROVIDERS` (the `aiProviders` flag, default off): driver registry, driver/machine fields, and status poller.
+    pub ai_providers: bool,
+    /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
+    pub provider_status_interval_secs: u64,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -705,10 +711,27 @@ impl Config {
         let per_chat_model = server_features::parse_env(get(PER_CHAT_MODEL).as_deref())
             .map_err(|e| format!("{PER_CHAT_MODEL}: {e}"))?
             .unwrap_or(false);
+        let ai_providers = server_features::parse_env(get(AI_PROVIDERS).as_deref())
+            .map_err(|e| format!("{AI_PROVIDERS}: {e}"))?
+            .unwrap_or(false);
+        let provider_status_interval_secs = match get(PROVIDER_STATUS_INTERVAL_SECS)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => 60,
+            Some(v) => v
+                .parse::<u64>()
+                .map_err(|_| {
+                    format!("{PROVIDER_STATUS_INTERVAL_SECS}: must be a whole number of seconds")
+                })?
+                .max(15),
+        };
         Ok(Config {
             system_one_deadline_ms,
             front_only,
             per_chat_model,
+            ai_providers,
+            provider_status_interval_secs,
             chat_executor,
             chat_prepare,
             chat_prepare_native,
