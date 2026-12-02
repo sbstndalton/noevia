@@ -316,10 +316,14 @@ async fn rig(check: Option<&str>, machine: Machine, held: bool) -> Rig {
         (port, loads, (), stop)
     };
     let body = host_body(&machine);
-    let (loader_port, host_reads, _, stop_loader) = spawn_stub(move |req| {
+    // Only the reads of the machine count (the front asks this stub other things too).
+    let host_reads = Arc::new(AtomicUsize::new(0));
+    let reads_for_stub = Arc::clone(&host_reads);
+    let (loader_port, _, _, stop_loader) = spawn_stub(move |req| {
         if !req.starts_with("GET /api/v1/host ") {
             return (404, "{}".to_owned());
         }
+        reads_for_stub.fetch_add(1, Ordering::SeqCst);
         let token = req
             .to_ascii_lowercase()
             .contains(&format!("x-model-loader-token: {LOADER_TOKEN}"));
@@ -354,6 +358,7 @@ async fn rig(check: Option<&str>, machine: Machine, held: bool) -> Rig {
         ),
         ("MODEL_LOADER_TOKEN", LOADER_TOKEN.to_owned()),
         // The sidecar names the route checks first are then the front's own (Core is off here).
+        ("NOEVIA_RUST_MODEL_FACTS", "1".to_owned()),
         ("EMBEDDING_MODEL", "syn-embed".to_owned()),
     ];
     if let Some(v) = check {
