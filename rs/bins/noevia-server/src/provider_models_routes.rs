@@ -202,7 +202,12 @@ pub async fn serve(
     .flatten();
     let chatgpt_row = |raw: &JValue| raw.get("kind").as_str() == Some(CHATGPT_KIND);
     match &found {
-        Some((raw, _)) if !crate::provider_routes::is_enabled(raw) => {
+        Some((raw, _))
+            if !server_reasoning_settings::read::is_provider_enabled(
+                raw,
+                app.config.ai_providers,
+            ) =>
+        {
             return error(404, "no such provider");
         }
         Some((raw, _)) if chatgpt_row(raw) => {

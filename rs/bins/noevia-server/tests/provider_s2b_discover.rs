@@ -344,3 +344,132 @@ async fn discover_skips_public_ip_public_dns_and_never_follows_redirects() {
     assert!(redir_hits.load(Ordering::SeqCst) >= 1);
     assert_eq!(redir_target_hits.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn discover_slow_resolver_respects_per_lookup_and_overall_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+
+    // Register 6 machines with hostnames and a 12s resolver delay.
+    // Before R1: sequential untimed lookups took 6 * 12s (or even 1 * 12s > 10s).
+    // After R1: per-lookup 2s timeout + bounded concurrency inside the 10s overall cap
+    // finishes well below 10s.
+    db.execute(
+        "INSERT INTO settings(key, value) VALUES('inference:machines', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [r#"{"version":1,"machines":[
+            {"id":"m-1","name":"Slow 1","address":"http://slow1.test.invalid"},
+            {"id":"m-2","name":"Slow 2","address":"http://slow2.test.invalid"},
+            {"id":"m-3","name":"Slow 3","address":"http://slow3.test.invalid"},
+            {"id":"m-4","name":"Slow 4","address":"http://slow4.test.invalid"},
+            {"id":"m-5","name":"Slow 5","address":"http://slow5.test.invalid"},
+            {"id":"m-6","name":"Slow 6","address":"http://slow6.test.invalid"}
+        ],"assignments":{}}"#],
+    )
+    .unwrap();
+
+    provider_routes::hooks::DISCOVER_RESOLVER_DELAY
+        .lock()
+        .unwrap()
+        .push((dir.path().to_path_buf(), Duration::from_secs(12)));
+
+    let f = front(dir.path(), true).await;
+    let started = std::time::Instant::now();
+    let (st, body) = call(f.addr, "POST", "/api/providers/discover", ADMIN, "{}").await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(st, 200);
+    assert_eq!(body, serde_json::json!([]));
+    assert!(
+        elapsed < Duration::from_secs(9),
+        "discover took {elapsed:?}, expected < 9s (below 10s overall cap)"
+    );
+}
+
+#[tokio::test]
+async fn discover_hostname_happy_path_uses_pinned_connection_and_host_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let captured_hosts: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured_bg = Arc::clone(&captured_hosts);
+    let body = r#"{"data":[{"id":"pinned-model"}]}"#.to_owned();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let captured_bg = Arc::clone(&captured_bg);
+            let body = body.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                for line in req.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("host") {
+                            captured_bg.lock().unwrap().push(v.trim().to_owned());
+                        }
+                    }
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    db.execute(
+        "INSERT INTO settings(key, value) VALUES('inference:machines', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [r#"{"version":1,"machines":[{"id":"m-dns","name":"DNS Mock","address":"http://local.test.invalid"}],"assignments":{}}"#],
+    )
+    .unwrap();
+
+    provider_routes::hooks::DISCOVER_PORTS
+        .lock()
+        .unwrap()
+        .push((dir.path().to_path_buf(), vec![("ollama", mock_addr.port())]));
+
+    provider_routes::hooks::DISCOVER_RESOLVER
+        .lock()
+        .unwrap()
+        .push((
+            dir.path().to_path_buf(),
+            vec![(
+                "local.test.invalid".to_owned(),
+                vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            )],
+        ));
+
+    let f = front(dir.path(), true).await;
+    let (st, resp_body) = call(f.addr, "POST", "/api/providers/discover", ADMIN, "{}").await;
+    assert_eq!(st, 200);
+    let arr = resp_body.as_array().unwrap();
+    let dns_entry = arr
+        .iter()
+        .find(|entry| entry["machineId"] == "m-dns")
+        .expect("m-dns entry in discover response");
+    assert_eq!(dns_entry["address"], "http://local.test.invalid");
+    assert_eq!(dns_entry["port"], mock_addr.port());
+    assert_eq!(dns_entry["driverGuess"], "ollama");
+    assert_eq!(
+        dns_entry["models"],
+        serde_json::json!([{"id": "pinned-model", "kind": "chat"}])
+    );
+
+    let hosts = captured_hosts.lock().unwrap();
+    let expected_host = format!("local.test.invalid:{}", mock_addr.port());
+    assert!(
+        hosts.iter().any(|h| h.eq_ignore_ascii_case(&expected_host)),
+        "expected Host header {expected_host}, got {hosts:?}"
+    );
+}

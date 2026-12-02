@@ -418,8 +418,8 @@ async fn disabled_rows_skipped_by_each_chat_and_model_reader() {
 
     // 3. Chat provider reader + key reader: row_of and chat_row_key skip disabled rows.
     let keys = SecretKeys::from_existing_bytes(Zeroizing::new(KEY.to_vec()), None).unwrap();
-    assert!(chat_provider::row_of(&f.dir, A, &pid, "default").is_none());
-    assert!(provider_key::chat_row_key(&f.dir, Some(&keys), A, &pid).is_none());
+    assert!(chat_provider::row_of(&f.dir, A, &pid, "default", true).is_none());
+    assert!(provider_key::chat_row_key(&f.dir, Some(&keys), A, &pid, true).is_none());
 
     // 4. Project config reader: POST /api/projects/{id}/config rejects disabled provider.
     let (st, _) = call(
@@ -440,6 +440,7 @@ async fn disabled_rows_skipped_by_each_chat_and_model_reader() {
         &server_reasoning_settings::read::File::Bytes(shared_bytes.clone()),
         &server_reasoning_settings::read::File::Missing,
         &js_json::JValue::Str(pid.clone()),
+        true,
     )
     .unwrap()
     .unwrap();
@@ -466,8 +467,8 @@ async fn disabled_rows_skipped_by_each_chat_and_model_reader() {
     .await;
     assert_eq!(st, 200);
     assert_eq!(models_body["models"], serde_json::json!(["gpt-mock-1"]));
-    assert!(chat_provider::row_of(&f.dir, A, &pid, "default").is_some());
-    assert!(provider_key::chat_row_key(&f.dir, Some(&keys), A, &pid).is_some());
+    assert!(chat_provider::row_of(&f.dir, A, &pid, "default", true).is_some());
+    assert!(provider_key::chat_row_key(&f.dir, Some(&keys), A, &pid, true).is_some());
     let (st, _) = call(
         f.addr,
         "POST",
@@ -483,6 +484,7 @@ async fn disabled_rows_skipped_by_each_chat_and_model_reader() {
         &server_reasoning_settings::read::File::Bytes(shared_bytes2),
         &server_reasoning_settings::read::File::Missing,
         &js_json::JValue::Str(pid.clone()),
+        true,
     )
     .unwrap()
     .unwrap();
@@ -645,4 +647,75 @@ async fn discover_auth_and_method_gate() {
 
     let (st, _) = call(f.addr, "GET", "/api/providers/discover", ADMIN, "").await;
     assert_eq!(st, 405);
+}
+
+#[tokio::test]
+async fn disabled_rows_usable_when_flag_off() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let (mock_addr, _) =
+        spawn_mock_http(200, "", r#"{"data":[{"id":"gpt-mock-off"}]}"#.to_owned()).await;
+
+    std::fs::write(
+        dir.path().join("users").join(A).join("projects.json"),
+        r#"{"projects":[{"id":"proj-1","name":"Test Proj","files":[],"routing":"manual","provider":"default","model":"m"}]}"#,
+    )
+    .unwrap();
+
+    // Create a disabled shared provider while flag is ON.
+    let f_on = front(dir.path(), true).await;
+    let (st, created) = call(
+        f_on.addr,
+        "POST",
+        "/api/providers",
+        ADMIN,
+        &format!(
+            r#"{{"label":"Disabled Target","baseUrl":"http://{mock_addr}","apiKey":"sk-secret-key","shared":true,"enabled":false,"capabilities":{{"tokenBudgetField":"max_completion_tokens"}}}}"#
+        ),
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert_eq!(created["enabled"], false);
+    let pid = created["id"].as_str().unwrap().to_owned();
+
+    // With flag OFF, pre-S2 behaviour applies: enabled:false does not hide the row.
+    let f_off = front(dir.path(), false).await;
+    let keys = SecretKeys::from_existing_bytes(Zeroizing::new(KEY.to_vec()), None).unwrap();
+
+    assert!(chat_provider::row_of(&f_off.dir, A, &pid, "default", false).is_some());
+    assert!(provider_key::chat_row_key(&f_off.dir, Some(&keys), A, &pid, false).is_some());
+
+    let (st, models_body) = call(
+        f_off.addr,
+        "GET",
+        &format!("/api/providers/{pid}/models"),
+        ADMIN,
+        "",
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert_eq!(models_body["models"], serde_json::json!(["gpt-mock-off"]));
+
+    let (st, _) = call(
+        f_off.addr,
+        "POST",
+        "/api/projects/proj-1/config",
+        ADMIN,
+        &format!(r#"{{"provider":"{pid}"}}"#),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    let defaults = server_reasoning_settings::read::Defaults::from_lookup(|_| None);
+    let shared_bytes = std::fs::read(f_off.dir.join("shared-providers.json")).unwrap();
+    let resolved = server_reasoning_settings::read::provider(
+        &defaults,
+        &server_reasoning_settings::read::File::Bytes(shared_bytes),
+        &server_reasoning_settings::read::File::Missing,
+        &js_json::JValue::Str(pid.clone()),
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(resolved.get("id").as_str(), Some(pid.as_str()));
 }
