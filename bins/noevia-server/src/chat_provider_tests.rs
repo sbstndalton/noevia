@@ -331,7 +331,10 @@ fn front_rows_read_the_files_as_they_are_now() {
     };
     let rows = front_rows(&script, dir.path(), Some(keys()));
     assert_eq!(rechecked(&rows, &c.binding), Recheck::Ok);
-    assert_eq!(rows.key("qa-provider").as_deref(), Some("qa-key-1"));
+    assert_eq!(
+        rows.key("qa-provider").as_deref().map(String::as_str),
+        Some("qa-key-1")
+    );
     assert_eq!(
         rows.key("default"),
         None,
@@ -349,7 +352,10 @@ fn front_rows_read_the_files_as_they_are_now() {
         ),
     );
     assert_eq!(rechecked(&rows, &c.binding), Recheck::Ok);
-    assert_eq!(rows.key("qa-provider").as_deref(), Some("qa-key-2"));
+    assert_eq!(
+        rows.key("qa-provider").as_deref().map(String::as_str),
+        Some("qa-key-2")
+    );
 
     // Sealed under another key: unreadable, so no bearer (openProviderKey gives '').
     let other =
@@ -435,11 +441,17 @@ fn front_rows_open_bound_keys_only_on_their_own_row() {
     let script = Script::admin();
     let rows = front_rows(&script, dir.path(), Some(keys()));
     assert_eq!(
-        rows.key("qa-provider").as_deref(),
+        rows.key("qa-provider").as_deref().map(String::as_str),
         Some("sk-qa-bound-private")
     );
-    assert_eq!(rows.key("qa-shared").as_deref(), Some("sk-qa-bound-shared"));
-    assert_eq!(rows.key("qa-unbound").as_deref(), Some("sk-qa-unbound"));
+    assert_eq!(
+        rows.key("qa-shared").as_deref().map(String::as_str),
+        Some("sk-qa-bound-shared")
+    );
+    assert_eq!(
+        rows.key("qa-unbound").as_deref().map(String::as_str),
+        Some("sk-qa-unbound")
+    );
     for copy in [
         "qa-moved",
         "qa-shared-copy",
@@ -457,6 +469,30 @@ fn front_rows_open_bound_keys_only_on_their_own_row() {
         Some(keys()),
     );
     assert_eq!(as_other.key("qa-provider"), None);
+}
+
+/// noevia#2996 review R5: the decrypted provider key leaves `FrontRows` only inside `Zeroizing`
+/// (the `Rows::key` contract), so the chat path's copy is wiped when it is dropped.
+#[test]
+fn front_rows_hands_the_key_out_wiped_on_drop() {
+    fn wiped_on_drop<R: Rows>(_: fn(&R, &str) -> Option<zeroize::Zeroizing<String>>) {}
+    wiped_on_drop::<FrontRows<&Script>>(<FrontRows<&Script> as Rows>::key);
+
+    let dir = tempfile::tempdir().unwrap();
+    let k = keys();
+    let mine = bound(&k, Some(USER), "qa-provider", "sk-qa-bound-private");
+    write_rows(
+        dir.path(),
+        false,
+        &own_row(&mine, "https://qa-provider.example/v1", ""),
+    );
+    let script = Script::admin();
+    let rows = front_rows(&script, dir.path(), Some(keys()));
+    let key: Option<zeroize::Zeroizing<String>> = rows.key("qa-provider");
+    assert_eq!(
+        key.as_deref().map(String::as_str),
+        Some("sk-qa-bound-private")
+    );
 }
 
 /// A shared row is found in the shared file and reads as shared; the account's own row with the

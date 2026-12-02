@@ -62,8 +62,9 @@ pub trait Rows: Sync {
     /// The facts the re-check reads, as of now.
     fn now(&self, binding: &Binding) -> RowsNow;
     /// The bound row's key as unsealed now (`None`: no key, or it could not be unsealed). Called once per
-    /// request after the re-check passed; the value goes into one request's headers and nowhere else.
-    fn key(&self, provider_id: &str) -> Option<String>;
+    /// request after the re-check passed; the value goes into one request's headers and nowhere else,
+    /// and is wiped when this request's copy is dropped (noevia#2996 review R5).
+    fn key(&self, provider_id: &str) -> Option<zeroize::Zeroizing<String>>;
 }
 
 /// [`Now`], owned. Debug prints the row as its id only (the stored row holds the key).
@@ -204,7 +205,11 @@ impl<'a, H: Host, R: Rows> ProviderHost<'a, H, R> {
         let key = self.rows.key(&self.target.provider_id);
         // Only the address and the headers are taken from the plan: the deadline is the executor's own for
         // this call site (`timeout_ms` below), so the plan's call kind does not matter here.
-        let planned = plan::request(&self.target, Call::Round, key.as_deref());
+        let planned = plan::request(
+            &self.target,
+            Call::Round,
+            key.as_deref().map(String::as_str),
+        );
         Ok(Outgoing(EngineRequest {
             url: planned.url,
             headers: planned.headers,

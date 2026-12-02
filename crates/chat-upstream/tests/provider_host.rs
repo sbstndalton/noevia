@@ -422,10 +422,12 @@ impl Rows for ScriptRows {
         a.0 += 1;
         s
     }
-    fn key(&self, provider_id: &str) -> Option<String> {
+    fn key(&self, provider_id: &str) -> Option<zeroize::Zeroizing<String>> {
         assert_eq!(provider_id, "qa-provider");
         let mut a = self.asked.lock().unwrap();
-        let k = self.keys[a.1.min(self.keys.len() - 1)].clone();
+        let k = self.keys[a.1.min(self.keys.len() - 1)]
+            .clone()
+            .map(zeroize::Zeroizing::new);
         a.1 += 1;
         k
     }

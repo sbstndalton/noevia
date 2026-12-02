@@ -147,11 +147,8 @@ impl SecretKeys {
     ) -> Result<(Zeroizing<String>, KeyUsed), SecretsError> {
         let units: Vec<u16> = value.encode_utf16().collect();
         let user = user_id.filter(|u| !u.is_empty()).map(str::as_bytes);
-        // A binding context is opened only through `open_bound` (noevia#2996): an account id that
-        // starts with `bind1|` would otherwise name another row's provider key.
-        if user.is_some_and(secret_envelope::is_binding_context) {
-            return Err(SecretsError::Unreadable);
-        }
+        // secret-envelope refuses a `bind1|` user itself (noevia#2996): a binding context is
+        // opened only through `open_bound`.
         let opened = secret_envelope::open(
             &self.current,
             self.previous.as_deref().map(Vec::as_slice),

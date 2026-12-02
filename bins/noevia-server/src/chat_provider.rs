@@ -384,8 +384,9 @@ impl<A: Accounts> chat_upstream::host::Rows for FrontRows<A> {
         )
     }
 
-    /// The chat turn's only read of a provider key (noevia#2996): [`crate::provider_key::chat_row_key`].
-    fn key(&self, provider_id: &str) -> Option<String> {
+    /// The chat turn's only read of a provider key (noevia#2996): [`crate::provider_key::chat_row_key`],
+    /// handed on in its `Zeroizing` (no plain copy, review R5).
+    fn key(&self, provider_id: &str) -> Option<zeroize::Zeroizing<String>> {
         if provider_id == self.default_id {
             return None;
         }
@@ -395,7 +396,6 @@ impl<A: Accounts> chat_upstream::host::Rows for FrontRows<A> {
             &self.user,
             provider_id,
         )
-        .map(|k| k.as_str().to_owned())
     }
 }
 

@@ -585,6 +585,7 @@ dependencies = [
  "proptest",
  "sha2",
  "url",
+ "zeroize",
 ]
 
 [[package]]
