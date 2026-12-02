@@ -898,22 +898,29 @@ fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
             ]),
         ),
     ]);
-    let writes = Writes::default();
+    let writes = Writes::new(&boxes, &|_| false);
     let ready = |_: &Toolbox| true;
+    let account_ready = |_: &str| true;
+    let turn_toolboxes = JValue::Null;
+    let connected: Vec<String> = Vec::new();
+    let oauth_ids: Vec<String> = Vec::new();
     let turn = ToolTurn {
         project: &project,
-        turn_toolboxes: None,
-        has_turn_toolboxes: false,
+        diary_extras_id: None,
         message: "list all the people mentioned in my diary",
         history: &[],
+        turn_toolboxes: &turn_toolboxes,
+        compact_only: false,
         boxes: &boxes,
-        writes: &writes,
+        connected: &connected,
+        diary_enabled: true,
+        oauth_ids: &oauth_ids,
+        account_ready: &account_ready,
         automatic_ready: &ready,
+        writes: &writes,
         local: true,
         strip_private: false,
         cloud_ungranted: false,
-        compact_only: false,
-        diary_extras_id: None,
     };
     let sel = offer::select(&turn);
     // Router topK=3 picked three other high-scoring boxes, omitting diary.
@@ -922,20 +929,18 @@ fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
         "gdrive".to_string(),
         "notes".to_string(),
     ];
-    let model = JValue::Null;
     let policy_blocks = |_: &str, _: bool| false;
-    let prefill = |_: &JValue, _: Option<&str>| 100_000usize;
+    let prefill = |_: &str, _: Option<&str>| Some(100_000.0);
     let offered = offer::offer(
         &turn,
         &sel,
         OfferInput {
-            router_enabled: true,
             ranked: Some(ranked),
-            top_k: 3,
-            model: &model,
+            model: "local-model",
+            prefill: &prefill,
             machine_scope: None,
             policy_blocks: &policy_blocks,
-            prefill: &prefill,
+            template_gate: false,
         },
     )
     .unwrap();
@@ -946,8 +951,10 @@ fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
         offered.routing.ids
     );
     assert!(
-        offered.offered.iter().any(|id| id == "diary"),
-        "expected diary in offered, got {:?}",
-        offered.offered
+        offered
+            .active_tools
+            .iter()
+            .any(|t| t.get("function").get("name").as_str() == Some("diary_read_month")),
+        "expected diary_read_month in active_tools"
     );
 }
