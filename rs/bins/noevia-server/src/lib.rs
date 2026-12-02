@@ -568,6 +568,10 @@ pub const FEATURES: &[&str] = &[
     "rust-index-outbox-v3",
     "rust-media-background-v1",
     "client-address-header",
+    // noevia#3059: this front checks core's `writeFence` lease before every delegated effect and refuses a
+    // write-class internal request without one (write_fence.rs). The web supervisor confirms it to Node
+    // (NOEVIA_FRONT_WRITE_FENCE=1), and Node delegates a write only then (tool-write-fence.cjs `delegate`).
+    "rust-write-fence-v1",
     "code-net-guard",
     "header-read-timeout",
     "rust-feature-owner",

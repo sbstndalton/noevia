@@ -111,6 +111,15 @@ pub fn plan(
             if paired.client_ip_confirmed { "1" } else { "" }.to_owned(),
         ),
         (
+            "NOEVIA_FRONT_WRITE_FENCE".to_owned(),
+            if paired.write_fence_confirmed {
+                "1"
+            } else {
+                ""
+            }
+            .to_owned(),
+        ),
+        (
             "NOEVIA_LEGACY_CLAIM_BIN".to_owned(),
             paired.legacy_claim_bin.clone().unwrap_or_default(),
         ),
@@ -147,6 +156,7 @@ mod tests {
     fn paired() -> Paired {
         Paired {
             client_ip_confirmed: true,
+            write_fence_confirmed: true,
             legacy_claim_bin: None,
             dav_listener_core: "none".to_owned(),
         }
@@ -166,6 +176,7 @@ mod tests {
         assert_eq!(get(&l.node.set, "UI_HOST"), Some("127.0.0.1"));
         assert_eq!(get(&l.node.set, "UI_PORT"), Some("9021"));
         assert_eq!(get(&l.node.set, "NOEVIA_FRONT_CLIENT_IP"), Some("1"));
+        assert_eq!(get(&l.node.set, "NOEVIA_FRONT_WRITE_FENCE"), Some("1"));
         assert_eq!(get(&l.node.set, "NOEVIA_LEGACY_CLAIM_BIN"), Some(""));
         assert_eq!(
             get(&l.front.set, "NOEVIA_LEGACY_UPSTREAM"),
@@ -177,6 +188,7 @@ mod tests {
             "the front reads its own UI_PORT"
         );
         assert_eq!(get(&l.front.set, "NOEVIA_FRONT_CLIENT_IP"), None);
+        assert_eq!(get(&l.front.set, "NOEVIA_FRONT_WRITE_FENCE"), None);
         let token = get(&l.front.set, "NOEVIA_PROJECT_STORE_TOKEN");
         assert_eq!(token, get(&l.node.set, "NOEVIA_PROJECT_STORE_TOKEN"));
         assert_eq!(token.map(str::len), Some(64));
@@ -256,6 +268,7 @@ mod tests {
     fn legacy_claim_and_unconfirmed_client_ip_reach_node() {
         let p = Paired {
             client_ip_confirmed: false,
+            write_fence_confirmed: false,
             legacy_claim_bin: Some("/usr/local/bin/noevia-server".to_owned()),
             dav_listener_core: "none".to_owned(),
         };
@@ -268,6 +281,7 @@ mod tests {
         )
         .unwrap_or_else(|r| unreachable!("{r:?}"));
         assert_eq!(get(&l.node.set, "NOEVIA_FRONT_CLIENT_IP"), Some(""));
+        assert_eq!(get(&l.node.set, "NOEVIA_FRONT_WRITE_FENCE"), Some(""));
         assert_eq!(
             get(&l.node.set, "NOEVIA_LEGACY_CLAIM_BIN"),
             Some("/usr/local/bin/noevia-server")
