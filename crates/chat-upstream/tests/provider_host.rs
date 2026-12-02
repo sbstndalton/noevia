@@ -154,6 +154,8 @@ struct Fake {
     files: Mutex<BTreeMap<String, String>>,
     /// The idle limit each read was asked with.
     idles: Mutex<Vec<Option<u64>>>,
+    /// What `confirm_call` answers: false = the call's card was answered late and the chat has moved on.
+    stale: Mutex<bool>,
 }
 
 impl Fake {
@@ -318,6 +320,10 @@ impl Host for Fake {
     }
     async fn await_approval(&self, _r: &JValue) -> String {
         "deny".into()
+    }
+    async fn confirm_call(&self) -> bool {
+        self.call("confirm_call");
+        !*self.stale.lock().unwrap()
     }
     async fn revoke_grant(&self, _c: Option<&str>) {}
     fn audit(&self, event: &str, _d: &JValue) {
@@ -1046,6 +1052,27 @@ fn a_provider_rows_stream_has_no_local_idle_limit() {
     assert!(
         !seen.is_empty() && seen.iter().all(Option::is_none),
         "{seen:?}"
+    );
+}
+
+/// #3001: the late-approval recheck (`Host::confirm_call`) reaches the inner host through the wrapper, both
+/// ways; the trait default (`true`) must not stand in for a host that says the call is stale.
+#[test]
+fn confirm_call_is_the_inner_hosts() {
+    let r = row("https://qa-provider.example/v1/", false);
+    let t = resolved(&r);
+    let inner = Fake::new(vec![]);
+    let rows = ScriptRows::steady(&r);
+    let host = ProviderHost::new(&inner, &rows, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+    assert!(block_on(host.confirm_call()), "a current call is confirmed");
+    *inner.stale.lock().unwrap() = true;
+    assert!(
+        !block_on(host.confirm_call()),
+        "a stale approval is not confirmed through the wrapper"
+    );
+    assert_eq!(
+        inner.calls(),
+        vec!["confirm_call".to_string(), "confirm_call".to_string()]
     );
 }
 

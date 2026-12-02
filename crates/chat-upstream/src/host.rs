@@ -312,6 +312,11 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     fn tool_policy(&self, name: &str, write: bool) -> String {
         self.inner.tool_policy(name, write)
     }
+    /// The late-approval recheck (#2952) is the inner host's: without this the trait default (`true`)
+    /// would let a stale approval pass the gate's last check on a provider turn (#3001).
+    fn confirm_call(&self) -> impl Future<Output = bool> + Send {
+        self.inner.confirm_call()
+    }
     fn write_target(
         &self,
         name: &str,
