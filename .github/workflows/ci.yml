@@ -128,6 +128,7 @@ jobs:
       - run: bash deploy/tools/test-code-actions-qualification.sh
         if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-build-web-release.sh
+      - run: bash deploy/tools/test-oci-labels.sh
         if: env.RUN_JOB == 'true'
       # Live QA turn reader: a short Diary answer arrives as one `answer` event (sbstndalton/noevia#2942).
       - run: node deploy/tools/test-chat-turn-events.cjs
@@ -424,6 +425,11 @@ jobs:
           TREE: ${{ steps.assemble.outputs.tree }}
           SHA: ${{ steps.assemble.outputs.sha }}
         run: bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
+      - name: Verify OCI revision labels on built web image
+        if: env.RUN_JOB == 'true'
+        env:
+          SHA: ${{ steps.assemble.outputs.sha }}
+        run: bash deploy/tools/check-oci-labels.sh "cowork-web:$SHA"
       # #2077, #2078: the shipping runtime must include and execute the complete
       # native-claim qualification, including account seeding and synthetic shims.
       - name: Required native legacy claim and provider migration in the web image

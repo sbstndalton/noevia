@@ -133,6 +133,14 @@ COPY --from=build /app/tests/reference ./tests/reference
 COPY --from=front /out/ /usr/local/bin/
 COPY --from=planner /opt/autoengine/ /opt/autoengine/
 COPY noevia/build/web-supervisor.sh /app/web-supervisor.sh
+ARG OCI_REVISION=""
+ARG OCI_SOURCE="https://github.com/sbstndalton/noevia"
+ARG OCI_VERSION=""
+ARG OCI_CREATED=""
+LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
+      org.opencontainers.image.source="${OCI_SOURCE}" \
+      org.opencontainers.image.version="${OCI_VERSION}" \
+      org.opencontainers.image.created="${OCI_CREATED}"
 ENV UI_PORT=8021 NOEVIA_FRONT=rust NOEVIA_WEB_DIST=/app/dist
 EXPOSE 8021
 # The same GET /api/setup/status probe as before (node fetch, 5 s); with NOEVIA_RUST_SUPERVISOR=1 or no node, curl.

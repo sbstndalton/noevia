@@ -24,6 +24,14 @@ FROM debian:bookworm-slim AS runtime
 COPY --from=build /src/target/release/egress-proxy /usr/local/bin/egress-proxy
 # No shell tools are needed at run time; the proxy runs unprivileged and reads only the grant key
 # file from its read-only mount.
+ARG OCI_REVISION=""
+ARG OCI_SOURCE="https://github.com/sbstndalton/noevia"
+ARG OCI_VERSION=""
+ARG OCI_CREATED=""
+LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
+      org.opencontainers.image.source="${OCI_SOURCE}" \
+      org.opencontainers.image.version="${OCI_VERSION}" \
+      org.opencontainers.image.created="${OCI_CREATED}"
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/egress-proxy"]
 

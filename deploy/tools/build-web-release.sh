@@ -48,7 +48,18 @@ if grep -q 'id=gh_read' "$dockerfile"; then
   gh_secret="$(gh_read_secret_arg)" || exit 2
   secret_args=(--secret "$gh_secret")
 fi
-docker build ${secret_args[@]+"${secret_args[@]}"} -f "$dockerfile" --build-arg "COWORK_VERSION=$sha" --build-arg REQUIRE_RELEASE_VERSION=1 -t "$image" "$tree"
+oci_revision="${OCI_REVISION:-$sha}"
+oci_source="${OCI_SOURCE:-https://github.com/sbstndalton/noevia}"
+oci_version="${OCI_VERSION:-$sha}"
+oci_created="${OCI_CREATED:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+docker build ${secret_args[@]+"${secret_args[@]}"} -f "$dockerfile" \
+  --build-arg "COWORK_VERSION=$sha" \
+  --build-arg REQUIRE_RELEASE_VERSION=1 \
+  --build-arg "OCI_REVISION=$oci_revision" \
+  --build-arg "OCI_SOURCE=$oci_source" \
+  --build-arg "OCI_VERSION=$oci_version" \
+  --build-arg "OCI_CREATED=$oci_created" \
+  -t "$image" "$tree"
 stamped="$(docker run --rm --entrypoint cat "$image" /app/dist/version.json)"
 if ! grep -q "\"version\":\"$sha\"" <<<"$stamped"; then
   echo "error: $image dist/version.json is not stamped with $sha: $stamped" >&2
