@@ -2,9 +2,11 @@
 //! and what a front that runs this crate's call path may lift.
 //!
 //! Lifting is all or nothing for a row: `provider-key` (a turn that sends a key) goes only together
-//! with `provider` (a non-default or external row), never alone. Inference machines, the sign-in
-//! provider and route targets stay refused in this slice: they have their own transports
-//! ([`crate::target::Fetch`]) and their own checks (machine readiness, the broker, the cloud grant).
+//! with `provider` (a non-default or external row), never alone. Only a plain provider row is
+//! lifted ([`plain_provider_row`]); Inference machines, external rows (their tool rules are core's),
+//! the sign-in provider, route targets and the default row's key stay refused: they have their own
+//! transports ([`crate::target::Fetch`]) and their own checks (machine readiness, the broker, the
+//! cloud grant, provider-egress).
 //!
 //! One route target is lifted on its own, by [`ROUTED_LOCAL_CAP`]: a routing-modes turn the router
 //! kept local (chat.cjs `routeTarget.route === 'local'`, no cloud row). Its provider is the default
@@ -12,8 +14,8 @@
 //! rule and the off-box checks all ask for a cloud route); its `routing` meta line is core's, written
 //! before the cut. A cloud route stays refused whatever the caps say.
 
-/// The caps token a front sends when it runs this call path (not sent by any front yet; core
-/// does not know it yet, so it changes nothing).
+/// The caps token a front sends when it runs this call path (noevia-server chat_provider.rs, only
+/// with `NOEVIA_RUST_CHAT_PROVIDERS=1`; core lifts [`plain_provider_row`] for it).
 pub const CAP: &str = "providers";
 
 /// The caps token a front sends when it runs a turn routed local (core rust-chat-native.cjs
@@ -53,11 +55,19 @@ pub fn node_reason(f: &Facts) -> Option<&'static str> {
     None
 }
 
-/// The reason for a front that sends [`CAP`]: a provider row (non-default, external, with or
-/// without a key) runs natively; a machine, the sign-in provider or a route target still answers
-/// `provider`. Without the token, exactly [`node_reason`]. With [`ROUTED_LOCAL_CAP`] a local route
-/// target is no route target for these checks (core's `routedLocal(t)`); everything else about the
-/// row is checked as before, so a routed-local turn on a machine or a keyed row stays refused.
+/// The reason for a front that sends [`CAP`], as core's `refusal()` answers it with that front's
+/// lift (noevia-core `rust-chat-native.cjs` `plainProviderRow`; noevia#2761, noevia#2996):
+/// - a plain provider row (non-default, no machine, not external, not the sign-in row, no route
+///   target) runs natively, its key included;
+/// - every other row answers as [`node_reason`]: `provider` for a non-default, machine, external,
+///   sign-in or route-target row, else `provider-key` for a turn that sends a key (the default
+///   row's key stays core's).
+///
+/// Core's sign-in row lift (`signinRow`) is held by core itself (`SIGNIN_EGRESS_AT_BRIDGE`) and no
+/// front names its token, so it is not mirrored here. Without [`CAP`], exactly [`node_reason`].
+/// With [`ROUTED_LOCAL_CAP`] a local route target is no route target for these checks (core's
+/// `routedLocal(t)`); everything else about the row is checked as before, so a routed-local turn
+/// on a machine or a keyed row stays refused.
 pub fn with_caps(f: &Facts, caps: &[&str]) -> Option<&'static str> {
     let lifted;
     let f = if f.route_target && routed_local(f, caps) {
@@ -72,10 +82,20 @@ pub fn with_caps(f: &Facts, caps: &[&str]) -> Option<&'static str> {
     if !caps.contains(&CAP) {
         return node_reason(f);
     }
-    if f.machine || f.sign_in || f.route_target {
-        return Some("provider");
+    if plain_provider_row(f) {
+        return None;
     }
-    None
+    node_reason(f)
+}
+
+/// core `plainProviderRow` for a front naming [`CAP`]: a row other than the default one that is
+/// not a machine, not external, not the sign-in row and not a route target.
+pub fn plain_provider_row(f: &Facts) -> bool {
+    f.provider_id != f.default_provider_id
+        && !f.machine
+        && !f.external
+        && !f.sign_in
+        && !f.route_target
 }
 
 /// Core's `routedLocal(t)`: the front named [`ROUTED_LOCAL_CAP`] and the route is local.
@@ -124,4 +144,73 @@ pub fn route_facts(route_target: &js_json::JValue) -> (bool, bool) {
     let local =
         route_target.get("route").as_str() == Some("local") && !route_target.get("row").truthy();
     (true, local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str) -> Facts {
+        Facts {
+            provider_id: Some(id.to_string()),
+            default_provider_id: Some("default".to_string()),
+            ..Facts::default()
+        }
+    }
+
+    /// noevia#2996 stage A2: with `providers` only a plain provider row is lifted, its key included;
+    /// an external row, a route target, a machine, the sign-in row and the default row's key keep
+    /// Node's answer (core `plainProviderRow`).
+    #[test]
+    fn only_a_plain_provider_row_is_lifted() {
+        let named = caps("skills,providers");
+        let keyed = |mut f: Facts| {
+            f.authorized = true;
+            f
+        };
+        assert_eq!(with_caps(&keyed(row("qa-provider")), &named), None);
+        assert_eq!(with_caps(&row("qa-provider"), &named), None);
+        assert_eq!(
+            with_caps(&keyed(row("qa-provider")), &caps("skills")),
+            Some("provider")
+        );
+        for (name, f) in [
+            (
+                "external",
+                Facts {
+                    external: true,
+                    ..keyed(row("qa-provider"))
+                },
+            ),
+            (
+                "route target",
+                Facts {
+                    route_target: true,
+                    ..keyed(row("qa-provider"))
+                },
+            ),
+            (
+                "machine",
+                Facts {
+                    machine: true,
+                    ..row("qa-provider")
+                },
+            ),
+            (
+                "sign-in",
+                Facts {
+                    sign_in: true,
+                    ..row("qa-provider")
+                },
+            ),
+        ] {
+            assert_eq!(with_caps(&f, &named), Some("provider"), "{name}");
+        }
+        // The default row's deployment key stays core's.
+        assert_eq!(
+            with_caps(&keyed(row("default")), &named),
+            Some("provider-key")
+        );
+        assert_eq!(with_caps(&row("default"), &named), None);
+    }
 }

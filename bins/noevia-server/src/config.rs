@@ -266,6 +266,10 @@ pub struct Config {
     /// routing-modes turn its router kept local (`NOEVIA_RUST_CHAT_ROUTED_LOCAL`, chat_native.rs); off by default.
     /// A value it cannot read refuses startup.
     pub chat_routed_local: crate::chat_native::RoutedLocal,
+    /// noevia#2996 stage A2: whether the native executor's hand-off names `providers`, so core hands off a plain
+    /// provider row's turn and the front calls the row itself (`NOEVIA_RUST_CHAT_PROVIDERS`, chat_native.rs
+    /// `ChatProviders`, chat_provider.rs); off by default. A value it cannot read refuses startup.
+    pub chat_providers: crate::chat_native::ChatProviders,
     /// GET /api/providers/chatgpt (M6, sbstndalton/noevia#1373). An invalid
     /// NOEVIA_FEATURE_CHATGPT_OAUTH refuses startup (Node does not start with one either).
     pub rust_chatgpt_status: Option<ChatgptStatus>,
@@ -593,6 +597,9 @@ impl Config {
         let chat_routed_local = crate::chat_native::RoutedLocal::parse(
             get("NOEVIA_RUST_CHAT_ROUTED_LOCAL").as_deref(),
         )?;
+        let chat_providers = crate::chat_native::ChatProviders::parse(
+            get(crate::chat_native::PROVIDERS_SWITCH).as_deref(),
+        )?;
         let auto_roles_native = crate::auto_roles_routes::parse_native_switch(
             get(crate::auto_roles_routes::NATIVE_SWITCH).as_deref(),
         )?;
@@ -711,6 +718,7 @@ impl Config {
             model_decider,
             chat_saves,
             chat_routed_local,
+            chat_providers,
             host,
             port,
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
@@ -1391,6 +1399,33 @@ mod front_routes_tests {
                 err.contains("NOEVIA_RUST_CHAT_ROUTED_LOCAL"),
                 "{v:?}: {err}"
             );
+        }
+    }
+
+    /// noevia#2996 stage A2: `NOEVIA_RUST_CHAT_PROVIDERS` is off unless it says 1, and a value it cannot read
+    /// refuses startup; it changes no other switch.
+    #[test]
+    fn chat_providers_is_off_by_default_and_a_bad_value_refuses_startup() {
+        use crate::chat_native::ChatProviders;
+        let off = lookup(&[UP, DATA]).unwrap();
+        assert_eq!(off.chat_providers, ChatProviders::Off);
+        for (v, want) in [
+            ("", ChatProviders::Off),
+            ("0", ChatProviders::Off),
+            (" 0 ", ChatProviders::Off),
+            ("1", ChatProviders::On),
+            (" 1 ", ChatProviders::On),
+        ] {
+            let c = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_PROVIDERS", v)]).unwrap();
+            assert_eq!(c.chat_providers, want, "{v:?}");
+            assert_eq!(c.chat_routed_local, off.chat_routed_local, "{v:?}");
+            assert_eq!(c.chat_executor, off.chat_executor, "{v:?}");
+            assert_eq!(c.switches(), off.switches(), "{v:?}");
+        }
+        for v in ["true", "on", "yes", "2"] {
+            let err = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_PROVIDERS", v)]).unwrap_err();
+            assert!(err.contains("NOEVIA_RUST_CHAT_PROVIDERS"), "{v:?}: {err}");
+            assert!(!err.contains(v), "must not echo the value: {err}");
         }
     }
 

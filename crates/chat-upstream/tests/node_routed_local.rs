@@ -194,9 +194,12 @@ fn a_local_route_is_lifted_only_with_the_token_and_nothing_else_changes() {
         refusal::with_caps(&with(&local, keyed.clone()), &named),
         Some("provider-key")
     );
-    // With the providers token too, a keyed default row on a local route runs (both lifts apply).
+    // With the providers token too the default row's key stays core's (core `frontRow`, noevia#2761).
     let both = refusal::caps("providers,routed-local");
-    assert_eq!(refusal::with_caps(&with(&local, keyed), &both), None);
+    assert_eq!(
+        refusal::with_caps(&with(&local, keyed), &both),
+        Some("provider-key")
+    );
     // A local route that still has a row is a cloud row: kept.
     let rowed = js_json::parse(r#"{"route":"local","row":{"id":"qa-cloud"}}"#).unwrap();
     assert_eq!(refusal::route_facts(&rowed), (true, false));
