@@ -563,3 +563,47 @@ async fn on_with_docker_unread_is_not_auto_and_never_the_raw_sum() {
     assert!(got["auto"].is_null());
     m.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn on_keeps_the_automatic_row_current_without_an_audit_record() {
+    let m = machine(Some("1"), Loader::Up).await;
+    // The row an administrator's "Automatic" saved some time ago (an older Auto figure).
+    m.db.execute(
+        "INSERT INTO settings(key,value) VALUES('inference:memory-budget', ?1)",
+        [r#"{"mode":"auto","budgetGib":60}"#],
+    )
+    .unwrap();
+    let audits = |m: &Machine| -> i64 {
+        m.db.query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE action='inference.budget'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let before = audits(&m);
+    let got = m.get().await;
+    assert_eq!(got["budgetGib"].as_f64(), Some(71.8));
+    // Core reads the row on every use: it now says 71.8, and nothing was audited.
+    assert_eq!(
+        m.row().as_deref(),
+        Some(r#"{"mode":"auto","budgetGib":71.8}"#)
+    );
+    assert_eq!(audits(&m), before);
+    m.stop().await;
+    // An admin number is never rewritten, and at shadow nothing is.
+    for (auto, row) in [
+        ("1", r#"{"budgetGib":60}"#),
+        ("shadow", r#"{"mode":"auto","budgetGib":60}"#),
+    ] {
+        let m = machine(Some(auto), Loader::Up).await;
+        m.db.execute(
+            "INSERT INTO settings(key,value) VALUES('inference:memory-budget', ?1)",
+            [row],
+        )
+        .unwrap();
+        m.get().await;
+        assert_eq!(m.row().as_deref(), Some(row), "{auto}");
+        m.stop().await;
+    }
+}

@@ -136,7 +136,11 @@ async fn sampler_cadence_cancellation_and_timeout_bound_work() {
     tokio::task::yield_now().await;
     tokio::time::advance(std::time::Duration::from_secs(100)).await;
     tokio::task::yield_now().await;
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // A read that never returns is not retried at once (one attempt at a time, 30 s apart), but it
+    // no longer ends sampling for good: a stalled sampler would leave a frozen free-memory figure
+    // deciding loads.
+    let n = calls.load(Ordering::SeqCst);
+    assert!((2..=5).contains(&n), "{n}");
 }
 
 /// #1747: a GTT read that never returns ends only the GTT reader; /proc sampling carries on.
