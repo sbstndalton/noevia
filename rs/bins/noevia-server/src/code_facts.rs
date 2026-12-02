@@ -53,6 +53,19 @@ impl Settings {
             env: CodeEnv::from_lookup(get),
         }
     }
+
+    /// The default provider's key, for the Planner's leak guard (Node's Planner gives it the default
+    /// provider's key). The `role` fact holds the key back when that provider counts as external,
+    /// so the guard never reads it from there (sbstndalton/noevia#2631). `None` without a key.
+    pub fn guard_key(&self) -> Option<String> {
+        self.deployment
+            .as_ref()?
+            .provider()
+            .get("apiKey")
+            .as_str()
+            .filter(|k| !k.is_empty())
+            .map(str::to_owned)
+    }
 }
 
 /// core's native machines client: a target is `null` or an object whose machine id, address and
