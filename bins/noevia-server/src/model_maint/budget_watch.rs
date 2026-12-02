@@ -1079,6 +1079,8 @@ impl Io for NativeIo {
             at: self.now_ms(),
             recorded: false,
         };
+        // The free-RAM check must not take this model as held any more.
+        self.maint.loads.forget_held(model_name);
         // Synchronous atomic replace + file/directory fsync precedes any await that may send the unload.
         // An accepted-but-unanswered unload or a cancelled tick therefore leaves a durable admission fence.
         if journal::save(dir, &entry).is_err() {

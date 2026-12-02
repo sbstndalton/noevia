@@ -32,6 +32,8 @@ struct Host {
     fresh_fails: bool,
     /// Per-model profiles (the others get `profile`).
     profiles: Vec<(String, Profiled)>,
+    /// The cards' VRAM as the front last read it (`None`: never).
+    known_vram: Option<f64>,
     /// How many times each fact was asked for.
     machine_calls: usize,
     fresh_calls: usize,
@@ -58,6 +60,7 @@ impl Host {
             machine: None,
             fresh: None,
             fresh_fails: false,
+            known_vram: None,
             profiles: Vec::new(),
             machine_calls: 0,
             fresh_calls: 0,
@@ -105,7 +108,11 @@ impl LoadFacts for Host {
     fn now_ms(&self) -> f64 {
         self.now
     }
-    fn machine_ram(&mut self, _total_gib: f64) -> Option<MachineRam> {
+    fn machine_ram(&mut self, total_gib: f64, kv_in_ram: bool) -> Option<MachineRam> {
+        // As the front: a model that fits the cards (as last read) with its KV on them needs no read.
+        if !needs_machine_read(self.known_vram, total_gib, kv_in_ram) {
+            return None;
+        }
         self.machine_calls += 1;
         self.machine
     }
@@ -1616,7 +1623,9 @@ fn a_resident_model_costs_no_fresh_read_and_then_no_read_at_all() {
     // A different model is not covered by it (and costs the fresh read it needs).
     h.residents = Some(Vec::new());
     let mut other = LoadState::default();
-    other.residency.mark_held("elsewhere", T0);
+    other
+        .residency
+        .mark_held("elsewhere", Some(REV_A.to_owned()), T0);
     assert_eq!(code(&decide_at(&mut h, &mut other, T0)), "inference_budget");
     assert_eq!(h.fresh_calls, 1);
 }
@@ -1713,4 +1722,139 @@ fn a_no_kv_offload_preset_is_checked_for_its_kv_in_ram() {
         h.profile = Profiled::Profile(profile(Some(REV_A), &[], &[("no-kv-offload", v)]));
         assert_eq!(decide(&mut h) != Decision::Proceed, refuses, "{v:?}");
     }
+}
+
+// ── Review of #800: F1, F2, F4, F6 ────────────────────────────────────────────────────────────
+
+/// F1: with the cards known, a `no-kv-offload` preset that fits them is still checked for its KV
+/// in RAM (the shortcut "fits the cards, no read" does not apply to it).
+#[test]
+fn a_no_kv_offload_preset_that_fits_the_cards_is_still_read_and_checked() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est_kv(30.0, 12.0));
+    h.machine = Some(ms02_ram(8.0));
+    h.known_vram = Some(31.8);
+    // KV on the cards: no read at all.
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    assert_eq!(h.machine_calls, 0);
+    // KV in RAM: the machine is read and 12 GiB > 8 - 4 refuses.
+    h.profile = no_kv_offload();
+    let d = decide(&mut h);
+    assert_eq!(h.machine_calls, 1);
+    assert_eq!(
+        refused(&d).get("machine").get("neededGib").as_num(),
+        Some(12.0)
+    );
+}
+
+/// F2: what is remembered as held is keyed on the preset revision, and cleared when the engine
+/// evicts it for another model or the model is unloaded.
+#[test]
+fn the_held_memory_is_keyed_on_the_revision_and_cleared_by_eviction_and_unload() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(56.8, 8192.0));
+    h.machine = Some(ms02_ram(10.0));
+    h.residents = Some(vec!["m".to_owned()]);
+    let mut state = LoadState::default();
+    assert_eq!(decide_at(&mut h, &mut state, T0), Decision::Proceed);
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 100.0), Decision::Proceed);
+    assert_eq!(h.machine_calls, 1);
+    // The preset was edited (a new revision): not the model that was seen to be held.
+    h.profile = Profiled::Profile(profile(Some(REV_B), &[("ctx-size", "8192")], &[]));
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 200.0), Decision::Proceed);
+    assert_eq!(h.machine_calls, 2);
+    // Held again under the new revision; then a decision for another model proceeds and the engine
+    // (it evicts) unloads `m`: `m` is no longer held.
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 300.0), Decision::Proceed);
+    assert_eq!(h.machine_calls, 2);
+    h.residents = Some(Vec::new());
+    h.now = T0 + 400.0;
+    let _ = over_budget(&mut h, &mut state, "other");
+    h.residents = Some(vec!["m".to_owned()]);
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 500.0), Decision::Proceed);
+    assert!(
+        h.machine_calls >= 4,
+        "the eviction cleared `m`: {}",
+        h.machine_calls
+    );
+    // The front's own unload forgets it as well.
+    let calls = h.machine_calls;
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 600.0), Decision::Proceed);
+    assert_eq!(h.machine_calls, calls, "held again");
+    state.residency.forget("m");
+    assert_eq!(decide_at(&mut h, &mut state, T0 + 700.0), Decision::Proceed);
+    assert_eq!(h.machine_calls, calls + 1, "forgotten by the unload");
+    // An engine that keeps several models evicts nothing: the others stay held.
+    let mut multi = Host::new();
+    multi.budget = 100_000.0;
+    multi.estimate = Ok(est(56.8, 8192.0));
+    multi.machine = Some(MachineRam {
+        evicts_resident: false,
+        ..ms02_ram(10.0)
+    });
+    multi.residents = Some(vec!["m".to_owned()]);
+    let mut keep = LoadState::default();
+    keep.residency
+        .mark_held("elsewhere", Some(REV_A.to_owned()), T0);
+    multi.now = T0;
+    let _ = over_budget(&mut multi, &mut keep, "m");
+    assert!(keep.residency.held_recently("elsewhere", Some(REV_A), T0));
+}
+
+/// F4: the shadow numbers are compared in whole GiB (free memory moves by more than a tenth).
+#[test]
+fn shadow_compares_whole_gib() {
+    let mut h = Host::new();
+    h.budget = 100_000.0;
+    h.estimate = Ok(est(80.0, 8192.0));
+    let mut state = LoadState::default();
+    for free in [30.0, 29.8, 30.3, 29.6] {
+        h.machine = Some(MachineRam {
+            enforce: false,
+            ..ms02_ram(free)
+        });
+        decide_at(&mut h, &mut state, T0);
+    }
+    assert_eq!(h.notes.len(), 1, "{:?}", h.notes);
+    h.machine = Some(MachineRam {
+        enforce: false,
+        ..ms02_ram(28.0)
+    });
+    decide_at(&mut h, &mut state, T0);
+    assert_eq!(h.notes.len(), 2);
+}
+
+/// F6: the KV is in RAM for `no-kv-offload` in the preset or in the global section, unless the
+/// preset says otherwise, and for `kv-offload` set false.
+#[test]
+fn the_kv_flag_is_read_from_both_spellings_and_the_global_section() {
+    let kv = |defaults: &[(&str, &str)], options: &[(&str, &str)]| {
+        kv_in_ram_of(&Profiled::Profile(profile(Some(REV_A), defaults, options)))
+    };
+    assert!(!kv(&[], &[]));
+    // The global `[*]` section (the defaults) holds it for every preset.
+    assert!(kv(&[("no-kv-offload", "true")], &[]));
+    // The preset's own value wins over the global one.
+    assert!(!kv(
+        &[("no-kv-offload", "true")],
+        &[("no-kv-offload", "false")]
+    ));
+    assert!(kv(&[], &[("no-kv-offload", "")]));
+    // The other spelling.
+    for v in ["false", "0", "off", "no", "FALSE"] {
+        assert!(kv(&[], &[("kv-offload", v)]), "{v}");
+    }
+    for v in ["true", "1", "on"] {
+        assert!(!kv(&[], &[("kv-offload", v)]), "{v}");
+    }
+    // Both given and disagreeing: the check looks at more, not less.
+    assert!(kv(
+        &[],
+        &[("no-kv-offload", "true"), ("kv-offload", "true")]
+    ));
+    assert!(kv(&[("kv-offload", "false")], &[]));
+    // No presets: nothing to read.
+    assert!(!kv_in_ram_of(&Profiled::NoPresets));
 }

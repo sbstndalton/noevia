@@ -164,7 +164,7 @@ pub trait LoadFacts {
     /// not known, or the check is off, or the model fits the cards so there is nothing to ask;
     /// then the check below does not apply). Independent of the budget and of any number an
     /// administrator typed.
-    fn machine_ram(&mut self, _total_gib: f64) -> Option<MachineRam> {
+    fn machine_ram(&mut self, _total_gib: f64, _kv_in_ram: bool) -> Option<MachineRam> {
         None
     }
     /// The same, read again now (before a refusal: an unload may have freed memory since the cached read).
@@ -258,11 +258,12 @@ pub fn machine_ram_refusal(
     ]))
 }
 
-/// Whether a model whose estimate is `total_gib` can need RAM past the cards, so the machine must be
-/// read: not when it fits the cards' VRAM as last read (`known_vram_gib`); yes when the cards are
-/// not known yet.
-pub fn needs_machine_read(known_vram_gib: Option<f64>, total_gib: f64) -> bool {
-    !known_vram_gib.is_some_and(|vram| total_gib <= vram)
+/// Whether a model whose estimate is `total_gib` can need RAM, so the machine must be read: not when
+/// it fits the cards' VRAM as last read (`known_vram_gib`) and its KV cache is on the cards; always
+/// when its KV cache is in RAM (`kv_in_ram`: a preset with `no-kv-offload` needs that RAM however
+/// small the model is), and when the cards are not known yet.
+pub fn needs_machine_read(known_vram_gib: Option<f64>, total_gib: f64, kv_in_ram: bool) -> bool {
+    kv_in_ram || !known_vram_gib.is_some_and(|vram| total_gib <= vram)
 }
 
 /// The memory a model holds in RAM when loaded: the part of its estimate past the cards. A preset
@@ -282,18 +283,40 @@ fn ram_part(est: &JValue, vram_gib: f64, kv_in_ram: bool) -> Option<f64> {
     Some(kv + (total - kv - vram_gib).max(0.0))
 }
 
-/// Whether a preset keeps its KV cache in RAM (`no-kv-offload`, set or bare).
+/// Whether a preset keeps its KV cache in RAM: `no-kv-offload` set or bare, or `kv-offload` set
+/// false (`0`, `off`, `no`; the spelling `-kvo` maps to). The options are the preset's own over the
+/// global `[*]` section's, as the router reads them; if the two keys disagree the KV is taken as in
+/// RAM (the check then looks at more, never less). A flag given to the router's command line or
+/// environment (not the models file) is not visible here.
 fn kv_in_ram_of(profiled: &Profiled) -> bool {
     let Profiled::Profile(p) = profiled else {
         return false;
     };
-    p.effective().iter().any(|(k, v)| {
-        k == "no-kv-offload"
-            && matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "" | "true" | "1" | "on" | "yes"
-            )
+    let truthy = |v: &str| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "" | "true" | "1" | "on" | "yes"
+        )
+    };
+    let falsy = |v: &str| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "false" | "0" | "off" | "no"
+        )
+    };
+    p.effective().iter().any(|(k, v)| match k.as_str() {
+        "no-kv-offload" => truthy(v),
+        "kv-offload" => falsy(v),
+        _ => false,
     })
+}
+
+/// The preset revision a decision was made under (`None`: no presets).
+fn revision_of(profiled: &Profiled) -> Option<String> {
+    match profiled {
+        Profiled::Profile(p) => p.revision.clone(),
+        _ => None,
+    }
 }
 
 /// What the models the engine holds free when it unloads them for `model`: the RAM part of each
@@ -326,18 +349,27 @@ fn machine_verdict<H: LoadFacts, S: StateAccess + ?Sized>(
     est: &JValue,
 ) -> Decision {
     let now = host.now_ms();
-    // A model the engine held a moment ago needs no look at the machine or the router at all: its
-    // memory is in the reading already, and a chat turn asks for this decision several times.
-    if state.with(|s| s.residency.held_recently(model, now)) {
+    let profiled = host.profile(model);
+    let revision = revision_of(&profiled);
+    // A model the engine held a moment ago (under this preset revision) needs no look at the
+    // machine or the router at all: its memory is in the reading already, and a chat turn asks for
+    // this decision several times.
+    if state.with(|s| s.residency.held_recently(model, revision.as_deref(), now)) {
         return Decision::Proceed;
     }
     let Some(total) = est.get("totalGib").as_num().filter(|n| n.is_finite()) else {
         return Decision::Proceed;
     };
-    let Some(machine) = host.machine_ram(total) else {
+    // Whether the KV cache is in RAM is known before the machine is read: a preset that keeps it
+    // there is checked even when its estimate fits the cards.
+    let kv_in_ram = kv_in_ram_of(&profiled);
+    let Some(machine) = host.machine_ram(total, kv_in_ram) else {
         return Decision::Proceed;
     };
-    let kv_in_ram = kv_in_ram_of(&host.profile(model));
+    // The engine unloads what it holds for another model: what was remembered as held is stale.
+    if machine.evicts_resident {
+        state.with(|s| s.residency.forget_others(model));
+    }
     if machine_ram_refusal(model, budget_gib, &machine, est, 0.0, kv_in_ram).is_none() {
         return Decision::Proceed;
     }
@@ -348,7 +380,7 @@ fn machine_verdict<H: LoadFacts, S: StateAccess + ?Sized>(
         return Decision::Proceed;
     };
     if residents.iter().any(|r| r == model) {
-        state.with(|s| s.residency.mark_held(model, now));
+        state.with(|s| s.residency.mark_held(model, revision.clone(), now));
         return Decision::Proceed;
     }
     // Then the machine again, read now (an unload may have freed memory since the cached reading):
@@ -380,8 +412,16 @@ fn machine_verdict<H: LoadFacts, S: StateAccess + ?Sized>(
                 n("freeGib"),
                 n("floorGib")
             );
-            // Once per change of the numbers, not once per decision (several per chat turn).
-            if state.with(|s| s.residency.shadow_changed(model, &line)) {
+            // Once per change of the numbers in whole GiB (free memory moves by more than a tenth
+            // between reads), not once per decision (several per chat turn).
+            let whole = |k: &str| body.get("machine").get(k).as_num().unwrap_or(0.0).round();
+            let key = format!(
+                "{}|{}|{}",
+                whole("neededGib"),
+                whole("freeGib"),
+                whole("floorGib")
+            );
+            if state.with(|s| s.residency.shadow_changed(model, &key)) {
                 host.shadow_note(&line);
             }
             Decision::Proceed
@@ -602,41 +642,52 @@ pub struct LoadState {
 /// router listing meanwhile.
 const HELD_TTL_MS: f64 = 5_000.0;
 
-/// What the free-RAM check remembers between decisions: which models the engine was seen to hold,
-/// and the last shadow line per model (a shadow line is logged only when its numbers change).
+/// What the free-RAM check remembers between decisions: which models the engine was seen to hold
+/// (under which preset revision, and when), and the last shadow numbers per model (a shadow line is
+/// logged only when its numbers change).
 #[derive(Debug, Default, Clone)]
 pub struct Residency {
-    held: Vec<(String, f64)>,
+    held: Vec<(String, Option<String>, f64)>,
     shadow: Vec<(String, String)>,
 }
 
 impl Residency {
-    /// The engine was seen to hold `model` less than [`HELD_TTL_MS`] ago.
-    pub fn held_recently(&self, model: &str, now: f64) -> bool {
-        self.held
-            .iter()
-            .any(|(m, at)| m == model && now >= *at && now - *at < HELD_TTL_MS)
+    /// The engine was seen to hold `model` under `revision` less than [`HELD_TTL_MS`] ago.
+    pub fn held_recently(&self, model: &str, revision: Option<&str>, now: f64) -> bool {
+        self.held.iter().any(|(m, rev, at)| {
+            m == model && rev.as_deref() == revision && now >= *at && now - *at < HELD_TTL_MS
+        })
     }
 
-    /// The engine holds `model` as of `now`.
-    pub fn mark_held(&mut self, model: &str, now: f64) {
-        self.held.retain(|(m, _)| m != model);
-        self.held.push((model.to_owned(), now));
+    /// The engine holds `model` (under `revision`) as of `now`.
+    pub fn mark_held(&mut self, model: &str, revision: Option<String>, now: f64) {
+        self.held.retain(|(m, _, _)| m != model);
+        self.held.push((model.to_owned(), revision, now));
         if self.held.len() > MAP_CAP {
             self.held.remove(0);
         }
     }
 
-    /// Whether `line` differs from the last shadow line of `model` (and remembers it).
-    pub fn shadow_changed(&mut self, model: &str, line: &str) -> bool {
+    /// `model` was unloaded (or is about to be): it is no longer held.
+    pub fn forget(&mut self, model: &str) {
+        self.held.retain(|(m, _, _)| m != model);
+    }
+
+    /// The engine unloads what it holds for `model`: nothing else is held any more.
+    pub fn forget_others(&mut self, model: &str) {
+        self.held.retain(|(m, _, _)| m == model);
+    }
+
+    /// Whether `key` (the shadow numbers) differs from the last of `model` (and remembers it).
+    pub fn shadow_changed(&mut self, model: &str, key: &str) -> bool {
         match self.shadow.iter_mut().find(|(m, _)| m == model) {
-            Some((_, last)) if last == line => false,
+            Some((_, last)) if last == key => false,
             Some((_, last)) => {
-                *last = line.to_owned();
+                *last = key.to_owned();
                 true
             }
             None => {
-                self.shadow.push((model.to_owned(), line.to_owned()));
+                self.shadow.push((model.to_owned(), key.to_owned()));
                 if self.shadow.len() > MAP_CAP {
                     self.shadow.remove(0);
                 }
@@ -1164,13 +1215,14 @@ impl<L: FnMut() -> Read2> LoadFacts for FrontFacts<L> {
     fn now_ms(&self) -> f64 {
         self.now
     }
-    fn machine_ram(&mut self, total_gib: f64) -> Option<MachineRam> {
+    fn machine_ram(&mut self, total_gib: f64, kv_in_ram: bool) -> Option<MachineRam> {
         let (reader, rt) = self.machine.as_ref()?;
         if reader.ram_check() == crate::inference_budget::RamCheck::Off {
             return None;
         }
-        // A model that fits the cards needs no RAM: no read of the machine on the hot path.
-        if !needs_machine_read(reader.known_vram_gib(), total_gib) {
+        // A model that fits the cards, with its KV on them, needs no RAM: no read of the machine
+        // on the hot path.
+        if !needs_machine_read(reader.known_vram_gib(), total_gib, kv_in_ram) {
             return None;
         }
         rt.block_on(reader.machine_ram())
@@ -1279,6 +1331,15 @@ impl std::fmt::Debug for Loads {
 }
 
 impl Loads {
+    /// The front unloaded (or is unloading) `model`: the free-RAM check no longer takes it as held.
+    pub fn forget_held(&self, model: &str) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.residency.forget(model);
+    }
+
     /// The switch and, only when it is on, the budget bridge (the same loopback and per-start
     /// secret as the watchdog's).
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Result<Loads, String> {

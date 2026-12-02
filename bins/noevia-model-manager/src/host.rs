@@ -230,11 +230,17 @@ where
     if busy.swap(true, Ordering::AcqRel) {
         return Err("proc read still running");
     }
-    let done = std::sync::Arc::clone(busy);
+    // Reset by a drop guard: also when the job panics, or the pool drops it without running it.
+    struct Reset(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    let done = Reset(std::sync::Arc::clone(busy));
     crate::work::spawn_blocking(move || {
-        let out = work();
-        done.store(false, Ordering::Release);
-        out
+        let _done = done;
+        work()
     })
     .await
     .map_err(|_| "proc worker failed")?

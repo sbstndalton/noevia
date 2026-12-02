@@ -1691,21 +1691,13 @@ mod tests {
         futures_block(r.machine_ram());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         let vram = r.known_vram_gib().unwrap();
-        assert!(crate::model_maint::load_refusal::needs_machine_read(
-            Some(vram),
-            vram + 1.0
-        ));
-        assert!(!crate::model_maint::load_refusal::needs_machine_read(
-            Some(vram),
-            vram
-        ));
-        assert!(!crate::model_maint::load_refusal::needs_machine_read(
-            Some(vram),
-            20.0
-        ));
-        assert!(crate::model_maint::load_refusal::needs_machine_read(
-            None, 20.0
-        ));
+        let needs = crate::model_maint::load_refusal::needs_machine_read;
+        assert!(needs(Some(vram), vram + 1.0, false));
+        assert!(!needs(Some(vram), vram, false));
+        assert!(!needs(Some(vram), 20.0, false));
+        assert!(needs(None, 20.0, false));
+        // A preset that keeps its KV in RAM needs the read however small the model is.
+        assert!(needs(Some(vram), 20.0, true));
     }
 
     #[test]

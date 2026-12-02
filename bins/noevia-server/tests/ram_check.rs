@@ -278,8 +278,27 @@ struct Rig {
 /// the front's own, over a stub router and a stub model manager. `held`: the router already
 /// has `good` loaded.
 async fn rig(check: Option<&str>, machine: Machine, held: bool) -> Rig {
+    rig_kv(check, machine, held, false).await
+}
+
+/// [`rig`], the preset `good` optionally keeping its KV cache in RAM (`no-kv-offload = true`).
+async fn rig_kv(check: Option<&str>, machine: Machine, held: bool, no_kv_offload: bool) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     lay_models(dir.path());
+    if no_kv_offload {
+        let ini = dir.path().join("models.ini");
+        let text = std::fs::read_to_string(&ini).unwrap();
+        assert!(text.contains("ctx-size = 16384\n"));
+        std::fs::write(
+            &ini,
+            text.replacen(
+                "ctx-size = 16384\n",
+                "ctx-size = 16384\nno-kv-offload = true\n",
+                1,
+            ),
+        )
+        .unwrap();
+    }
     let _db = seed(dir.path());
     let loaded = Arc::new(AtomicBool::new(held));
     let loaded_for_router = Arc::clone(&loaded);
@@ -519,4 +538,33 @@ async fn a_bad_ram_check_value_refuses_startup_without_echoing_it() {
     let err = Config::from_lookup(|k| env.get(k).cloned()).err().unwrap();
     assert!(err.contains("INFERENCE_RAM_CHECK"), "{err}");
     assert!(!err.contains("secret-val"), "{err}");
+}
+
+/// F1: with the cards known after the first read, a `no-kv-offload` preset that FITS them is still
+/// refused for the RAM its KV cache needs (the "fits the cards, no read" shortcut does not apply).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_kv_offload_preset_that_fits_the_cards_is_still_checked_on_every_decision() {
+    // 64 GiB of VRAM and 2 GiB free: `good` (about 16 GiB) fits the cards, its KV is the RAM it needs.
+    let roomy_tight = || Machine {
+        vram_mib: 65536,
+        ..tight()
+    };
+    let r = rig_kv(Some("on"), roomy_tight(), false, true).await;
+    for decision in 1..=3 {
+        let (st, body) = r.load().await;
+        assert_eq!(st, 409, "decision {decision}: {body}");
+        assert!(refused_for_memory(&body), "decision {decision}: {body}");
+        assert!(
+            body["machine"]["neededGib"].as_f64().unwrap() > 0.0,
+            "{body}"
+        );
+    }
+    r.stop().await;
+    // The same preset with its KV on the cards fits and is never refused.
+    let r = rig_kv(Some("on"), roomy_tight(), false, false).await;
+    for _ in 0..3 {
+        let (st, body) = r.load().await;
+        assert!(!refused_for_memory(&body), "{st} {body}");
+    }
+    r.stop().await;
 }

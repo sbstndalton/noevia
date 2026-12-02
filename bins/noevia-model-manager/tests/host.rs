@@ -234,3 +234,20 @@ async fn a_hung_proc_read_is_never_joined_by_another() {
         Ok("y".to_owned())
     );
 }
+
+/// F5: a /proc job that panics (or is dropped by the pool) leaves the flag reset, so sampling goes on.
+#[tokio::test]
+async fn a_panicking_proc_job_resets_the_busy_flag() {
+    use noevia_model_manager::host::guarded;
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let out = guarded(&busy, || -> Result<String, &'static str> {
+        panic!("synthetic /proc job failure")
+    })
+    .await;
+    assert_eq!(out, Err("proc worker failed"));
+    assert!(!busy.load(Ordering::SeqCst));
+    assert_eq!(
+        guarded(&busy, || Ok("next".to_owned())).await,
+        Ok("next".to_owned())
+    );
+}
