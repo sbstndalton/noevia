@@ -1448,6 +1448,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     async fn resume_route_kind_approval_returns_400_and_rolls_back() {
         use crate::approval_registry::{Kind, Question};
         use crate::specialist_runs::CommitOutcome;
