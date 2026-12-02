@@ -62,18 +62,15 @@ impl Assigned {
     fn read_with(app: &App, decision_env: DecisionEnv) -> Self {
         let (mut names, _store_ok) =
             crate::auto_roles_routes::sidecar_names_partial(app, app.config.data_dir.as_deref());
-        match app.identity.store_blocking() {
-            Ok(store) => {
-                let state = DecisionState::new(decision_env);
-                if let Ok(described) = store.read(|r| state.describe(r)) {
-                    for service in ["decision", "sensitivity"] {
-                        if let Some(model) = described.get(service).get("model").as_str() {
-                            names.insert(model.to_owned());
-                        }
+        if let Ok(store) = app.identity.store_blocking() {
+            let state = DecisionState::new(decision_env);
+            if let Ok(described) = store.read(|r| state.describe(r)) {
+                for service in ["decision", "sensitivity"] {
+                    if let Some(model) = described.get(service).get("model").as_str() {
+                        names.insert(model.to_owned());
                     }
                 }
             }
-            Err(_) => {}
         }
         // What the model files say about themselves (cached; never a read per turn).
         names.extend(header_non_chat(&app.config.sizing).iter().cloned());
