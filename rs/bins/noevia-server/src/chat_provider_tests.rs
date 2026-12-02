@@ -527,6 +527,95 @@ fn shared_rows_and_the_default_id() {
     );
 }
 
+/// noevia#2996 R2: an environment with a deployment `base` and `key` (synthetic only).
+fn deploy_env(base: &str, key: Option<&str>) -> impl Fn(&str) -> Option<String> {
+    let (base, key) = (base.to_owned(), key.map(str::to_owned));
+    move |k: &str| match k {
+        "DEFAULT_PROVIDER_ID" => Some("qa-default".to_owned()),
+        "INFERENCE_BASE_URL" => Some(base.clone()),
+        "INFERENCE_API_KEY" => key.clone(),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_default_row_key_is_served_only_with_the_switch_for_its_own_local_engine() {
+    let local = "http://10.0.0.7:8080/v1";
+    let env = deploy_env(local, Some("sk-qa-deploy"));
+    assert!(default_key_served(true, local, &env));
+    // The router base this front sends to has no `/v1`; the same engine all the same.
+    assert!(default_key_served(true, "http://10.0.0.7:8080", &env));
+    assert!(default_key_served(true, "http://10.0.0.7:8080/", &env));
+    // Switch off: core keeps it (`provider-key`), as before.
+    assert!(!default_key_served(false, local, &env));
+    // No key (unset, empty, `local`): nothing to lift.
+    for none in [None, Some(""), Some("local")] {
+        assert!(
+            !default_key_served(true, local, deploy_env(local, none)),
+            "{none:?}"
+        );
+    }
+    // Another engine than the deployment's own: the key would go where Node does not send it.
+    assert!(!default_key_served(true, "http://10.0.0.8:8080", &env));
+    assert!(!default_key_served(true, "", &env));
+    // An external (here: unknown, an IDNA host) deployment: its tool rules are core's (noevia#2731 item 5).
+    let odd = "https://xn--qa-host.example/v1";
+    assert!(!default_key_served(
+        true,
+        odd,
+        deploy_env(odd, Some("sk-qa-deploy"))
+    ));
+}
+
+#[test]
+fn the_default_key_goes_only_to_the_turn_s_own_upstream_url() {
+    let local = "http://10.0.0.7:8080";
+    let url = format!("{local}/v1/chat/completions");
+    let default_frame = |upstream: &str| {
+        let f = js_json::parse(&format!(
+            r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"qa-default","label":"QA default","localEngine":true,"capabilities":null}},
+"upstreamUrl":"{upstream}","limitScope":"qa","messages":[],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"qa-chat","key":"qa-chat","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"qa-chat","firstMessage":"QA","enabled":false}}}},
+"turn":{{"message":"QA","streamIdleMs":0}}}}"#
+        ))
+        .unwrap();
+        Prepared::read(&f).unwrap()
+    };
+    let env = deploy_env(local, Some("sk-qa-deploy"));
+    let p = default_frame(&url);
+    let k = DefaultKey::for_turn_in(true, &p, &env).unwrap();
+    assert_eq!(
+        k.header(&url).unwrap().to_str().unwrap(),
+        "Bearer sk-qa-deploy"
+    );
+    assert!(k.header(&url).unwrap().is_sensitive());
+    assert!(k.header("http://10.0.0.7:8080/v1/models").is_none());
+    assert!(k
+        .header("http://elsewhere.example/v1/chat/completions")
+        .is_none());
+    assert!(
+        !format!("{k:?}").contains("sk-qa"),
+        "the key is not in Debug"
+    );
+    // Switch off, another row, no key, another engine: no bearer.
+    assert!(DefaultKey::for_turn_in(false, &p, &env).is_none());
+    assert!(DefaultKey::for_turn_in(true, &frame(HOSTED), &env).is_none());
+    assert!(DefaultKey::for_turn_in(true, &p, deploy_env(local, Some("local"))).is_none());
+    let elsewhere = default_frame("http://10.0.0.8:8080/v1/chat/completions");
+    assert_eq!(
+        default_key_for(true, local, &env)
+            .map(|k| k.as_str().to_owned())
+            .as_deref(),
+        Some("sk-qa-deploy")
+    );
+    assert!(default_key_for(false, local, &env).is_none());
+    assert!(default_key_for(true, "http://10.0.0.8:8080", &env).is_none());
+    assert!(DefaultKey::for_turn_in(true, &elsewhere, &env).is_none());
+}
+
 mod client {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};

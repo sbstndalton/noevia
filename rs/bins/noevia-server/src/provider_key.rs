@@ -14,9 +14,11 @@
 //!
 //! [`chat_row_key`] is the chat turn's read of a provider row's key, for the native executor's
 //! provider host (`chat_upstream::host::Rows::key`): the merged view's row as the signed-in user,
-//! opened here, so a chat turn never opens a provider key any other way.
+//! opened here, so a chat turn never opens a provider key any other way. It is also the read of
+//! the default row's key (the deployment's own, from the environment: noevia#2996 R2), so every
+//! key a native chat turn sends comes from this one function.
 
-use crate::provider_test_routes::{default_provider_id, find_row, or_empty};
+use crate::provider_test_routes::{find_row, or_empty};
 use js_json::JValue;
 use secret_envelope::{Binding, KeyUsed, Owner};
 use server_auth::secrets::SecretKeys;
@@ -117,17 +119,33 @@ pub fn seal_like(
 /// The chat turn's read of a provider row's key (`chat_upstream::host::Rows::key`, read per
 /// request so a rotated key is picked up): the row `provider_id` of `user`'s merged view (the shared
 /// file first, then the account's own; exact id, never the default fallback), its key opened with
-/// the binding of the file it was read from. `None` for the default row (its key is the
-/// deployment's), without credential keys, for a missing row, and for an empty or unreadable key
-/// (no bearer is sent, as core `openProviderKey` answers '').
+/// the binding of the file it was read from. `None` without credential keys, for a missing row, and
+/// for an empty or unreadable key (no bearer is sent, as core `openProviderKey` answers '').
+///
+/// The default row's key is the deployment's (noevia#2996 R2): core's workspace drops any stored row
+/// with the default id and puts `{ ...defaultProvider }` in its place, whose `apiKey` is
+/// `INFERENCE_API_KEY` (else `LEMONADE_API_KEY`) and never a sealed value. `None` when it is unset or
+/// `local` (core providers.cjs `providerHeaders` sends no bearer then).
 pub fn chat_row_key(
     data_dir: &Path,
     keys: Option<&SecretKeys>,
     user: &str,
     provider_id: &str,
 ) -> Option<Zeroizing<String>> {
-    if provider_id == default_provider_id() {
-        return None;
+    chat_row_key_in(data_dir, keys, user, provider_id, |k| std::env::var(k).ok())
+}
+
+/// [`chat_row_key`] over any environment lookup (the deployment's id and key).
+pub fn chat_row_key_in(
+    data_dir: &Path,
+    keys: Option<&SecretKeys>,
+    user: &str,
+    provider_id: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<Zeroizing<String>> {
+    let deployment = crate::provider_deployment::deployment_from(env);
+    if provider_id == deployment.id {
+        return Some(deployment.key).filter(|k| !k.is_empty() && k.as_str() != "local");
     }
     let keys = keys?;
     let row = find_row(data_dir, user, provider_id, Some(keys))?;
@@ -141,6 +159,7 @@ pub fn chat_row_key(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::provider_test_routes::default_provider_id;
 
     const A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -269,6 +288,41 @@ mod tests {
         }
         assert_eq!(read(A, "missing"), None);
         assert_eq!(read(A, &default_provider_id()), None);
+        // R2: the default row's key is the deployment's, whatever a stored row of that id holds.
+        write(
+            &dir.path().join("users").join(A).join("providers.json"),
+            &format!(
+                r#"[{{"id":"dflt","label":"D","baseUrl":"https://a.test","apiKey":"{private}"}}]"#
+            ),
+        );
+        let env = |key: Option<&'static str>| {
+            move |k: &str| match k {
+                "DEFAULT_PROVIDER_ID" => Some("dflt".to_owned()),
+                "INFERENCE_API_KEY" => key.map(str::to_owned),
+                _ => None,
+            }
+        };
+        let dflt = |key: Option<&'static str>, keys: Option<&SecretKeys>| {
+            chat_row_key_in(dir.path(), keys, A, "dflt", env(key)).map(|s| s.as_str().to_owned())
+        };
+        assert_eq!(
+            dflt(Some("sk-qa-deploy"), Some(&k)).as_deref(),
+            Some("sk-qa-deploy")
+        );
+        assert_eq!(
+            dflt(Some("sk-qa-deploy"), None).as_deref(),
+            Some("sk-qa-deploy")
+        );
+        for none in [None, Some(""), Some("local")] {
+            assert_eq!(dflt(none, Some(&k)), None, "{none:?}");
+        }
+        // A row id that is not the deployment's still reads its own row, never the deployment's key.
+        assert_eq!(
+            chat_row_key_in(dir.path(), Some(&k), B, "prov-s", env(Some("sk-qa-deploy")))
+                .map(|s| s.as_str().to_owned())
+                .as_deref(),
+            Some("sk-qa-shared")
+        );
         assert_eq!(
             chat_row_key(dir.path(), None, A, "prov-a").map(|_| ()),
             None

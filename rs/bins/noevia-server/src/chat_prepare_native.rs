@@ -1507,7 +1507,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     }
 
     // Check default provider deployment (must be local default without bearer auth key, matching
-    // rust-chat-native.cjs `provider-key` refusal).
+    // rust-chat-native.cjs `provider-key` refusal, unless this front serves the key: R2 below).
     let mut dep = crate::provider_deployment::deployment_from(|k| std::env::var(k).ok());
     if let Some(router) = app.config.maint.router.as_ref() {
         dep.base_url = router.base().to_owned();
@@ -1516,7 +1516,18 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             dep.manager_enabled = true;
         }
     }
-    if !dep.key.is_empty() && dep.key.as_str() != "local" {
+    // noevia#2996 R2: with NOEVIA_RUST_CHAT_PROVIDERS on, a deployment that has a key is this front's
+    // when it is not external and the engine address is its own (chat_provider.rs `default_key_served`);
+    // the executor then sends the key (chat_provider.rs `DefaultKey`). Otherwise core keeps it, as before.
+    #[cfg(feature = "rust-storage-reads")]
+    let key_served = crate::chat_provider::default_key_served(
+        app.config.chat_providers == crate::chat_native::ChatProviders::On,
+        &dep.base_url,
+        |k| std::env::var(k).ok(),
+    );
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let key_served = false;
+    if !dep.key.is_empty() && dep.key.as_str() != "local" && !key_served {
         return Outcome::Defer("provider-key");
     }
 

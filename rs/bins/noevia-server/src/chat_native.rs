@@ -755,10 +755,39 @@ async fn drive_prepared(
             crate::chat_provider::Setup::Provider(turn) => Some(turn),
         }
     };
+    // noevia#2996 R2: a turn on the default row whose deployment has a key sends it as its bearer, read
+    // through provider_key.rs `chat_row_key`, with a client that follows no redirect (Node's
+    // `redirect: 'error'`), so the key never follows a 3xx elsewhere.
     #[cfg(feature = "rust-storage-reads")]
-    let client = provider
-        .as_ref()
-        .map_or_else(engine_client, |turn| turn.client());
+    let default_key = provider.is_none().then(|| {
+        crate::chat_provider::DefaultKey::for_turn(
+            app.config.chat_providers == ChatProviders::On,
+            &p,
+        )
+    });
+    #[cfg(feature = "rust-storage-reads")]
+    let default_key = default_key.flatten();
+    #[cfg(feature = "rust-storage-reads")]
+    let client = match (&provider, &default_key) {
+        (Some(turn), _) => turn.client(),
+        (None, Some(_)) => {
+            let Some(c) = crate::chat_provider::provider_client() else {
+                eprintln!(
+                    "chat native: default-row turn not run: {}",
+                    crate::chat_provider::NO_CLIENT
+                );
+                Journal::fail(&app, &user, p.diary_journal.clone());
+                let e = js::obj([
+                    ("type", js::s("error")),
+                    ("text", js::s(native::FAILED_TEXT)),
+                ]);
+                let _ = tx.send(Bytes::from(format!("{}\n", js::stringify(&e))));
+                return;
+            };
+            c
+        }
+        (None, None) => engine_client(),
+    };
     #[cfg(not(feature = "rust-storage-reads"))]
     let client = engine_client();
     // #2936: where this turn's user message sits in the transcript when the turn starts; a card answered
@@ -794,6 +823,8 @@ async fn drive_prepared(
         lease_model: Mutex::new(None),
         approvals,
         client,
+        #[cfg(feature = "rust-storage-reads")]
+        default_key,
         hold: tokio::sync::watch::Sender::new(false),
         answers,
         turn_fence: p.turn_fence.clone(),
@@ -1240,6 +1271,9 @@ pub(crate) struct FrontHost {
     lease_model: Mutex<Option<String>>,
     approvals: Arc<dyn Approvals>,
     client: reqwest::Client,
+    /// noevia#2996 R2: the default row's deployment key for this turn's `upstreamUrl` (switch on only).
+    #[cfg(feature = "rust-storage-reads")]
+    default_key: Option<crate::chat_provider::DefaultKey>,
     /// True while the turn waits on an open card, and then runs the call it approves, after its client
     /// left (#2936, #2490): the turn is not "left" meanwhile. Cleared once that call ran or was refused.
     hold: tokio::sync::watch::Sender<bool>,
@@ -1350,6 +1384,14 @@ impl FrontHost {
     ) -> Result<(reqwest::Response, Option<String>), String> {
         let current = self.lease_token.lock().ok().and_then(|t| t.clone());
         let mut r = self.client.post(&request.url).body(request.body.clone());
+        #[cfg(feature = "rust-storage-reads")]
+        if let Some(bearer) = self
+            .default_key
+            .as_ref()
+            .and_then(|k| k.header(&request.url))
+        {
+            r = r.header(header::AUTHORIZATION, bearer);
+        }
         let mut sent = None;
         for (k, v) in &request.headers {
             if k.eq_ignore_ascii_case(LEASE_HEADER) {
