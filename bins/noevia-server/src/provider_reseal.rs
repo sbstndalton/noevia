@@ -8,12 +8,15 @@
 //! [`provider_rows::update_shared`]: `providers.json.lock`, `shared-providers.json.lock`), with the
 //! current and the previous key, as core `secrets.reseal(value)` for an unbound table:
 //!
-//! - a key sealed `enc:v1` under the current key is `current` and is left as it is;
+//! - a key sealed under the current key (`enc:v1`, or `enc:v2` bound to its own row,
+//!   noevia#2996) is `current` and is left as it is;
 //! - one sealed under the previous key is `rotated`, a plaintext one `upgraded`: both are sealed
-//!   `enc:v1` under the current key;
-//! - one that no available key opens, an `enc:v2` one (bound to an account, which a provider key
-//!   never is) or one that is not text is `failed`: reported with its position, left exactly as it
-//!   was (it may still be recovered with the right key), and never fatal to the pass;
+//!   under the current key in the form they had (a bound key stays bound to its own row, through
+//!   [`crate::provider_key`]; anything else `enc:v1`);
+//! - one that no available key opens (including an `enc:v2` value whose binding is not this
+//!   file's row: copied from another account, row or file, or bound to an account only) or one
+//!   that is not text is `failed`: reported with its position, left exactly as it was (it may
+//!   still be recovered with the right key), and never fatal to the pass;
 //! - an empty or missing key is not a row of the pass.
 //!
 //! Because the pass reads and writes under the lock, a row another request of the front adds,
@@ -27,6 +30,7 @@
 //! No key, ciphertext or plaintext is ever in it. Without usable credential keys the answer is
 //! 503 `credential store unavailable` and nothing is touched.
 
+use crate::provider_key::{self, Form, KeyFile};
 use js_json::JValue;
 use serde_json::{json, Value};
 use server_auth::secrets::SecretKeys;
@@ -100,23 +104,24 @@ impl Report {
 }
 
 const NO_KEY_OPENS: &str = "no available key opens it";
-const BOUND: &str = "credential is bound to an unknown account";
 const NOT_TEXT: &str = "the key is not text";
 const DAMAGED: &str = "the file is damaged; nothing was changed";
 const BUSY: &str = "the file is busy; run the rotation again";
 const UNWRITABLE: &str = "the file could not be read or written; nothing was changed";
 
-/// One file's rows, re-sealed in place: the counts, the failures (row position and why) and
-/// whether any row changed.
+/// One file's rows (`file`: where they live, for the bound keys' context), re-sealed in place:
+/// the counts, the failures (row position and why) and whether any row changed.
 fn pass(
     rows: &mut [JValue],
     keys: &SecretKeys,
+    file: KeyFile<'_>,
     nonce: &mut impl FnMut() -> [u8; 12],
 ) -> (Counts, Vec<(usize, &'static str)>, bool) {
     let mut counts = Counts::default();
     let mut failures = Vec::new();
     let mut changed = false;
     for (at, row) in rows.iter_mut().enumerate() {
+        let row_id = row.get("id").clone();
         let JValue::Obj(items) = row else { continue };
         let Some(slot) = items
             .iter_mut()
@@ -134,18 +139,7 @@ fn pass(
             failures.push((at, NOT_TEXT));
             continue;
         };
-        // secret-envelope `version_of`: 2 for `enc:v2:`, 1 for `enc:v1:`, else 0.
-        let version = match stored.as_bytes() {
-            [b'e', b'n', b'c', b':', b'v', b'2', b':', ..] => 2,
-            [b'e', b'n', b'c', b':', b'v', b'1', b':', ..] => 1,
-            _ => 0,
-        };
-        if version == 2 {
-            counts.failed += 1;
-            failures.push((at, BOUND));
-            continue;
-        }
-        let Ok((plain, used)) = keys.open(stored, None) else {
+        let Ok((plain, used, form)) = provider_key::open_stored(keys, file, &row_id, stored) else {
             counts.failed += 1;
             failures.push((at, NO_KEY_OPENS));
             continue;
@@ -155,11 +149,11 @@ fn pass(
             continue;
         }
         // `used.tag()`: 0 not an envelope (plaintext), 1 the current key, 2 the previous one.
-        if used.tag() == 1 && version == 1 {
+        if used.tag() == 1 && form != Form::Plain {
             counts.current += 1;
             continue;
         }
-        match keys.seal(&plain, None, &nonce()) {
+        match provider_key::seal_like(keys, file, &row_id, form, &plain, &nonce()) {
             Ok(sealed) if !sealed.is_empty() => {
                 *slot = JValue::Str(sealed);
                 changed = true;
@@ -236,7 +230,7 @@ pub fn run(
     if matches!(scope, Scope::Shared | Scope::All) {
         let name = "shared_providers";
         match provider_rows::update_shared(data_dir, switch, |rows| {
-            let (counts, failures, changed) = pass(rows, keys, &mut nonce);
+            let (counts, failures, changed) = pass(rows, keys, KeyFile::Shared, &mut nonce);
             ((counts, failures), changed)
         }) {
             Ok(outcome) => add(&mut report, name.to_owned(), outcome),
@@ -254,7 +248,7 @@ pub fn run(
                 continue;
             };
             match provider_rows::update_user(&dir, switch, |rows| {
-                let (counts, failures, changed) = pass(rows, keys, &mut nonce);
+                let (counts, failures, changed) = pass(rows, keys, KeyFile::User(&id), &mut nonce);
                 ((counts, failures), changed)
             }) {
                 Ok(outcome) => add(&mut report, name, outcome),
@@ -329,7 +323,7 @@ mod tests {
             row(JValue::Num(5.0)),
             JValue::Str("not a row".into()),
         ];
-        let (counts, failures, changed) = pass(&mut rows, &keys, &mut nonce);
+        let (counts, failures, changed) = pass(&mut rows, &keys, KeyFile::Shared, &mut nonce);
         assert!(changed);
         assert_eq!(
             counts,
@@ -341,7 +335,10 @@ mod tests {
                 failed: 3
             }
         );
-        assert_eq!(failures, vec![(3, NO_KEY_OPENS), (4, BOUND), (7, NOT_TEXT)]);
+        assert_eq!(
+            failures,
+            vec![(3, NO_KEY_OPENS), (4, NO_KEY_OPENS), (7, NOT_TEXT)]
+        );
         assert_eq!(rows[0].get("apiKey").as_str(), Some(current.as_str()));
         assert_eq!(rows[3].get("apiKey").as_str(), Some(lost.as_str()));
         assert_eq!(rows[4].get("apiKey").as_str(), Some(bound.as_str()));
@@ -352,9 +349,72 @@ mod tests {
             assert_eq!((opened.as_str(), used.tag()), (plain, 1));
         }
         // Nothing left to do: a second pass changes nothing.
-        let (again, failures, changed) = pass(&mut rows, &keys, &mut nonce);
+        let (again, failures, changed) = pass(&mut rows, &keys, KeyFile::Shared, &mut nonce);
         assert!(!changed);
         assert_eq!((again.current, again.rotated, again.upgraded), (3, 0, 0));
         assert_eq!(failures.len(), 3);
+    }
+
+    /// noevia#2996: a key bound to its own row is current, or rotated and still bound to that row;
+    /// one bound elsewhere fails and is left as it was.
+    #[test]
+    fn a_pass_keeps_bound_keys_bound_to_their_own_row() {
+        const A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let keys = keys();
+        let old_keys =
+            SecretKeys::from_existing_bytes(zeroize::Zeroizing::new(PREVIOUS.to_vec()), None)
+                .unwrap();
+        let bind = |owner: &str, row: &str| {
+            provider_key::binding(KeyFile::User(owner), &JValue::Str(row.into())).unwrap()
+        };
+        let current = keys
+            .seal_bound("sk-qa-cur", &bind(A, "cur"), &[1; 12])
+            .unwrap();
+        let old = old_keys
+            .seal_bound("sk-qa-old", &bind(A, "old"), &[2; 12])
+            .unwrap();
+        let elsewhere = keys
+            .seal_bound("sk-qa-b", &bind(B, "far"), &[3; 12])
+            .unwrap();
+        let mut rows = vec![
+            JValue::obj([
+                ("id", JValue::Str("cur".into())),
+                ("apiKey", JValue::Str(current.clone())),
+            ]),
+            JValue::obj([
+                ("id", JValue::Str("old".into())),
+                ("apiKey", JValue::Str(old)),
+            ]),
+            JValue::obj([
+                ("id", JValue::Str("far".into())),
+                ("apiKey", JValue::Str(elsewhere.clone())),
+            ]),
+        ];
+        let mut n = 50u8;
+        let mut nonce = || {
+            n += 1;
+            [n; 12]
+        };
+        let (counts, failures, changed) = pass(&mut rows, &keys, KeyFile::User(A), &mut nonce);
+        assert!(changed);
+        assert_eq!(
+            (
+                counts.current,
+                counts.rotated,
+                counts.upgraded,
+                counts.failed
+            ),
+            (1, 1, 0, 1)
+        );
+        assert_eq!(failures, vec![(2, NO_KEY_OPENS)]);
+        assert_eq!(rows[0].get("apiKey").as_str(), Some(current.as_str()));
+        assert_eq!(rows[2].get("apiKey").as_str(), Some(elsewhere.as_str()));
+        let rotated = rows[1].get("apiKey").as_str().unwrap().to_owned();
+        assert!(rotated.starts_with("enc:v2:"), "still bound");
+        let (plain, used) = keys.open_bound(&rotated, Some(&bind(A, "old"))).unwrap();
+        assert_eq!((plain.as_str(), used.tag()), ("sk-qa-old", 1));
+        assert!(keys.open_bound(&rotated, Some(&bind(B, "old"))).is_err());
+        assert!(keys.open(&rotated, None).is_err());
     }
 }

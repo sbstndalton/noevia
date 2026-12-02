@@ -135,8 +135,13 @@ pub(crate) struct Row {
 }
 
 /// workspace.cjs `readJson(file, { providers: [] }).providers || []`, each key opened as
-/// `openProviderKey` does (an unreadable key is '').
-fn read_rows(file: &Path, keys: Option<&SecretKeys>) -> Vec<Row> {
+/// `openProviderKey` does (an unreadable key is ''), with the binding of `key_file` and the row's
+/// stored id (noevia#2996, [`crate::provider_key`]).
+fn read_rows(
+    file: &Path,
+    keys: Option<&SecretKeys>,
+    key_file: crate::provider_key::KeyFile<'_>,
+) -> Vec<Row> {
     let Ok(bytes) = std::fs::read(file) else {
         return Vec::new();
     };
@@ -148,12 +153,10 @@ fn read_rows(file: &Path, keys: Option<&SecretKeys>) -> Vec<Row> {
     };
     rows.into_iter()
         .map(|raw| {
-            let stored = or_empty(raw.get("apiKey"));
             let key = match keys {
-                Some(k) => k
-                    .open(&stored, None)
-                    .map(|(plain, _)| plain)
-                    .unwrap_or_else(|_| Zeroizing::new(String::new())),
+                Some(k) => crate::provider_key::open_row_key(k, key_file, &raw)
+                    .map(|(plain, _, _)| plain)
+                    .unwrap_or_else(|()| Zeroizing::new(String::new())),
                 None => Zeroizing::new(String::new()),
             };
             Row {
@@ -185,7 +188,11 @@ pub(crate) fn find_row(
             key: Zeroizing::new(String::new()),
         });
     }
-    let shared = read_rows(&data_dir.join("shared-providers.json"), keys);
+    let shared = read_rows(
+        &data_dir.join("shared-providers.json"),
+        keys,
+        crate::provider_key::KeyFile::Shared,
+    );
     if let Some(mut row) = shared
         .into_iter()
         .filter(|r| !is_id(&r.id, &default))
@@ -205,6 +212,7 @@ pub(crate) fn find_row(
     let mut private = read_rows(
         &data_dir.join("users").join(user).join("providers.json"),
         keys,
+        crate::provider_key::KeyFile::User(user),
     );
     for row in &mut private {
         if is_id(&row.id, "lemonade") {
