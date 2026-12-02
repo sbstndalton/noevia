@@ -2,7 +2,7 @@
 //! `capReasoning` (#1475, #1477, #1585), as a state machine the round driver feeds chunk by chunk.
 //!
 //! While the reply has written no answer and no tool call, its reasoning is counted (UTF-16 units of
-//! `reasoning_content` / `reasoning`, at four per token). A chunk that takes it past the cap is not
+//! `reasoning_content` / `reasoning`, at 2.5 per token, #3534). A chunk that takes it past the cap is not
 //! passed on: the stream is cut and the answer is asked for (the driver sends the forced-answer
 //! request). A reply that ends, or reaches its `[DONE]`, with reasoning and nothing else gets the same
 //! one forced answer. After a cut every chunk passes as it is. Between the two streams the reader gets
@@ -12,7 +12,12 @@ use js_json::{wtf16, JValue};
 
 use crate::sse::Utf8Stream;
 
-pub const CHARS_PER_TOKEN: u64 = 4;
+/// Characters per token for the cap, in tenths (2.5). Measured on a live reasoning stream at about 2.9;
+/// the estimate errs early so the cap cuts before the engine's own max_tokens does (#3534).
+pub const CHARS_PER_TOKEN_TENTHS: u64 = 25;
+/// #3570: [`remaining_cap`] still counts what earlier rounds spent at four characters a token, as before #3534 (Node
+/// has no budget sharing, and the recorded turns pin the caps a later round is sent).
+pub const SPENT_CHARS_PER_TOKEN: u64 = 4;
 /// thinking-budget.cjs CUT_MARK.
 pub const CUT_MARK: &[u8] = b"\n\n: thinking cap reached; answer requested\n\n";
 pub const CUT_FOR_CAP: &str =
@@ -34,7 +39,7 @@ pub fn remaining_cap(cap: Option<u64>, spent_chars: u64) -> Option<u64> {
     if cap == 0 {
         return Some(0);
     }
-    let spent = spent_chars.div_ceil(CHARS_PER_TOKEN);
+    let spent = spent_chars.div_ceil(SPENT_CHARS_PER_TOKEN);
     Some(cap.min(MIN_ROUND_THINKING_TOKENS.max(cap.saturating_sub(spent))))
 }
 
@@ -69,10 +74,14 @@ pub enum Step {
 
 #[derive(Debug, Clone)]
 pub struct Cap {
+    cap_tokens: u64,
     limit_chars: u64,
     decoder: Utf8Stream,
     buffer: String,
     reasoning_chars: u64,
+    /// The engine's own count of the tokens written so far (`usage.completion_tokens` or `timings.predicted_n`
+    /// on a frame), when the stream carries one: it is used in place of the character estimate (#3534).
+    live_tokens: Option<u64>,
     answered: bool,
     forced: bool,
     ended: bool,
@@ -81,10 +90,12 @@ pub struct Cap {
 impl Cap {
     pub fn new(cap_tokens: u64) -> Self {
         Cap {
-            limit_chars: cap_tokens.saturating_mul(CHARS_PER_TOKEN),
+            cap_tokens,
+            limit_chars: cap_tokens.saturating_mul(CHARS_PER_TOKEN_TENTHS) / 10,
             decoder: Utf8Stream::new(),
             buffer: String::new(),
             reasoning_chars: 0,
+            live_tokens: None,
             answered: false,
             forced: false,
             ended: false,
@@ -121,6 +132,11 @@ impl Cap {
             let Ok(frame) = wtf16::parse(payload) else {
                 continue;
             };
+            if let Some(n) = live_count(frame.get("usage").get("completion_tokens"))
+                .or_else(|| live_count(frame.get("timings").get("predicted_n")))
+            {
+                self.live_tokens = Some(self.live_tokens.map_or(n, |m| m.max(n)));
+            }
             let delta = first_delta(&frame);
             if !delta.is_object() {
                 continue;
@@ -141,7 +157,14 @@ impl Cap {
             }
         }
         self.buffer = rest.to_string();
-        !self.answered && self.reasoning_chars > self.limit_chars
+        if self.answered {
+            return false;
+        }
+        // A live count of 0 (some providers send it on every chunk) is not a measurement: the estimate decides.
+        match self.live_tokens {
+            Some(n) if n > 0 => n > self.cap_tokens,
+            _ => self.reasoning_chars > self.limit_chars,
+        }
     }
 
     /// One read of the stream: `Some(chunk)`, or `None` at its end.
@@ -180,6 +203,18 @@ impl Cap {
         }
         Step::Pass(chunk.to_vec())
     }
+}
+
+/// A token count a frame reports, as Node reads it: a JSON number that is a whole, safe integer, zero or more.
+/// Strings (`""`, `"5000"`), booleans and the rest are ignored, not coerced.
+fn live_count(v: &JValue) -> Option<u64> {
+    let JValue::Num(x) = v else {
+        return None;
+    };
+    // An f64 that is a whole, safe, non-negative number: the cast is exact.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    (x.is_finite() && x.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(x))
+        .then_some(*x as u64)
 }
 
 /// `evt?.choices?.[0]?.delta`: an array's first item, or an object's `"0"` key, as JS reads `[0]`.
@@ -221,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_later_round_gets_what_the_earlier_rounds_left_with_a_floor_never_above_the_cap() {
-        let chars = |tokens: u64| tokens * CHARS_PER_TOKEN;
+        let chars = |tokens: u64| tokens * SPENT_CHARS_PER_TOKEN;
         assert_eq!(
             remaining_cap(Some(512), 0),
             Some(512),
@@ -280,7 +315,7 @@ mod tests {
             spent += write(remaining_cap(Some(budget), spent));
             each += write(Some(budget));
         }
-        let allowed = (budget + 2 * MIN_ROUND_THINKING_TOKENS) * CHARS_PER_TOKEN;
+        let allowed = (budget + 2 * MIN_ROUND_THINKING_TOKENS) * SPENT_CHARS_PER_TOKEN;
         assert!(
             spent <= allowed,
             "one budget across the rounds: {spent} chars, at most {allowed}"
