@@ -718,3 +718,136 @@ async fn node_hands_a_drive_tool_to_the_real_front() {
         1
     );
 }
+
+#[tokio::test]
+async fn octet_stream_textual_read_validates_utf8_nul_and_cap() {
+    let (_d, up, f) = connected_front(true).await;
+    let over_cap = "a".repeat(noevia_server::gdrive_tools::MAX_READ + 1);
+    up.set(move |r: &Seen| {
+        let path = r.path.split('?').next().unwrap_or("");
+        match (r.method.as_str(), path) {
+            ("POST", "/token") => reply(
+                "200 OK",
+                r#"{"access_token":"access-1","expires_in":3600}"#,
+            ),
+            ("GET", "/drive/v3/files/ok-md") if r.path.contains("alt=media") => (
+                Duration::ZERO,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n# diary md".to_vec(),
+            ),
+            ("GET", "/drive/v3/files/ok-md") => reply(
+                "200 OK",
+                r#"{"id":"ok-md","name":"entry.md","mimeType":"application/octet-stream","size":"10","version":"1"}"#,
+            ),
+            ("GET", "/drive/v3/files/nul-md") if r.path.contains("alt=media") => (
+                Duration::ZERO,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\na\x00b\nc".to_vec(),
+            ),
+            ("GET", "/drive/v3/files/nul-md") => reply(
+                "200 OK",
+                r#"{"id":"nul-md","name":"nul.md","mimeType":"application/octet-stream","size":"5","version":"1"}"#,
+            ),
+            ("GET", "/drive/v3/files/badutf8-md") if r.path.contains("alt=media") => (
+                Duration::ZERO,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\xff\xfe\xfd\xfc".to_vec(),
+            ),
+            ("GET", "/drive/v3/files/badutf8-md") => reply(
+                "200 OK",
+                r#"{"id":"badutf8-md","name":"bad.md","mimeType":"application/octet-stream","size":"4","version":"1"}"#,
+            ),
+            ("GET", "/drive/v3/files/big-md") if r.path.contains("alt=media") => {
+                let mut resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    over_cap.len()
+                )
+                .into_bytes();
+                resp.extend_from_slice(over_cap.as_bytes());
+                (Duration::ZERO, resp)
+            }
+            ("GET", "/drive/v3/files/big-md") => reply(
+                "200 OK",
+                &format!(
+                    r#"{{"id":"big-md","name":"big.md","mimeType":"application/octet-stream","size":"{}","version":"1"}}"#,
+                    over_cap.len()
+                ),
+            ),
+            ("GET", "/drive/v3/files/bin-file") => reply(
+                "200 OK",
+                r#"{"id":"bin-file","name":"blob.bin","mimeType":"application/octet-stream","size":"4","version":"1"}"#,
+            ),
+            _ => reply("404 Not Found", ""),
+        }
+    });
+
+    // Valid UTF-8 .md with application/octet-stream reads as text.
+    let (st, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool("drive_read_file", r#"{"fileId":"ok-md"}"#, "ex-1"),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["text"], "entry.md:\n# diary md");
+
+    // NUL bytes rejected.
+    let (_, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool("drive_read_file", r#"{"fileId":"nul-md"}"#, "ex-2"),
+    )
+    .await;
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("binary")
+            || body["text"].as_str().unwrap_or("").contains("binary"),
+        "{body}"
+    );
+
+    // Invalid UTF-8 rejected.
+    let (_, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool("drive_read_file", r#"{"fileId":"badutf8-md"}"#, "ex-3"),
+    )
+    .await;
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("binary")
+            || body["text"].as_str().unwrap_or("").contains("binary"),
+        "{body}"
+    );
+
+    // Over the cap rejected.
+    let (_, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool("drive_read_file", r#"{"fileId":"big-md"}"#, "ex-4"),
+    )
+    .await;
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("limit")
+            || body["text"].as_str().unwrap_or("").contains("limit"),
+        "{body}"
+    );
+
+    // Non-textual extension .bin still rejected.
+    let (_, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool("drive_read_file", r#"{"fileId":"bin-file"}"#, "ex-5"),
+    )
+    .await;
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("only text files")
+            || body["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("only text files"),
+        "{body}"
+    );
+}

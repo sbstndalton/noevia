@@ -863,3 +863,103 @@ fn turns_match_node() {
         failed[..failed.len().min(4)].join("\n")
     );
 }
+
+#[test]
+fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
+    let mk_box = |id: &str, tool_name: &str| Toolbox {
+        id: id.to_string(),
+        label: id.to_string(),
+        source: "builtin".to_string(),
+        in_app: true,
+        server: None,
+        tools: vec![JValue::obj([(
+            "function",
+            JValue::obj([("name", JValue::Str(tool_name.to_string()))]),
+        )])],
+        reads: vec![tool_name.to_string()],
+    };
+    let boxes = vec![
+        mk_box("core", "time"),
+        mk_box("web-search", "web_search"),
+        mk_box("gdrive", "drive_search_files"),
+        mk_box("notes", "notes_list"),
+        mk_box("diary", "diary_read_month"),
+    ];
+    let project = JValue::obj([
+        ("id", JValue::Str("proj-1".to_string())),
+        ("toolsMode", JValue::Str("auto".to_string())),
+        (
+            "toolboxes",
+            JValue::Arr(vec![
+                JValue::Str("core".to_string()),
+                JValue::Str("web-search".to_string()),
+                JValue::Str("gdrive".to_string()),
+                JValue::Str("notes".to_string()),
+                JValue::Str("diary".to_string()),
+            ]),
+        ),
+    ]);
+    let writes = Writes::new(&boxes, &|_| false);
+    let ready = |_: &Toolbox| true;
+    let account_ready = |_: &str| true;
+    let turn_toolboxes = JValue::Arr(vec![
+        JValue::Str("web-search".to_string()),
+        JValue::Str("notes".to_string()),
+        JValue::Str("diary".to_string()),
+    ]);
+    let connected = vec!["gdrive".to_string()];
+    let oauth_ids: Vec<String> = Vec::new();
+    let turn = ToolTurn {
+        project: &project,
+        diary_extras_id: None,
+        message: "list all the people mentioned in my diary",
+        history: &[],
+        turn_toolboxes: &turn_toolboxes,
+        compact_only: false,
+        boxes: &boxes,
+        connected: &connected,
+        diary_enabled: true,
+        oauth_ids: &oauth_ids,
+        account_ready: &account_ready,
+        automatic_ready: &ready,
+        writes: &writes,
+        local: true,
+        strip_private: false,
+        cloud_ungranted: false,
+    };
+    let sel = offer::select(&turn);
+    // Router topK=3 picked three other high-scoring boxes, omitting diary.
+    let ranked = vec![
+        "web-search".to_string(),
+        "gdrive".to_string(),
+        "notes".to_string(),
+    ];
+    let policy_blocks = |_: &str, _: bool| false;
+    let prefill = |_: &str, _: Option<&str>| Some(100_000.0);
+    let offered = offer::offer(
+        &turn,
+        &sel,
+        OfferInput {
+            ranked: Some(ranked),
+            model: "local-model",
+            prefill: &prefill,
+            machine_scope: None,
+            policy_blocks: &policy_blocks,
+            template_gate: false,
+        },
+    )
+    .unwrap();
+    assert!(offered.routing.routed, "expected routing.routed == true");
+    assert!(
+        offered.routing.ids.iter().any(|id| id == "diary"),
+        "expected diary pinned in routing.ids, got {:?}",
+        offered.routing.ids
+    );
+    assert!(
+        offered
+            .active_tools
+            .iter()
+            .any(|t| t.get("function").get("name").as_str() == Some("diary_read_month")),
+        "expected diary_read_month in active_tools"
+    );
+}
