@@ -40,6 +40,7 @@ fn the_host_answer_is_unchanged_until_facts_are_published_and_additive_after() {
         }]),
         engine_mem_limit_gb: Some(40.0),
         other_services_gb: Some(10.5),
+        sampled_ago_s: None,
     });
     let after = serde_json::to_value(history.response()).unwrap();
     // Every old field is as it was.
@@ -49,9 +50,15 @@ fn the_host_answer_is_unchanged_until_facts_are_published_and_additive_after() {
     assert_eq!(after["docker_read"], json!(true));
     assert_eq!(after["engine_mem_limit_gb"], json!(40.0));
     assert_eq!(after["other_services_gb"], json!(10.5));
-    // Facts with nothing known add nothing.
+    // The answer says how old the newest sample is (the sample above has timestamp 1.0): a
+    // consumer must not decide on a frozen reading.
+    assert!(after["sampled_ago_s"].as_f64().unwrap() > 1.0e9);
+    // Facts with nothing known add nothing but that age.
     history.set_engine(EngineFacts::default());
-    assert_eq!(serde_json::to_value(history.response()).unwrap(), before);
+    let bare = serde_json::to_value(history.response()).unwrap();
+    assert_eq!(bare["current"], before["current"]);
+    assert_eq!(bare.as_object().unwrap().len(), 3);
+    assert!(bare.get("gpus").is_none() && bare.get("docker_read").is_none());
 }
 
 #[cfg(feature = "native-backends")]
