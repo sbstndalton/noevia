@@ -698,7 +698,7 @@ impl<D: Deps> Runner<D> {
                 unplanned("the cache size is not a number")?;
                 return Ok(None);
             }
-            let free = self.deps().read_memory();
+            let free = self.deps().read_sizing_memory().await;
             let config = self.config();
             let budget = self.deps().budget_gib()? * 1024.0;
             let other = match free {

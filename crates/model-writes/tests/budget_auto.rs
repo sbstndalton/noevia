@@ -302,3 +302,14 @@ fn the_log_line_has_numbers_only() {
         "[inference-budget] auto=none effective=16 mode=deployment switch=on"
     );
 }
+
+#[test]
+fn the_ram_floor_is_4_unless_set_to_a_number() {
+    use model_writes::budget_auto::ram_floor_gib;
+    assert_eq!(ram_floor_gib(None), 4.0);
+    assert_eq!(ram_floor_gib(Some("")), 4.0);
+    assert_eq!(ram_floor_gib(Some("6.5")), 6.5);
+    assert_eq!(ram_floor_gib(Some("0")), 0.0);
+    assert_eq!(ram_floor_gib(Some("-1")), 4.0);
+    assert_eq!(ram_floor_gib(Some("x")), 4.0);
+}

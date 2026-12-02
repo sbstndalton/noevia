@@ -22,6 +22,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 const T0: f64 = 1_700_000_000_000.0;
 
+/// How many times the runner asked for its SIZING memory (the ladder and the plan).
+static SIZING_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 type BoxFut<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 const STALL: u32 = 20_000;
 
@@ -1023,6 +1026,14 @@ impl Deps for Replay {
         self.config().get("readMemory").as_num()
     }
 
+    /// The sizing reads go through here (R3: the engine's machine, not the runner's host); the
+    /// recorded runs have one machine, so it answers the recorded `readMemory`.
+    fn read_sizing_memory(&self) -> impl Future<Output = Option<f64>> + Send {
+        SIZING_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let value = self.config().get("readMemory").as_num();
+        async move { value }
+    }
+
     fn budget_gib(&self) -> Result<f64, Fail> {
         match self.config().get("budgetGib") {
             JValue::Num(n) => Ok(*n),
@@ -1640,6 +1651,11 @@ fn recorded_node_traces_replay() {
         assert!(
             scenarios >= 7,
             "the scenario (S*) traces are missing: {scenarios}"
+        );
+        // R3: the ladder and the plan size against `read_sizing_memory`, not `read_memory`.
+        assert!(
+            SIZING_READS.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the runner never asked for its sizing memory"
         );
     }
 }

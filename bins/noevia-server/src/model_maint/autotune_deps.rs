@@ -887,6 +887,14 @@ impl Deps for FrontDeps {
         q
     }
 
+    /// R3: the engine's machine, not the web host's (see [`sizing_memory_of`]).
+    async fn read_sizing_memory(&self) -> Option<f64> {
+        sizing_memory_of(self.maint.inference_budget.as_ref().map(|(_, r)| r), || {
+            self.read_memory()
+        })
+        .await
+    }
+
     fn read_memory(&self) -> Option<f64> {
         super::calibration_worker::read_mem_available_gib()
     }
@@ -1220,4 +1228,114 @@ fn write_atomic(file: &std::path::Path, text: &str) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// The memory the models can use, for SIZING the auto-tune's ladder and plan (R3). With a model
+/// manager configured it is the engine machine's GPU VRAM plus its free RAM: `None` (so the budget
+/// alone bounds the sizing) while that machine cannot be read, never this host's `MemAvailable`;
+/// every load still passes the free-RAM admission check. Without a model manager the engine runs
+/// here and `local` (this host's `MemAvailable`) stands.
+pub(crate) async fn sizing_memory_of(
+    reader: Option<&Arc<crate::inference_budget::Reader>>,
+    local: impl FnOnce() -> Option<f64>,
+) -> Option<f64> {
+    match reader {
+        Some(reader) if reader.machine_configured() => reader
+            .machine_ram()
+            .await
+            .map(|m| m.vram_gib + m.available_gib),
+        _ => local(),
+    }
+}
+
+#[cfg(test)]
+mod sizing_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// MS02's host answer: two 16303 MiB cards, 61.5 GiB total, 44 GiB free.
+    const MS02: &str = r#"{"current":{"mem_total_gb":61.5,"mem_available_gb":44.0},"history":[],"gpus":[{"id":"card0","vram_total_mib":16303,"source":"env"},{"id":"card1","vram_total_mib":16303,"source":"env"}],"docker_read":true,"engine_mem_limit_gb":40.0,"other_services_gb":10.5}"#;
+
+    /// A model manager that answers every request with `status` and `body`.
+    async fn manager(status: u16, body: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut c, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = c.read(&mut buf).await;
+                    let out = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = c.write_all(out.as_bytes()).await;
+                });
+            }
+        });
+        url
+    }
+
+    fn reader(loader: Option<&str>, native: bool) -> Option<Arc<crate::inference_budget::Reader>> {
+        let loader = loader.map(str::to_owned);
+        let env = move |k: &str| match k {
+            "NOEVIA_RUST_INFERENCE_BUDGET" => native.then(|| "1".to_owned()),
+            "MODEL_LOADER_URL" => loader.clone(),
+            _ => None,
+        };
+        crate::inference_budget::build_source(&env)
+            .unwrap()
+            .map(|(_, r)| r)
+    }
+
+    /// The web host reports 25 GiB free; MS02 has 2 x 15.92 GiB of VRAM and 44 GiB free.
+    #[tokio::test]
+    async fn sizing_uses_the_engine_machine_not_the_web_host() {
+        let url = manager(200, MS02).await;
+        let r = reader(Some(&url), true);
+        let got = sizing_memory_of(r.as_ref(), || Some(25.0)).await.unwrap();
+        assert!(
+            (got - (2.0 * 16303.0 / 1024.0 + 44.0)).abs() < 0.001,
+            "{got}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_engine_machine_is_unknown_never_the_web_hosts_memory() {
+        for (status, body) in [
+            (500, "{}"),
+            (200, "[1]"),
+            (200, r#"{"current":{"mem_total_gb":61.5}}"#),
+        ] {
+            let url = manager(status, body).await;
+            let r = reader(Some(&url), true);
+            assert_eq!(
+                sizing_memory_of(r.as_ref(), || Some(25.0)).await,
+                None,
+                "{status} {body}"
+            );
+        }
+        // Nothing listens there at all.
+        let r = reader(Some("http://127.0.0.1:9"), true);
+        assert_eq!(sizing_memory_of(r.as_ref(), || Some(25.0)).await, None);
+    }
+
+    #[tokio::test]
+    async fn without_a_model_manager_the_engine_runs_here_and_this_hosts_memory_stands() {
+        // No MODEL_LOADER_URL, and the native budget off: the engine's machine is this one.
+        assert_eq!(
+            sizing_memory_of(reader(None, true).as_ref(), || Some(25.0)).await,
+            Some(25.0)
+        );
+        let url = manager(200, MS02).await;
+        assert_eq!(
+            sizing_memory_of(reader(Some(&url), false).as_ref(), || Some(25.0)).await,
+            Some(25.0)
+        );
+        assert_eq!(sizing_memory_of(None, || None).await, None);
+    }
 }
