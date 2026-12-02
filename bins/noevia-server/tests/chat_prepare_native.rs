@@ -3009,7 +3009,7 @@ async fn the_project_config_route_clears_a_null_model_and_keeps_a_missing_one() 
 }
 
 /// noevia#3551: a model whose projector does not fit its text model (the installed list cached that) is
-/// "gone" for chat routing, so a chat's saved model and an Auto role both fall back with the usual note
+/// failed for chat routing, so a chat's saved model and an Auto role both fall back with the usual note
 /// instead of failing the turn; nothing reads a file per turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_model_with_a_mismatched_projector_is_replaced_like_a_gone_one() {
@@ -3021,7 +3021,7 @@ async fn a_model_with_a_mismatched_projector_is_replaced_like_a_gone_one() {
     let (st, sse) = per_chat_turn(&f, None, r#"{"model":"projfail"}"#).await;
     assert_eq!(st, 200, "{sse}");
     let m = meta_of(&sse);
-    let note = serde_json::json!({"role":"chat","was":"projfail","now":"good","why":"model_gone"});
+    let note = serde_json::json!({"role":"chat","was":"projfail","now":"good","why":"load_failed"});
     assert_eq!(m["fallbacks"][0], note, "{sse}");
     assert_eq!(streamed_model(&f), "good");
     // An Auto role assigned to it.
@@ -3032,7 +3032,8 @@ async fn a_model_with_a_mismatched_projector_is_replaced_like_a_gone_one() {
     .unwrap();
     let (st, sse) = per_chat_turn(&f, None, "").await;
     assert_eq!(st, 200, "{sse}");
-    assert!(sse.contains("model_gone"), "{sse}");
+    // Auto roles keep their own note for a model the catalogue no longer serves.
+    assert!(sse.contains(r#""why":"model_gone""#), "{sse}");
     assert_eq!(streamed_model(&f), "good");
     assert!(f.node.hits.lock().unwrap().is_empty());
 }
