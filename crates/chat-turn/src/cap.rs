@@ -222,14 +222,38 @@ mod tests {
     #[test]
     fn a_later_round_gets_what_the_earlier_rounds_left_with_a_floor_never_above_the_cap() {
         let chars = |tokens: u64| tokens * CHARS_PER_TOKEN;
-        assert_eq!(remaining_cap(Some(512), 0), Some(512), "the first round has the whole cap");
+        assert_eq!(
+            remaining_cap(Some(512), 0),
+            Some(512),
+            "the first round has the whole cap"
+        );
         assert_eq!(remaining_cap(Some(512), chars(252)), Some(260));
-        assert_eq!(remaining_cap(Some(512), chars(504)), Some(MIN_ROUND_THINKING_TOKENS), "nearly spent: the floor");
-        assert_eq!(remaining_cap(Some(512), chars(5000)), Some(MIN_ROUND_THINKING_TOKENS), "overspent: the floor, never 0");
-        assert_eq!(remaining_cap(Some(40), chars(30)), Some(40), "a cap below the floor stays at the cap");
-        assert_eq!(remaining_cap(Some(0), chars(10)), Some(0), "0 (no room to think) stays 0");
+        assert_eq!(
+            remaining_cap(Some(512), chars(504)),
+            Some(MIN_ROUND_THINKING_TOKENS),
+            "nearly spent: the floor"
+        );
+        assert_eq!(
+            remaining_cap(Some(512), chars(5000)),
+            Some(MIN_ROUND_THINKING_TOKENS),
+            "overspent: the floor, never 0"
+        );
+        assert_eq!(
+            remaining_cap(Some(40), chars(30)),
+            Some(40),
+            "a cap below the floor stays at the cap"
+        );
+        assert_eq!(
+            remaining_cap(Some(0), chars(10)),
+            Some(0),
+            "0 (no room to think) stays 0"
+        );
         assert_eq!(remaining_cap(None, chars(10)), None, "no cap stays no cap");
-        assert_eq!(remaining_cap(Some(512), 1), Some(511), "a started token counts");
+        assert_eq!(
+            remaining_cap(Some(512), 1),
+            Some(511),
+            "a started token counts"
+        );
     }
 
     /// #3570: three rounds that each want to think for ever, every one handed what the earlier ones left, write no
@@ -257,7 +281,10 @@ mod tests {
             each += write(Some(budget));
         }
         let allowed = (budget + 2 * MIN_ROUND_THINKING_TOKENS) * CHARS_PER_TOKEN;
-        assert!(spent <= allowed, "one budget across the rounds: {spent} chars, at most {allowed}");
+        assert!(
+            spent <= allowed,
+            "one budget across the rounds: {spent} chars, at most {allowed}"
+        );
         assert!(each > allowed, "per-round caps write three budgets: {each}");
     }
 

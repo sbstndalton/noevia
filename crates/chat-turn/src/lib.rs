@@ -41,9 +41,9 @@ pub mod reduce;
 pub mod round;
 pub mod sink;
 pub mod skills;
-pub mod stages;
 pub mod sources;
 pub mod sse;
+pub mod stages;
 pub mod taint;
 pub mod title;
 

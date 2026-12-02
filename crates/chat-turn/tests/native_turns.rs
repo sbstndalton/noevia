@@ -1092,9 +1092,16 @@ fn headers_json(h: &[(String, String)]) -> String {
 fn without_round_cap(event: &str) -> String {
     let parsed = wtf16::parse(event).unwrap();
     match parsed {
-        JValue::Obj(pairs) if pairs.iter().any(|(k, v)| k == "type" && v.as_str() == Some("meta")) => {
+        JValue::Obj(pairs)
+            if pairs
+                .iter()
+                .any(|(k, v)| k == "type" && v.as_str() == Some("meta")) =>
+        {
             js::stringify(&JValue::Obj(
-                pairs.into_iter().filter(|(k, _)| k != "thinkingCap").collect(),
+                pairs
+                    .into_iter()
+                    .filter(|(k, _)| k != "thinkingCap")
+                    .collect(),
             ))
         }
         _ => event.to_string(),
@@ -2081,10 +2088,19 @@ fn the_rounds_of_a_reply_share_one_thinking_budget_and_the_turn_logs_its_stages(
     assert_eq!(lines.len(), 1, "one line per turn: {lines:?}");
     let line = &lines[0];
     assert!(line.starts_with("[stages] prepare="), "{line}");
-    for stage in ["round0.first=", "round0=", "round3=", "tool.drive_read_file=", " first="] {
+    for stage in [
+        "round0.first=",
+        "round0=",
+        "round3=",
+        "tool.drive_read_file=",
+        " first=",
+    ] {
         assert!(line.contains(stage), "{stage} in {line}");
     }
-    assert!(!line.contains("Final answer") && !line.contains("qa-"), "names and milliseconds only: {line}");
+    assert!(
+        !line.contains("Final answer") && !line.contains("qa-"),
+        "names and milliseconds only: {line}"
+    );
 }
 
 /// A turn with one round (or no tools) asks for the whole cap, as before.
@@ -2106,19 +2122,33 @@ fn a_reply_with_one_round_keeps_the_whole_cap() {
 fn a_prefetched_search_says_so_before_it_starts() {
     let f = fixture();
     let case = case_named(&f, "gate_prefetch");
-    let renamed = wtf16::parse(&js::stringify(&case).replace("drive_read_file", "drive_search_files")).unwrap();
+    let renamed =
+        wtf16::parse(&js::stringify(&case).replace("drive_read_file", "drive_search_files"))
+            .unwrap();
     let (script, _) = replay(&f, &renamed);
     let events = sent(&script);
-    let at = |kind: &str| events.iter().position(|e| e.get("type").as_str() == Some(kind));
+    let at = |kind: &str| {
+        events
+            .iter()
+            .position(|e| e.get("type").as_str() == Some(kind))
+    };
     let searching = events
         .iter()
         .position(|e| e.get("id").as_str() == Some("searching"))
         .expect("the searching status");
-    assert!(searching < at("tool").unwrap(), "before the prefetch's tool event");
+    assert!(
+        searching < at("tool").unwrap(),
+        "before the prefetch's tool event"
+    );
     assert_eq!(events[searching].get("type").as_str(), Some("status"));
-    assert_eq!(events[searching].get("text").as_str(), Some("Searching\u{2026}"));
+    assert_eq!(
+        events[searching].get("text").as_str(),
+        Some("Searching\u{2026}")
+    );
     assert!(script.stage_lines.lock().unwrap()[0].contains(" prefetch="));
     // A read that is not a search says nothing.
     let (script, _) = replay(&f, &case);
-    assert!(!sent(&script).iter().any(|e| e.get("id").as_str() == Some("searching")));
+    assert!(!sent(&script)
+        .iter()
+        .any(|e| e.get("id").as_str() == Some("searching")));
 }
