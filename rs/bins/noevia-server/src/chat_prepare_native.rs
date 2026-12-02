@@ -282,6 +282,7 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
     }
     let listing = sizing.listing().await;
     crate::model_state_routes::data_rows(&listing)?;
+    let verdicts = Arc::clone(&app.config.maint.architectures);
     let cat = tokio::task::spawn_blocking(move || {
         let raw = crate::model_state_routes::data_rows(&listing)?;
         let rows: Vec<_> = raw
@@ -347,7 +348,11 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             // list request's cached answer (a map lookup, no file read) makes Auto and a chat's saved
             // choice fall back with the existing "model gone" note instead of failing the turn.
             let failed = crate::model_state_routes::router_failed(row)
-                || crate::model_files_fit::cached_mismatch(&id);
+                || crate::model_files_fit::cached_mismatch(&id)
+                // noevia#3575: the model type is one the engine cannot run: Auto and a chat's saved
+                // choice fall back with the same note instead of failing the turn (and evicting).
+                || crate::model_files_fit::cached_architecture(&id)
+                    .is_some_and(|a| verdicts.unsupported(&a));
             let preset =
                 crate::model_state_routes::string_at(row, "source").as_deref() == Some("preset");
             out.push(CatalogueRow {

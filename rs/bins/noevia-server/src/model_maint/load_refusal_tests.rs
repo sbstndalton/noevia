@@ -34,6 +34,8 @@ struct Host {
     profiles: Vec<(String, Profiled)>,
     /// The models whose preset keeps the KV cache in RAM.
     kv_models: Vec<String>,
+    /// Model -> the architecture the engine cannot run (noevia#3575).
+    unsupported: Vec<(String, String)>,
     /// The cards' VRAM as the front last read it (`None`: never).
     known_vram: Option<f64>,
     /// How many times each fact was asked for.
@@ -65,6 +67,7 @@ impl Host {
             known_vram: None,
             profiles: Vec::new(),
             kv_models: Vec::new(),
+            unsupported: Vec::new(),
             machine_calls: 0,
             fresh_calls: 0,
             resident_calls: 0,
@@ -135,6 +138,12 @@ impl LoadFacts for Host {
     }
     fn kv_in_ram(&mut self, model: &str) -> bool {
         self.kv_models.iter().any(|m| m == model)
+    }
+    fn unsupported_architecture(&mut self, model: &str) -> Option<String> {
+        self.unsupported
+            .iter()
+            .find(|(m, _)| m == model)
+            .map(|(_, a)| a.clone())
     }
 }
 
@@ -1278,6 +1287,16 @@ async fn fake_core(budget: &'static str) -> FakeCore {
 
 /// A Maint as `from_lookup` builds it: llama.cpp, no preset path, Core at `upstream`.
 fn wired_maint(switch: Option<&str>, upstream: Option<&str>, data: &Path) -> super::super::Maint {
+    wired_maint_env(switch, upstream, data, &[])
+}
+
+/// [`wired_maint`] with more environment (the preset and models paths, the unsupported list...).
+fn wired_maint_env(
+    switch: Option<&str>,
+    upstream: Option<&str>,
+    data: &Path,
+    more: &[(&'static str, String)],
+) -> super::super::Maint {
     let mut env: Vec<(&str, String)> = vec![
         ("MODEL_MANAGER_KIND", "llamacpp".into()),
         ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9/v1".into()),
@@ -1290,6 +1309,7 @@ fn wired_maint(switch: Option<&str>, upstream: Option<&str>, data: &Path) -> sup
     if let Some(u) = upstream {
         env.push(("NOEVIA_LEGACY_UPSTREAM", u.into()));
     }
+    env.extend(more.iter().cloned());
     let get = lookup(&env);
     let engine = std::sync::Arc::new(server_stats::Engine::from_lookup(&get).unwrap());
     let sizing = std::sync::Arc::new(crate::model_sizing::Sizing::from_lookup(
@@ -1857,4 +1877,115 @@ fn shadow_compares_whole_gib() {
     });
     decide_at(&mut h, &mut state, T0);
     assert_eq!(h.notes.len(), 2);
+}
+
+// ── noevia#3575: a model type the engine cannot run ───────────────────────────────────────────
+
+/// The refusal comes first: before the budget, the estimate, the machine and the router are asked for
+/// anything (a load that cannot succeed must not evict the model that works).
+#[test]
+fn an_unsupported_architecture_is_refused_before_anything_else_is_asked() {
+    let mut h = Host::new();
+    h.unsupported = vec![("m".to_owned(), "inkling2_loop".to_owned())];
+    // A budget that would let everything through, and a machine with no room: neither matters.
+    h.budget = -1.0;
+    h.machine = Some(ms02_ram(0.0));
+    let d = decide(&mut h);
+    let body = refused(&d);
+    assert_eq!(body.get("code").as_str(), Some("unsupported_architecture"));
+    assert_eq!(body.get("reason").as_str(), Some("engineUnsupported"));
+    assert_eq!(body.get("architecture").as_str(), Some("inkling2_loop"));
+    let text = body.get("error").as_str().unwrap();
+    assert!(
+        text.starts_with("m was not loaded: its model type ('inkling2_loop') is not supported by the current engine yet."),
+        "{text}"
+    );
+    assert!(text.contains("the model that is running stays loaded"));
+    // Nothing else was asked: no file read, no estimate, no machine, no router listing.
+    assert_eq!(
+        (
+            h.reads,
+            h.estimates.len(),
+            h.machine_calls,
+            h.fresh_calls,
+            h.resident_calls
+        ),
+        (0, 0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn a_supported_architecture_and_an_unknown_one_are_not_affected() {
+    let mut h = Host::new();
+    h.unsupported = vec![("other".to_owned(), "inkling2_loop".to_owned())];
+    // `m` is not on the list: today's decision (it fits the 16 GiB budget).
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    // A model whose architecture cannot be told is not on the list either: never refused on unknown.
+    h.unsupported.clear();
+    assert_eq!(decide(&mut h), Decision::Proceed);
+}
+
+fn gguf_arch(arch: &str) -> Vec<u8> {
+    let key = b"general.architecture";
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend(0u64.to_le_bytes());
+    out.extend(1u64.to_le_bytes());
+    out.extend((key.len() as u64).to_le_bytes());
+    out.extend_from_slice(key);
+    out.extend(8u32.to_le_bytes());
+    out.extend((arch.len() as u64).to_le_bytes());
+    out.extend_from_slice(arch.as_bytes());
+    out
+}
+
+/// The real path: the preset names the file, the header names the architecture, the operator's list
+/// says the engine cannot run it. Core is off here (`fake_core` answers the budget only).
+#[tokio::test]
+async fn the_front_refuses_a_model_whose_header_names_an_unsupported_architecture() {
+    use super::super::node_lease::LoadDecision;
+    let core = fake_core("16").await;
+    let d = fence_dir();
+    std::fs::create_dir_all(d.path().join("models")).unwrap();
+    std::fs::write(d.path().join("models/ink.gguf"), gguf_arch("inkling2_loop")).unwrap();
+    std::fs::write(d.path().join("models/qwen.gguf"), gguf_arch("qwen3")).unwrap();
+    std::fs::write(d.path().join("models/junk.gguf"), b"not a gguf").unwrap();
+    std::fs::write(
+        d.path().join("models.ini"),
+        "version = 1\n[ink]\nmodel = /models/ink.gguf\n[qwen]\nmodel = /models/qwen.gguf\n[junk]\nmodel = /models/junk.gguf\n[gone]\nmodel = /models/gone.gguf\n",
+    )
+    .unwrap();
+    let maint = wired_maint_env(
+        Some("rust"),
+        Some(&core.base),
+        d.path(),
+        &[
+            (
+                "LLAMACPP_PRESET_PATH",
+                d.path().join("models.ini").display().to_string(),
+            ),
+            (
+                "LLAMACPP_MODELS_PATH",
+                d.path().join("models").display().to_string(),
+            ),
+            (
+                "INFERENCE_UNSUPPORTED_ARCHITECTURES",
+                "Inkling2_Loop".to_owned(),
+            ),
+        ],
+    );
+    match maint.load_decision("ink", None).await {
+        LoadDecision::Refused(body) => {
+            assert_eq!(body["code"], "unsupported_architecture");
+            assert_eq!(body["reason"], "engineUnsupported");
+            assert_eq!(body["architecture"], "inkling2_loop");
+        }
+        other => panic!("{other:?}"),
+    }
+    // A supported header, an unreadable one and a file that is not there: none is refused for its architecture.
+    for name in ["qwen", "junk", "gone"] {
+        if let LoadDecision::Refused(body) = maint.load_decision(name, None).await {
+            assert_ne!(body["code"], "unsupported_architecture", "{name}: {body}");
+        }
+    }
 }

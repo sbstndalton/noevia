@@ -178,6 +178,12 @@ pub trait LoadFacts {
     }
     /// A refusal the shadow mode would have given (numbers and a model id only).
     fn shadow_note(&mut self, _line: &str) {}
+    /// The architecture of the model's file when the engine is known not to run it (noevia#3575): the
+    /// GGUF header's `general.architecture` against the unsupported set. `None`: it can run, or it
+    /// cannot be told (an unreadable header or an unseen file is never a refusal).
+    fn unsupported_architecture(&mut self, _model: &str) -> Option<String> {
+        None
+    }
     /// Whether the preset keeps its KV cache in RAM (`no-kv-offload`, or `kv-offload` false, in its
     /// own section or the global one). The front's preset reader keeps only the options it edits, so
     /// this reads the models file's lines itself. A flag given to the router's command line or
@@ -695,6 +701,21 @@ pub fn over_budget<H: LoadFacts, S: StateAccess + ?Sized>(
             ]));
         }
     }
+    // noevia#3575: a model type the engine cannot run is refused before anything else is asked, and
+    // before the router is touched: a load that cannot succeed must not evict the model that works.
+    if let Some(arch) = host.unsupported_architecture(model) {
+        return Decision::Refused(JValue::obj([
+            (
+                "error",
+                JValue::Str(format!(
+                    "{model} was not loaded: its model type ('{arch}') is not supported by the current engine yet. Nothing was changed: the model that is running stays loaded."
+                )),
+            ),
+            ("code", JValue::from(crate::engine_architectures::CODE)),
+            ("reason", JValue::from(crate::engine_architectures::REASON)),
+            ("architecture", JValue::Str(arch)),
+        ]));
+    }
     let budget_gib = host.budget_gib();
     // `!(budgetGib > 0)`: NaN, zero and below have no budget.
     if budget_gib.is_nan() || budget_gib <= 0.0 {
@@ -1094,6 +1115,8 @@ pub struct FrontFacts<L: FnMut() -> Read2> {
     )>,
     /// The router's loaded or loading models (asked for only when a load is about to be refused).
     residents: Option<Box<dyn FnMut() -> Option<Vec<String>>>>,
+    /// The model architectures the engine cannot run.
+    architectures: Option<std::sync::Arc<crate::engine_architectures::Verdicts>>,
 }
 
 impl<L: FnMut() -> Read2> FrontFacts<L> {
@@ -1115,7 +1138,17 @@ impl<L: FnMut() -> Read2> FrontFacts<L> {
             now,
             machine: None,
             residents: None,
+            architectures: None,
         }
+    }
+
+    /// The verdicts on the architectures the engine cannot run.
+    pub fn with_architectures(
+        mut self,
+        verdicts: std::sync::Arc<crate::engine_architectures::Verdicts>,
+    ) -> Self {
+        self.architectures = Some(verdicts);
+        self
     }
 
     /// The engine machine's free memory is read through `reader` (lazily: only for a model whose
@@ -1216,6 +1249,18 @@ impl<L: FnMut() -> Read2> LoadFacts for FrontFacts<L> {
     fn shadow_note(&mut self, line: &str) {
         eprintln!("{line}");
     }
+    fn unsupported_architecture(&mut self, model: &str) -> Option<String> {
+        let verdicts = self.architectures.as_ref()?;
+        let Some(Ok(presets)) = &self.presets else {
+            return None;
+        };
+        let (preset_model, _) = presets.files(model);
+        let (path, _) = self.sizing.local_file_path(&preset_model?)?;
+        // The header's first key, a few hundred bytes, cached on the file's stamp.
+        let arch = crate::model_files_fit::architecture_of_file(&path)?;
+        crate::model_files_fit::seed_architecture(model, &arch);
+        verdicts.unsupported(&arch).then_some(arch)
+    }
     fn kv_in_ram(&mut self, model: &str) -> bool {
         match &self.presets {
             Some(Ok(p)) => p.kv_in_ram(model),
@@ -1255,6 +1300,8 @@ pub async fn decide(
         .inference_budget
         .as_ref()
         .map(|(_, reader)| std::sync::Arc::clone(reader));
+    let architectures = std::sync::Arc::clone(&maint.architectures);
+    maint.watch_architecture_build();
     let decided = tokio::task::spawn_blocking(move || {
         let rt2 = rt.clone();
         let (router2, hold2) = (router.clone(), hold.clone());
@@ -1271,7 +1318,8 @@ pub async fn decide(
         });
         let machine = reader.map(|r| (r, tokio::runtime::Handle::current()));
         let mut facts = FrontFacts::new(sizing, budget_gib, dir, listing, now_ms())
-            .with_machine(machine, Some(residents));
+            .with_machine(machine, Some(residents))
+            .with_architectures(architectures);
         // noevia#2912: the lock is taken per look-up, never across the listing.
         over_budget(&mut facts, &mut &*state, &model)
     })
@@ -1325,6 +1373,18 @@ impl std::fmt::Debug for Loads {
             .field("ignored", &self.ignored)
             .field("budget", &self.budget)
             .finish_non_exhaustive()
+    }
+}
+
+impl super::Maint {
+    /// A learned unsupported-architecture verdict is checked against the engine build in the
+    /// background (never waited for), so a verdict that outlived an engine update clears itself. A
+    /// lookup when there is nothing to do; called by the decision, the load route and the list.
+    pub(crate) fn watch_architecture_build(&self) {
+        if self.architectures.build_check_due() {
+            let verdicts = std::sync::Arc::clone(&self.architectures);
+            tokio::spawn(async move { verdicts.refresh_build().await });
+        }
     }
 }
 
