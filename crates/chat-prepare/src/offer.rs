@@ -382,13 +382,17 @@ impl From<NameNotText> for Refused {
 pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Offer, Refused> {
     let mut routing = routing(t, sel, o.ranked.as_deref());
     let mut pinned = sel.added.clone();
-    if sel.automatic_tools
-        && !t.compact_only
-        && t.local
-        && sel.selected.iter().any(|id| id == "diary")
-        && (tools_mode::automatic_boxes_for(t.message).contains(&"diary")
-            || tools_mode::carried_local_diary(t.history, t.boxes))
+    // chat.cjs (`selectedBoxes.includes('diary') && !pinned.includes('diary') &&
+    // (automaticBoxesFor(message).includes('diary') || (automaticLocal &&
+    // carriedPublicBoxes(...).includes('diary')))`): no Automatic or compact guard, and only the
+    // carry from earlier turns needs a local turn. The pin re-adds a box the selection already
+    // holds after the private strips (`strip_private`, `cloud_ungranted`), so it never offers the
+    // Diary to a route the selection keeps it from. `carried_local_diary` is Node's
+    // `carriedPublicBoxes(...).includes('diary')`.
+    if sel.selected.iter().any(|id| id == "diary")
         && !pinned.iter().any(|id| id == "diary")
+        && (tools_mode::automatic_boxes_for(t.message).contains(&"diary")
+            || (t.local && tools_mode::carried_local_diary(t.history, t.boxes)))
     {
         pinned.push("diary".to_string());
     }
