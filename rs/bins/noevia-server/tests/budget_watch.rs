@@ -224,6 +224,10 @@ async fn deployment() -> Deployment {
             return Answer::Text(404, r#"{"error":"Not found"}"#.into());
         }
         if req.path.starts_with("/internal/model-maintenance/lease") {
+            // A preempted job's release owes the recovery barrier (#2356); Core acknowledges it.
+            if req.path.contains("/recovery/") {
+                return Answer::Text(204, String::new());
+            }
             if req.path == "/internal/model-maintenance/lease" {
                 w.leases.lock().unwrap().push("acquire".into());
                 return Answer::Text(
@@ -427,16 +431,16 @@ fn over() -> Value {
             "backends": { "status": 200, "body": { "backends": [] } }, "unload": {} })
 }
 
+/// sbstndalton/noevia#2356: the forced unload never waits behind a maintenance hold (memory is running
+/// out), and it no longer bypasses one either: the job holding the engine is preempted first.
 #[tokio::test]
-async fn deliberate_node_emergency_preemption_parity_does_not_wait_for_another_maintenance_owner() {
+async fn the_forced_unload_completes_without_waiting_while_the_lease_is_held() {
     let d = deployment().await;
     std::fs::write(d.gtt(), "0").unwrap();
     std::fs::write(d.vram(), "0").unwrap();
     let env = d.env(false, true, &serde_json::Map::new());
     let maint = d.maint(&env);
     let watch = d.watch(&env, Arc::clone(&maint));
-    // Deliberate inherited Node emergencyUnload parity, not a claim of coordinated preemption.
-    // Coordinated preemption: https://github.com/sbstndalton/noevia/issues/2356.
     // A job of this front takes the maintenance lease from Core.
     let hold = maint
         .acquire("synthetic calibration", Duration::from_secs(600), false)
@@ -453,8 +457,8 @@ async fn deliberate_node_emergency_preemption_parity_does_not_wait_for_another_m
         (r.state(), as_node(&Some(r.clone()))["baselineGib"].as_f64()),
         ("ok", Some(0.0))
     );
-    // Over the budget while the job holds the engine: the watch unloads anyway, through the gate's own
-    // scheduling, as Core's emergencyUnload did; it never asks for a lease of its own.
+    // Over the budget while the job holds the engine: the watch unloads anyway and at once; it never
+    // asks for a lease of its own.
     *d.world.step.lock().unwrap() = over();
     std::fs::write(d.gtt(), (20u64 << 30).to_string()).unwrap();
     watch.tick().await;
@@ -470,12 +474,72 @@ async fn deliberate_node_emergency_preemption_parity_does_not_wait_for_another_m
         vec!["acquire".to_owned()],
         "the watch took no lease"
     );
+    // The job was told: its hold covers nothing any more, and says why.
+    assert!(!hold.excluded(), "the preempted hold claims no exclusion");
+    assert!(!hold.may_start(Duration::ZERO), "no further step starts");
+    assert!(
+        hold.coverage_error()
+            .contains("preempted by the memory watchdog"),
+        "{}",
+        hold.coverage_error()
+    );
     hold.release().await;
     // The hold given back: an idle reading is the baseline again.
     *d.world.step.lock().unwrap() = idle;
     std::fs::write(d.gtt(), (1u64 << 30).to_string()).unwrap();
     let r = watch.tick().await;
     assert_eq!(as_node(&r)["baselineGib"].as_f64(), Some(1.0));
+}
+
+/// sbstndalton/noevia#2356 contention: the owner holds the lease when the forced unload comes. By the
+/// time the engine has the unload request, the owner is already preempted (its next step and write are
+/// refused, and it is told why), while its lease still excludes everyone else until it lets it go.
+#[tokio::test]
+async fn the_forced_unload_preempts_the_maintenance_owner_before_it_unloads() {
+    let d = deployment().await;
+    std::fs::write(d.gtt(), "0").unwrap();
+    std::fs::write(d.vram(), "0").unwrap();
+    let env = d.env(false, true, &serde_json::Map::new());
+    let maint = d.maint(&env);
+    let watch = Arc::new(d.watch(&env, Arc::clone(&maint)));
+    let hold = maint
+        .acquire("synthetic calibration", Duration::from_secs(600), false)
+        .await
+        .expect("lease granted");
+    assert!(hold.excluded() && hold.may_start(Duration::ZERO));
+    *d.world.step.lock().unwrap() = over();
+    std::fs::write(d.gtt(), (20u64 << 30).to_string()).unwrap();
+    watch.tick().await;
+    // The engine holds the unload unanswered: what the owner sees is what it saw when it was sent.
+    *d.world.unload_delay.lock().unwrap() = true;
+    let accepted = d.world.accepted.notified();
+    tokio::pin!(accepted);
+    accepted.as_mut().enable();
+    let w = Arc::clone(&watch);
+    let tick = tokio::spawn(async move { w.tick().await });
+    tokio::time::timeout(Duration::from_secs(5), accepted)
+        .await
+        .expect("the unload is sent without waiting for the hold");
+    assert!(!hold.excluded(), "preempted before the unload was sent");
+    assert!(!hold.may_start(Duration::ZERO));
+    assert!(!hold.covers(Duration::ZERO));
+    assert!(
+        hold.coverage_error()
+            .contains("preempted by the memory watchdog"),
+        "{}",
+        hold.coverage_error()
+    );
+    assert!(
+        maint.maintenance_held(),
+        "the preempted lease keeps excluding until its holder lets it go"
+    );
+    assert_eq!(
+        *d.world.leases.lock().unwrap(),
+        vec!["acquire".to_owned()],
+        "the watch took no lease"
+    );
+    tick.abort();
+    hold.release().await;
 }
 
 async fn assert_native_load_refused(maint: &Maint) {

@@ -233,6 +233,8 @@ pub struct Maint {
     pub(crate) drain: std::sync::Mutex<evidence_live::DrainState>,
     /// A job of this process is running: one at a time.
     local: Arc<AtomicBool>,
+    /// #2356: every hold this front's work took, for [`Self::preempt_maintenance`].
+    preemptible: gate::Preemptible,
     /// `UI_DATA_DIR` and the 16-digit suffix of the state files.
     pub data_dir: Option<PathBuf>,
     pub suffix: String,
@@ -470,6 +472,7 @@ impl Maint {
             repairs_owed: std::sync::atomic::AtomicUsize::new(0),
             drain: std::sync::Mutex::new(evidence_live::DrainState::default()),
             local: Arc::new(AtomicBool::new(false)),
+            preemptible: gate::Preemptible::default(),
             data_dir,
             suffix,
             recheck: evidence_recheck::Recheck::new(get)?,
@@ -556,7 +559,23 @@ impl Maint {
         Ok(hold)
     }
 
+    /// Every hold this front's work takes: the memory watchdog can preempt it (#2356).
     async fn acquire_inner(
+        &self,
+        reason: &str,
+        max: Duration,
+        need_gate: bool,
+        lease_for: Option<Duration>,
+        recovery: bool,
+    ) -> Result<Hold, HoldRefusal> {
+        let hold = self
+            .acquire_untracked(reason, max, need_gate, lease_for, recovery)
+            .await?;
+        self.preemptible.track(&hold);
+        Ok(hold)
+    }
+
+    async fn acquire_untracked(
         &self,
         reason: &str,
         max: Duration,
@@ -668,6 +687,17 @@ impl Maint {
         }
         gate.held().await?;
         Some(MISSING_TOKEN_WARNING)
+    }
+
+    /// sbstndalton/noevia#2356: the memory watchdog's coordinated preemption, taken before its forced
+    /// unload. Synchronous, it never waits for the holder: each hold of this front's work is lost as
+    /// preempted (its next step, write and covered call are refused and it ends as preempted), then the
+    /// authority's current lease, a front's or Node's, is fenced (it keeps excluding until its holder lets
+    /// it go, but covers nothing; Node is answered ended at its next renewal). True when anything held.
+    pub fn preempt_maintenance(&self) -> bool {
+        let holds = self.preemptible.preempt();
+        let lease = self.authority.preempt();
+        holds > 0 || lease
     }
 
     /// Whether a job of this process holds the engine (the local flag).

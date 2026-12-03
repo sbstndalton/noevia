@@ -784,3 +784,111 @@ async fn the_auto_tunes_long_prompt_stream_ends_when_its_hold_is_lost() {
         started.elapsed()
     );
 }
+
+// sbstndalton/noevia#2356: the memory watchdog's preemption, taken before its forced unload: synchronous,
+// it never waits. The front's hold is lost as preempted (no step, write or covered call starts on it),
+// while its lease keeps excluding everyone else until the holder lets it go.
+#[tokio::test]
+async fn the_memory_watchdogs_preemption_fences_a_front_hold_and_keeps_exclusion() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (node_port, _) = engine(latch(Arc::clone(&calls), GRANT, 201)).await;
+    let (m, _d) = maint(node_port).await;
+    let hold = m
+        .acquire("synthetic calibration", Duration::from_secs(300), false)
+        .await
+        .unwrap();
+    assert!(hold.excluded() && hold.may_start(Duration::ZERO));
+    let started = std::time::Instant::now();
+    assert!(m.preempt_maintenance(), "a front job held the engine");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the preemption never waits"
+    );
+    assert!(!hold.excluded());
+    assert!(!hold.may_start(Duration::ZERO));
+    assert!(!hold.covers(Duration::ZERO));
+    let err = hold.assert_covered(Duration::ZERO).unwrap_err();
+    assert!(err.contains("preempted by the memory watchdog"), "{err}");
+    assert!(
+        m.maintenance_held(),
+        "exclusion lasts until the holder lets go"
+    );
+    assert_eq!(
+        m.authority
+            .try_acquire(node_origin(&m.authority), None, "tune"),
+        Err(lease::Refusal::Busy)
+    );
+    hold.release().await;
+}
+
+// sbstndalton/noevia#2356: a lease Node's own maintenance holds is preempted too: it covers nothing, and
+// Node's next renewal is answered ended (Node's work stops), but it excludes until Node releases it.
+#[tokio::test]
+async fn a_preempted_node_lease_is_answered_ended_and_excludes_until_released() {
+    let a = Authority::new();
+    let origin = node_origin(&a);
+    let g = a.try_acquire(origin.clone(), None, "node tune").unwrap();
+    assert!(a.renew_as(&origin, &g.id, Some(g.generation)));
+    assert!(a.preempt(), "a lease was held");
+    assert!(!a.covers(&g.id, g.generation, Duration::ZERO));
+    assert!(
+        !a.renew_as(&origin, &g.id, Some(g.generation)),
+        "Node's next renewal is answered ended"
+    );
+    assert_eq!(
+        a.try_acquire(lease::Origin::Front, None, "calibration"),
+        Err(lease::Refusal::Busy)
+    );
+    assert!(a.release_as(&origin, &g.id, Some(g.generation)));
+    assert!(!a.held());
+    assert!(!a.preempt(), "nothing is held now");
+}
+
+// sbstndalton/noevia#2356 lease loss, auto-tune: once the watchdog preempted the run's hold, its next
+// step and its result writes are refused with the coverage error that says why, so the run ends as
+// preempted (the runner fails the phase with that error and owes the recovery).
+#[tokio::test]
+async fn a_preempted_auto_tune_refuses_its_next_step_and_its_results() {
+    use autotune_runner::Deps as _;
+    use noevia_server::model_maint::autotune_context::Engine as _;
+    use noevia_server::model_maint::autotune_deps::{FrontDeps, ReadFacts};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (node_port, _) = engine(latch(Arc::clone(&calls), GRANT, 201)).await;
+    let (m, d) = maint(node_port).await;
+    let read_facts: ReadFacts = Arc::new(|| Box::pin(async { (0.0, None) }));
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let deps = FrontDeps::new(
+        Arc::clone(&m),
+        d.path().join("native-autotune-qa.json"),
+        read_facts,
+        tx,
+        &|_: &str| None,
+    );
+    let hold = Arc::new(
+        m.acquire("tune", Duration::from_secs(300), false)
+            .await
+            .unwrap(),
+    );
+    deps.cover_with(Some(Arc::clone(&hold)));
+    assert!(deps.assert_covered().is_ok());
+    assert!(!deps.coverage_lost());
+    assert!(m.preempt_maintenance(), "the auto-tune held the engine");
+    assert!(deps.coverage_lost());
+    let preempted = |e: &autotune_runner::Fail| {
+        e.coverage_lost && e.message.contains("preempted by the memory watchdog")
+    };
+    let err = deps.assert_covered().unwrap_err();
+    assert!(preempted(&err), "{}", err.message);
+    let err = deps
+        .engine()
+        .request(autotune_runner::Call::get("/models", 8000), None)
+        .await
+        .unwrap_err();
+    assert!(preempted(&err), "{}", err.message);
+    let result = js_json::JValue::obj([
+        ("context", js_json::JValue::Num(8192.0)),
+        ("generation", js_json::JValue::Num(10.0)),
+    ]);
+    let err = deps.on_result("qa-synth", &result).await.unwrap_err();
+    assert!(preempted(&err), "{}", err.message);
+}
