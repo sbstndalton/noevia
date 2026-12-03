@@ -1071,26 +1071,18 @@ fn hidden_project_path(path: &str) -> bool {
 }
 
 /// sbstndalton/noevia#2398: HEAD is GET without the body (RFC 9110 9.3.2) on every route, the
-/// front's or Node's, so no handler answers HEAD on its own: the request is served as GET and the
-/// answer's status and headers go out with an empty body (its length kept as `content-length`).
+/// front's or Node's, so no handler answers HEAD on its own: the request is served as GET. hyper's
+/// connection still knows the request was HEAD, so it sends no body and states `content-length`
+/// only when the GET body's length is known (never a made-up `0` for a stream).
 async fn handle(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
     mut req: Request<Body>,
 ) -> Response<Body> {
-    if req.method() != Method::HEAD {
-        return answer(app, conn, req).await;
+    if req.method() == Method::HEAD {
+        *req.method_mut() = Method::GET;
     }
-    *req.method_mut() = Method::GET;
-    let (mut parts, body) = answer(app, conn, req).await.into_parts();
-    if !parts.headers.contains_key(header::CONTENT_LENGTH) {
-        if let Some(length) = http_body::Body::size_hint(&body).exact() {
-            parts
-                .headers
-                .insert(header::CONTENT_LENGTH, header::HeaderValue::from(length));
-        }
-    }
-    Response::from_parts(parts, Body::empty())
+    answer(app, conn, req).await
 }
 
 async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Response<Body> {

@@ -121,7 +121,7 @@ pub async fn serve(
     if id.user.role != server_auth::Role::Admin {
         return error(
             403,
-            if parts.method == Method::GET || parts.method == Method::HEAD {
+            if parts.method == Method::GET {
                 "Administrator required for shared model profiles"
             } else {
                 "administrator required"

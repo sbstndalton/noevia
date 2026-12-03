@@ -104,3 +104,32 @@ async fn head_answers_every_route_with_gets_status_and_no_body() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn head_on_a_streamed_route_states_no_length() {
+    // A Node answer of unknown length (chunked, as an event stream is): HEAD must not claim
+    // `content-length: 0`, since GET's length is not known (RFC 9110 9.3.2, 8.6). Review of #852.
+    let (_d, f, up) = rig().await;
+    let path = "/api/streamed/answer";
+    up.set(|r| {
+        if r.path == FACTS {
+            reply("200 OK", r#"{"available":true,"version":1,"rows":[]}"#)
+        } else {
+            (
+                std::time::Duration::ZERO,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n".to_string(),
+            )
+        }
+    });
+    let (get_status, get_head, _) = raw_text(f.addr, "GET", path, ADMIN, "", b"").await;
+    assert_eq!(get_status, 200, "{get_head}");
+    assert_eq!(header(&get_head, "content-length"), None, "GET is streamed");
+    let (status, head, body) = raw_text(f.addr, "HEAD", path, ADMIN, "", b"").await;
+    assert_eq!(status, 200, "{head}");
+    assert_eq!(body, "", "HEAD has no body");
+    assert_eq!(
+        header(&head, "content-length"),
+        None,
+        "HEAD on a streamed route states no length: {head}"
+    );
+}
