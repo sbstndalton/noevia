@@ -67,7 +67,10 @@ fn run(message: &str, history: &[Entry], local: bool, cloud_ungranted: bool) -> 
     let project = JValue::obj([
         ("id", JValue::Str("qa-894".to_string())),
         ("toolsMode", JValue::Str("auto".to_string())),
-        ("toolboxes", JValue::Arr(vec![JValue::Str("core".to_string())])),
+        (
+            "toolboxes",
+            JValue::Arr(vec![JValue::Str("core".to_string())]),
+        ),
     ]);
     let writes = Writes::new(&boxes, &|_| false);
     let ready = |_: &Toolbox| true;
