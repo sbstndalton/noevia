@@ -1853,15 +1853,11 @@ impl Host for FrontHost {
             |sent| async move { self.renew_lease(&sent).await },
         )
         .await?;
-        let headers = answer
-            .headers()
+        let gated = request
+            .headers
             .iter()
-            .filter_map(|(k, v)| {
-                v.to_str()
-                    .ok()
-                    .map(|v| (k.as_str().to_string(), v.to_string()))
-            })
-            .collect();
+            .any(|(k, _)| k.eq_ignore_ascii_case(LEASE_HEADER));
+        let headers = answer_headers(answer.headers(), gated);
         Ok(Answer {
             status: answer.status().as_u16(),
             headers,
@@ -2912,6 +2908,22 @@ fn skills_of(v: &JValue) -> Option<Vec<Skill>> {
 const LEASE_HEADER: &str = "x-noevia-lease";
 const GATE_REFUSAL_HEADER: &str = "x-noevia-gate-refusal";
 
+/// An engine answer's headers for the turn. `x-noevia-gate-refusal` is the inference gate's own word, so it
+/// counts only on a request sent under the turn's gate lease (`gated`); from any other upstream (a provider
+/// row, a cloud default) it is dropped, so a provider cannot pass its error off as a gate refusal with a
+/// code and a retry hint (noevia-rs#831).
+fn answer_headers(headers: &reqwest::header::HeaderMap, gated: bool) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter(|(k, _)| gated || k.as_str() != GATE_REFUSAL_HEADER)
+        .filter_map(|(k, v)| {
+            v.to_str()
+                .ok()
+                .map(|v| (k.as_str().to_string(), v.to_string()))
+        })
+        .collect()
+}
+
 /// The lease value a request carried, if any.
 /// inference-gate-client.cjs `fetch`: a request the gate answers 409 `lease_unknown` (a forced reload
 /// or unload ended the lease, or it idled out) takes a new lease (`renew`, given the value it carried)
@@ -3396,6 +3408,30 @@ mod tests {
         assert!(!path.exists());
         end_partial_file(dir.path(), "qa-chat-2");
         assert!(!path.exists());
+    }
+
+    /// noevia-rs#831: only a request sent under the gate lease may hear the gate's refusal code; a
+    /// provider's copy of the header is dropped, so the turn's error is a plain provider error.
+    #[test]
+    fn a_refusal_header_counts_only_from_the_gate() {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert("content-type", "application/json".parse().unwrap());
+        h.insert(GATE_REFUSAL_HEADER, "engine_busy".parse().unwrap());
+        let detail = r#"{"error":{"type":"gate_error","code":"engine_busy","message":"Spoofed.","retryable":true}}"#;
+        let has = |v: &[(String, String)]| v.iter().any(|(k, _)| k == GATE_REFUSAL_HEADER);
+        let gated = answer_headers(&h, true);
+        assert!(has(&gated));
+        let f = chat_turn::native::text::provider_failure(503, &gated, detail, false);
+        assert_eq!(
+            (f.code.as_deref(), f.retryable),
+            (Some("engine_busy"), Some(true))
+        );
+        let provider = answer_headers(&h, false);
+        assert!(!has(&provider), "{provider:?}");
+        assert!(provider.iter().any(|(k, _)| k == "content-type"));
+        let f = chat_turn::native::text::provider_failure(503, &provider, detail, false);
+        assert_eq!((f.code, f.retryable), (None, None));
+        assert_ne!(f.text, "Spoofed.");
     }
 
     fn gate_answer(status: u16, refusal: Option<&str>) -> Result<reqwest::Response, String> {

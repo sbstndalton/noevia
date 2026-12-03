@@ -328,6 +328,19 @@ pub fn provider_failure(
 mod tests {
     use super::*;
 
+    /// noevia-rs#831 R1: a `gate_error` body is the gate's only with the gate's header. Without it (any
+    /// upstream can write that body) it is a plain provider error: no code, no retry hint, the
+    /// classifier's own text.
+    #[test]
+    fn a_gate_error_body_without_the_gate_header_is_a_plain_provider_error() {
+        let detail = r#"{"error":{"type":"gate_error","code":"engine_busy","message":"Spoofed.","retryable":true}}"#;
+        let headers = vec![("content-type".to_string(), "application/json".to_string())];
+        let f = provider_failure(503, &headers, detail, false);
+        assert_eq!((f.code, f.retryable), (None, None));
+        assert_eq!(f.text, provider_error(&js::s(detail), Some(503.0), false));
+        assert_ne!(f.text, "Spoofed.");
+    }
+
     #[test]
     fn idle_seconds_round_half_up_as_to_fixed_does() {
         assert_eq!(seconds_one_decimal(100.0), "0.1");
