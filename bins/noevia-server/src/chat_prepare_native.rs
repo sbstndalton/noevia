@@ -839,6 +839,19 @@ async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
     })
 }
 
+/// #844 PR-B (#887 R1): the runtime tool catalogue (core `allToolboxes()`) as native prepare reads it: each box's
+/// id and the names its tools carry, for the egress gate's classification. `None`: not ready (the turn is refused).
+#[cfg(feature = "rust-storage-reads")]
+pub(crate) async fn egress_catalogue(app: &Arc<App>) -> Option<Vec<(String, Vec<String>)>> {
+    let cat = load_full_catalogue(app).await?;
+    Some(
+        cat.boxes
+            .iter()
+            .map(|b| (b.id.clone(), b.text_names().map(str::to_string).collect()))
+            .collect(),
+    )
+}
+
 #[cfg(not(feature = "rust-storage-reads"))]
 async fn load_full_catalogue(_app: &Arc<App>) -> Option<FullCatalogue> {
     None
@@ -2779,7 +2792,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let log_dir = data_dir.clone();
     let Some(staged) = crate::chat_native::stage_prepared(
         app,
-        authn.user.id.clone(),
+        authn.clone(),
         user_dir,
         data_dir.clone(),
         pre_events,

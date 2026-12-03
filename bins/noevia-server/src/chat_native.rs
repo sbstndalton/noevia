@@ -388,7 +388,7 @@ async fn room(tx: &mpsc::UnboundedSender<Bytes>, queued: &Queued) -> bool {
 /// `shadow`: the request body, when the turn is also prepared natively in shadow (chat_prepare_shadow.rs).
 pub(crate) async fn serve<F, Fut>(
     app: &Arc<App>,
-    user: String,
+    identity: server_auth::Identity,
     shadow: Option<Bytes>,
     relay: F,
 ) -> Option<Response<Body>>
@@ -411,7 +411,7 @@ where
     let queued = Arc::new(Queued::default());
     tokio::spawn(drive(
         Arc::clone(app),
-        user,
+        identity,
         core,
         tx,
         Arc::clone(&queued),
@@ -429,6 +429,7 @@ where
 /// it must not repeat (a new project chat's list entry), so nothing can defer after that effect.
 pub(crate) struct Staged {
     app: Arc<App>,
+    identity: server_auth::Identity,
     user: String,
     user_dir: PathBuf,
     data_dir: PathBuf,
@@ -443,13 +444,14 @@ pub(crate) struct Staged {
 
 pub(crate) fn stage_prepared(
     app: &Arc<App>,
-    user: String,
+    identity: server_auth::Identity,
     user_dir: PathBuf,
     data_dir: PathBuf,
     pre_events: Vec<JValue>,
     frame: JValue,
 ) -> Option<Staged> {
     let parsed = Prepared::read(&frame).ok()?;
+    let user = identity.user.id.clone();
     let approvals = approvals(app);
     let (tx, rx) = mpsc::unbounded_channel();
     let queued = Arc::new(Queued::default());
@@ -466,6 +468,7 @@ pub(crate) fn stage_prepared(
         .ok()?;
     Some(Staged {
         app: Arc::clone(app),
+        identity,
         user,
         user_dir,
         data_dir,
@@ -484,6 +487,7 @@ impl Staged {
     pub(crate) fn start(self) -> Response<Body> {
         tokio::spawn(drive_prepared(
             self.app,
+            self.identity,
             self.user,
             self.user_dir,
             self.data_dir,
@@ -513,17 +517,27 @@ pub(crate) fn strip_client_header(headers: &mut axum::http::HeaderMap) {
 /// With [`ChatProviders::On`] the caps also name [`PROVIDERS_CAP`] (after everything else), so core hands
 /// off a plain provider row's turn, which chat_provider.rs runs (noevia#2996 stage A2). Off, the value is
 /// exactly what it was.
+///
+/// #844 PR-B: with [`ChatEgress::On`] (which config.rs allows only with [`ChatProviders::On`]) the caps also name
+/// [`EGRESS_CAP`], last, so core hands off an external row's and a cloud route's turn, which chat_provider.rs cuts and
+/// runs with the egress gate. Off, the value is exactly what it was.
 pub(crate) fn handoff_headers(
     token: HeaderValue,
     routed_local: RoutedLocal,
     providers: ChatProviders,
+    egress: ChatEgress,
 ) -> [(&'static str, HeaderValue); 2] {
-    let caps = match providers {
-        ChatProviders::Off => HeaderValue::from_static(routed_local.caps()),
-        ChatProviders::On => {
+    let caps = match (providers, egress) {
+        (ChatProviders::Off, _) => HeaderValue::from_static(routed_local.caps()),
+        (ChatProviders::On, ChatEgress::Off) => {
             HeaderValue::from_str(&format!("{},{PROVIDERS_CAP}", routed_local.caps()))
                 .unwrap_or_else(|_| HeaderValue::from_static(routed_local.caps()))
         }
+        (ChatProviders::On, ChatEgress::On) => HeaderValue::from_str(&format!(
+            "{},{PROVIDERS_CAP},{EGRESS_CAP}",
+            routed_local.caps()
+        ))
+        .unwrap_or_else(|_| HeaderValue::from_static(routed_local.caps())),
     };
     [
         (HANDOFF_HEADER, token),
@@ -564,6 +578,40 @@ impl ChatProviders {
                 "{PROVIDERS_SWITCH}=1 needs a build with the provider store (rust-storage-reads)"
             )),
             _ => Err(format!("{PROVIDERS_SWITCH} must be unset, 0 or 1")),
+        }
+    }
+}
+
+/// #844 PR-B: the caps token of a front that runs an external row's and a cloud route's turns with the egress gate
+/// (chat-upstream `refusal::EGRESS_CAP` predicts core's answer with it; lifted only together with [`PROVIDERS_CAP`]).
+pub const EGRESS_CAP: &str = chat_upstream::refusal::EGRESS_CAP;
+
+/// The switch for [`EGRESS_CAP`].
+pub const EGRESS_SWITCH: &str = "NOEVIA_RUST_CHAT_EGRESS";
+
+/// Whether the hand-off names [`EGRESS_CAP`] (`NOEVIA_RUST_CHAT_EGRESS`, config.rs; #844 PR-B).
+///
+/// Named, core hands off an external row's turn and a cloud route's turn (never an Inference machine, never the
+/// sign-in row) and this executor runs chat.cjs's per-call egress rules, the cloud hold, the private-tools note and
+/// the off-box title rule itself (chat-turn `egress`), the row's key read only through provider_key.rs
+/// `chat_row_key`. Off (the default), those turns stay in Node, as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatEgress {
+    /// Not named (the default).
+    #[default]
+    Off,
+    /// Named.
+    On,
+}
+
+impl ChatEgress {
+    /// `NOEVIA_RUST_CHAT_EGRESS`: unset, empty or `0` is off; `1` is on; anything else refuses startup (the value
+    /// is not repeated). config.rs also refuses `1` without `NOEVIA_RUST_CHAT_PROVIDERS=1` and a native executor.
+    pub fn parse(value: Option<&str>) -> Result<ChatEgress, String> {
+        match value.map(str::trim).unwrap_or("") {
+            "" | "0" => Ok(ChatEgress::Off),
+            "1" => Ok(ChatEgress::On),
+            _ => Err(format!("{EGRESS_SWITCH} must be unset, 0 or 1")),
         }
     }
 }
@@ -614,7 +662,7 @@ impl RoutedLocal {
 
 async fn drive(
     app: Arc<App>,
-    user: String,
+    identity: server_auth::Identity,
     core: Body,
     tx: mpsc::UnboundedSender<Bytes>,
     queued: Arc<Queued>,
@@ -622,6 +670,7 @@ async fn drive(
     shadow: Option<Bytes>,
 ) {
     use http_body_util::BodyExt;
+    let user = identity.user.id.clone();
     let mut frames = Frames::new();
     let mut core = core;
     let mut lines = Lines::default();
@@ -708,7 +757,7 @@ async fn drive(
         return failed(&tx);
     };
     drive_prepared(
-        app, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p, shadow,
+        app, identity, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p, shadow,
     )
     .await;
 }
@@ -716,6 +765,7 @@ async fn drive(
 #[allow(clippy::too_many_arguments)]
 async fn drive_prepared(
     app: Arc<App>,
+    identity: server_auth::Identity,
     user: String,
     user_dir: PathBuf,
     data_dir: PathBuf,
@@ -738,10 +788,14 @@ async fn drive_prepared(
     }
     // noevia#2996 stage A2: a plain provider row's turn (chat_provider.rs), only from a front that named
     // `providers` (NOEVIA_RUST_CHAT_PROVIDERS); every other frame runs on the front's host as before.
+    // The request's identity binds the egress gate's storage projection (chat_provider.rs).
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let _ = &identity;
     #[cfg(feature = "rust-storage-reads")]
     let provider = {
         let offered = app.config.chat_providers == ChatProviders::On;
-        match crate::chat_provider::setup(&app, offered, &data_dir, &user, &p).await {
+        let egress = app.config.chat_egress == ChatEgress::On;
+        match crate::chat_provider::setup(&app, offered, egress, &data_dir, &identity, &p).await {
             crate::chat_provider::Setup::Plain => None,
             crate::chat_provider::Setup::Refused => {
                 Journal::fail(&app, &user, p.diary_journal.clone());
@@ -3180,7 +3234,7 @@ mod tests {
             (RoutedLocal::On, HANDOFF_CAPS_ROUTED_LOCAL.as_str()),
         ] {
             let [(secret_name, secret), (caps_name, value)] =
-                handoff_headers(token.clone(), switch, ChatProviders::Off);
+                handoff_headers(token.clone(), switch, ChatProviders::Off, ChatEgress::Off);
             assert_eq!(secret_name, HANDOFF_HEADER);
             assert_eq!(secret, token);
             assert_eq!(caps_name, chat_turn::handoff::HANDOFF_CAPS_HEADER);
@@ -3228,7 +3282,7 @@ mod tests {
             ),
         ] {
             let [(_, secret), (caps_name, value)] =
-                handoff_headers(token.clone(), routed, providers);
+                handoff_headers(token.clone(), routed, providers, ChatEgress::Off);
             assert_eq!(secret, token);
             assert_eq!(caps_name, chat_turn::handoff::HANDOFF_CAPS_HEADER);
             assert_eq!(value.to_str().unwrap(), caps, "{routed:?} {providers:?}");
@@ -3238,6 +3292,65 @@ mod tests {
                 named.contains(&PROVIDERS_CAP),
                 providers == ChatProviders::On
             );
+        }
+    }
+
+    /// #844 PR-B `switch_off_caps_byte_equal`: `NOEVIA_RUST_CHAT_EGRESS` reads unset, 0 and 1 only; off, the caps are
+    /// today's byte for byte whatever else is on; on, `egress-gate-v1` is named once, last, after `providers`, and
+    /// core's mirror lifts an external row only then.
+    #[test]
+    fn switch_off_caps_byte_equal() {
+        assert_eq!(ChatEgress::parse(None), Ok(ChatEgress::Off));
+        assert_eq!(ChatEgress::parse(Some("")), Ok(ChatEgress::Off));
+        assert_eq!(ChatEgress::parse(Some(" 0 ")), Ok(ChatEgress::Off));
+        assert_eq!(ChatEgress::parse(Some(" 1 ")), Ok(ChatEgress::On));
+        for bad in ["true", "on", "yes", "2", "egress-gate-v1", "1,1"] {
+            let err = ChatEgress::parse(Some(bad)).unwrap_err();
+            assert!(!err.contains(bad), "must not echo the value: {err}");
+        }
+        assert_eq!(ChatEgress::default(), ChatEgress::Off);
+        assert_eq!(EGRESS_CAP, "egress-gate-v1");
+        assert!(!chat_turn::handoff::HANDOFF_CAPS
+            .split(',')
+            .any(|t| t == EGRESS_CAP));
+        let token = HeaderValue::from_static("qa-secret");
+        for routed in [RoutedLocal::Off, RoutedLocal::On] {
+            for providers in [ChatProviders::Off, ChatProviders::On] {
+                // Off: exactly the header this front sent before #844.
+                let [_, (_, before)] =
+                    handoff_headers(token.clone(), routed, providers, ChatEgress::Off);
+                let want = match providers {
+                    ChatProviders::Off => routed.caps().to_string(),
+                    ChatProviders::On => format!("{},providers", routed.caps()),
+                };
+                assert_eq!(before.to_str().unwrap(), want, "{routed:?} {providers:?}");
+                let [_, (_, on)] =
+                    handoff_headers(token.clone(), routed, providers, ChatEgress::On);
+                let named = chat_upstream::refusal::caps(on.to_str().unwrap());
+                match providers {
+                    // Never named without `providers` (config.rs refuses that start anyway).
+                    ChatProviders::Off => assert_eq!(on, before),
+                    ChatProviders::On => {
+                        assert_eq!(on.to_str().unwrap(), format!("{want},egress-gate-v1"));
+                        assert_eq!(named.iter().filter(|t| **t == EGRESS_CAP).count(), 1);
+                    }
+                }
+                let external = chat_upstream::refusal::Facts {
+                    provider_id: Some("qa-external".into()),
+                    default_provider_id: Some("default".into()),
+                    external: true,
+                    ..Default::default()
+                };
+                let before_named = chat_upstream::refusal::caps(before.to_str().unwrap());
+                assert_eq!(
+                    chat_upstream::refusal::with_caps(&external, &before_named),
+                    Some("provider")
+                );
+                assert_eq!(
+                    chat_upstream::refusal::with_caps(&external, &named).is_none(),
+                    providers == ChatProviders::On
+                );
+            }
         }
     }
 

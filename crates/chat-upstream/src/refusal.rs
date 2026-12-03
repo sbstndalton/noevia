@@ -12,7 +12,12 @@
 //! kept local (chat.cjs `routeTarget.route === 'local'`, no cloud row). Its provider is the default
 //! row, so after the hand-off nothing in chat.cjs reads the route again (the cloud hold, the title
 //! rule and the off-box checks all ask for a cloud route); its `routing` meta line is core's, written
-//! before the cut. A cloud route stays refused whatever the caps say.
+//! before the cut.
+//!
+//! #844 PR-B: [`EGRESS_CAP`] lifts an external row and a cloud route's row, and only together with [`CAP`]
+//! ([`egress_row`]): the front then runs chat.cjs's egress gate and cloud hold itself (chat-turn `egress`). Never
+//! an Inference machine, never the sign-in row (`chatgpt`), never a route target that is not a cloud route with a
+//! row. Without both tokens a cloud route stays refused whatever the caps say.
 
 /// The caps token a front sends when it runs this call path (noevia-server chat_provider.rs, only
 /// with `NOEVIA_RUST_CHAT_PROVIDERS=1`; core lifts [`plain_provider_row`] for it).
@@ -21,6 +26,10 @@ pub const CAP: &str = "providers";
 /// The caps token a front sends when it runs a turn routed local (core rust-chat-native.cjs
 /// `ROUTED_LOCAL_CAP`, behind the front's `NOEVIA_RUST_CHAT_ROUTED_LOCAL`; off by default).
 pub const ROUTED_LOCAL_CAP: &str = "routed-local";
+
+/// The caps token a front sends when it runs an external row's and a cloud route's turns with the egress gate
+/// (#844 PR-B, behind the front's `NOEVIA_RUST_CHAT_EGRESS`; off by default). Lifts only with [`CAP`].
+pub const EGRESS_CAP: &str = "egress-gate-v1";
 
 /// The facts `refusal()` reads for these two checks (`preparedTurn`'s `t`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,6 +46,9 @@ pub struct Facts {
     /// `t.routeLocal === true`: the route target is a local route with no cloud row (chat.cjs
     /// `routeTarget.route === 'local' && !routeTarget.row`); false on a turn with no route target.
     pub route_local: bool,
+    /// The route target is a cloud route with its row (chat.cjs `routeTarget.route === 'cloud' &&
+    /// routeTarget.row`); false on a turn with no route target.
+    pub route_cloud: bool,
 }
 
 /// Node's answer for these two checks, in its order.
@@ -82,10 +94,26 @@ pub fn with_caps(f: &Facts, caps: &[&str]) -> Option<&'static str> {
     if !caps.contains(&CAP) {
         return node_reason(f);
     }
-    if plain_provider_row(f) {
+    if plain_provider_row(f) || egress_row(f, caps) {
         return None;
     }
     node_reason(f)
+}
+
+/// #844 PR-B core `egressRow` for a front naming [`CAP`] and [`EGRESS_CAP`]: a row other than the default one,
+/// not a machine and not the sign-in row, that is external with no route target, or a cloud route's row. Its key
+/// goes with it (read at the front only through `chat_row_key`).
+pub fn egress_row(f: &Facts, caps: &[&str]) -> bool {
+    caps.contains(&CAP)
+        && caps.contains(&EGRESS_CAP)
+        && f.provider_id != f.default_provider_id
+        && !f.machine
+        && !f.sign_in
+        && if f.route_target {
+            f.route_cloud && !f.route_local
+        } else {
+            f.external
+        }
 }
 
 /// core `plainProviderRow` for a front naming [`CAP`]: a row other than the default one that is
@@ -144,6 +172,13 @@ pub fn route_facts(route_target: &js_json::JValue) -> (bool, bool) {
     let local =
         route_target.get("route").as_str() == Some("local") && !route_target.get("row").truthy();
     (true, local)
+}
+
+/// [`Facts::route_cloud`] of chat.cjs's `routeTarget`: `routeTarget.route === 'cloud' && !!routeTarget.row`.
+pub fn route_cloud(route_target: &js_json::JValue) -> bool {
+    route_target.truthy()
+        && route_target.get("route").as_str() == Some("cloud")
+        && route_target.get("row").truthy()
 }
 
 #[cfg(test)]
@@ -212,5 +247,101 @@ mod tests {
             Some("provider-key")
         );
         assert_eq!(with_caps(&row("default"), &named), None);
+    }
+
+    /// #844 PR-B: `egress-gate-v1` lifts an external row and a cloud route's row, key included, only together with
+    /// `providers`; never a machine, the sign-in row, a local route or a route with no cloud row.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_egress_cap_lifts_external_and_cloud_rows_only_with_providers() {
+        let both = caps("skills,providers,egress-gate-v1");
+        let keyed = |mut f: Facts| {
+            f.authorized = true;
+            f
+        };
+        let external = Facts {
+            external: true,
+            ..keyed(row("qa-external"))
+        };
+        let cloud = Facts {
+            external: true,
+            route_target: true,
+            route_cloud: true,
+            ..keyed(row("qa-cloud"))
+        };
+        assert_eq!(with_caps(&external, &both), None);
+        assert_eq!(with_caps(&cloud, &both), None);
+        for alone in [
+            caps("skills,egress-gate-v1"),
+            caps("skills,providers"),
+            caps("skills"),
+        ] {
+            assert_eq!(with_caps(&external, &alone), Some("provider"), "{alone:?}");
+            assert_eq!(with_caps(&cloud, &alone), Some("provider"), "{alone:?}");
+        }
+        for (name, f) in [
+            (
+                "machine",
+                Facts {
+                    machine: true,
+                    ..external.clone()
+                },
+            ),
+            (
+                "sign-in",
+                Facts {
+                    sign_in: true,
+                    ..external.clone()
+                },
+            ),
+            (
+                "cloud machine",
+                Facts {
+                    machine: true,
+                    ..cloud.clone()
+                },
+            ),
+            (
+                "cloud sign-in",
+                Facts {
+                    sign_in: true,
+                    ..cloud.clone()
+                },
+            ),
+            (
+                "route without a cloud row",
+                Facts {
+                    route_cloud: false,
+                    ..cloud.clone()
+                },
+            ),
+            (
+                "local route",
+                Facts {
+                    route_cloud: false,
+                    route_local: true,
+                    ..cloud.clone()
+                },
+            ),
+            (
+                "default row",
+                Facts {
+                    external: true,
+                    ..keyed(row("default"))
+                },
+            ),
+        ] {
+            assert!(with_caps(&f, &both).is_some(), "{name}");
+        }
+        assert!(!egress_row(&external, &caps("egress-gate-v1")));
+        assert!(route_cloud(
+            &js_json::parse(r#"{"route":"cloud","row":{"id":"qa-cloud"}}"#).unwrap()
+        ));
+        assert!(!route_cloud(
+            &js_json::parse(r#"{"route":"cloud"}"#).unwrap()
+        ));
+        assert!(!route_cloud(
+            &js_json::parse(r#"{"route":"local"}"#).unwrap()
+        ));
     }
 }

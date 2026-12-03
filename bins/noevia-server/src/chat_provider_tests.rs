@@ -100,6 +100,8 @@ fn facts<'a>(user: Option<&'a User>, row: Option<&'a JValue>, origins: &'a str) 
         row,
         member_origins: origins,
         now_ms: 1_000.0,
+        egress_offered: false,
+        cloud_provider: None,
     }
 }
 
@@ -723,4 +725,167 @@ mod client {
             "a redirect was followed"
         );
     }
+}
+
+// ---- #844 PR-B: external rows and cloud routes behind the egress gate --------------------------------------------
+
+const EGRESS: &str = r#","egress":{"routeCloud":false,"hybridUngranted":false,"privateStripped":false,"privateTools":[],"publicTools":[]}"#;
+const CLOUD: &str = r#","egress":{"routeCloud":true,"hybridUngranted":true,"privateStripped":true,"privateTools":[],"publicTools":[]}"#;
+
+fn gated<'a>(user: Option<&'a User>, row: Option<&'a JValue>, cloud: Option<&'a str>) -> Facts<'a> {
+    let mut f = facts(user, row, "https://qa-provider.example");
+    f.egress_offered = true;
+    f.cloud_provider = cloud;
+    f
+}
+
+/// #844 must-fail-before 7: a cloud route's frame is cut only for the account's current routing cloud provider; any
+/// other row (or none read) is refused before a byte goes out, and the gate's projection forces it external.
+#[test]
+fn cloud_row_mismatch_refused_at_cut() {
+    let u = member();
+    let r = row(&own_row("", "https://qa-provider.example/v1", ""));
+    let p = frame(&format!("{HOSTED}{CLOUD}"));
+    assert_eq!(
+        plan(&p, &gated(Some(&u), Some(&r), Some("qa-other"))),
+        Plan::Refuse(CLOUD_ROW)
+    );
+    assert_eq!(
+        plan(&p, &gated(Some(&u), Some(&r), None)),
+        Plan::Refuse(CLOUD_ROW)
+    );
+    assert_eq!(
+        plan(&p, &gated(Some(&u), Some(&r), Some(""))),
+        Plan::Refuse(CLOUD_ROW)
+    );
+    let Plan::Egress { cut, external } = plan(&p, &gated(Some(&u), Some(&r), Some("qa-provider")))
+    else {
+        panic!("not cut for the gate")
+    };
+    assert!(external);
+    assert_eq!(cut.target.url, URL);
+    // Without the switch the same frame never runs.
+    assert_eq!(
+        plan(
+            &p,
+            &facts(Some(&u), Some(&r), "https://qa-provider.example")
+        ),
+        Plan::Refuse(EGRESS_OFF)
+    );
+    // The row is a plain one; the gate reads it as external (chat.cjs `{ ...routeTarget.row, external: true }`).
+    assert!(!external_row(&r));
+    assert!(egress_provider(&r, true).external);
+    assert!(!egress_provider(&r, false).external);
+}
+
+/// #844 PR-B (a): an external row is cut for the gate only with egress facts; facts for a row that is neither external
+/// nor a cloud route's, or for the default row, are refused.
+#[test]
+fn egress_facts_are_cut_only_when_they_agree_with_the_row() {
+    let u = member();
+    let ext = row(&own_row(
+        "",
+        "https://qa-provider.example/v1",
+        r#","external":true"#,
+    ));
+    let plain = row(&own_row("", "https://qa-provider.example/v1", ""));
+    let with_facts = frame(&format!("{HOSTED}{EGRESS}"));
+    assert!(matches!(
+        plan(&with_facts, &gated(Some(&u), Some(&ext), None)),
+        Plan::Egress { external: true, .. }
+    ));
+    assert_eq!(
+        plan(&frame(HOSTED), &gated(Some(&u), Some(&ext), None)),
+        Plan::Refuse(NO_EGRESS)
+    );
+    // Without the switch an external row stays core's, as before.
+    assert_eq!(
+        plan(
+            &frame(HOSTED),
+            &facts(Some(&u), Some(&ext), "https://qa-provider.example")
+        ),
+        Plan::Refuse(EXTERNAL)
+    );
+    assert_eq!(
+        plan(&with_facts, &gated(Some(&u), Some(&plain), None)),
+        Plan::Refuse(EGRESS_MISMATCH)
+    );
+    assert!(matches!(
+        plan(&frame(HOSTED), &gated(Some(&u), Some(&plain), None)),
+        Plan::Provider(_)
+    ));
+    let mut default_row = frame(&format!("{HOSTED}{EGRESS}"));
+    default_row.provider.id = "default".into();
+    assert_eq!(
+        plan(&default_row, &gated(Some(&u), Some(&ext), None)),
+        Plan::Refuse(EGRESS_DEFAULT)
+    );
+    // The cut's other checks still hold for a gated row.
+    let mut moved = frame(&format!("{HOSTED}{EGRESS}"));
+    moved.upstream_url = "https://elsewhere.example/v1/chat/completions".into();
+    assert_eq!(
+        plan(&moved, &gated(Some(&u), Some(&ext), None)),
+        Plan::Refuse(ADDRESS)
+    );
+}
+
+/// #844 must-fail-before 8: an external row's key is read only through chat_row_key: its own bound key opens, the same
+/// ciphertext copied to another external row sends no bearer, and the gate's projection of the row carries no key.
+#[test]
+fn external_key_only_via_chat_row_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = keys();
+    let base = "https://qa-provider.example/v1";
+    let mine = bound(&k, Some(USER), "qa-provider", "sk-qa-external-bound");
+    write_rows(
+        dir.path(),
+        false,
+        &[
+            own_row(&mine, base, r#","external":true"#),
+            row_with("qa-moved", &mine, base, r#","external":true"#),
+        ]
+        .join(","),
+    );
+    let script = Script::member();
+    let rows = front_rows(&script, dir.path(), Some(keys()));
+    assert_eq!(
+        rows.key("qa-provider").as_deref().map(String::as_str),
+        Some("sk-qa-external-bound")
+    );
+    assert_eq!(
+        rows.key("qa-moved"),
+        None,
+        "a copied bound key opens nowhere else"
+    );
+    for id in ["qa-provider", "qa-moved"] {
+        let r = row_of(dir.path(), USER, id, "default", true).unwrap();
+        assert!(external_row(&r));
+        let p = egress_provider(&r, false);
+        for field in [&p.base_url, &p.label] {
+            let text = String::from_utf16_lossy(field);
+            assert!(!text.contains("sk-qa") && !text.contains("enc:"), "{text}");
+        }
+        assert_eq!(String::from_utf16_lossy(&p.label), "QA provider");
+    }
+}
+
+/// #844 PR-B: the storage projection the gate reads carries the kind, the root and the address without user
+/// information, and nothing else (no credential field exists).
+#[test]
+fn the_storage_projection_drops_user_information() {
+    let s = server_storage_reads::owner_secret::EgressStorage {
+        kind: "nextcloud".into(),
+        corpus_root: "Cowork/Diary".into(),
+        base_url: "https://qa:secret@qa-files.example/remote.php/dav/files/qa".into(),
+    };
+    let p = egress_storage(&s);
+    assert_eq!(
+        String::from_utf16_lossy(&p.base_url),
+        "https://qa-files.example/remote.php/dav/files/qa"
+    );
+    assert_eq!(String::from_utf16_lossy(&p.corpus_root), "Cowork/Diary");
+    assert_eq!(
+        p.kind.map(|k| String::from_utf16_lossy(&k)),
+        Some("nextcloud".into())
+    );
 }
