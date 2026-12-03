@@ -102,13 +102,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
+    // First, so a second router on the same logdir is refused before it listens.
+    let router = Router::new(cfg)?;
+    let cfg = router.config();
     let listener = tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port)).await?;
     let names: Vec<String> = cfg.models.iter().map(|m| m.name.clone()).collect();
     tracing::info!(
         "noevia-router on http://{} models={names:?}",
         listener.local_addr()?
     );
-    let router = Router::new(cfg)?;
     if let Some(name) = args.preload {
         match router.config().names.get(&name).copied() {
             Some(i) => {
