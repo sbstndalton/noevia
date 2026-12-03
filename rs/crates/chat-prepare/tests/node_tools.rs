@@ -43,12 +43,12 @@ const BLOCKS: [(&str, &str, [f64; 2]); 10] = [
     (
         "requestToolboxes",
         "9a4737d19f1840d1ce12535336cad93d3a55d3a9299d8e124b36c164fdc09e03",
-        [532.0, 556.0],
+        [536.0, 560.0],
     ),
     (
         "privateTools",
         "7e0e1165ea3aaf9464dae663e67308e347d3c552859f978423e7a3d27cb46a38",
-        [1202.0, 1249.0],
+        [1217.0, 1264.0],
     ),
     (
         "tools",

@@ -36,12 +36,12 @@ const BLOCKS: [(&str, &str, [f64; 2]); 6] = [
     (
         "describe",
         "32ae5d7cd1dbf23757144ac2365be277ca8eb4cc987049ba09f2c45dfe3dad4b",
-        [800.0, 877.0],
+        [807.0, 884.0],
     ),
     (
         "images",
         "7a3f65494ec0b81893863bcc4c4cde0e975204da966cad2c55aa46283600e5d2",
-        [883.0, 936.0],
+        [890.0, 943.0],
     ),
     (
         "pass",

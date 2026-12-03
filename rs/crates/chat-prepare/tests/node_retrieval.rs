@@ -34,7 +34,7 @@ const PINNED: [(&str, &str); 6] = [
     ),
     (
         "server/rust-chat-native.cjs",
-        "09244154c9fa1a58e43fd414cd4a08a1057b63edf8694ca697a36d16282fffdf",
+        "f50731d2aaacab5e6a68fa6ba5aedaa45598b50ddebb4b6e149d1bcf9bc803b0",
     ),
     (
         "server/multimodal-rag.cjs",
@@ -55,12 +55,12 @@ const BLOCKS: [(&str, &str, [f64; 2]); 6] = [
     (
         "projectWait",
         "83b9773c3d2186d3a1f808d464be0f2bfd246aa2cf571cc694143232af09c11d",
-        [485.0, 501.0],
+        [489.0, 505.0],
     ),
     (
         "retrieval",
         "f6ebb4d93849cda2e35f11864dec1cfd2e7b42f962dbcdf15b3a207afd4e08ed",
-        [600.0, 629.0],
+        [604.0, 633.0],
     ),
     (
         "sourcesEvent",
