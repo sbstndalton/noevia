@@ -408,8 +408,13 @@ pub fn run_secret_open(input: &[u8]) -> (u32, Vec<u8>) {
     let Some((user, value)) = secret_user(rest) else {
         return shape();
     };
-    // A `bind1|` user (a provider-key binding, noevia#2996) is refused by `secret_envelope::open`
-    // itself, as `{"error":"unopenable"}`: bound keys open only through the front's `open_bound`.
+    // A `bind1|` user (a provider-key binding, noevia#2996) is refused as `{"error":"unopenable"}`
+    // before the value's size or shape is looked at (sbstndalton/noevia-rs#843 R-b), so the code is
+    // the same however the value is built; `secret_envelope::open` refuses it too. Bound keys open
+    // only through the front's `open_bound`.
+    if user.is_some_and(secret_envelope::is_binding_context) {
+        return secret_error(secret_envelope::Error::Unopenable);
+    }
     if value.len() / 2 > secret_envelope::MAX_ENVELOPE_UNITS {
         return secret_error(secret_envelope::Error::TooLarge);
     }
@@ -1392,6 +1397,47 @@ mod tests {
         bad_user.extend_from_slice(&[1, 9, 0, 0, 0, b'a']);
         assert_eq!(run_secret_seal(&bad_user).0, 2);
         assert_eq!(run_secret_seal(&k[..20]).0, 2);
+    }
+
+    /// sbstndalton/noevia-rs#843 R-b: a `bind1|` user is `unopenable` even when the value is also
+    /// oversized or malformed (it was `too_large` / the `input` shape before).
+    #[test]
+    fn secret_open_refuses_a_binding_context_user_before_size_and_shape() {
+        let k = [3u8; 32];
+        let unopenable = (1, br#"{"error":"unopenable"}"#.to_vec());
+        // Oversized: one UTF-16 unit past MAX_ENVELOPE_UNITS.
+        let mut big = vec![1u8];
+        big.extend_from_slice(&k);
+        push_user(&mut big, Some(b"bind1|x"));
+        big.resize(
+            big.len() + 2 * (secret_envelope::MAX_ENVELOPE_UNITS + 1),
+            b'a',
+        );
+        assert_eq!(run_secret_open(&big), unopenable);
+        // The same value with an account user is still too large.
+        let mut big_account = vec![1u8];
+        big_account.extend_from_slice(&k);
+        push_user(&mut big_account, Some(b"u1"));
+        big_account.resize(
+            big_account.len() + 2 * (secret_envelope::MAX_ENVELOPE_UNITS + 1),
+            b'a',
+        );
+        assert_eq!(
+            run_secret_open(&big_account),
+            (1, br#"{"error":"too_large"}"#.to_vec())
+        );
+        // Malformed: an odd byte count is not UTF-16 units.
+        let mut odd = secret_input(&[k], Some(b"bind1|x"), "enc:v2:AAAA");
+        odd.push(0);
+        assert_eq!(run_secret_open(&odd), unopenable);
+        let mut odd_account = secret_input(&[k], Some(b"u1"), "enc:v2:AAAA");
+        odd_account.push(0);
+        assert_eq!(run_secret_open(&odd_account).0, 2);
+        // A bare binding prefix as the user, with an empty value.
+        assert_eq!(
+            run_secret_open(&secret_input(&[k], Some(b"bind1|"), "")),
+            unopenable
+        );
     }
 
     /// noevia#2996 review residual 1: a `bind1|` user names a provider-key binding, which only

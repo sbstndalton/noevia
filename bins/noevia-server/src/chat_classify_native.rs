@@ -119,10 +119,7 @@ async fn fetch_json(url: &str, body: String, bearer: Option<&str>) -> Option<(bo
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body);
         if let Some(key) = bearer {
-            let text = zeroize::Zeroizing::new(format!("Bearer {key}"));
-            let mut value = reqwest::header::HeaderValue::from_str(&text).ok()?;
-            value.set_sensitive(true);
-            req = req.header(reqwest::header::AUTHORIZATION, value);
+            req = req.header(reqwest::header::AUTHORIZATION, crate::bearer::bearer(key)?);
         }
         let mut res = req.send().await.ok()?;
         let status = res.status().as_u16();
