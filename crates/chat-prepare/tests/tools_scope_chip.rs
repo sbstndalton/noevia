@@ -59,7 +59,10 @@ fn turn_scope(project_boxes: &[&str], chips: &[&str]) -> Offer {
         cloud_ungranted: false,
     };
     let sel = offer::select(&turn);
-    assert!(sel.added.is_empty(), "a Manual turn has no Automatic additions");
+    assert!(
+        sel.added.is_empty(),
+        "a Manual turn has no Automatic additions"
+    );
     let policy_blocks = |_: &str, _: bool| false;
     let prefill = |_: &str, _: Option<&str>| Some(100_000.0);
     offer::offer(
