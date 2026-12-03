@@ -58,10 +58,18 @@ fn build_app(authority: &str, extra: &[(&str, &str)], tag: &str) -> (Arc<App>, P
     for (k, v) in extra {
         env.insert((*k).to_owned(), (*v).to_owned());
     }
-    (
-        App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap()),
-        dir,
-    )
+    // sbstndalton/noevia#3274: the build host's own processes are not this front's container, so the
+    // process table read is an empty one.
+    let procs = dir.join("procs");
+    std::fs::create_dir_all(&procs).unwrap();
+    let config = Config::from_lookup(|k| env.get(k).cloned())
+        .unwrap()
+        .with_node_presence(Arc::new(node_presence::NodePresence::with_settle(
+            authority,
+            node_presence::SETTLE,
+            &procs,
+        )));
+    (App::new(config), dir)
 }
 
 async fn store_revoke(app: Arc<App>, dir: &Path, chat: &str) -> axum::http::Response<Body> {

@@ -407,6 +407,23 @@ impl Config {
     ) -> Option<tokio::task::JoinHandle<Option<Option<bool>>>> {
         self.calibration.as_ref()?.spawn_recover()
     }
+
+    /// The Node-absence proof replaced everywhere this config hands it out (the approval revoker reads it
+    /// under its switch). Tests give one that reads their own process table: the build host's processes
+    /// are not a front's container (sbstndalton/noevia#3274).
+    #[doc(hidden)]
+    pub fn with_node_presence(
+        mut self,
+        presence: std::sync::Arc<crate::node_presence::NodePresence>,
+    ) -> Self {
+        if self.approval_revoke {
+            self.approval_revocation = self
+                .approval_revocation
+                .with_node_absent(std::sync::Arc::clone(&presence));
+        }
+        self.node_presence = presence;
+        self
+    }
 }
 
 impl Config {
