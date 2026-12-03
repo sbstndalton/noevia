@@ -10,7 +10,7 @@
 //! leaves its container behind, ttl unloads, the GPU lock and SIGKILL escalation.
 
 use futures_util::StreamExt;
-use nix::sys::signal::{kill, Signal};
+use nix::sys::signal::{kill, killpg, Signal};
 use nix::unistd::Pid;
 use serde_json::{json, Value};
 use std::net::{TcpListener, TcpStream};
@@ -304,6 +304,28 @@ impl Drop for Harness {
             let _ = child.kill();
             let _ = child.wait();
         }
+        stop_recorded_backends(&self.logdir());
+    }
+}
+
+/// noevia-rs#885: kill every backend group the router's state file still records as its own and
+/// wait (bounded) until each group is gone. A router that dies or is killed before its stop
+/// sequence, or a test that fails before it, leaves its backend running in its own process group
+/// with PPID 1, so the harness must not rely on the router to stop it. Only groups whose leader
+/// still runs with the recorded start time in this boot (`Orphan::Ours`) are touched.
+fn stop_recorded_backends(logdir: &Path) {
+    use model_router::procs::{classify, load, Orphan, StuckGroup};
+    let mut killed = Vec::new();
+    for entry in load(logdir) {
+        if classify(&entry) == Orphan::Ours {
+            let group = StuckGroup::snapshot(entry.pgid);
+            let _ = killpg(Pid::from_raw(entry.pgid), Signal::SIGKILL);
+            killed.push(group);
+        }
+    }
+    let t0 = Instant::now();
+    while killed.iter().any(StuckGroup::alive) && t0.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -1004,6 +1026,16 @@ fn pid_running(pid: i32) -> bool {
     })
 }
 
+/// The parent pid of `pid`, from `/proc/<pid>/stat` field 4.
+fn ppid(pid: i32) -> Option<i32> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    s.get(s.rfind(')')? + 1..)?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
 /// Kills the listed synthetic backends on drop, so a failing test leaves no orphan behind.
 struct Orphans(Vec<i32>);
 
@@ -1101,4 +1133,30 @@ async fn second_router_on_a_live_logdir_refuses_and_reaps_nothing() {
     );
     assert_eq!(h.chat("dense-a", "y", false).await.0, 200);
     h.finish();
+}
+
+/// noevia-rs#885: a router that dies before its stop sequence (here SIGKILLed mid-test; in a gate,
+/// a failed timing test) must not leave its backend behind once the harness is dropped. The
+/// leaked fake_backend.py ran on with PPID 1 and held the DaPC cargo slot lock it inherited.
+#[tokio::test(flavor = "multi_thread")]
+async fn dropped_harness_stops_the_backend_of_a_dead_router() {
+    let mut h = Harness::start("", "").await;
+    assert_eq!(h.chat("dense-a", "x", false).await.0, 200);
+    // Kills them on drop if the assertion below fails, so this test leaves nothing behind either.
+    let backends = Orphans(pids_with_args("--port", &h.pa.to_string()));
+    assert!(!backends.0.is_empty(), "backend A's pid not found");
+    let mut router = h.child.take().unwrap();
+    router.kill().unwrap(); // SIGKILL: no stop sequence runs
+    router.wait().unwrap();
+    drop(h);
+    let left: Vec<(i32, Option<i32>)> = backends
+        .0
+        .iter()
+        .filter(|p| pid_running(**p))
+        .map(|p| (*p, ppid(*p)))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "backends still running after the harness was dropped, as (pid, ppid): {left:?}"
+    );
 }

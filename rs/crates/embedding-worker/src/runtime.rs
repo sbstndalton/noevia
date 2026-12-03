@@ -506,6 +506,7 @@ impl NativeHost {
             prepared: false,
             deferred: false,
         };
+        let ctl = Control::default();
         let result:Result<(),Error>=async {
             // Match Node: require an active workspace and a current tenant-local
             // source, then notify before fallible text eligibility/preparation.
@@ -515,7 +516,6 @@ impl NativeHost {
                     eprintln!("{}",Error::new(row,Op::Notify,&error).warning());
                 }
             }
-            let ctl=Control::default();
             crate::fill::Embed::authorize(&self.http,&ctl).await.map_err(|e|Error::new(row,Op::Prepare,&e))?;
             let preparation=self.store.index_source(user,row,&ctl);
             let source=preparation.map_err(|e|Error::new(row,Op::Prepare,&e))?;
@@ -539,7 +539,18 @@ impl NativeHost {
                 tokio::select! {_=tokio::time::sleep(Duration::from_millis(50))=>{},_=stop.changed()=>{ctl.stop();attempt.deferred=true;return Ok(());}}
             }
         }.await;
-        attempt.result = result;
+        // noevia-rs#669: a pass whose ownership proof failed (Core refused it, or the publication
+        // probe missed its 250 ms window on a loaded host) is suspended. Like a foreground stop it
+        // yields the job uncharged instead of failing it, so a missed proof on a file's last text
+        // attempt cannot leave that file unindexed for good.
+        if result.is_err() && ctl.suspended() && !ctl.stopped() {
+            if let Err(error) = &result {
+                eprintln!("{}", error.warning());
+            }
+            attempt.deferred = true;
+        } else {
+            attempt.result = result;
+        }
         attempt
     }
 }
