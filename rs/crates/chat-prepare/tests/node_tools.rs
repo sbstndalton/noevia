@@ -52,35 +52,35 @@ const BLOCKS: [(&str, &str, [f64; 2]); 10] = [
     ),
     (
         "tools",
-        "a06a9dd2df8e54425c6a347429f862e593ad5926c2d4c2b9bcc6808fc1b17c34",
-        [1288.0, 1351.0],
+        "c585d084a88fd75dfbc8a0a90f02b67c058f55fc5bfc203fa83361e3036d3e2b",
+        [1303.0, 1370.0],
     ),
     (
         "gate",
         "16afa2e03431d99a822151f4db6d2be8adafc726e6ce0d118d73a41dffcc8f4a",
-        [1355.0, 1355.0],
+        [1374.0, 1374.0],
     ),
     (
         "activeTools",
-        "bfb281ab578bc44c987c84b91250f7019045c32aa219eba9bd472e1baec34251",
-        [1667.0, 1705.0],
+        "f005bbe83725f679281ed0c4cbb622e10201219aa31ef32c08e55d234527e66d",
+        [1686.0, 1726.0],
     ),
     (
         "names",
         "127722f1f10a0356f3aef18a9e51db2a86dcec688dae613228c174daa54ecce7",
-        [1799.0, 1799.0],
+        [1820.0, 1820.0],
     ),
     (
         "frame",
         "40b4dc2d1d28554d2626927af19fd2ff8e0bf0382a5c2ea5ef527ed170cfdba8",
-        [1810.0, 1813.0],
+        [1832.0, 1835.0],
     ),
 ];
 /// The modules the port follows, pinned: a change must be reviewed against the port.
 const PINNED: [(&str, &str); 7] = [
     (
         "server/tools-mode.cjs",
-        "8374113b31413ed8f6aeab4d2ff388d24370858a9c5cff125f7728e2c33cdb50",
+        "e1eb97544b947c0a310a7674486970b8e85c9343dedf9a5c7c7a41f4091504fb",
     ),
     (
         "server/toolboxes.cjs",

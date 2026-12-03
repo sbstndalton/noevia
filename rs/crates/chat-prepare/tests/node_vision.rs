@@ -46,17 +46,17 @@ const BLOCKS: [(&str, &str, [f64; 2]); 6] = [
     (
         "pass",
         "c7a779371e4265304f65267626e8b88382dee3496ed511b01e514a46d416d816",
-        [1487.0, 1573.0],
+        [1506.0, 1592.0],
     ),
     (
         "replyWarning",
         "6e59e1b69262eba8572173bb53a0a8a18fb67503cb3cf76ae6f0df2f47370ec5",
-        [1642.0, 1645.0],
+        [1661.0, 1664.0],
     ),
     (
         "frameImageWarning",
         "b99f06cb0cacff7c4f34d1c116444e5155878ab94f5b91e397924de0874420ae",
-        [1832.0, 1834.0],
+        [1854.0, 1856.0],
     ),
 ];
 const DEFAULT: &str = "default";
