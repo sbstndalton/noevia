@@ -109,6 +109,24 @@ fn scripted(case: &Value, ini: PathBuf, calls: Arc<AtomicUsize>) -> Handler {
     })
 }
 
+/// A model-loader write's body without its fencing token (noevia-rs#862), after checking its shape:
+/// Core's recordings predate the token, which is the front's own addition to the write.
+fn unfenced(body: &str) -> String {
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_str(body) else {
+        return body.to_owned();
+    };
+    if let Some(fence) = fields.remove("fence") {
+        assert!(
+            fence["epoch"]
+                .as_str()
+                .is_some_and(|e| e.len() == 32 && e.bytes().all(|b| b.is_ascii_hexdigit())),
+            "{body}"
+        );
+        assert!(fence["generation"].is_u64(), "{body}");
+    }
+    serde_json::Value::Object(fields).to_string()
+}
+
 fn lines(seen: &[Req]) -> (Vec<String>, Vec<String>) {
     let (mut router, mut gate) = (Vec::new(), Vec::new());
     for r in seen {
@@ -123,7 +141,7 @@ fn lines(seen: &[Req]) -> (Vec<String>, Vec<String>) {
             }
             gate.push(format!("{} {norm}", r.method));
         } else if r.target == LOADER {
-            router.push(format!("{} {} {}", r.method, r.target, r.body));
+            router.push(format!("{} {} {}", r.method, r.target, unfenced(&r.body)));
         } else {
             let hold = if r.headers.contains_key("x-noevia-maintenance") {
                 "hold"

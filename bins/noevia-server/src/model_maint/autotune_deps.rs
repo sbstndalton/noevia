@@ -465,7 +465,9 @@ async fn commit_of(
         .clone()
         .ok_or_else(|| Fail::new("Native preset editing; configure LLAMACPP_PRESET_PATH"))?;
     covered(current, Duration::ZERO)?;
-    // #2356: the write itself is fenced on the hold, so a preemption after the check writes nothing.
+    // #2356: the write itself is fenced on the hold, so a preemption after the check writes nothing:
+    // the web writer checks again right before its rename, and the model-loader refuses a write
+    // whose fence the preemption raised (noevia-rs#862).
     let hold = current.get();
     let fence: super::ini::WriteAllowed = match hold.as_ref() {
         Some(h) => h.write_fence(),

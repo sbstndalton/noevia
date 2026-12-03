@@ -3,6 +3,10 @@
 //! read-time seeding from `auto-roles.json`, the member redaction, CAS writes (one of two racing
 //! writers gets 409), reads that never write, resets, the size cap, a damaged file and the
 //! `aiSlots` flag. The validation table itself is crates/provider-slots/tests/contract.rs.
+//! noevia-rs#884: single-slot resets run the table rules and clashes from the defaults are read
+//! problems (R1), the generation never goes back (R2), CSRF, `Sec-Fetch-Site`, device tokens and
+//! the trailing slash (R3, R9), the private-provider policy (R4), auth before 405 (R5), a
+//! generation at the top of its range (R6) and the sweep of orphaned staged files (R7).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -117,10 +121,23 @@ struct Front {
 }
 
 async fn front(dir: &Path, ai_providers: bool, ai_slots: bool) -> Front {
+    front_with(dir, ai_providers, ai_slots, &[]).await
+}
+
+/// [`front`] with extra environment entries.
+async fn front_with(
+    dir: &Path,
+    ai_providers: bool,
+    ai_slots: bool,
+    extra: &[(&'static str, &str)],
+) -> Front {
     env_once();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let env = env_map(dir, addr, ai_providers, ai_slots);
+    let mut env = env_map(dir, addr, ai_providers, ai_slots);
+    for (k, v) in extra {
+        env.insert(k, (*v).to_string());
+    }
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     {
         use server_account::feature_context::{
@@ -299,6 +316,19 @@ async fn auth_and_methods() {
     let f = front(dir.path(), true, false).await;
     assert_eq!(get(&f, SLOTS, "").await.status, 401);
     assert_eq!(get(&f, STATUS, "").await.status, 401);
+    // R5: a wrong method authenticates first.
+    for (method, path) in [
+        ("POST", SLOTS),
+        ("PATCH", SLOTS),
+        ("GET", "/api/providers/slots/fast_worker"),
+        ("POST", "/api/providers/slots/fast_worker"),
+        ("PUT", STATUS),
+        ("DELETE", STATUS),
+    ] {
+        let a = send(f.addr, method, path, "", "{}").await;
+        assert_eq!(a.status, 401, "signed-out {method} {path}");
+        assert!(!a.head.contains("allow:"), "{method} {path}: {}", a.head);
+    }
     for (method, path, allow) in [
         ("POST", SLOTS, "get, put, delete"),
         ("PATCH", SLOTS, "get, put, delete"),
@@ -434,7 +464,8 @@ async fn member_redaction_snapshot() {
             unset("retrieval", "resident"),
             {"slot": "fast_worker", "enabled": true, "answeredBy": engine, "modelId": "model-a", "residency": "resident"},
             {"slot": "code_rag", "enabled": true, "answeredBy": engine, "modelId": "model-c", "residency": "resident"},
-            {"slot": "creative", "enabled": true, "answeredBy": {"kind": "local", "label": "OpenAI-compatible"}, "modelId": null, "residency": "on_demand"},
+            // R4: the administrator's private row serves the administrator only.
+            {"slot": "creative", "enabled": true, "answeredBy": null, "modelId": null, "residency": "on_demand"},
             {"slot": "sota_local", "enabled": true, "answeredBy": engine, "modelId": "model-b", "residency": "on_demand"},
             unset("image_gen", "job_only"),
             unset("design_3d", "job_only"),
@@ -449,6 +480,7 @@ async fn member_redaction_snapshot() {
         "generation",
         "devicePin",
         "prov-",
+        "OpenAI-compatible",
         A,
     ] {
         assert!(!text.contains(hidden), "member view leaks {hidden}");
@@ -526,9 +558,27 @@ async fn writes_are_cas_and_resets_return_to_the_seed() {
     assert!(file_of(&f).exists());
     let all = delete(&f, "/api/providers/slots?generation=3&confirm=all").await;
     assert_eq!(all.status, 200, "{}", all.body);
-    assert_eq!(all.body["generation"], 0);
-    assert!(!file_of(&f).exists());
     assert_eq!(row(&all.body, "code_rag")["source"], "seeded");
+    // R2: reset-all stores an empty set at the next generation; it never goes back.
+    assert_eq!(all.body["generation"], 4);
+    let stored: Value = serde_json::from_slice(&std::fs::read(file_of(&f)).unwrap()).unwrap();
+    assert_eq!(stored["generation"], 4);
+    assert_eq!(stored["slots"], json!({}));
+    // A client still holding the generation from before the first write gets a conflict.
+    for generation in [0, 3] {
+        let stale = put(
+            &f,
+            SLOTS,
+            json!({"generation": generation, "slots": {"creative": {"policy": {"minComplexityThreshold": 1}}}}),
+        )
+        .await;
+        assert_eq!(stale.status, 409, "generation {generation}: {}", stale.body);
+        assert_eq!(stale.body["generation"], 4);
+    }
+    let again = delete(&f, "/api/providers/slots?generation=0&confirm=all").await;
+    assert_eq!(again.status, 409);
+    let next = put(&f, SLOTS, json!({"generation": 4, "slots": {}})).await;
+    assert_eq!((next.status, &next.body["generation"]), (200, &json!(5)));
 }
 
 #[tokio::test]
@@ -692,7 +742,24 @@ async fn a_damaged_file_is_never_overwritten_except_by_a_confirmed_reset() {
     assert_eq!(std::fs::read(file_of(&f)).unwrap(), b"{ damaged");
     let reset = delete(&f, "/api/providers/slots?generation=0&confirm=all").await;
     assert_eq!(reset.status, 200, "{}", reset.body);
-    assert!(!file_of(&f).exists());
+    // R2: the damaged file is replaced by an empty set at the next generation.
+    assert_eq!(reset.body["generation"], 1);
+    let stored: Value = serde_json::from_slice(&std::fs::read(file_of(&f)).unwrap()).unwrap();
+    assert_eq!(
+        (&stored["generation"], &stored["slots"]),
+        (&json!(1), &json!({}))
+    );
+    // A damaged file that still shows its generation keeps counting from it.
+    std::fs::write(
+        file_of(&f),
+        br#"{"version":1,"generation":41,"slots":{"fast_worker":{"policy":{"residency":7}}}}"#,
+    )
+    .unwrap();
+    let r = get(&f, SLOTS, ADMIN).await;
+    assert_eq!((r.status, &r.body["code"]), (500, &json!("slots_damaged")));
+    let reset = delete(&f, "/api/providers/slots?generation=0&confirm=all").await;
+    assert_eq!(reset.status, 200, "{}", reset.body);
+    assert_eq!(reset.body["generation"], 42);
 }
 
 #[tokio::test]
@@ -711,4 +778,461 @@ async fn status_reports_configured_state_without_probing() {
     assert_eq!(state("creative"), "unset");
     assert_eq!(row(&s.body, "code_rag")["lane"], "gpu0");
     assert_eq!(row(&s.body, "code_rag")["busyWith"], Value::Null);
+}
+
+// ---------------------------------------------------------------------------------------------
+// noevia-rs#884.
+
+const ADMIN_C: &str = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+const ADMIN2: &str = "cowork_session=admin2-token; cowork_csrf=csrf";
+
+/// A second administrator (C), not the instance owner.
+fn seed_second_admin(dir: &Path) {
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
+    let now = noevia_server::identity::now_ms();
+    db.execute(
+        "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic',?2,'x',?1,2,2)",
+        (ADMIN_C, "admin"),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+        (
+            hex("admin2-token"),
+            ADMIN_C,
+            hex("csrf"),
+            now,
+            now + 86_400_000,
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("users").join(ADMIN_C)).unwrap();
+}
+
+/// A native-client access token (`nva_…`) for `user`, as device-auth.cjs stores one.
+fn device_token(dir: &Path, user: &str, n: u8) -> String {
+    let token = format!("nva_synthetic-provider-slots-device-000{n}");
+    let grant = format!("g-slots-{n}");
+    let c = Connection::open(dir.join("cowork.db")).unwrap();
+    let now = noevia_server::identity::now_ms();
+    c.execute(
+        "INSERT INTO device_grants VALUES(?4,?3,'Synthetic client',?1,?1,?2,'ip','ua')",
+        (now, now + 86_400_000, user, &grant),
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO device_tokens VALUES(?1,?4,'access',?2,?3,NULL,NULL)",
+        (
+            server_auth::js::digest(&token),
+            now,
+            now + 3_600_000,
+            &grant,
+        ),
+    )
+    .unwrap();
+    token
+}
+
+/// One request with exactly `headers` (nothing added).
+async fn raw(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> Answer {
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+        body.len()
+    );
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut bytes = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(20), s.read_to_end(&mut bytes)).await;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let (h, b) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    Answer {
+        status: h.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        head: h.to_ascii_lowercase(),
+        body: serde_json::from_str(b).unwrap_or(Value::Null),
+    }
+}
+
+const WRITES: [(&str, &str, &str); 4] = [
+    ("PUT", SLOTS, r#"{"generation":0,"slots":{}}"#),
+    (
+        "PUT",
+        "/api/providers/slots/creative",
+        r#"{"generation":0}"#,
+    ),
+    ("DELETE", "/api/providers/slots/creative?generation=0", ""),
+    (
+        "DELETE",
+        "/api/providers/slots?generation=0&confirm=all",
+        "",
+    ),
+];
+
+/// R1: resetting one slot runs the whole-table rules a PUT runs. A reset that would put two
+/// resident slots on one card, or close an overflow loop, is refused and writes nothing.
+#[tokio::test]
+async fn r1_a_single_slot_reset_runs_the_table_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let swapped = put(
+        &f,
+        SLOTS,
+        json!({"generation": 0, "slots": {
+            "fast_worker": {"policy": {"devicePin": "gpu0"}},
+            "code_rag": {"policy": {"devicePin": "gpu1"}},
+        }}),
+    )
+    .await;
+    assert_eq!(swapped.status, 200, "{}", swapped.body);
+    let bytes = std::fs::read(file_of(&f)).unwrap();
+    // fast_worker's seed is gpu1, where code_rag now is.
+    let clash = delete(&f, "/api/providers/slots/fast_worker?generation=1").await;
+    assert_eq!(clash.status, 400, "{}", clash.body);
+    assert_eq!(
+        clash.body,
+        json!({"error": "another resident slot is pinned to this lane", "code": "device_conflict", "slot": "fast_worker", "field": "policy.devicePin"})
+    );
+    assert_eq!(std::fs::read(file_of(&f)).unwrap(), bytes);
+
+    let dir2 = tempfile::tempdir().unwrap();
+    seed(dir2.path());
+    let g = front(dir2.path(), true, false).await;
+    let order = put(
+        &g,
+        SLOTS,
+        json!({"generation": 0, "slots": {
+            "fast_worker": {"policy": {"overflowOrder": ["code_rag"]}},
+            "code_rag": {"policy": {"overflowOrder": []}},
+        }}),
+    )
+    .await;
+    assert_eq!(order.status, 200, "{}", order.body);
+    let bytes = std::fs::read(file_of(&g)).unwrap();
+    // code_rag's seed overflows to fast_worker, which overflows to code_rag.
+    let cycle = delete(&g, "/api/providers/slots/code_rag?generation=1").await;
+    assert_eq!(cycle.status, 400, "{}", cycle.body);
+    assert_eq!(cycle.body["code"], "overflow_invalid");
+    assert_eq!(cycle.body["field"], "policy.overflowOrder");
+    assert_eq!(std::fs::read(file_of(&g)).unwrap(), bytes);
+    // A reset that leaves the table valid still works.
+    let ok = delete(&g, "/api/providers/slots/fast_worker?generation=1").await;
+    assert_eq!((ok.status, &ok.body["generation"]), (200, &json!(2)));
+}
+
+/// R1: a clash that comes from the default-model settings, with no slot write, is a read problem.
+#[tokio::test]
+async fn r1_a_clash_from_the_defaults_is_reported_on_read() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let roles = dir.path().join("users").join(A).join("auto-roles.json");
+    std::fs::write(&roles, r#"{"smart":"model-b","code":"model-c"}"#).unwrap();
+    let f = front(dir.path(), true, false).await;
+    // No fast role: fast_worker is unset, so code_rag may take gpu1.
+    let moved = put(
+        &f,
+        "/api/providers/slots/code_rag",
+        json!({"generation": 0, "policy": {"devicePin": "gpu1"}}),
+    )
+    .await;
+    assert_eq!(moved.status, 200, "{}", moved.body);
+    assert_eq!(row(&moved.body, "code_rag")["problems"], json!([]));
+    // The fast role appears in the defaults: fast_worker is seeded onto gpu1 as well.
+    std::fs::write(
+        &roles,
+        r#"{"fast":"model-a","smart":"model-b","code":"model-c"}"#,
+    )
+    .unwrap();
+    let bytes = std::fs::read(file_of(&f)).unwrap();
+    let a = get(&f, SLOTS, ADMIN).await;
+    assert_eq!(a.status, 200);
+    assert_eq!(row(&a.body, "fast_worker")["source"], "seeded");
+    assert_eq!(
+        row(&a.body, "fast_worker")["problems"],
+        json!(["device_conflict"])
+    );
+    assert_eq!(
+        row(&a.body, "code_rag")["problems"],
+        json!(["device_conflict"])
+    );
+    let s = get(&f, STATUS, ADMIN).await;
+    assert_eq!(row(&s.body, "fast_worker")["state"], "unavailable");
+    assert_eq!(row(&s.body, "code_rag")["state"], "unavailable");
+    // Reads still never write.
+    assert_eq!(std::fs::read(file_of(&f)).unwrap(), bytes);
+}
+
+/// R3: the slots writes need the CSRF token, and a cookie session with no Origin is refused when
+/// `Sec-Fetch-Site` says cross-site.
+#[tokio::test]
+async fn r3_csrf_and_cross_site_writes_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let origin = format!("Origin: http://{}\r\n", f.addr);
+    for (method, path, body) in WRITES {
+        for (label, headers) in [
+            ("no token", format!("Cookie: {ADMIN}\r\n{origin}")),
+            (
+                "wrong token",
+                format!("Cookie: {ADMIN}\r\n{origin}X-CSRF-Token: nope\r\n"),
+            ),
+        ] {
+            let a = raw(f.addr, method, path, &headers, body).await;
+            assert_eq!(a.status, 403, "{label} {method} {path}");
+            assert_eq!(
+                a.body,
+                json!({"error": "invalid CSRF token"}),
+                "{label} {method} {path}"
+            );
+        }
+        let cross = raw(
+            f.addr,
+            method,
+            path,
+            &format!("Cookie: {ADMIN}\r\nX-CSRF-Token: csrf\r\nSec-Fetch-Site: cross-site\r\n"),
+            body,
+        )
+        .await;
+        assert_eq!(
+            cross.status, 403,
+            "cross-site {method} {path}: {}",
+            cross.body
+        );
+        // The same request from this origin is accepted (the refusals above were the headers).
+        let same = raw(
+            f.addr,
+            method,
+            path,
+            &format!("Cookie: {ADMIN}\r\nX-CSRF-Token: csrf\r\nSec-Fetch-Site: same-origin\r\n"),
+            body,
+        )
+        .await;
+        assert_ne!(
+            same.status, 403,
+            "same-origin {method} {path}: {}",
+            same.body
+        );
+        if std::fs::metadata(file_of(&f)).is_ok() {
+            std::fs::remove_file(file_of(&f)).unwrap();
+        }
+    }
+}
+
+/// R3: a native-client (device) token never reaches the slots, for reads or writes, whatever the
+/// account's role: identity.rs gives every device token the member role.
+#[tokio::test]
+async fn r3_device_tokens_are_refused_for_reads_and_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    // Native-client (device) tokens exist only with this feature, which needs TRUST_PROXY.
+    let f = front_with(
+        dir.path(),
+        true,
+        false,
+        &[
+            ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "true"),
+            ("TRUST_PROXY", "true"),
+        ],
+    )
+    .await;
+    let origin = format!("Origin: http://{}\r\n", f.addr);
+    for (who, token) in [
+        ("admin", device_token(dir.path(), A, 1)),
+        ("member", device_token(dir.path(), B, 2)),
+    ] {
+        let bearer = format!("Authorization: Bearer {token}\r\n");
+        // `browser_session_required` (not 401) shows the token itself was accepted.
+        let reads = [("GET", SLOTS, ""), ("GET", STATUS, "")];
+        for (method, path, body) in reads.into_iter().chain(WRITES) {
+            let a = raw(f.addr, method, path, &format!("{bearer}{origin}"), body).await;
+            assert_eq!(a.status, 403, "{who} device {method} {path}: {}", a.body);
+            assert_eq!(
+                a.body["code"], "browser_session_required",
+                "{who} {method} {path}"
+            );
+            assert!(a.body.get("slots").is_none());
+        }
+    }
+    assert!(!file_of(&f).exists());
+}
+
+/// R3/R9: the trailing-slash path is not a slot route and never writes.
+#[tokio::test]
+async fn r9_the_trailing_slash_path_is_not_a_slot_route() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let path = "/api/providers/slots/";
+    for (method, body) in [
+        ("GET", ""),
+        ("PUT", r#"{"generation":0,"slots":{}}"#),
+        ("DELETE", ""),
+        ("POST", "{}"),
+    ] {
+        let a = send(f.addr, method, path, ADMIN, body).await;
+        assert_eq!(a.status, 404, "{method} {path}: {}", a.body);
+        assert_eq!(a.body, json!({"error": "not found"}), "{method}");
+        let q = send(
+            f.addr,
+            method,
+            "/api/providers/slots/?generation=0&confirm=all",
+            ADMIN,
+            body,
+        )
+        .await;
+        assert_eq!(q.status, 404, "{method} with query");
+    }
+    assert!(!file_of(&f).exists());
+}
+
+/// R4: a slot bound to an administrator's private row serves that administrator only. Another
+/// administrator binding it is refused exactly like an id that does not exist.
+#[tokio::test]
+async fn r4_a_private_provider_serves_only_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    seed_second_admin(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let created = send(
+        f.addr,
+        "POST",
+        "/api/providers",
+        ADMIN,
+        r#"{"label":"Private box","baseUrl":"http://127.0.0.1:9/v1","driver":"openai-compatible"}"#,
+    )
+    .await;
+    assert_eq!(created.status, 200, "{}", created.body);
+    let private_id = created.body["id"].as_str().unwrap().to_owned();
+    // The other administrator cannot bind it; the refusal is the one a missing id gets.
+    let bind = |id: &str| json!({"generation": 0, "slots": {"creative": {"providerId": id, "modelId": "model-p"}}});
+    let theirs = send(f.addr, "PUT", SLOTS, ADMIN2, &bind(&private_id).to_string()).await;
+    let missing = send(
+        f.addr,
+        "PUT",
+        SLOTS,
+        ADMIN2,
+        &bind("prov-0-nope00").to_string(),
+    )
+    .await;
+    assert_eq!(theirs.status, 400, "{}", theirs.body);
+    assert_eq!(theirs.body, missing.body);
+    assert_eq!(theirs.body["code"], "unknown_provider");
+    assert!(!file_of(&f).exists());
+    // The owner binds it.
+    let w = put(&f, SLOTS, bind(&private_id)).await;
+    assert_eq!(w.status, 200, "{}", w.body);
+    let stored: Value = serde_json::from_slice(&std::fs::read(file_of(&f)).unwrap()).unwrap();
+    assert_eq!(stored["slots"]["creative"]["providerOwner"], A);
+    let mine = get(&f, SLOTS, ADMIN).await;
+    assert_eq!(row(&mine.body, "creative")["problems"], json!([]));
+    assert_eq!(row(&mine.body, "creative")["driver"], "openai-compatible");
+    // The other administrator: the slot reads as a missing provider; its edits are refused alike.
+    let other = get(&f, SLOTS, ADMIN2).await;
+    assert_eq!(
+        row(&other.body, "creative")["problems"],
+        json!(["provider_missing"])
+    );
+    assert_eq!(row(&other.body, "creative")["driver"], Value::Null);
+    assert_eq!(row(&other.body, "creative")["modelKnown"], Value::Null);
+    let edit = send(
+        f.addr,
+        "PUT",
+        "/api/providers/slots/creative",
+        ADMIN2,
+        &json!({"generation": 1, "policy": {"minComplexityThreshold": 5}}).to_string(),
+    )
+    .await;
+    assert_eq!(edit.body, missing.body, "{}", edit.body);
+    let status = get(&f, STATUS, ADMIN2).await;
+    assert_eq!(row(&status.body, "creative")["state"], "unavailable");
+    // A member: not available to them, and nothing about the row.
+    let m = get(&f, SLOTS, MEMBER).await;
+    assert_eq!(row(&m.body, "creative")["answeredBy"], Value::Null);
+    assert_eq!(row(&m.body, "creative")["modelId"], Value::Null);
+    let text = m.body.to_string();
+    assert!(
+        !text.contains(&private_id)
+            && !text.contains("Private box")
+            && !text.contains("OpenAI-compatible")
+    );
+    let ms = get(&f, STATUS, MEMBER).await;
+    assert_eq!(row(&ms.body, "creative")["state"], "unavailable");
+}
+
+/// R6: a generation at the top of its range is refused as damaged, never wrapped.
+#[tokio::test]
+async fn r6_a_generation_at_the_top_of_its_range_is_never_wrapped() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let top = u64::MAX;
+    let text = format!(r#"{{"version":1,"generation":{top},"slots":{{}}}}"#);
+    std::fs::write(file_of(&f), &text).unwrap();
+    assert_eq!(get(&f, SLOTS, ADMIN).await.body["generation"], top);
+    for (path, body) in [
+        (SLOTS.to_string(), json!({"generation": top, "slots": {}})),
+        (
+            "/api/providers/slots/creative".to_string(),
+            json!({"generation": top}),
+        ),
+    ] {
+        let w = put(&f, &path, body).await;
+        assert_eq!(
+            (w.status, &w.body["code"]),
+            (500, &json!("slots_damaged")),
+            "{path}"
+        );
+    }
+    for path in [
+        format!("/api/providers/slots/creative?generation={top}"),
+        format!("/api/providers/slots?generation={top}&confirm=all"),
+    ] {
+        let d = delete(&f, &path).await;
+        assert_eq!(
+            (d.status, &d.body["code"]),
+            (500, &json!("slots_damaged")),
+            "{path}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(file_of(&f)).unwrap(), text);
+}
+
+/// R7: the next write sweeps staged files a crashed process left, by their exact name only.
+#[tokio::test]
+async fn r7_orphaned_staged_files_are_swept_by_exact_name() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let orphans = [
+        "provider-slots.json.4294967295.0.tmp",
+        "provider-slots.json.12.345.tmp",
+    ];
+    let keep = [
+        "provider-slots.json.bak",
+        "provider-slots.json.12.x.tmp",
+        "provider-slots.json..0.tmp",
+        "provider-slots.json.12.0.tmp.keep",
+        "provider-slots.jsonx.12.0.tmp",
+        "other.json.12.0.tmp",
+    ];
+    for name in orphans.iter().chain(keep.iter()) {
+        std::fs::write(dir.path().join(name), b"x").unwrap();
+    }
+    // Reads never sweep.
+    assert_eq!(get(&f, SLOTS, ADMIN).await.status, 200);
+    assert!(orphans.iter().all(|n| dir.path().join(n).exists()));
+    let w = put(&f, SLOTS, json!({"generation": 0, "slots": {}})).await;
+    assert_eq!(w.status, 200, "{}", w.body);
+    for name in orphans {
+        assert!(!dir.path().join(name).exists(), "{name} was not swept");
+    }
+    for name in keep {
+        assert!(dir.path().join(name).exists(), "{name} was removed");
+    }
 }

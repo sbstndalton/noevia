@@ -14,10 +14,11 @@ mod view;
 
 pub use error::SlotError;
 pub use schema::{
-    parse_collection, parse_single, Damaged, Lane, Need, Patch, Policy, Record, Residency, Slot,
-    Stored, Write, BODY_LIMIT, CLOUD_PREFIX, FILE, ID_MAX, SLOTS, VERSION,
+    parse_collection, parse_single, reserved_provider, Damaged, Lane, Need, Patch, Policy, Record,
+    Residency, Slot, Stored, Write, BODY_LIMIT, CLOUD_PREFIX, FILE, ID_MAX, RESERVED_PROVIDER_IDS,
+    SLOTS, VERSION,
 };
-pub use validate::validate;
+pub use validate::{validate, validate_table};
 pub use view::{admin_view, member_view, model_known, problems, status_view};
 
 use serde_json::Value;
@@ -146,8 +147,15 @@ pub fn effective(stored: &BTreeMap<Slot, Record>, seeds: &Seeds) -> BTreeMap<Slo
 }
 
 /// Applies a write's patches over the current rows. A patched slot that was only seeded starts
-/// from its seed, so the stored record is the whole row the admin saw plus the change.
-pub fn apply(stored: &Stored, seeds: &Seeds, patches: &[(Slot, Patch)]) -> BTreeMap<Slot, Record> {
+/// from its seed, so the stored record is the whole row the admin saw plus the change. A patch that
+/// names a provider row private to the writer ([`Facts::viewer`]) binds the slot to that account
+/// (see [`effective_slot_for`]).
+pub fn apply(
+    stored: &Stored,
+    seeds: &Seeds,
+    patches: &[(Slot, Patch)],
+    facts: &Facts,
+) -> BTreeMap<Slot, Record> {
     let mut next = stored.slots.clone();
     for (slot, patch) in patches {
         let mut record = match next.get(slot) {
@@ -155,9 +163,57 @@ pub fn apply(stored: &Stored, seeds: &Seeds, patches: &[(Slot, Patch)]) -> BTree
             None => seeds.record(*slot).1,
         };
         patch.apply_to(&mut record);
+        if patch.provider_id.is_some() {
+            record.provider_owner = record
+                .provider_id
+                .as_deref()
+                .and_then(|pid| facts.provider(pid))
+                .filter(|p| p.private)
+                .map(|_| facts.viewer.clone());
+        }
         next.insert(*slot, record);
     }
     next
+}
+
+/// Who answers one slot for one account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotView<'a> {
+    /// No provider is configured.
+    Unset,
+    /// This provider row (as the account sees it) serves the slot. It may still be disabled or
+    /// lack the model: those are [`problems`].
+    Serves(&'a ProviderFact),
+    /// Nothing serves the slot for this account: routing skips it (overflow or fallback).
+    Unavailable,
+}
+
+/// The private-provider policy (noevia-rs#884 R4, fail-closed): a slot bound to a provider row
+/// that is private to one account serves only that account. Another account's credentials and
+/// visibility are never borrowed: for everyone else the slot resolves as [`SlotView::Unavailable`],
+/// exactly like a provider id that does not exist, so nothing tells them the row exists.
+///
+/// `facts` are the account's own: its provider view (the default row, shared rows and its own
+/// private rows) and `facts.viewer` its id. A private row is served only when the record names the
+/// account as its owner; a record without an owner (written before this rule) serves nobody until
+/// an administrator binds it again.
+pub fn effective_slot_for<'a>(record: &Record, facts: &'a Facts) -> SlotView<'a> {
+    let Some(pid) = record.provider_id.as_deref() else {
+        return SlotView::Unset;
+    };
+    if record
+        .provider_owner
+        .as_deref()
+        .is_some_and(|owner| owner != facts.viewer)
+    {
+        return SlotView::Unavailable;
+    }
+    match facts.provider(pid).filter(|p| p.selectable) {
+        Some(p) if !p.private || record.provider_owner.as_deref() == Some(&facts.viewer) => {
+            SlotView::Serves(p)
+        }
+        _ => SlotView::Unavailable,
+    }
 }
 
 /// One model of a provider's last known catalogue, with its kind from server metadata.
@@ -179,6 +235,8 @@ pub struct ProviderFact {
     pub enabled: bool,
     /// False for a shared ChatGPT row, which no slot may use.
     pub selectable: bool,
+    /// A row private to the account whose view this is (neither the default nor a shared row).
+    pub private: bool,
     /// The default or a shared non-ChatGPT row: a member may see which model it serves.
     pub member_visible: bool,
     /// The last `/api/providers/status` models; `None` when unknown (unreachable or never polled).
@@ -228,9 +286,13 @@ pub fn devices_from_engine(gpus: Option<&[EngineGpu]>) -> Option<Vec<Device>> {
     Some(out)
 }
 
-/// Everything validation and the views read besides the rows.
+/// Everything validation and the views read besides the rows. Facts belong to one account: the
+/// writing administrator, or the account reading.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
+    /// The account these facts are for.
+    pub viewer: String,
+    /// That account's provider view.
     pub providers: Vec<ProviderFact>,
     /// The lanes the engine advertises; `None` when the engine facts are unknown.
     pub devices: Option<Vec<Device>>,

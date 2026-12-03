@@ -269,6 +269,7 @@
     "provider_disabled",
     "model_missing",
     "device_unavailable",
+    "device_conflict",
     "cloud_hold"
   ],
   "states": [

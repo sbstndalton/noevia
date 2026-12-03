@@ -19,6 +19,7 @@ fn fact(id: &str, driver: &str, cloud: bool) -> ProviderFact {
         cloud,
         enabled: true,
         selectable: true,
+        private: false,
         member_visible: false,
         catalogue: None,
     }
@@ -54,6 +55,7 @@ fn facts() -> Facts {
     let mut gpt = fact("shared-gpt", "chatgpt", true);
     gpt.selectable = false;
     let mut private = fact("prov-private", "openai-compatible", false);
+    private.private = true;
     private.catalogue = models(&[("model-p", "chat")]);
     let gpus = [
         EngineGpu {
@@ -66,9 +68,21 @@ fn facts() -> Facts {
         },
     ];
     Facts {
+        viewer: ADMIN_A.into(),
         providers: vec![default, off, cloud, gpt, private],
         devices: devices_from_engine(Some(gpus.as_slice())),
     }
+}
+
+/// The administrator whose facts [`facts`] are (the private row is theirs).
+const ADMIN_A: &str = "admin-a";
+
+/// Another account's facts: the same instance rows without `admin-a`'s private one.
+fn facts_of(viewer: &str) -> Facts {
+    let mut f = facts();
+    f.viewer = viewer.into();
+    f.providers.retain(|p| !p.private);
+    f
 }
 
 fn seeds() -> Seeds {
@@ -94,7 +108,7 @@ fn write(body: Value, force: bool) -> Result<Vec<Row>, SlotError> {
 fn write_over(stored: &Stored, body: Value, force: bool) -> Result<Vec<Row>, SlotError> {
     let w = parse_collection(&body)?;
     let s = seeds();
-    let next = apply(stored, &s, &w.patches);
+    let next = apply(stored, &s, &w.patches, &facts());
     let changed: Vec<Slot> = w.patches.iter().map(|(slot, _)| *slot).collect();
     validate(&effective(&next, &s), &changed, &facts(), force)?;
     Ok(rows(&next, &s))
@@ -538,7 +552,10 @@ fn accepted_writes_and_their_problems() {
     .unwrap();
     let retrieval = rows.iter().find(|r| r.slot == Slot::Retrieval).unwrap();
     assert_eq!(retrieval.source, Source::Stored);
-    assert_eq!(problems(retrieval, &facts()), vec!["device_unavailable"]);
+    assert_eq!(
+        problems(retrieval, &rows, &facts()),
+        vec!["device_unavailable"]
+    );
     // An unknown catalogue accepts any model and reports modelKnown null.
     let rows = write(
         one(
@@ -610,7 +627,10 @@ fn a_provider_problem_on_an_untouched_slot_never_refuses_another_write() {
     )
     .unwrap();
     let code_rag = rows.iter().find(|r| r.slot == Slot::CodeRag).unwrap();
-    assert_eq!(problems(code_rag, &facts()), vec!["provider_missing"]);
+    assert_eq!(
+        problems(code_rag, &rows, &facts()),
+        vec!["provider_missing"]
+    );
 }
 
 #[test]
@@ -674,7 +694,7 @@ fn seeding_reads_the_auto_roles_fixtures_and_is_never_stored() {
 fn a_patch_on_a_seeded_slot_stores_the_seed_plus_the_change() {
     let s = seeds();
     let w = parse_collection(&one("code_rag", json!({"policy": {"maxSwapWaitMs": 5000}}))).unwrap();
-    let next = apply(&Stored::default(), &s, &w.patches);
+    let next = apply(&Stored::default(), &s, &w.patches, &facts());
     assert_eq!(next.len(), 1);
     let r = &next[&Slot::CodeRag];
     assert_eq!(r.model_id.as_deref(), Some("model-c"));
@@ -694,7 +714,7 @@ fn the_file_round_trips_and_a_damaged_one_is_refused() {
         generation: 4,
         updated_at: 1_796_217_600_000,
         updated_by: Some("user-1".into()),
-        slots: apply(&Stored::default(), &s, &w.patches),
+        slots: apply(&Stored::default(), &s, &w.patches, &facts()),
     };
     let text = serde_json::to_string_pretty(&stored.to_json()).unwrap();
     assert_eq!(Stored::parse(&text).unwrap(), stored);
@@ -720,6 +740,7 @@ fn member_redaction_snapshot() {
     let mut private = Record::unset(Slot::Creative);
     private.provider_id = Some("prov-private".into());
     private.model_id = Some("model-p".into());
+    private.provider_owner = Some(ADMIN_A.into());
     private.enabled = true;
     stored.slots.insert(Slot::Creative, private);
     let mut cloud = Record::unset(Slot::CloudFrontier);
@@ -728,14 +749,15 @@ fn member_redaction_snapshot() {
     cloud.enabled = true;
     stored.slots.insert(Slot::CloudFrontier, cloud);
     let rows = rows(&stored.slots, &seeds());
-    let got = member_view(&rows, &facts());
+    // A member: admin-a's private row serves admin-a only (R4), so creative is answered by nobody.
+    let got = member_view(&rows, &facts_of("member-b"));
     let engine = json!({"kind": "local", "label": "noevia-engine label"});
     let want = json!({"slots": [
         {"slot": "system_one", "enabled": true, "answeredBy": engine, "modelId": "model-d", "residency": "resident"},
         {"slot": "retrieval", "enabled": true, "answeredBy": engine, "modelId": "model-e", "residency": "resident"},
         {"slot": "fast_worker", "enabled": true, "answeredBy": engine, "modelId": "model-a", "residency": "resident"},
         {"slot": "code_rag", "enabled": true, "answeredBy": engine, "modelId": "model-c", "residency": "resident"},
-        {"slot": "creative", "enabled": true, "answeredBy": {"kind": "local", "label": "openai-compatible label"}, "modelId": null, "residency": "on_demand"},
+        {"slot": "creative", "enabled": true, "answeredBy": null, "modelId": null, "residency": "on_demand"},
         {"slot": "sota_local", "enabled": true, "answeredBy": engine, "modelId": "model-b", "residency": "on_demand"},
         {"slot": "image_gen", "enabled": false, "answeredBy": null, "modelId": null, "residency": "job_only"},
         {"slot": "design_3d", "enabled": false, "answeredBy": null, "modelId": null, "residency": "job_only"},
@@ -753,9 +775,17 @@ fn member_redaction_snapshot() {
         "updatedBy",
         "devicePin",
         "prov-",
+        "openai-compatible",
+        ADMIN_A,
     ] {
         assert!(!text.contains(hidden), "member view leaks {hidden}");
     }
+    // The owner sees who answers it (the model stays hidden: a private row is not member-visible).
+    let own = member_view(&rows, &facts());
+    assert_eq!(
+        own["slots"][4]["answeredBy"],
+        json!({"kind": "local", "label": "openai-compatible label"})
+    );
 }
 
 #[test]
@@ -868,6 +898,22 @@ fn the_contract_fixture_matches_the_crate() {
             slot.as_str()
         );
     }
+    // Every problem code a read can report is listed (R1 added device_conflict; R4 adds none).
+    let listed: Vec<&str> = doc["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for code in [
+        "provider_missing",
+        "provider_disabled",
+        "model_missing",
+        "device_unavailable",
+        "device_conflict",
+    ] {
+        assert!(listed.contains(&code), "{code}");
+    }
     let stale = SlotError::stale(8).to_json();
     assert_eq!(doc["examples"]["stale"], stale);
     for (code, status) in [
@@ -877,4 +923,340 @@ fn the_contract_fixture_matches_the_crate() {
     ] {
         assert_eq!(doc["errors"][code], status);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// noevia-rs#884 follow-ups.
+
+fn record(slot: Slot, pin: Lane, overflow: &[&str]) -> Record {
+    let mut r = Record::unset(slot);
+    r.provider_id = Some("default".into());
+    r.model_id = Some("model-a".into());
+    r.enabled = true;
+    r.policy.device_pin = pin;
+    r.policy.overflow_order = overflow.iter().map(|s| (*s).to_owned()).collect();
+    r
+}
+
+/// R1: resetting one slot can bring back a seed that clashes with a stored slot or closes an
+/// overflow loop. The whole-table rules catch both, naming the first slot in listing order.
+#[test]
+fn r1_the_table_rules_catch_a_reset_that_clashes_or_loops() {
+    let s = seeds();
+    // fast_worker moved to gpu0 and code_rag to gpu1 (valid together).
+    let mut stored = Stored::default();
+    stored
+        .slots
+        .insert(Slot::FastWorker, record(Slot::FastWorker, Lane::Gpu0, &[]));
+    stored
+        .slots
+        .insert(Slot::CodeRag, record(Slot::CodeRag, Lane::Gpu1, &[]));
+    validate_table(&effective(&stored.slots, &s)).unwrap();
+    // Resetting fast_worker puts it back on gpu1 beside code_rag.
+    let mut next = stored.slots.clone();
+    next.remove(&Slot::FastWorker);
+    let e = validate_table(&effective(&next, &s)).unwrap_err();
+    assert_eq!(
+        (e.code, e.slot.as_deref(), e.field.as_deref(), e.status),
+        (
+            "device_conflict",
+            Some("fast_worker"),
+            Some("policy.devicePin"),
+            400
+        )
+    );
+    // fast_worker overflows to code_rag and code_rag to nothing; resetting code_rag brings back
+    // its seed overflow to fast_worker: a 2-cycle.
+    let mut stored = Stored::default();
+    stored.slots.insert(
+        Slot::FastWorker,
+        record(Slot::FastWorker, Lane::Gpu1, &["code_rag"]),
+    );
+    stored
+        .slots
+        .insert(Slot::CodeRag, record(Slot::CodeRag, Lane::Gpu0, &[]));
+    validate_table(&effective(&stored.slots, &s)).unwrap();
+    let mut next = stored.slots.clone();
+    next.remove(&Slot::CodeRag);
+    let e = validate_table(&effective(&next, &s)).unwrap_err();
+    assert_eq!(
+        (e.code, e.slot.as_deref(), e.field.as_deref()),
+        (
+            "overflow_invalid",
+            Some("fast_worker"),
+            Some("policy.overflowOrder")
+        )
+    );
+    // Every write runs the same rules over the whole set: a clash between two untouched slots
+    // refuses an unrelated edit until it is fixed.
+    let mut clash = Stored::default();
+    clash
+        .slots
+        .insert(Slot::CodeRag, record(Slot::CodeRag, Lane::Gpu1, &[]));
+    let e = write_over(
+        &clash,
+        one(
+            "creative",
+            json!({"policy": {"minComplexityThreshold": 10}}),
+        ),
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.slot.as_deref()),
+        ("device_conflict", Some("fast_worker"))
+    );
+}
+
+/// R1: a clash that comes from the defaults (a role appears, so a seeded slot takes its lane) is
+/// reported in `problems[]` on read, with no write.
+#[test]
+fn r1_a_clash_from_the_defaults_is_a_problem_on_read() {
+    // code_rag was moved to gpu1 while no fast role existed (fast_worker unset).
+    let mut stored = Stored::default();
+    stored
+        .slots
+        .insert(Slot::CodeRag, record(Slot::CodeRag, Lane::Gpu1, &[]));
+    let no_fast = Seeds {
+        fast: None,
+        ..seeds()
+    };
+    let before = rows(&stored.slots, &no_fast);
+    for row in &before {
+        assert!(
+            !problems(row, &before, &facts()).contains(&"device_conflict"),
+            "{:?}",
+            row.slot
+        );
+    }
+    // The fast role appears in the defaults: fast_worker is seeded onto gpu1 too.
+    let after = rows(&stored.slots, &seeds());
+    let with_problem: Vec<&str> = after
+        .iter()
+        .filter(|row| problems(row, &after, &facts()).contains(&"device_conflict"))
+        .map(|row| row.slot.as_str())
+        .collect();
+    assert_eq!(with_problem, ["fast_worker", "code_rag"]);
+    let v = admin_view(0, false, &after, &facts());
+    assert_eq!(v["slots"][2]["problems"], json!(["device_conflict"]));
+    // A slot with a problem is not resident: routing skips it.
+    let st = status_view(&after, &facts(), 1, true);
+    assert_eq!(st["slots"][2]["state"], "unavailable");
+    assert_eq!(st["slots"][3]["state"], "unavailable");
+}
+
+/// R4: a slot bound to a row private to one account serves only that account.
+#[test]
+fn r4_a_private_provider_serves_only_its_owner() {
+    let s = seeds();
+    // admin-a binds creative to their private row: the record names them.
+    let w = parse_collection(&one(
+        "creative",
+        json!({"providerId": "prov-private", "modelId": "model-p"}),
+    ))
+    .unwrap();
+    let next = apply(&Stored::default(), &s, &w.patches, &facts());
+    let creative = &next[&Slot::Creative];
+    assert_eq!(creative.provider_owner.as_deref(), Some(ADMIN_A));
+    // The default row binds nobody.
+    let w = parse_collection(&one(
+        "creative",
+        json!({"providerId": "default", "modelId": "model-a"}),
+    ))
+    .unwrap();
+    assert_eq!(
+        apply(&Stored::default(), &s, &w.patches, &facts())[&Slot::Creative].provider_owner,
+        None
+    );
+    // The owner: served by the row.
+    assert!(matches!(
+        effective_slot_for(creative, &facts()),
+        SlotView::Serves(p) if p.id == "prov-private"
+    ));
+    // Anyone else: unavailable, whatever their own rows are called.
+    for viewer in ["member-b", "admin-c"] {
+        assert_eq!(
+            effective_slot_for(creative, &facts_of(viewer)),
+            SlotView::Unavailable
+        );
+        let mut colliding = facts_of(viewer);
+        let mut theirs = colliding.providers[0].clone();
+        theirs.id = "prov-private".into();
+        theirs.private = true;
+        colliding.providers.push(theirs);
+        assert_eq!(
+            effective_slot_for(creative, &colliding),
+            SlotView::Unavailable,
+            "{viewer}: a row of their own with the same id is never borrowed"
+        );
+    }
+    // A record with no owner (written before the rule) on a private row serves nobody.
+    let mut legacy = creative.clone();
+    legacy.provider_owner = None;
+    assert_eq!(effective_slot_for(&legacy, &facts()), SlotView::Unavailable);
+    // Unset and shared/default rows.
+    assert_eq!(
+        effective_slot_for(&Record::unset(Slot::Creative), &facts()),
+        SlotView::Unset
+    );
+    let seeded = rows(&Stored::default().slots, &s);
+    let fw = &seeded[2].record;
+    assert!(matches!(
+        effective_slot_for(fw, &facts_of("member-b")),
+        SlotView::Serves(p) if p.id == "default"
+    ));
+}
+
+/// R4: another account's private row reads, and is refused, exactly like a missing id.
+#[test]
+fn r4_another_accounts_private_row_looks_missing() {
+    let mut stored = Stored::default();
+    let mut creative = record(Slot::Creative, Lane::Gpu1, &["fast_worker"]);
+    creative.provider_id = Some("prov-private".into());
+    creative.model_id = Some("model-p".into());
+    creative.provider_owner = Some(ADMIN_A.into());
+    creative.policy.residency = Residency::OnDemand;
+    creative.policy.idle_ttl_seconds = Some(600);
+    stored.slots.insert(Slot::Creative, creative);
+    let all = rows(&stored.slots, &seeds());
+    let other = facts_of("admin-c");
+    let row = &all[4];
+    assert_eq!(problems(row, &all, &facts()), Vec::<&str>::new());
+    assert_eq!(problems(row, &all, &other), vec!["provider_missing"]);
+    assert_eq!(model_known(row, &other), None);
+    let v = admin_view(0, false, &all, &other);
+    assert_eq!(v["slots"][4]["driver"], Value::Null);
+    assert_eq!(v["slots"][4]["modelKnown"], Value::Null);
+    // admin-c's edit of that slot is refused like an id that does not exist.
+    let w = parse_collection(&one(
+        "creative",
+        json!({"policy": {"minComplexityThreshold": 5}}),
+    ))
+    .unwrap();
+    let next = apply(&stored, &seeds(), &w.patches, &other);
+    let e = validate(
+        &effective(&next, &seeds()),
+        &[Slot::Creative],
+        &other,
+        false,
+    )
+    .unwrap_err();
+    let w2 = parse_collection(&one(
+        "creative",
+        json!({"providerId": "prov-nope", "modelId": "model-p"}),
+    ))
+    .unwrap();
+    let next2 = apply(&Stored::default(), &seeds(), &w2.patches, &other);
+    let missing = validate(
+        &effective(&next2, &seeds()),
+        &[Slot::Creative],
+        &other,
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(e, missing);
+    assert_eq!(e.code, "unknown_provider");
+    // The owner's own edit is accepted and keeps the binding.
+    let mine = apply(&stored, &seeds(), &w.patches, &facts());
+    validate(
+        &effective(&mine, &seeds()),
+        &[Slot::Creative],
+        &facts(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        mine[&Slot::Creative].provider_owner.as_deref(),
+        Some(ADMIN_A)
+    );
+}
+
+/// R4: the binding is stored in the file, never taken from a request body, and clearing the
+/// provider drops it.
+#[test]
+fn r4_the_owner_round_trips_and_is_never_a_body_field() {
+    let mut stored = Stored::default();
+    let mut creative = Record::unset(Slot::Creative);
+    creative.provider_id = Some("prov-private".into());
+    creative.model_id = Some("model-p".into());
+    creative.enabled = true;
+    creative.provider_owner = Some(ADMIN_A.into());
+    stored.slots.insert(Slot::Creative, creative);
+    let text = serde_json::to_string(&stored.to_json()).unwrap();
+    assert_eq!(Stored::parse(&text).unwrap(), stored);
+    assert!(Stored::parse(
+        r#"{"version":1,"generation":1,"slots":{"creative":{"providerId":"p","modelId":"m","providerOwner":7}}}"#
+    )
+    .is_err());
+    let e = parse_collection(&one("creative", json!({"providerOwner": "admin-c"}))).unwrap_err();
+    assert_eq!(e.code, "invalid_body");
+    let w = parse_collection(&one("creative", json!({"providerId": null}))).unwrap();
+    let cleared = apply(&stored, &seeds(), &w.patches, &facts());
+    assert_eq!(cleared[&Slot::Creative].provider_owner, None);
+    assert!(cleared[&Slot::Creative].is_unset());
+}
+
+/// R8: `slots` is a reserved provider id: no slot binds to it and no overflow names it, even when
+/// a hand-edited registry row carries it.
+#[test]
+fn r8_slots_is_a_reserved_provider_id() {
+    assert!(reserved_provider("slots"));
+    assert_eq!(RESERVED_PROVIDER_IDS, ["slots"]);
+    let mut f = facts();
+    let mut local = fact("slots", "openai-compatible", false);
+    local.catalogue = models(&[("model-a", "chat")]);
+    let mut cloud = local.clone();
+    cloud.cloud = true;
+    cloud.driver = "openai".into();
+    f.providers.insert(0, local);
+    let check = |body: Value, f: &Facts| {
+        let w = parse_collection(&body).unwrap();
+        let next = apply(&Stored::default(), &seeds(), &w.patches, f);
+        let changed: Vec<Slot> = w.patches.iter().map(|(s, _)| *s).collect();
+        validate(&effective(&next, &seeds()), &changed, f, false)
+    };
+    let e = check(
+        one(
+            "fast_worker",
+            json!({"providerId": "slots", "modelId": "model-a"}),
+        ),
+        &f,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.field.as_deref()),
+        ("unknown_provider", Some("providerId"))
+    );
+    let mut fc = facts();
+    fc.providers.insert(0, cloud);
+    let e = check(
+        one(
+            "creative",
+            json!({"policy": {"overflowOrder": ["cloud:slots"]}}),
+        ),
+        &fc,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "overflow_invalid");
+}
+
+/// The image and 3D slots each take only their own kind (noevia-web#294 `SLOT_MODEL_KINDS`).
+#[test]
+fn the_image_and_3d_slots_take_only_their_own_kind() {
+    let mut f = facts();
+    f.providers[0].catalogue = models(&[("model-i", "image"), ("model-3", "3d")]);
+    let check = |slot: &str, model: &str| {
+        let w = parse_collection(&one(
+            slot,
+            json!({"providerId": "default", "modelId": model}),
+        ))
+        .unwrap();
+        let next = apply(&Stored::default(), &seeds(), &w.patches, &f);
+        let changed: Vec<Slot> = w.patches.iter().map(|(s, _)| *s).collect();
+        validate(&effective(&next, &seeds()), &changed, &f, true).map_err(|e| e.code)
+    };
+    assert_eq!(check("image_gen", "model-i"), Ok(()));
+    assert_eq!(check("image_gen", "model-3"), Err("kind_mismatch"));
+    assert_eq!(check("design_3d", "model-3"), Ok(()));
+    assert_eq!(check("design_3d", "model-i"), Err("kind_mismatch"));
 }
