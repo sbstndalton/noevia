@@ -680,8 +680,8 @@ mod tests {
     /// the work proof's own look sees it, and from then on nobody reads it as absent.
     #[tokio::test]
     async fn a_fresh_look_sees_a_node_that_came_back_since_the_latest_sample() {
-        let addr = dead_port().await;
-        let p = NodePresence::manual(&addr, FAST, &no_procs());
+        let port = Port::new();
+        let p = NodePresence::manual(&port.addr, FAST, &no_procs());
         p.sample_once().await;
         for _ in 0..4 {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -691,7 +691,7 @@ mod tests {
             p.confirm_absent_now(Duration::ZERO).await,
             "still refused: proven"
         );
-        let node = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        let node = port.listen().await;
         assert!(p.reading(), "the cached reading has not seen Node yet");
         assert!(
             !p.confirm_absent_now(Duration::ZERO).await,

@@ -2299,13 +2299,13 @@ async fn planner_plan_card_keeps_no_relay_lease_open_on_deny_or_cancel() {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
-        let port = free_port().await;
+        let port = free_port();
         let r = rig(Opts {
             pipeline: true,
             code_machine: true,
             machine: Some(m),
             relay: true,
-            relay_port: Some(port),
+            relay_port: Some(port.port),
             ..Opts::default()
         })
         .await;
@@ -2357,13 +2357,13 @@ async fn code_relay_revokes_ncr_token_on_cancel_deny_and_crash() {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
-        let port = free_port().await;
+        let port = free_port();
         let r = rig(Opts {
             pipeline: true,
             code_machine: true,
             machine: Some(m),
             relay: true,
-            relay_port: Some(port),
+            relay_port: Some(port.port),
             ..Opts::default()
         })
         .await;
@@ -2529,7 +2529,7 @@ async fn code_relay_revokes_ncr_token_on_timeout() {
 
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let m = machine(Arc::clone(&seen)).await;
-        let relay_port = free_port().await;
+        let relay_port = free_port();
         let target_base = format!("http://127.0.0.1:{}", m.port());
         let target: noevia_server::code_relay::TargetReader = Arc::new(move |_| {
             Some((
@@ -2543,7 +2543,7 @@ async fn code_relay_revokes_ncr_token_on_timeout() {
             ))
         });
         let env = HashMap::from([
-            ("CODE_ENGINE_RELAY_PORT", relay_port.to_string()),
+            ("CODE_ENGINE_RELAY_PORT", relay_port.port.to_string()),
             ("CODE_ENGINE_RELAY_BIND", "127.0.0.1".into()),
             ("CODE_ENGINE_RELAY_HOST", "localhost".into()),
         ]);
@@ -2706,7 +2706,7 @@ async fn code_relay_logs_carry_real_task_id_not_project_id() {
             code_machine: true,
             machine: Some(m),
             relay: true,
-            relay_port: Some(free_port().await),
+            relay_port: Some(free_port().port),
             ..Opts::default()
         })
         .await;
@@ -2742,7 +2742,7 @@ async fn code_relay_logs_carry_real_task_id_not_project_id() {
             code_machine: true,
             machine: Some(m),
             relay: true,
-            relay_port: Some(free_port().await),
+            relay_port: Some(free_port().port),
             ..Opts::default()
         })
         .await;
@@ -2797,7 +2797,7 @@ async fn planner_role_drift_to_another_machine_is_refused_without_running_agent(
             code_machine: true,
             machine: Some(machine_a),
             relay: true,
-            relay_port: Some(free_port().await),
+            relay_port: Some(free_port().port),
             ..Opts::default()
         })
         .await;
@@ -2906,7 +2906,7 @@ async fn booted_code_relay_counts_relayed_requests_as_app_machine_turns() {
             code_machine: true,
             machine: Some(m_addr),
             relay: true,
-            relay_port: Some(free_port().await),
+            relay_port: Some(free_port().port),
             ..Opts::default()
         })
         .await;
