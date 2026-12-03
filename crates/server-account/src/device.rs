@@ -1318,6 +1318,7 @@ mod issuance_tests {
                 origin: Some(ORIGIN.into()),
                 cookie: None,
                 csrf: None,
+                sec_fetch_site: None,
                 authorization: None,
             },
             user_agent: "Synthetic".into(),

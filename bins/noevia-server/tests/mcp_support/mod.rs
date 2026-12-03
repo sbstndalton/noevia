@@ -433,7 +433,17 @@ async fn front_inner(
     for (k, v) in extra {
         env.insert(k, v.clone());
     }
-    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+    // sbstndalton/noevia#3274: the Node-absence proof reads an empty process table, not the build host's
+    // (a `node` running there is not this front's container).
+    let procs = std::env::temp_dir().join(format!("qa-mcp-support-procs-{}", std::process::id()));
+    std::fs::create_dir_all(&procs).unwrap();
+    let presence = Arc::new(noevia_server::node_presence::NodePresence::with_settle(
+        &config.upstream.authority(),
+        noevia_server::node_presence::SETTLE,
+        &procs,
+    ));
+    let app = App::new(config.with_node_presence(presence));
     let source = Arc::new(FixedSource::default());
     if fixed {
         let _ = app.mcp_discovery.set(Some(Arc::new(

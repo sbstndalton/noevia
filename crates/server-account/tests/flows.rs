@@ -132,6 +132,10 @@ struct Browser {
     session: Option<String>,
     csrf: Option<String>,
     ip: String,
+    /// Send no Origin header (a native client, or a browser whose Origin was lost).
+    no_origin: bool,
+    /// The `Sec-Fetch-Site` header, as a browser sends it.
+    fetch_site: Option<String>,
 }
 
 impl Browser {
@@ -164,8 +168,9 @@ fn call(
         creds: Creds {
             cookie: (!cookie.is_empty()).then(|| cookie.join("; ")),
             authorization: None,
-            origin: Some(ORIGIN.into()),
+            origin: (!b.no_origin).then(|| ORIGIN.into()),
             csrf: b.csrf.clone(),
+            sec_fetch_site: b.fetch_site.clone(),
             method: method.into(),
         },
         user_agent: "synthetic-test".into(),
@@ -555,11 +560,13 @@ fn idle_sessions_are_refused_and_swept_while_a_recently_used_one_signs_in() {
         session: Some("raw-six".into()),
         csrf: None,
         ip: "198.51.100.9".into(),
+        ..Browser::default()
     };
     let mut eight = Browser {
         session: Some("raw-eight".into()),
         csrf: None,
         ip: "198.51.100.9".into(),
+        ..Browser::default()
     };
     assert_eq!(
         call(&w, &mut six, "GET", "/api/auth/session", "", T0).0,
@@ -1569,6 +1576,84 @@ fn sign_in_with_rp(w: &World, key: &Key, signed_rp: &str, origin: &str, now: i64
 }
 
 #[test]
+fn cookie_writes_without_an_origin_need_a_same_origin_fetch_site() {
+    // noevia-rs#679. A session write whose Origin is missing is refused when Sec-Fetch-Site says it came
+    // from elsewhere, and passes when it says same-origin. A cross-site Origin is refused as before. A
+    // write with neither header (NoeviaKit's password session) still passes on the CSRF token.
+    let w = world(true);
+    let mut owner = Browser::new("10.0.0.1");
+    setup(&w, &mut owner);
+    let write = |b: &Browser, name: &str| {
+        let mut b = b.clone();
+        let body = format!(r#"{{"displayName":"{name}"}}"#);
+        let (s, v, _) = call(&w, &mut b, "PATCH", "/api/profile", &body, T0 + 2);
+        (s, v["error"].clone())
+    };
+    for site in ["cross-site", "same-site", "none"] {
+        let b = Browser {
+            no_origin: true,
+            fetch_site: Some(site.into()),
+            ..owner.clone()
+        };
+        assert_eq!(
+            write(&b, "qa-x"),
+            (403, "invalid CSRF token".into()),
+            "{site}"
+        );
+    }
+    let same = Browser {
+        no_origin: true,
+        fetch_site: Some("same-origin".into()),
+        ..owner.clone()
+    };
+    assert_eq!(write(&same, "qa-same").0, 200);
+    let native = Browser {
+        no_origin: true,
+        ..owner.clone()
+    };
+    assert_eq!(write(&native, "qa-native").0, 200);
+    let with_origin = Browser {
+        fetch_site: Some("same-origin".into()),
+        ..owner.clone()
+    };
+    assert_eq!(write(&with_origin, "qa-origin").0, 200);
+    // A cross-site Origin is refused whatever Sec-Fetch-Site says.
+    let mut evil = Browser {
+        fetch_site: Some("same-origin".into()),
+        ..owner.clone()
+    };
+    let req = Request {
+        method: "PATCH".into(),
+        path: "/api/profile".into(),
+        creds: Creds {
+            cookie: Some(format!(
+                "cowork_session={}; cowork_csrf={}",
+                evil.session.clone().unwrap(),
+                evil.csrf.clone().unwrap()
+            )),
+            authorization: None,
+            origin: Some("https://evil.example.test".into()),
+            csrf: evil.csrf.take(),
+            sec_fetch_site: evil.fetch_site.take(),
+            method: "PATCH".into(),
+        },
+        user_agent: "synthetic-test".into(),
+        content_type: "application/json".into(),
+        client_ip: "10.0.0.1".into(),
+        body: Body {
+            bytes: br#"{"displayName":"qa-evil"}"#.to_vec(),
+            over: false,
+        },
+    };
+    let Outcome::Reply(r) = w.acct.handle(&req, T0 + 2) else {
+        panic!("passed")
+    };
+    assert_eq!(r.status, 403);
+    let (_, v, _) = call(&w, &mut owner, "GET", "/api/profile", "", T0 + 3);
+    assert_eq!(v["user"]["displayName"], "qa-origin");
+}
+
+#[test]
 fn a_cookie_and_a_device_token_together_are_refused() {
     let w = world(true);
     let mut owner = Browser::new("10.0.0.1");
@@ -1581,6 +1666,7 @@ fn a_cookie_and_a_device_token_together_are_refused() {
             authorization: Some("Bearer nva_synthetic".into()),
             origin: None,
             csrf: None,
+            sec_fetch_site: None,
             method: "GET".into(),
         },
         user_agent: String::new(),
@@ -1922,6 +2008,7 @@ fn a_device_token_is_refused_on_sharing_and_writes_nothing() {
                 authorization: Some(format!("Bearer {token}")),
                 origin: None,
                 csrf: None,
+                sec_fetch_site: None,
                 method: method.into(),
             },
             user_agent: "synthetic-test".into(),
@@ -1999,6 +2086,7 @@ fn framing_preferences_real_device_token_reads_writes_and_respects_disablement()
             authorization: Some(format!("Bearer {token}")),
             origin: None,
             csrf: None,
+            sec_fetch_site: None,
             method: method.into(),
         },
         user_agent: "Synthetic client".into(),

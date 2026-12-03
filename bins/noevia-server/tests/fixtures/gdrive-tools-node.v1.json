@@ -3703,7 +3703,7 @@
      },
      "requests": [],
      "rejected": [],
-     "answer": "ERROR: Google Drive is not connected for this account. Connect it in Settings → Connectors."
+     "answer": "ERROR: Google Drive is not connected for this account. Connect it in Settings → Integrations."
     },
     {
      "at": 1800000000000,
@@ -3725,7 +3725,7 @@
      },
      "requests": [],
      "rejected": [],
-     "answer": "ERROR: Google Drive is not connected for this account. Connect it in Settings → Connectors."
+     "answer": "ERROR: Google Drive is not connected for this account. Connect it in Settings → Integrations."
     },
     {
      "at": 1800000000000,

@@ -629,3 +629,44 @@ fn a_row_left_stale_by_a_crash_is_repaired_by_the_next_write_and_a_missing_file_
         .pages
         .is_empty());
 }
+
+/// noevia-rs#854: a search reads page content after letting go of the account's lock, so a write
+/// to the account is never kept waiting by a search reading up to its budget. A page file that is
+/// a pipe holds the search mid-read for as long as the test likes.
+#[cfg(unix)]
+#[test]
+fn a_search_reads_pages_without_holding_the_account_lock() {
+    use std::io::Write as _;
+    let (_t, s) = store();
+    let sp = space(&s, "Notes");
+    let slow = s
+        .create_page(&sp, "slow", "placeholder", SAVED_BY_YOU)
+        .unwrap()
+        .page;
+    let file = s.space_dir(&sp).join(format!("{}.md", slow.id));
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&file)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let searcher = {
+        let (s, sp) = (s.clone(), sp.clone());
+        std::thread::spawn(move || s.list_pages(&sp, Some("needle"), None, 0, None))
+    };
+    // Opening the pipe to write waits until the search has opened it to read: it is reading now.
+    let mut pipe = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+    let started = std::time::Instant::now();
+    let meanwhile = s.create_page(&sp, "meanwhile", "written during the search", SAVED_BY_YOU);
+    let waited = started.elapsed();
+    pipe.write_all(b"the needle is here").unwrap();
+    drop(pipe);
+    let found = searcher.join().unwrap().unwrap();
+    assert!(meanwhile.is_ok(), "a write during a search: {meanwhile:?}");
+    assert!(
+        waited < LOCK_WAIT / 2,
+        "the write waited {waited:?} for the search"
+    );
+    let ids: Vec<&str> = found.pages.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, [slow.id.as_str()]);
+}

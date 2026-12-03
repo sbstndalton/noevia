@@ -34,8 +34,8 @@ pub const MAX_READ: usize = 64 * 1024;
 const JSON_CAP: usize = 8 * 1024 * 1024;
 const FIELDS: &str = "id,name,mimeType,size,modifiedTime,createdTime,webViewLink,trashed,version";
 const UNREACHABLE: &str = "Google Drive could not be reached.";
-const NOT_CONNECTED: &str =
-    "ERROR: Google Drive is not connected for this account. Connect it in Settings → Connectors.";
+pub(crate) const NOT_CONNECTED: &str =
+    "ERROR: Google Drive is not connected for this account. Connect it in Settings → Integrations.";
 /// core `describeTarget`'s refusal of an id that is not Drive's.
 const NOT_A_FILE_ID_TAIL: &str = " is not a Google Drive file id. The Google Drive tools only change files in the connected Google Drive; to change a file uploaded to this project, use the project file tools (project_append_file or project_replace_text)";
 /// The longest chat or exchange key taken (Node's are ids).
