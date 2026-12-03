@@ -965,7 +965,7 @@ fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
 }
 
 #[test]
-fn diary_no_pin_on_cloud_turn_with_diary_selected() {
+fn diary_pins_on_cloud_turn_with_diary_selected() {
     let project = JValue::obj([("toolsMode", JValue::Str("auto".to_string()))]);
     let mk_box = |id: &str, tool_name: &str| Toolbox {
         id: id.to_string(),
@@ -1036,15 +1036,17 @@ fn diary_no_pin_on_cloud_turn_with_diary_selected() {
     )
     .unwrap();
     assert!(offered.routing.routed);
+    // chat.cjs gates only the carry branch on `automaticLocal`: a Diary message pins it on a
+    // cloud turn whose selection still holds the Diary (#861).
     assert!(
-        !offered.routing.ids.iter().any(|id| id == "diary"),
-        "cloud turn must not pin diary: {:?}",
+        offered.routing.ids.iter().any(|id| id == "diary"),
+        "a Diary message pins diary on a cloud turn, as Node does: {:?}",
         offered.routing.ids
     );
 }
 
 #[test]
-fn diary_no_pin_in_manual_mode() {
+fn diary_pins_in_manual_mode() {
     let project = JValue::obj([("toolsMode", JValue::Str("manual".to_string()))]);
     let mk_box = |id: &str, tool_name: &str| Toolbox {
         id: id.to_string(),
@@ -1115,9 +1117,10 @@ fn diary_no_pin_in_manual_mode() {
     )
     .unwrap();
     assert!(offered.routing.routed);
+    // chat.cjs has no Automatic guard on the pin: a Manual project the router runs on pins it too.
     assert!(
-        !offered.routing.ids.iter().any(|id| id == "diary"),
-        "manual mode must not pin diary: {:?}",
+        offered.routing.ids.iter().any(|id| id == "diary"),
+        "a Diary message pins diary in Manual mode, as Node does: {:?}",
         offered.routing.ids
     );
 }

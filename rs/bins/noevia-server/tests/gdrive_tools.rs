@@ -1024,3 +1024,76 @@ async fn octet_stream_textual_update_keeps_content_type() {
         patch.headers
     );
 }
+
+// #861 R-b: a Drive file whose metadata carries an empty MIME type is written back as
+// `text/plain; charset=UTF-8` (no bare `; charset=UTF-8` header).
+#[tokio::test]
+async fn empty_mime_update_sends_text_plain_content_type() {
+    let (_d, up, f) = connected_front(true).await;
+    up.set(move |r: &Seen| {
+        let path = r.path.split('?').next().unwrap_or("");
+        match (r.method.as_str(), path) {
+            ("POST", "/token") => {
+                reply("200 OK", r#"{"access_token":"access-1","expires_in":3600}"#)
+            }
+            ("GET", "/drive/v3/files/empty-md") if r.path.contains("alt=media") => (
+                Duration::ZERO,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
+            ),
+            ("GET", "/drive/v3/files/empty-md") => reply(
+                "200 OK",
+                r#"{"id":"empty-md","name":"note.md","mimeType":"","size":"5","version":"1"}"#,
+            ),
+            ("PATCH", "/upload/drive/v3/files/empty-md") => reply(
+                "200 OK",
+                r#"{"id":"empty-md","name":"note.md","mimeType":"","version":"2"}"#,
+            ),
+            _ => reply("404 Not Found", ""),
+        }
+    });
+
+    let (st, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool(
+            "drive_read_file",
+            r#"{"fileId":"empty-md"}"#,
+            "ex-upd-empty",
+        ),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["text"], "note.md:\nhello");
+
+    let (st, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool(
+            "drive_update_file",
+            r#"{"fileId":"empty-md","content":"updated text"}"#,
+            "ex-upd-empty",
+        ),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["text"], "Updated note.md (id empty-md).");
+
+    let requests = up.seen();
+    let patch = requests
+        .iter()
+        .find(|r| r.method == "PATCH")
+        .expect("PATCH request");
+    let headers = patch.headers.to_ascii_lowercase();
+    assert!(
+        headers.contains("content-type: text/plain; charset=utf-8"),
+        "expected text/plain content-type for an empty MIME type, got:\n{}",
+        patch.headers
+    );
+    assert!(
+        !headers.contains("content-type: ; charset"),
+        "no bare charset content-type:\n{}",
+        patch.headers
+    );
+}
