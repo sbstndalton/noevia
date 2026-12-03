@@ -99,6 +99,7 @@ impl Backend {
                     model: model.name.clone(),
                     pgid: pgid.as_raw(),
                     start: procs::stat(pgid.as_raw()).map(|(_, start)| start),
+                    boot: procs::boot_id(),
                 },
             );
         }

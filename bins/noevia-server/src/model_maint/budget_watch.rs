@@ -1090,8 +1090,13 @@ impl Io for NativeIo {
             return Some(false);
         }
         // #2356: coordinated preemption, never waiting: the maintenance owner is fenced and told before the
-        // engine can lose the model under it.
-        self.maint.preempt_maintenance();
+        // engine can lose the model under it. noevia-rs#862: the model-loader is told too (bounded), so a
+        // models.ini write of the owner still on its way is refused.
+        if self.maint.preempt_maintenance() && !self.maint.send_write_fence().await {
+            (self.log)(&format!(
+                "{LOG_PREFIX}the model-loader did not confirm the write fence; unloading anyway"
+            ));
+        }
         let admin = self.gate.as_ref().and_then(|g| g.admin_header());
         let reply = match admin {
             // `forcedUnload(model, 60000)`: the admin header and `force` for the gate.
