@@ -1,0 +1,21 @@
+[package]
+name = "chat-egress"
+version = "0.1.0"
+description = "One pure per-call tool egress gate and cloud hold for a chat turn (#844): noevia-core chat.cjs's egressToolRefusal (the ungranted-cloud private-tool backstop, then provider-egress's Diary and storage rules) and holdForCloud (routing-modes pre-rules on a cloud route's tool results), replayed on recorded Node output. Fails closed; nothing calls it yet."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# toolRefusal / external_strict: the same crate core's dav-parse.wasm runs for provider-egress.cjs (workspace crate).
+provider-egress = { path = "../provider-egress" }
+# Tool-call arguments as provider-egress reads them (workspace crate).
+prompt-framing = { path = "../prompt-framing" }
+# The hold's log entry (JValue) and the code units of a JS string (workspace crate).
+js-json = { path = "../js-json" }
+# routing-modes.cjs preRule (moved from chat-prepare). MIT OR Apache-2.0; already in Cargo.lock.
+regex = "=1.13.1"
