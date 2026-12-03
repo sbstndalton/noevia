@@ -330,6 +330,14 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     fn confirm_call(&self) -> impl Future<Output = bool> + Send {
         self.inner.confirm_call()
     }
+    /// #3570's prefetch-answer switch and the turn's `[stages]` line are the inner host's too: the trait
+    /// defaults (`true`, stderr) would override the front's own answer and log on a provider turn (#838).
+    fn answer_from_prefetch(&self) -> bool {
+        self.inner.answer_from_prefetch()
+    }
+    fn stage_log(&self, line: &str) {
+        self.inner.stage_log(line);
+    }
     fn write_target(
         &self,
         name: &str,

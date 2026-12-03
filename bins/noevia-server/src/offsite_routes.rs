@@ -1289,7 +1289,7 @@ pub async fn serve(
             }
             service
                 .drive
-                .disconnect(Slot::Backup)
+                .disconnect(Slot::Backup, None)
                 .await
                 .map(|g| g.to_js(true))
         }
