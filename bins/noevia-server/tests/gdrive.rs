@@ -1796,3 +1796,228 @@ async fn a_claimed_backup_slot_raises_no_flag() {
         assert_no_slot_secrets(&view);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// #804: the backup slot's owner, under the slot lock and against a pending sign-in.
+
+fn plant_backup(dir: &std::path::Path, owner: &str, refresh: &str, at: u8) {
+    std::fs::write(
+        dir.join("google-drive.sealed"),
+        backup_sealer()
+            .seal(
+                format!(r#"{{"refreshToken":"{refresh}","email":null,"connectedAt":{at},"owner":"{owner}"}}"#)
+                    .as_bytes(),
+                &[at; 12],
+            )
+            .unwrap(),
+    )
+    .unwrap();
+}
+
+/// A front whose backup slot is usable, over a fresh data directory.
+async fn backup_front(
+    up: &Upstream,
+    more: &[(&str, String)],
+) -> (tempfile::TempDir, tempfile::TempDir, Front) {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let backups = root.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let key = root.path().join("backup.key");
+    std::fs::write(&key, format!("{BACKUP_KEY_HEX}\n")).unwrap();
+    let mut env = vec![
+        ("OFFSITE_BACKUP_DIR", backups.display().to_string()),
+        ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
+        ("NOEVIA_FEATURE_OFFSITE_BACKUP", "1".to_string()),
+    ];
+    env.extend(more.iter().cloned());
+    let f = front(d.path(), &up.base(), &env).await;
+    (d, root, f)
+}
+
+/// The synthetic Google for the race: a refresh answers after `delay` with an access token named after the
+/// refresh token it was given (`r-a` -> `access-a`), and the Drive list answers.
+fn slow_google(up: &Upstream, delay: Duration) {
+    up.set(move |r: &Seen| {
+        let path = r.path.split('?').next().unwrap_or("");
+        match (r.method.as_str(), path) {
+            ("POST", "/token") if r.body.contains("grant_type=refresh_token") => {
+                let who = if r.body.contains("refresh_token=r-c") {
+                    "c"
+                } else {
+                    "a"
+                };
+                let (_, text) = reply(
+                    "200 OK",
+                    &format!(r#"{{"access_token":"access-{who}","expires_in":3600}}"#),
+                );
+                (delay, text)
+            }
+            ("GET", "/drive/v3/files") => reply("200 OK", r#"{"files":[]}"#),
+            ("POST", "/revoke") => reply("200 OK", "{}"),
+            _ => reply("404 Not Found", ""),
+        }
+    });
+}
+
+/// R1: A asks for the backup slot's token while another refresh holds the slot lock; meanwhile administrator
+/// C's sign-in replaces the saved connection. A's waiter re-reads the record under the lock and must not be
+/// given C's token, on the internal session operation or (`tool`) the chat tools' path.
+async fn owner_change_while_waiting(tool: bool) -> (u16, serde_json::Value, Upstream) {
+    let up = upstream().await;
+    slow_google(&up, Duration::from_millis(1500));
+    let (d, _root, f) = backup_front(&up, &[("NOEVIA_RUST_DRIVE_TOOLS", "1".to_string())]).await;
+    plant_backup(d.path(), A, "r-a", 5);
+    let (addr, token) = (f.store, STORE_TOKEN);
+    let first = tokio::spawn(async move {
+        store(
+            addr,
+            SESSION,
+            token,
+            &format!(r#"{{"user":"{A}","admin":true}}"#),
+        )
+        .await
+    });
+    up.wait_for("/token", 1).await;
+    let second = tokio::spawn(async move {
+        if tool {
+            store(
+                addr,
+                "gdrive/tool",
+                token,
+                &format!(
+                    r#"{{"user":"{A}","admin":true,"name":"drive_search_files","arguments":{{"query":"qa"}},"exchangeKey":"ex-804","cap":8000}}"#
+                ),
+            )
+            .await
+        } else {
+            store(
+                addr,
+                SESSION,
+                token,
+                &format!(r#"{{"user":"{A}","admin":true}}"#),
+            )
+            .await
+        }
+    });
+    // The second request is past its owner check and waits on the slot lock; C's sign-in lands.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    plant_backup(d.path(), C, "r-c", 6);
+    let (s1, b1) = first.await.unwrap();
+    assert_ne!(b1["accessToken"], "access-c", "{s1} {b1}");
+    let (s, b) = second.await.unwrap();
+    (s, b, up)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiter_on_the_backup_slot_lock_is_not_given_the_next_owners_token() {
+    let (s, b, _up) = owner_change_while_waiting(false).await;
+    assert_eq!(
+        (s, b["code"].as_str(), b["accessToken"].is_null()),
+        (409, Some("disconnected"), true),
+        "{b}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_tool_waiting_on_the_backup_slot_lock_never_sends_the_next_owners_token() {
+    let (s, b, up) = owner_change_while_waiting(true).await;
+    assert_eq!(s, 200, "{b}");
+    assert!(
+        !up.seen()
+            .iter()
+            .any(|r| r.headers.contains("authorization: bearer access-c")),
+        "C's token reached Drive for A: {b}"
+    );
+    assert!(!b.to_string().contains("access-c"), "{b}");
+}
+
+/// A front with A's saved backup connection and administrator C's backup sign-in pending over it.
+async fn pending_over_saved() -> (tempfile::TempDir, tempfile::TempDir, Front, Upstream) {
+    let up = upstream().await;
+    install_oauth(&up, "admin2@example.test", Duration::ZERO);
+    let (d, root, f) = backup_front(&up, &[("NOEVIA_RUST_DRIVE_TOOLS", "1".to_string())]).await;
+    plant_backup(d.path(), A, "r-a", 5);
+    start_pending(&f).await;
+    (d, root, f, up)
+}
+
+async fn start_pending(f: &Front) {
+    let r = send(
+        f.addr,
+        "POST",
+        "/api/admin/offsite-backup/google/connect",
+        ADMIN2,
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.json()["state"], "pending", "{}", r.text);
+}
+
+/// R3: C's chat tools during the pending sign-in never reach Drive with A's token.
+#[tokio::test]
+async fn a_pending_backup_sign_in_gets_no_drive_through_the_chat_tools() {
+    let (_d, _root, f, up) = pending_over_saved().await;
+    let (s, t) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &format!(
+            r#"{{"user":"{C}","admin":true,"name":"drive_search_files","arguments":{{"query":"qa"}},"exchangeKey":"ex-804c","cap":8000}}"#
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{t}");
+    assert_eq!(
+        refresh_bodies(&up).len(),
+        0,
+        "no refresh of A's token for C: {t}"
+    );
+    assert_eq!(up.count("/drive/"), 0, "nothing reached Drive for C: {t}");
+}
+
+/// R2: the backup-copy setting stays the saved owner's while C's sign-in is pending.
+#[tokio::test]
+async fn a_pending_backup_sign_in_cannot_change_the_backup_copy_setting() {
+    let (_d, _root, f, _up) = pending_over_saved().await;
+    let r = send(f.addr, "PUT", BACKUP_COPY, ADMIN2, r#"{"enabled":true}"#).await;
+    assert_eq!(r.status, 403, "{}", r.text);
+}
+
+/// R2: while C's backup sign-in is pending over A's saved connection, C may cancel only their own sign-in: a
+/// disconnect (Connectors route, then the internal operation) leaves A's refresh token unrevoked and saved.
+#[tokio::test]
+async fn a_pending_backup_sign_in_can_only_cancel_itself() {
+    let (d, _root, f, up) = pending_over_saved().await;
+    let r = send(f.addr, "POST", DISCONNECT, ADMIN2, "").await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(up.count("/revoke"), 0, "A's refresh token was revoked by C");
+    let saved = read_backup_file(d.path()).expect("A's connection is still saved");
+    assert_eq!(
+        (&saved["owner"], &saved["refreshToken"]),
+        (&j(&format!("\"{A}\"")), &j("\"r-a\""))
+    );
+    let (s, v) = gdrive_view(&f, ADMIN2).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(
+        !v.to_string().contains("ABCD-EFGH"),
+        "C's sign-in was cancelled: {v}"
+    );
+    // The internal disconnect operation by C, during a new pending sign-in: the same.
+    start_pending(&f).await;
+    let (s, v) = store(
+        f.store,
+        "gdrive/disconnect",
+        STORE_TOKEN,
+        &format!(r#"{{"user":"{C}","admin":true}}"#),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(up.count("/revoke"), 0, "A's refresh token was revoked by C");
+    assert_eq!(read_backup_file(d.path()).expect("still saved")["owner"], A);
+    // A, the saved owner, still has the connection and its token.
+    let (s, t) = session(&f, A, true, None).await;
+    assert_eq!(s, 200, "{t}");
+}

@@ -156,6 +156,10 @@ struct Fake {
     idles: Mutex<Vec<Option<u64>>>,
     /// What `confirm_call` answers: false = the call's card was answered late and the chat has moved on.
     stale: Mutex<bool>,
+    /// What `answer_from_prefetch` answers, negated: true = this host wants the earlier tool rounds back.
+    no_prefetch_answer: Mutex<bool>,
+    /// The `[stages]` lines `stage_log` was given.
+    stages: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -324,6 +328,12 @@ impl Host for Fake {
     async fn confirm_call(&self) -> bool {
         self.call("confirm_call");
         !*self.stale.lock().unwrap()
+    }
+    fn answer_from_prefetch(&self) -> bool {
+        !*self.no_prefetch_answer.lock().unwrap()
+    }
+    fn stage_log(&self, line: &str) {
+        self.stages.lock().unwrap().push(line.to_owned());
     }
     async fn revoke_grant(&self, _c: Option<&str>) {}
     fn audit(&self, event: &str, _d: &JValue) {
@@ -1075,6 +1085,37 @@ fn confirm_call_is_the_inner_hosts() {
     assert_eq!(
         inner.calls(),
         vec!["confirm_call".to_string(), "confirm_call".to_string()]
+    );
+}
+
+/// #838: the prefetch-answer switch and the turn's `[stages]` line (#3570) are the inner host's through the
+/// wrapper; the trait defaults (`true`, stderr) must not stand in for the front's own answer and log.
+#[test]
+fn answer_from_prefetch_and_stage_log_are_the_inner_hosts() {
+    let r = row("https://qa-provider.example/v1/", false);
+    let t = resolved(&r);
+    let inner = Fake::new(vec![]);
+    let rows = ScriptRows::steady(&r);
+    let host = ProviderHost::new(&inner, &rows, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+    assert!(host.answer_from_prefetch());
+    *inner.no_prefetch_answer.lock().unwrap() = true;
+    assert!(
+        !host.answer_from_prefetch(),
+        "a host that turned the prefetch answer off keeps it off through the wrapper"
+    );
+    host.stage_log("[stages] qa-prefetch=3ms");
+    assert_eq!(
+        *inner.stages.lock().unwrap(),
+        vec!["[stages] qa-prefetch=3ms".to_string()]
+    );
+    // A whole turn through the wrapper writes its one timing line to the inner host.
+    let inner = Fake::new(vec![stream(reply_stream(), Tail::End)]);
+    let host = ProviderHost::new(&inner, &rows, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+    assert_eq!(run_on(&host, &frame(&t.url, false, false)), Ended::Done);
+    let stages = inner.stages.lock().unwrap().clone();
+    assert!(
+        stages.len() == 1 && stages[0].starts_with("[stages]"),
+        "{stages:?}"
     );
 }
 
