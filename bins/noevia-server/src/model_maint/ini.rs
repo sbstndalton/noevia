@@ -403,7 +403,18 @@ impl Store {
 
     /// `commitReconciled`: settles an uncertain model-loader write by reading the file back (#339).
     pub async fn commit_reconciled(&self, c: &Candidate, backup: bool) -> Result<(), IniError> {
-        let err = match self.commit(c, backup).await {
+        self.commit_reconciled_if(c, backup, std::sync::Arc::new(|| true))
+            .await
+    }
+
+    /// [`Self::commit_reconciled`], written only while `allowed` (a maintenance hold's write fence).
+    pub(super) async fn commit_reconciled_if(
+        &self,
+        c: &Candidate,
+        backup: bool,
+        allowed: WriteAllowed,
+    ) -> Result<(), IniError> {
+        let err = match self.commit_if(c, backup, allowed).await {
             Ok(()) => return Ok(()),
             Err(e) => e,
         };
