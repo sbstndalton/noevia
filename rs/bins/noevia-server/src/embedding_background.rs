@@ -250,7 +250,10 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
         drop(l);
-        let p = Arc::new(NodePresence::manual(&addr, Duration::from_millis(200)));
+        // An empty process table (noevia-rs#871 gave NodePresence a procs root), so the build host's own processes never count.
+        let procs = std::env::temp_dir().join(format!("qa-embedding-bg-procs-{}", std::process::id()));
+        std::fs::create_dir_all(&procs).unwrap();
+        let p = Arc::new(NodePresence::manual(&addr, Duration::from_millis(200), &procs));
         p.sample_once().await;
         for _ in 0..4 {
             tokio::time::sleep(Duration::from_millis(80)).await;

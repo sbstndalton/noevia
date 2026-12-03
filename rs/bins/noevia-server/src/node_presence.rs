@@ -643,7 +643,7 @@ mod tests {
     #[tokio::test]
     async fn a_fresh_look_sees_a_node_that_came_back_since_the_latest_sample() {
         let addr = dead_port().await;
-        let p = NodePresence::manual(&addr, FAST);
+        let p = NodePresence::manual(&addr, FAST, &no_procs());
         p.sample_once().await;
         for _ in 0..4 {
             tokio::time::sleep(Duration::from_millis(100)).await;
