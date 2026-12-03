@@ -18,8 +18,10 @@
 //!   (administrators): CAS on the file's `generation`, validated, staged and fsynced, then renamed
 //!   over the file under one per-instance mutex; a refusal writes nothing. A single-slot reset runs
 //!   the whole-table rules a write runs (R1). Reset-all writes an empty set at the next generation
-//!   rather than deleting the file, so the generation never goes back (R2). The next write sweeps
-//!   staged files an earlier process left behind (R7).
+//!   rather than deleting the file, so the generation never goes back (R2). A file at the top of
+//!   the range refuses every write, reset-all included, with `generation_exhausted` (R6, #892; the
+//!   manual recovery is in the `provider_slots` crate docs). The next write sweeps staged files
+//!   another process left behind over a minute ago (R7, #892 R5).
 //! - `GET /api/providers/slots/status` (signed in): each slot's state from configuration and the
 //!   engine facts already cached in this process. It never probes the engine or a provider.
 //!
@@ -268,7 +270,7 @@ async fn commit(app: &Arc<App>, data_dir: PathBuf, who: Who, change: Change) -> 
                     Change::ResetAll(_) => {
                         let next = damaged_generation(&data_dir)
                             .checked_add(1)
-                            .ok_or_else(damaged_error)?;
+                            .ok_or_else(SlotError::generation_exhausted)?;
                         write_file(&data_dir, &empty(next, &who))
                             .map_err(|()| SlotError::new("write_failed", "Internal error"))?;
                         fresh_view(&app2, &data_dir, &who)
@@ -285,7 +287,9 @@ async fn commit(app: &Arc<App>, data_dir: PathBuf, who: Who, change: Change) -> 
                 return Err(SlotError::stale(current));
             }
             // A hand-edited generation at the top of the range is refused, never wrapped (R6).
-            let generation = current.checked_add(1).ok_or_else(damaged_error)?;
+            let generation = current
+                .checked_add(1)
+                .ok_or_else(SlotError::generation_exhausted)?;
             let next_slots = match &change {
                 Change::Put(w, force) => {
                     let next = ps::apply(&ctx.stored, &ctx.seeds, &w.patches, &ctx.facts);
@@ -301,6 +305,7 @@ async fn commit(app: &Arc<App>, data_dir: PathBuf, who: Who, change: Change) -> 
                 Change::Reset(_, slot) => {
                     let mut next = ctx.stored.slots.clone();
                     next.remove(slot);
+                    ps::record_owners(&mut next, &ctx.facts);
                     ps::validate_table(&ps::effective(&next, &ctx.seeds))?;
                     next
                 }
@@ -404,9 +409,15 @@ fn staged_pid(name: &str) -> Option<u32> {
     pid.parse().ok()
 }
 
+/// How old another process's staged file must be before it is swept: a write stages, fsyncs and
+/// renames in well under this, so a younger file may be another live process's in-flight write.
+const STAGED_ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Removes staged files another process of this writer left behind (a crash between staging and
 /// the rename). Runs under the writer mutex; this process's own staged files are always removed
-/// on failure, and only this exact name pattern is touched.
+/// on failure, and only this exact name pattern is touched. Two processes can share one data
+/// directory during an overlapping restart, so a file is swept only once its modification time is
+/// over [`STAGED_ORPHAN_AGE`] old (noevia-rs#892 R5); one dated in the future is kept.
 fn sweep_staged(data_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(data_dir) else {
         return;
@@ -418,7 +429,16 @@ fn sweep_staged(data_dir: &Path) {
             .to_str()
             .and_then(staged_pid)
             .is_some_and(|pid| pid != own);
-        if orphan && entry.file_type().is_ok_and(|t| t.is_file()) {
+        if !orphan || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let aged = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > STAGED_ORPHAN_AGE);
+        if aged {
             let _ = std::fs::remove_file(entry.path());
         }
     }

@@ -6,6 +6,16 @@
 //! file and the engine facts and passes them in; nothing here touches a file, the network or a
 //! clock. Model ids are opaque: nothing here parses, matches or branches on one, and a model's kind
 //! comes only from server metadata ([`CatalogueModel::kind`]).
+//!
+//! # A file at the top of its generation range
+//!
+//! Every write stores `generation + 1`, and the generation never goes back or wraps. A file whose
+//! `generation` is `u64::MAX` (only a hand edit gets there) therefore refuses every write, a
+//! confirmed reset-all included, with `500 generation_exhausted`; reads still work. To recover:
+//! stop the server, keep a copy of `provider-slots.json`, then either set its `generation` to a
+//! small number or remove the file (every slot then reads as seeded, at generation 0), and start
+//! the server again. Open settings pages hold the old generation, so their next save is a `409`
+//! and they reload.
 
 mod error;
 mod schema;
@@ -149,7 +159,8 @@ pub fn effective(stored: &BTreeMap<Slot, Record>, seeds: &Seeds) -> BTreeMap<Slo
 /// Applies a write's patches over the current rows. A patched slot that was only seeded starts
 /// from its seed, so the stored record is the whole row the admin saw plus the change. A patch that
 /// names a provider row private to the writer ([`Facts::viewer`]) binds the slot to that account
-/// (see [`effective_slot_for`]).
+/// (see [`effective_slot_for`]), and the writer's legacy bindings are recorded as theirs
+/// ([`record_owners`]).
 pub fn apply(
     stored: &Stored,
     seeds: &Seeds,
@@ -173,7 +184,26 @@ pub fn apply(
         }
         next.insert(*slot, record);
     }
+    record_owners(&mut next, facts);
     next
+}
+
+/// Records the writer as the owner of every binding that has none and names one of the writer's
+/// own private rows (noevia-rs#892 R2): bindings written before the owner was recorded (#890).
+/// Only the row's owner sees a private row, so the writer is unambiguous; another account's write
+/// leaves the binding as it is. Every write runs it, single-slot resets included.
+pub fn record_owners(slots: &mut BTreeMap<Slot, Record>, facts: &Facts) {
+    for record in slots.values_mut() {
+        if record.provider_owner.is_none()
+            && record
+                .provider_id
+                .as_deref()
+                .and_then(|pid| facts.provider(pid))
+                .is_some_and(|p| p.private)
+        {
+            record.provider_owner = Some(facts.viewer.clone());
+        }
+    }
 }
 
 /// Who answers one slot for one account.
@@ -194,9 +224,11 @@ pub enum SlotView<'a> {
 /// exactly like a provider id that does not exist, so nothing tells them the row exists.
 ///
 /// `facts` are the account's own: its provider view (the default row, shared rows and its own
-/// private rows) and `facts.viewer` its id. A private row is served only when the record names the
-/// account as its owner; a record without an owner (written before this rule) serves nobody until
-/// an administrator binds it again.
+/// private rows) and `facts.viewer` its id. A record that names another account as its owner never
+/// serves this one. A record without an owner (written before #890) on a private row in this view
+/// names this account's own row, which only its owner can see, so it serves them (noevia-rs#892
+/// R2) and their next write records them ([`record_owners`]); for anyone else the id is absent
+/// from their view and the slot is unavailable.
 pub fn effective_slot_for<'a>(record: &Record, facts: &'a Facts) -> SlotView<'a> {
     let Some(pid) = record.provider_id.as_deref() else {
         return SlotView::Unset;
@@ -209,10 +241,8 @@ pub fn effective_slot_for<'a>(record: &Record, facts: &'a Facts) -> SlotView<'a>
         return SlotView::Unavailable;
     }
     match facts.provider(pid).filter(|p| p.selectable) {
-        Some(p) if !p.private || record.provider_owner.as_deref() == Some(&facts.viewer) => {
-            SlotView::Serves(p)
-        }
-        _ => SlotView::Unavailable,
+        Some(p) => SlotView::Serves(p),
+        None => SlotView::Unavailable,
     }
 }
 

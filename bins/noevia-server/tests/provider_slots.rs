@@ -7,6 +7,9 @@
 //! problems (R1), the generation never goes back (R2), CSRF, `Sec-Fetch-Site`, device tokens and
 //! the trailing slash (R3, R9), the private-provider policy (R4), auth before 405 (R5), a
 //! generation at the top of its range (R6) and the sweep of orphaned staged files (R7).
+//! noevia-rs#892: legacy private bindings belong to the row's owner (R2), private bindings are
+//! redacted for everyone else (R3), `providerOwner` is never a body field (R4), only aged staged
+//! files are swept (R5) and the top generation is `generation_exhausted` (R6).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -1140,6 +1143,10 @@ async fn r4_a_private_provider_serves_only_its_owner() {
     );
     assert_eq!(row(&other.body, "creative")["driver"], Value::Null);
     assert_eq!(row(&other.body, "creative")["modelKnown"], Value::Null);
+    // #892 R3: nor its provider or model.
+    assert_eq!(row(&other.body, "creative")["providerId"], Value::Null);
+    assert_eq!(row(&other.body, "creative")["modelId"], Value::Null);
+    assert!(!other.body.to_string().contains(&private_id));
     let edit = send(
         f.addr,
         "PUT",
@@ -1185,7 +1192,7 @@ async fn r6_a_generation_at_the_top_of_its_range_is_never_wrapped() {
         let w = put(&f, &path, body).await;
         assert_eq!(
             (w.status, &w.body["code"]),
-            (500, &json!("slots_damaged")),
+            (500, &json!("generation_exhausted")),
             "{path}"
         );
     }
@@ -1196,11 +1203,23 @@ async fn r6_a_generation_at_the_top_of_its_range_is_never_wrapped() {
         let d = delete(&f, &path).await;
         assert_eq!(
             (d.status, &d.body["code"]),
-            (500, &json!("slots_damaged")),
+            (500, &json!("generation_exhausted")),
             "{path}"
         );
     }
     assert_eq!(std::fs::read_to_string(file_of(&f)).unwrap(), text);
+    // #892 R6: a confirmed reset-all of a damaged file that still shows the top generation is
+    // refused the same way (the manual recovery is in the provider-slots crate docs).
+    let damaged = format!(r#"{{"version":1,"generation":{top},"slots":{{"creative":7}}}}"#);
+    std::fs::write(file_of(&f), &damaged).unwrap();
+    let r = get(&f, SLOTS, ADMIN).await;
+    assert_eq!((r.status, &r.body["code"]), (500, &json!("slots_damaged")));
+    let d = delete(&f, "/api/providers/slots?generation=0&confirm=all").await;
+    assert_eq!(
+        (d.status, &d.body["code"]),
+        (500, &json!("generation_exhausted"))
+    );
+    assert_eq!(std::fs::read_to_string(file_of(&f)).unwrap(), damaged);
 }
 
 /// R7: the next write sweeps staged files a crashed process left, by their exact name only.
@@ -1223,6 +1242,7 @@ async fn r7_orphaned_staged_files_are_swept_by_exact_name() {
     ];
     for name in orphans.iter().chain(keep.iter()) {
         std::fs::write(dir.path().join(name), b"x").unwrap();
+        age(&dir.path().join(name), 120);
     }
     // Reads never sweep.
     assert_eq!(get(&f, SLOTS, ADMIN).await.status, 200);
@@ -1235,4 +1255,183 @@ async fn r7_orphaned_staged_files_are_swept_by_exact_name() {
     for name in keep {
         assert!(dir.path().join(name).exists(), "{name} was removed");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// noevia-rs#892.
+
+/// Sets `path`'s modification time `secs` seconds into the past.
+fn age(path: &Path, secs: u64) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(secs))
+        .unwrap();
+}
+
+/// The administrator's private provider row, created through the registry.
+async fn private_row(f: &Front) -> String {
+    let created = send(
+        f.addr,
+        "POST",
+        "/api/providers",
+        ADMIN,
+        r#"{"label":"Private box","baseUrl":"http://127.0.0.1:9/v1","driver":"openai-compatible"}"#,
+    )
+    .await;
+    assert_eq!(created.status, 200, "{}", created.body);
+    created.body["id"].as_str().unwrap().to_owned()
+}
+
+fn stored(f: &Front) -> Value {
+    serde_json::from_slice(&std::fs::read(file_of(f)).unwrap()).unwrap()
+}
+
+/// R2: a slot bound to a private row before the owner was recorded is its row owner's: they see
+/// it normally and their next write records them; another administrator and a member still get
+/// the missing view, and their writes record nobody.
+#[tokio::test]
+async fn r2_a_legacy_private_binding_belongs_to_the_rows_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    seed_second_admin(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let private_id = private_row(&f).await;
+    let w = put(
+        &f,
+        SLOTS,
+        json!({"generation": 0, "slots": {"creative": {"providerId": private_id, "modelId": "model-p"}}}),
+    )
+    .await;
+    assert_eq!(w.status, 200, "{}", w.body);
+    // The file as #890 wrote it: no owner on the binding.
+    let mut doc = stored(&f);
+    doc["slots"]["creative"]
+        .as_object_mut()
+        .unwrap()
+        .remove("providerOwner")
+        .unwrap();
+    std::fs::write(file_of(&f), doc.to_string()).unwrap();
+
+    let mine = get(&f, SLOTS, ADMIN).await;
+    let c = row(&mine.body, "creative");
+    assert_eq!(c["problems"], json!([]), "{c}");
+    assert_eq!(c["providerId"], json!(private_id));
+    assert_eq!(c["modelId"], "model-p");
+    assert_eq!(c["driver"], "openai-compatible");
+    let other = get(&f, SLOTS, ADMIN2).await;
+    let c = row(&other.body, "creative");
+    assert_eq!(c["problems"], json!(["provider_missing"]));
+    assert_eq!(
+        (&c["providerId"], &c["modelId"]),
+        (&Value::Null, &Value::Null)
+    );
+    let m = get(&f, SLOTS, MEMBER).await;
+    assert_eq!(row(&m.body, "creative")["answeredBy"], Value::Null);
+    assert!(!m.body.to_string().contains(&private_id));
+    assert_eq!(
+        row(&get(&f, STATUS, MEMBER).await.body, "creative")["state"],
+        "unavailable"
+    );
+
+    // Another administrator's write leaves the binding unowned.
+    let edit = |g: u64| json!({"generation": g, "policy": {"minComplexityThreshold": 5}});
+    let theirs = send(
+        f.addr,
+        "PUT",
+        "/api/providers/slots/sota_local",
+        ADMIN2,
+        &edit(1).to_string(),
+    )
+    .await;
+    assert_eq!(theirs.status, 200, "{}", theirs.body);
+    assert!(stored(&f)["slots"]["creative"]
+        .get("providerOwner")
+        .is_none());
+    // The owner's next write, to another slot, records them.
+    let ours = put(&f, "/api/providers/slots/sota_local", edit(2)).await;
+    assert_eq!(ours.status, 200, "{}", ours.body);
+    assert_eq!(stored(&f)["slots"]["creative"]["providerOwner"], A);
+    assert_eq!(row(&ours.body, "creative")["problems"], json!([]));
+    // From now on it is an ordinary owned binding: still missing for the other administrator.
+    let other = get(&f, SLOTS, ADMIN2).await;
+    assert_eq!(
+        row(&other.body, "creative")["problems"],
+        json!(["provider_missing"])
+    );
+}
+
+/// R2: a single-slot reset by the owner records them on the legacy binding too.
+#[tokio::test]
+async fn r2_a_reset_by_the_owner_records_them() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let private_id = private_row(&f).await;
+    let w = put(
+        &f,
+        SLOTS,
+        json!({"generation": 0, "slots": {
+            "creative": {"providerId": private_id, "modelId": "model-p"},
+            "sota_local": {"policy": {"minComplexityThreshold": 5}},
+        }}),
+    )
+    .await;
+    assert_eq!(w.status, 200, "{}", w.body);
+    let mut doc = stored(&f);
+    doc["slots"]["creative"]
+        .as_object_mut()
+        .unwrap()
+        .remove("providerOwner")
+        .unwrap();
+    std::fs::write(file_of(&f), doc.to_string()).unwrap();
+    let r = delete(&f, "/api/providers/slots/sota_local?generation=1").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(stored(&f)["slots"]["creative"]["providerOwner"], A);
+}
+
+/// R4: `providerOwner` in a request body is refused on both PUT routes and writes nothing.
+#[tokio::test]
+async fn r4_provider_owner_in_a_body_is_refused_on_both_puts() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let binding = json!({"providerId": "default", "modelId": "model-a", "providerOwner": A});
+    let mut single = binding.clone();
+    single["generation"] = json!(0);
+    for (path, body) in [
+        (
+            SLOTS,
+            json!({"generation": 0, "slots": {"creative": binding}}),
+        ),
+        ("/api/providers/slots/creative", single),
+    ] {
+        let a = put(&f, path, body).await;
+        assert_eq!(a.status, 400, "{path}: {}", a.body);
+        assert_eq!(a.body["code"], "invalid_body", "{path}");
+    }
+    assert!(!file_of(&f).exists(), "a refusal wrote the file");
+}
+
+/// R5: another process's staged file is swept only once it is over a minute old, so two
+/// processes sharing a data directory never delete each other's in-flight file.
+#[tokio::test]
+async fn r5_only_aged_staged_files_of_another_process_are_swept() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let fresh = dir.path().join("provider-slots.json.4294967295.7.tmp");
+    let recent = dir.path().join("provider-slots.json.4294967295.8.tmp");
+    let aged = dir.path().join("provider-slots.json.4294967295.9.tmp");
+    for p in [&fresh, &recent, &aged] {
+        std::fs::write(p, b"x").unwrap();
+    }
+    age(&recent, 30);
+    age(&aged, 120);
+    let w = put(&f, SLOTS, json!({"generation": 0, "slots": {}})).await;
+    assert_eq!(w.status, 200, "{}", w.body);
+    assert!(fresh.exists(), "a fresh staged file was swept");
+    assert!(recent.exists(), "a 30 s old staged file was swept");
+    assert!(!aged.exists(), "an aged staged file was kept");
 }
