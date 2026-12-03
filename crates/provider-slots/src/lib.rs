@@ -1,0 +1,253 @@
+//! The 9-slot provider configuration behind `/api/providers/slots` (plan
+//! `agents/plans/2026-12-03-9slot-autorouter.md` §1): the closed slot set, the stored file, the
+//! read-time seed, write validation, the member redaction and the status view.
+//!
+//! Pure: the caller reads the file, the provider view, the provider status cache, the auto-roles
+//! file and the engine facts and passes them in; nothing here touches a file, the network or a
+//! clock. Model ids are opaque: nothing here parses, matches or branches on one, and a model's kind
+//! comes only from server metadata ([`CatalogueModel::kind`]).
+
+mod error;
+mod schema;
+mod validate;
+mod view;
+
+pub use error::SlotError;
+pub use schema::{
+    parse_collection, parse_single, Damaged, Lane, Need, Patch, Policy, Record, Residency, Slot,
+    Stored, Write, BODY_LIMIT, CLOUD_PREFIX, FILE, ID_MAX, SLOTS, VERSION,
+};
+pub use validate::validate;
+pub use view::{admin_view, member_view, model_known, problems, status_view};
+
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Where a row's configuration comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Stored,
+    Seeded,
+    Unset,
+}
+
+impl Source {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Source::Stored => "stored",
+            Source::Seeded => "seeded",
+            Source::Unset => "unset",
+        }
+    }
+}
+
+/// One slot as a read sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub slot: Slot,
+    pub source: Source,
+    pub record: Record,
+}
+
+/// What the read-time seed draws on (§1.6). Never written back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seeds {
+    /// The deployment's default provider row id: every seeded slot's provider.
+    pub default_provider: String,
+    /// `auto-roles.json` `fast`, `smart`, `code`, `creative`.
+    pub fast: Option<String>,
+    pub smart: Option<String>,
+    pub code: Option<String>,
+    pub creative: Option<String>,
+    /// The decision-settings model.
+    pub decision: Option<String>,
+    /// The embedding configuration's active model.
+    pub embedding: Option<String>,
+}
+
+impl Seeds {
+    /// Takes the role names out of an `auto-roles.json` document (anything else reads as no role).
+    pub fn with_auto_roles(mut self, roles: &Value) -> Seeds {
+        let role = |key: &str| {
+            roles
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        self.fast = role("fast");
+        self.smart = role("smart");
+        self.code = role("code");
+        self.creative = role("creative");
+        self
+    }
+
+    fn model_for(&self, slot: Slot) -> Option<&str> {
+        let m = match slot {
+            Slot::FastWorker => &self.fast,
+            Slot::CodeRag => &self.code,
+            Slot::Creative => &self.creative,
+            Slot::SotaLocal => &self.smart,
+            Slot::SystemOne => &self.decision,
+            Slot::Retrieval => &self.embedding,
+            Slot::ImageGen | Slot::Design3d | Slot::CloudFrontier => return None,
+        };
+        m.as_deref().filter(|s| !s.is_empty())
+    }
+
+    /// The seed of one slot: the default provider and the role's model, or unset.
+    pub fn record(&self, slot: Slot) -> (Source, Record) {
+        let mut record = Record::unset(slot);
+        match self.model_for(slot) {
+            Some(model) if !self.default_provider.is_empty() => {
+                record.provider_id = Some(self.default_provider.clone());
+                record.model_id = Some(model.to_owned());
+                record.enabled = true;
+                (Source::Seeded, record)
+            }
+            _ => (Source::Unset, record),
+        }
+    }
+}
+
+/// The nine rows a read answers with: stored records, then the seed for the rest.
+pub fn rows(stored: &BTreeMap<Slot, Record>, seeds: &Seeds) -> Vec<Row> {
+    SLOTS
+        .iter()
+        .map(|&slot| match stored.get(&slot) {
+            Some(record) => Row {
+                slot,
+                source: if record.is_unset() {
+                    Source::Unset
+                } else {
+                    Source::Stored
+                },
+                record: record.clone(),
+            },
+            None => {
+                let (source, record) = seeds.record(slot);
+                Row {
+                    slot,
+                    source,
+                    record,
+                }
+            }
+        })
+        .collect()
+}
+
+/// Every slot's effective record (stored, else seeded or unset): what validation checks against.
+pub fn effective(stored: &BTreeMap<Slot, Record>, seeds: &Seeds) -> BTreeMap<Slot, Record> {
+    rows(stored, seeds)
+        .into_iter()
+        .map(|row| (row.slot, row.record))
+        .collect()
+}
+
+/// Applies a write's patches over the current rows. A patched slot that was only seeded starts
+/// from its seed, so the stored record is the whole row the admin saw plus the change.
+pub fn apply(stored: &Stored, seeds: &Seeds, patches: &[(Slot, Patch)]) -> BTreeMap<Slot, Record> {
+    let mut next = stored.slots.clone();
+    for (slot, patch) in patches {
+        let mut record = match next.get(slot) {
+            Some(r) => r.clone(),
+            None => seeds.record(*slot).1,
+        };
+        patch.apply_to(&mut record);
+        next.insert(*slot, record);
+    }
+    next
+}
+
+/// One model of a provider's last known catalogue, with its kind from server metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogueModel {
+    pub id: String,
+    pub kind: String,
+}
+
+/// One provider row as the configuring account sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderFact {
+    pub id: String,
+    /// The effective driver id and its display label.
+    pub driver: String,
+    pub driver_label: String,
+    /// A cloud driver (`chatgpt, anthropic, openai, gemini, openrouter`).
+    pub cloud: bool,
+    pub enabled: bool,
+    /// False for a shared ChatGPT row, which no slot may use.
+    pub selectable: bool,
+    /// The default or a shared non-ChatGPT row: a member may see which model it serves.
+    pub member_visible: bool,
+    /// The last `/api/providers/status` models; `None` when unknown (unreachable or never polled).
+    pub catalogue: Option<Vec<CatalogueModel>>,
+}
+
+/// One lane the engine advertises.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub lane: Lane,
+    pub label: String,
+    pub vram_cap_mib: Option<u64>,
+}
+
+/// One accelerator of the engine machine, as its host facts list it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineGpu {
+    pub id: String,
+    pub vram_mib: Option<u64>,
+}
+
+/// The lanes of today's single-container engine: the first card is `gpu0`, the second `gpu1`,
+/// two cards make the `both` lane, and the CPU lane always exists. `None` (facts unknown) leaves
+/// every pin unchecked. There is no NPU lane until the engine advertises one (plan PR5).
+pub fn devices_from_engine(gpus: Option<&[EngineGpu]>) -> Option<Vec<Device>> {
+    let gpus = gpus?;
+    let mut out = Vec::new();
+    for (lane, gpu) in [Lane::Gpu0, Lane::Gpu1].into_iter().zip(gpus.iter()) {
+        out.push(Device {
+            lane,
+            label: format!("{} · {}", lane.as_str().to_uppercase(), gpu.id),
+            vram_cap_mib: gpu.vram_mib,
+        });
+    }
+    if let [a, b, ..] = gpus {
+        out.push(Device {
+            lane: Lane::Both,
+            label: "GPU0 + GPU1".into(),
+            vram_cap_mib: a.vram_mib.zip(b.vram_mib).map(|(x, y)| x + y),
+        });
+    }
+    out.push(Device {
+        lane: Lane::Cpu,
+        label: "CPU".into(),
+        vram_cap_mib: None,
+    });
+    Some(out)
+}
+
+/// Everything validation and the views read besides the rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub providers: Vec<ProviderFact>,
+    /// The lanes the engine advertises; `None` when the engine facts are unknown.
+    pub devices: Option<Vec<Device>>,
+}
+
+impl Facts {
+    pub fn provider(&self, id: &str) -> Option<&ProviderFact> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    /// Whether the engine advertises `lane` (`None`: unknown). `cloud` is never an engine lane.
+    pub fn lane_advertised(&self, lane: Lane) -> Option<bool> {
+        if lane == Lane::Cloud {
+            return Some(true);
+        }
+        self.devices
+            .as_ref()
+            .map(|d| d.iter().any(|x| x.lane == lane))
+    }
+}
