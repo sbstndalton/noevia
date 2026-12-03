@@ -2,9 +2,13 @@
 //! run slot by slot in listing order, each slot's in the table's order. Provider and model checks
 //! apply to the slots the write changes (a provider that went away later is a read `problems[]`
 //! entry, never a refusal of an unrelated edit); the cross-slot rules (lane conflicts, the overflow
-//! graph) look at the whole set.
+//! graph) look at the whole set, for every write and every single-slot reset ([`validate_table`],
+//! noevia-rs#884 R1).
 
-use crate::{Facts, Lane, Record, Residency, Slot, SlotError, CLOUD_PREFIX};
+use crate::{
+    effective_slot_for, reserved_provider, Facts, Lane, Record, Residency, Slot, SlotError,
+    SlotView, CLOUD_PREFIX, SLOTS,
+};
 use std::collections::BTreeMap;
 
 const OVERFLOW_MAX: usize = 4;
@@ -35,6 +39,36 @@ pub fn validate(
         };
         check_slot(next, slot, record, facts, force)?;
     }
+    validate_table(next)
+}
+
+/// The cross-slot rules over the whole effective set (noevia-rs#884 R1): no two resident slots on
+/// one card lane (`device_conflict`) and no overflow cycle (`overflow_invalid`). A write runs them
+/// after its per-slot checks; a single-slot reset runs only these, because the seed it restores is
+/// not an administrator's choice (its provider, model and lane facts read as `problems[]`). The
+/// first offending slot in listing order is named.
+pub fn validate_table(next: &BTreeMap<Slot, Record>) -> Result<(), SlotError> {
+    for slot in SLOTS {
+        let Some(record) = next.get(&slot) else {
+            continue;
+        };
+        if lane_clash(next, slot, record) {
+            return Err(err(
+                "device_conflict",
+                "another resident slot is pinned to this lane",
+                slot,
+                "policy.devicePin",
+            ));
+        }
+        if reaches(next, slot, slot) {
+            return Err(err(
+                "overflow_invalid",
+                "overflowOrder is invalid",
+                slot,
+                "policy.overflowOrder",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -55,10 +89,19 @@ fn check_slot(
     // unknown_provider, provider_disabled, model_missing, kind_mismatch.
     let provider = match (&record.provider_id, &record.model_id) {
         (Some(pid), model) => {
-            let p = facts
-                .provider(pid)
-                .filter(|p| p.selectable)
-                .ok_or_else(|| err("unknown_provider", "no such provider", slot, "providerId"))?;
+            // Another account's private row is refused exactly like an id that does not exist
+            // (R4: nothing says it exists).
+            let p = match effective_slot_for(record, facts) {
+                SlotView::Serves(p) if !reserved_provider(pid) => p,
+                _ => {
+                    return Err(err(
+                        "unknown_provider",
+                        "no such provider",
+                        slot,
+                        "providerId",
+                    ))
+                }
+            };
             if !p.enabled {
                 return Err(err(
                     "provider_disabled",
@@ -114,18 +157,13 @@ fn check_slot(
             "policy.devicePin",
         ));
     }
-    if occupies_lane(record) {
-        let clash = next
-            .iter()
-            .any(|(other, r)| *other != slot && occupies_lane(r) && r.policy.device_pin == pin);
-        if clash {
-            return Err(err(
-                "device_conflict",
-                "another resident slot is pinned to this lane",
-                slot,
-                "policy.devicePin",
-            ));
-        }
+    if lane_clash(next, slot, record) {
+        return Err(err(
+            "device_conflict",
+            "another resident slot is pinned to this lane",
+            slot,
+            "policy.devicePin",
+        ));
     }
     if !force && facts.lane_advertised(pin) == Some(false) {
         return Err(err(
@@ -186,6 +224,14 @@ fn check_slot(
     Ok(())
 }
 
+/// Whether `slot` holds a card lane another resident slot of `next` also holds.
+pub(crate) fn lane_clash(next: &BTreeMap<Slot, Record>, slot: Slot, record: &Record) -> bool {
+    occupies_lane(record)
+        && next.iter().any(|(other, r)| {
+            *other != slot && occupies_lane(r) && r.policy.device_pin == record.policy.device_pin
+        })
+}
+
 /// A configured, enabled resident slot on a single-card lane holds that card (one loaded model per
 /// lane); `npu`/`cpu` may host several.
 fn occupies_lane(r: &Record) -> bool {
@@ -218,9 +264,10 @@ fn check_overflow(
             return Err(bad());
         }
         if let Some(pid) = entry.strip_prefix(CLOUD_PREFIX) {
-            let ok = facts
-                .provider(pid)
-                .is_some_and(|p| p.selectable && p.enabled && p.cloud);
+            let ok = !reserved_provider(pid)
+                && facts
+                    .provider(pid)
+                    .is_some_and(|p| p.selectable && p.enabled && p.cloud);
             if !ok {
                 return Err(bad());
             }

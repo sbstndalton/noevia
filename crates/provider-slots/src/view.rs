@@ -1,30 +1,36 @@
 //! What reads answer: the admin listing (§1.4), the member redaction and the status view (§1.7).
 
-use crate::{Facts, Lane, Residency, Row};
+use crate::validate::lane_clash;
+use crate::{effective_slot_for, Facts, Lane, Record, Residency, Row, Slot, SlotView};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 /// `true` when the provider's known catalogue lists the model, `false` when a known catalogue
 /// lacks it, `None` when the catalogue is unknown or the slot is unset.
 pub fn model_known(row: &Row, facts: &Facts) -> Option<bool> {
-    let (pid, model) = (
-        row.record.provider_id.as_deref()?,
-        row.record.model_id.as_deref()?,
-    );
-    let catalogue = facts.provider(pid)?.catalogue.as_ref()?;
+    let model = row.record.model_id.as_deref()?;
+    let SlotView::Serves(provider) = effective_slot_for(&row.record, facts) else {
+        return None;
+    };
+    let catalogue = provider.catalogue.as_ref()?;
     Some(catalogue.iter().any(|m| m.id == model))
 }
 
-/// The row's problem codes (§1.4): a row with any is skipped by routing, never a 500.
-/// `cloud_hold` needs the instance cloud-hold default (BE-N2), which does not exist yet.
-pub fn problems(row: &Row, facts: &Facts) -> Vec<&'static str> {
+/// The row's problem codes (§1.4) for the account `facts` belong to: a row with any is skipped by
+/// routing, never a 500. `rows` is the whole set: `device_conflict` is recomputed on every read, so
+/// a clash that appears without a slot write (a seeded slot whose role appears in the defaults,
+/// noevia-rs#884 R1) is reported. Another account's private provider reads as `provider_missing`
+/// (R4). `cloud_hold` needs the instance cloud-hold default (BE-N2), which does not exist yet.
+pub fn problems(row: &Row, rows: &[Row], facts: &Facts) -> Vec<&'static str> {
     let mut out = Vec::new();
-    let Some(pid) = row.record.provider_id.as_deref() else {
+    if row.record.provider_id.is_none() {
         return out;
-    };
-    match facts.provider(pid).filter(|p| p.selectable) {
-        None => out.push("provider_missing"),
-        Some(p) if !p.enabled => out.push("provider_disabled"),
-        Some(_) => {
+    }
+    match effective_slot_for(&row.record, facts) {
+        SlotView::Unset => return out,
+        SlotView::Unavailable => out.push("provider_missing"),
+        SlotView::Serves(p) if !p.enabled => out.push("provider_disabled"),
+        SlotView::Serves(_) => {
             if model_known(row, facts) == Some(false) {
                 out.push("model_missing");
             }
@@ -32,6 +38,10 @@ pub fn problems(row: &Row, facts: &Facts) -> Vec<&'static str> {
     }
     if facts.lane_advertised(row.record.policy.device_pin) == Some(false) {
         out.push("device_unavailable");
+    }
+    let table: BTreeMap<Slot, Record> = rows.iter().map(|r| (r.slot, r.record.clone())).collect();
+    if lane_clash(&table, row.slot, &row.record) {
+        out.push("device_conflict");
     }
     out
 }
@@ -46,11 +56,10 @@ pub fn admin_view(generation: u64, routing_active: bool, rows: &[Row], facts: &F
         .iter()
         .map(|row| {
             let r = &row.record;
-            let driver = r
-                .provider_id
-                .as_deref()
-                .and_then(|pid| facts.provider(pid))
-                .map(|p| p.driver.as_str());
+            let driver = match effective_slot_for(r, facts) {
+                SlotView::Serves(p) => Some(p.driver.as_str()),
+                _ => None,
+            };
             let mut m = Map::new();
             m.insert("slot".into(), row.slot.as_str().into());
             m.insert("source".into(), row.source.as_str().into());
@@ -65,7 +74,12 @@ pub fn admin_view(generation: u64, routing_active: bool, rows: &[Row], facts: &F
             m.insert("policy".into(), r.policy.to_json());
             m.insert(
                 "problems".into(),
-                Value::Array(problems(row, facts).into_iter().map(Value::from).collect()),
+                Value::Array(
+                    problems(row, rows, facts)
+                        .into_iter()
+                        .map(Value::from)
+                        .collect(),
+                ),
             );
             Value::Object(m)
         })
@@ -78,13 +92,18 @@ pub fn admin_view(generation: u64, routing_active: bool, rows: &[Row], facts: &F
 }
 
 /// The member `GET` body: who answers each slot, nothing about how it is configured. The model is
-/// shown only when it is served by the default row or a shared non-ChatGPT row.
+/// shown only when it is served by the default row or a shared non-ChatGPT row. A slot nothing
+/// serves for this member (another account's private row, a row that is gone) has
+/// `answeredBy: null` and no model.
 pub fn member_view(rows: &[Row], facts: &Facts) -> Value {
     let slots = rows
         .iter()
         .map(|row| {
             let r = &row.record;
-            let provider = r.provider_id.as_deref().and_then(|pid| facts.provider(pid));
+            let provider = match effective_slot_for(r, facts) {
+                SlotView::Serves(p) => Some(p),
+                _ => None,
+            };
             let answered_by = provider.map_or(Value::Null, |p| {
                 let mut a = Map::new();
                 a.insert(
@@ -114,16 +133,19 @@ pub fn member_view(rows: &[Row], facts: &Facts) -> Value {
 /// A slot's state from configuration and engine facts. There is one engine lane today and no
 /// per-lane load facts (plan PR5), so a usable resident slot reads `resident` and an on-demand or
 /// job slot `idle_unloaded`; `loading`, `evicted` and `job_running` come with the lane router.
-fn state(row: &Row, facts: &Facts) -> &'static str {
+fn state(row: &Row, rows: &[Row], facts: &Facts) -> &'static str {
     let r = &row.record;
     if r.is_unset() {
         return "unset";
     }
-    let provider = r.provider_id.as_deref().and_then(|pid| facts.provider(pid));
+    let provider = match effective_slot_for(r, facts) {
+        SlotView::Serves(p) => Some(p),
+        _ => None,
+    };
     if r.policy.device_pin == Lane::Cloud || provider.is_some_and(|p| p.cloud) {
         return "cloud";
     }
-    if !r.enabled || !problems(row, facts).is_empty() {
+    if !r.enabled || !problems(row, rows, facts).is_empty() {
         return "unavailable";
     }
     match r.policy.residency {
@@ -139,7 +161,7 @@ pub fn status_view(rows: &[Row], facts: &Facts, checked_at: u64, admin: bool) ->
         .map(|row| {
             let mut m = Map::new();
             m.insert("slot".into(), row.slot.as_str().into());
-            m.insert("state".into(), state(row, facts).into());
+            m.insert("state".into(), state(row, rows, facts).into());
             if admin {
                 let lane = (!row.record.is_unset()).then(|| row.record.policy.device_pin.as_str());
                 m.insert("lane".into(), opt(lane));
@@ -165,7 +187,7 @@ pub fn status_view(rows: &[Row], facts: &Facts, checked_at: u64, admin: bool) ->
                 .find(|row| {
                     row.record.policy.device_pin == d.lane
                         && row.record.policy.residency == Residency::Resident
-                        && state(row, facts) == "resident"
+                        && state(row, rows, facts) == "resident"
                 })
                 .map(|row| row.slot.as_str());
             let mut x = Map::new();

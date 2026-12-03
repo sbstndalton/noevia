@@ -5,6 +5,10 @@
 //!
 //! - Every method answers `404 not found` while `aiProviders` is off, signed-out callers included.
 //!   `aiSlots` (whether chat routing consumes slots, PR2) only sets `routingActive`.
+//! - With the flag on, every method authenticates first (signed out: 401), then a wrong method is
+//!   405. Only a signed-in browser session reaches the slots: identity.rs gives every native-client
+//!   (device) token the member role whatever the account's, so a device token is refused for reads
+//!   and writes alike, an administrator's included (noevia-rs#884 R3, the #877 rule).
 //! - `GET /api/providers/slots` (signed in): an administrator gets every row with its policy and
 //!   `problems[]`; a member gets who answers each slot and nothing about its configuration
 //!   (`provider_slots::member_view`). Reads never write: an absent file reads as all seeded, and
@@ -12,13 +16,18 @@
 //!   computed per read and never persisted.
 //! - `PUT /api/providers/slots`, `PUT /api/providers/slots/{slot}`, `DELETE` of either
 //!   (administrators): CAS on the file's `generation`, validated, staged and fsynced, then renamed
-//!   over the file under one per-instance mutex; a refusal writes nothing.
+//!   over the file under one per-instance mutex; a refusal writes nothing. A single-slot reset runs
+//!   the whole-table rules a write runs (R1). Reset-all writes an empty set at the next generation
+//!   rather than deleting the file, so the generation never goes back (R2). The next write sweeps
+//!   staged files an earlier process left behind (R7).
 //! - `GET /api/providers/slots/status` (signed in): each slot's state from configuration and the
 //!   engine facts already cached in this process. It never probes the engine or a provider.
 //!
-//! Provider facts are those of the configuring account (the requesting administrator, or for a
-//! member the instance owner, the first administrator), read through `provider_routes::view` with
-//! no keys opened, and each row's last `/api/providers/status` catalogue from the status cache.
+//! Provider facts are the requesting account's own, read through `provider_routes::view` with no
+//! keys opened, and each row's last `/api/providers/status` catalogue from the status cache. A slot
+//! bound to a row private to one account serves only that account (R4,
+//! `provider_slots::effective_slot_for`). The seed is the requesting administrator's, or for a
+//! member the instance owner's (the first administrator).
 
 use crate::provider_routes::{self, ViewRow};
 use crate::{identity, reply, App};
@@ -112,18 +121,6 @@ pub async fn serve(
         }
     };
     let method = req.method().clone();
-    let allowed = match target {
-        Target::Collection => [Method::GET, Method::PUT, Method::DELETE].contains(&method),
-        Target::Status => method == Method::GET,
-        Target::One(_) => [Method::PUT, Method::DELETE].contains(&method),
-    };
-    if !allowed {
-        return method_not_allowed(match target {
-            Target::Collection => "GET, PUT, DELETE",
-            Target::Status => "GET",
-            Target::One(_) => "PUT, DELETE",
-        });
-    }
     let Some(data_dir) = app.config.data_dir.clone() else {
         return identity::Rejection::Unavailable.into_response();
     };
@@ -139,6 +136,21 @@ pub async fn serve(
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    if id.is_device() {
+        return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
+    }
+    let allowed = match target {
+        Target::Collection => [Method::GET, Method::PUT, Method::DELETE].contains(&method),
+        Target::Status => method == Method::GET,
+        Target::One(_) => [Method::PUT, Method::DELETE].contains(&method),
+    };
+    if !allowed {
+        return method_not_allowed(match target {
+            Target::Collection => "GET, PUT, DELETE",
+            Target::Status => "GET",
+            Target::One(_) => "PUT, DELETE",
+        });
+    }
     let who = Who {
         user: id.user.id.clone(),
         admin: id.user.role == server_auth::Role::Admin,
@@ -250,15 +262,18 @@ async fn commit(app: &Arc<App>, data_dir: PathBuf, who: Who, change: Change) -> 
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let Ok(ctx) = context(&app2, &data_dir, &who) else {
-                // A damaged file is replaced only by a confirmed reset of everything.
+                // A damaged file is replaced only by a confirmed reset of everything, at the
+                // generation after any it still shows.
                 return match change {
-                    Change::ResetAll(_) => remove_file(&data_dir)
-                        .map(|()| fresh_view(&app2, &data_dir, &who))
-                        .unwrap_or_else(|()| Err(SlotError::new("write_failed", "Internal error"))),
-                    _ => Err(SlotError {
-                        status: 500,
-                        ..SlotError::new("slots_damaged", DAMAGED)
-                    }),
+                    Change::ResetAll(_) => {
+                        let next = damaged_generation(&data_dir)
+                            .checked_add(1)
+                            .ok_or_else(damaged_error)?;
+                        write_file(&data_dir, &empty(next, &who))
+                            .map_err(|()| SlotError::new("write_failed", "Internal error"))?;
+                        fresh_view(&app2, &data_dir, &who)
+                    }
+                    _ => Err(damaged_error()),
                 };
             };
             let current = ctx.stored.generation;
@@ -269,9 +284,11 @@ async fn commit(app: &Arc<App>, data_dir: PathBuf, who: Who, change: Change) -> 
             if expected != current {
                 return Err(SlotError::stale(current));
             }
+            // A hand-edited generation at the top of the range is refused, never wrapped (R6).
+            let generation = current.checked_add(1).ok_or_else(damaged_error)?;
             let next_slots = match &change {
                 Change::Put(w, force) => {
-                    let next = ps::apply(&ctx.stored, &ctx.seeds, &w.patches);
+                    let next = ps::apply(&ctx.stored, &ctx.seeds, &w.patches, &ctx.facts);
                     let changed: Vec<ps::Slot> = w.patches.iter().map(|(s, _)| *s).collect();
                     ps::validate(
                         &ps::effective(&next, &ctx.seeds),
@@ -284,16 +301,13 @@ async fn commit(app: &Arc<App>, data_dir: PathBuf, who: Who, change: Change) -> 
                 Change::Reset(_, slot) => {
                     let mut next = ctx.stored.slots.clone();
                     next.remove(slot);
+                    ps::validate_table(&ps::effective(&next, &ctx.seeds))?;
                     next
                 }
-                Change::ResetAll(_) => {
-                    remove_file(&data_dir)
-                        .map_err(|()| SlotError::new("write_failed", "Internal error"))?;
-                    return fresh_view(&app2, &data_dir, &who);
-                }
+                Change::ResetAll(_) => Default::default(),
             };
             let stored = Stored {
-                generation: current + 1,
+                generation,
                 updated_at: u64::try_from(identity::now_ms()).unwrap_or(0),
                 updated_by: Some(who.user.clone()),
                 slots: next_slots,
@@ -319,11 +333,34 @@ async fn commit(app: &Arc<App>, data_dir: PathBuf, who: Who, change: Change) -> 
     }
 }
 
-fn fresh_view(app: &App, data_dir: &Path, who: &Who) -> Result<serde_json::Value, SlotError> {
-    let ctx = context(app, data_dir, who).map_err(|()| SlotError {
+fn damaged_error() -> SlotError {
+    SlotError {
         status: 500,
         ..SlotError::new("slots_damaged", DAMAGED)
-    })?;
+    }
+}
+
+/// An empty set at `generation`: what reset-all stores.
+fn empty(generation: u64, who: &Who) -> Stored {
+    Stored {
+        generation,
+        updated_at: u64::try_from(identity::now_ms()).unwrap_or(0),
+        updated_by: Some(who.user.clone()),
+        slots: Default::default(),
+    }
+}
+
+/// The generation a damaged file still shows, if any (0 otherwise).
+fn damaged_generation(data_dir: &Path) -> u64 {
+    std::fs::read(file(data_dir))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|doc| doc.get("generation").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0)
+}
+
+fn fresh_view(app: &App, data_dir: &Path, who: &Who) -> Result<serde_json::Value, SlotError> {
+    let ctx = context(app, data_dir, who).map_err(|()| damaged_error())?;
     let rows = ps::rows(&ctx.stored.slots, &ctx.seeds);
     Ok(ps::admin_view(
         ctx.stored.generation,
@@ -355,10 +392,43 @@ fn sync_dir(dir: &Path) {
     }
 }
 
+/// The process id in one of this writer's staged file names (`provider-slots.json.<pid>.<n>.tmp`),
+/// or `None` for any other name.
+fn staged_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(ps::FILE)?.strip_prefix('.')?;
+    let (pid, n) = rest.strip_suffix(".tmp")?.split_once('.')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(pid) || !digits(n) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+/// Removes staged files another process of this writer left behind (a crash between staging and
+/// the rename). Runs under the writer mutex; this process's own staged files are always removed
+/// on failure, and only this exact name pattern is touched.
+fn sweep_staged(data_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return;
+    };
+    let own = std::process::id();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let orphan = name
+            .to_str()
+            .and_then(staged_pid)
+            .is_some_and(|pid| pid != own);
+        if orphan && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Stages the file next to its destination (mode 0600, fsynced), then renames it over.
 fn write_file(data_dir: &Path, stored: &Stored) -> Result<(), ()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    sweep_staged(data_dir);
     let text = serde_json::to_string_pretty(&stored.to_json()).map_err(|_| ())?;
     let temporary = data_dir.join(format!(
         "{}.{}.{}.tmp",
@@ -394,34 +464,25 @@ fn stage(
     std::fs::rename(temporary, destination)
 }
 
-fn remove_file(data_dir: &Path) -> Result<(), ()> {
-    match std::fs::remove_file(file(data_dir)) {
-        Ok(()) => {
-            sync_dir(data_dir);
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(()),
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // What a read or write works from (blocking: files, the store, the status cache).
 
 fn context(app: &App, data_dir: &Path, who: &Who) -> Result<Context, ()> {
     let stored = read_file(data_dir)?;
-    let owner = if who.admin {
+    let seed_owner = if who.admin {
         who.user.clone()
     } else {
         instance_owner(app).unwrap_or_else(|| who.user.clone())
     };
     let dep = provider_routes::deployment();
-    let view = provider_routes::view(data_dir, &owner, None, &dep);
-    let seeds = seeds(app, data_dir, &owner, &dep.id);
+    // The account's own provider view: another account's private rows are never borrowed (R4).
+    let view = provider_routes::view(data_dir, &who.user, None, &dep);
+    let seeds = seeds(app, data_dir, &seed_owner, &dep.id);
     let facts = Facts {
+        viewer: who.user.clone(),
         providers: view
             .iter()
-            .map(|row| provider_fact(app, row, &dep.id, &owner))
+            .map(|row| provider_fact(app, row, &dep.id, &who.user))
             .collect(),
         devices: engine_devices(app),
     };
@@ -527,6 +588,7 @@ fn provider_fact(app: &App, row: &ViewRow, default_id: &str, owner: &str) -> Pro
         driver_label,
         enabled,
         selectable: !(chatgpt && shared),
+        private: !(is_default || shared),
         member_visible: (is_default || shared) && !chatgpt,
         catalogue,
     }
