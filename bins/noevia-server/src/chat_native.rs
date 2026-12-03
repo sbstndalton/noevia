@@ -3724,16 +3724,18 @@ mod tests {
                 "qa_notes_search",
                 "QA: DE89 3704 0044 0532 0130 00",
             )
-            .expect("held");
+            .unwrap();
         Host::routing_held(&host, &held.log, &held.line);
         let text =
             std::fs::read_to_string(d.path().join(crate::chat_framing_native::DECISION_FILE))
-                .expect("the routing entry is in the decision log");
+                .unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 1, "{text}");
-        let v = wtf16::parse(lines[0]).unwrap();
-        let JValue::Obj(fields) = &v else { panic!() };
-        let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        let v = wtf16::parse(lines.first().unwrap()).unwrap();
+        let keys: Vec<&str> = match &v {
+            JValue::Obj(fields) => fields.iter().map(|(k, _)| k.as_str()).collect(),
+            _ => Vec::new(),
+        };
         assert_eq!(
             keys,
             ["at", "kind", "mode", "route", "reason", "flag"],
