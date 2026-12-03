@@ -237,7 +237,12 @@ async fn mock_engine() -> Arc<MockEngine> {
                         Ok(json_res(404, r#"{"error":"not found"}"#.to_owned()))
                     }
                 });
+                // No keep-alive (sbstndalton/noevia-rs#878): the process-wide admission latch's clients
+                // reach this stand-in from every test's own runtime; a kept-alive connection belongs to
+                // the runtime that opened it and dies with that test ("runtime dropped the dispatch
+                // task"), and the next test's lease on it failed the turn as engine_unavailable.
                 let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
                     .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
                     .await;
             });
