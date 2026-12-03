@@ -2628,6 +2628,7 @@ dependencies = [
  "project-retrieval",
  "prompt-framing",
  "provider-egress",
+ "provider-slots",
  "rand_core 0.6.4",
  "regex",
  "reqwest",
@@ -3040,6 +3041,14 @@ name = "provider-error"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "provider-slots"
+version = "0.1.0"
+dependencies = [
+ "regex",
  "serde_json",
 ]
 

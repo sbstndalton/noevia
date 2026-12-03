@@ -1,0 +1,15 @@
+# Model family patterns that must never appear in slot code (plan §1.8). One regex alternative per
+# line, matched case-insensitively; lines starting with # are comments. Test data only.
+qwen
+gemma
+bonsai
+lfm
+llama-?\d
+mistral
+phi-?\d
+flash-next
+inkling
+deepseek-?(v|r)\d
+gpt-\d
+claude-
+gemini-\d

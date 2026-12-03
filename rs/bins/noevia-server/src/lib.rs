@@ -201,6 +201,8 @@ pub mod sampling_settings_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod secrets_rotate_routes;
 pub mod serve;
+#[cfg(feature = "rust-storage-reads")]
+pub mod slot_routes;
 pub mod snapshot;
 pub mod source_job_routes;
 #[cfg(feature = "rust-storage-browse")]
@@ -795,6 +797,9 @@ pub struct App {
     pub provider_models: provider_models_routes::Lists,
     #[cfg(feature = "rust-storage-reads")]
     pub provider_status: Arc<provider_status::StatusCache>,
+    /// `/api/providers/slots`: the single writer of `provider-slots.json` (slot_routes.rs).
+    #[cfg(feature = "rust-storage-reads")]
+    pub provider_slots: slot_routes::Writer,
     #[cfg(feature = "rust-storage-reads")]
     pub storage_metadata: Arc<storage_metadata_worker::Worker>,
     /// Storage list/read admission: four at once, one per account (#1368).
@@ -1003,6 +1008,8 @@ impl App {
             provider_models: provider_models_routes::Lists::default(),
             #[cfg(feature = "rust-storage-reads")]
             provider_status: Arc::new(provider_status::StatusCache::default()),
+            #[cfg(feature = "rust-storage-reads")]
+            provider_slots: slot_routes::Writer::default(),
             #[cfg(feature = "rust-storage-reads")]
             storage_metadata: Arc::new(storage_metadata_worker::Worker::default()),
             #[cfg(feature = "rust-storage-browse")]

@@ -1108,6 +1108,21 @@ path = "/api/providers/discover"
 owner = "rust"
 
 [[route]]
+# 9-slot PR1 (aiProviders): the slot set (GET, PUT, DELETE; slot_routes.rs answers 404/405).
+path = "/api/providers/slots"
+owner = "rust"
+
+[[route]]
+# 9-slot PR1 (aiProviders): one slot (PUT, DELETE).
+path = "/api/providers/slots/{slot}"
+owner = "rust"
+
+[[route]]
+# 9-slot PR1 (aiProviders): slot status from engine facts (GET).
+path = "/api/providers/slots/status"
+owner = "rust"
+
+[[route]]
 # sbstndalton/noevia#2190 round 6 (rust-providers): edit and remove one row.
 path = "/api/providers/{id}"
 owner = "rust"

@@ -594,10 +594,15 @@ fn expected_ids(policy: &Value) -> (BTreeSet<String>, usize) {
         r.owner == Owner::Rust
             && !r.catch_all
             && in_family(r.path)
-            // S2a Rust-only routes (not in Node's residual-methods-node.json snapshot).
+            // S2a and 9-slot PR1 Rust-only routes (not in Node's residual-methods-node.json snapshot).
             && !matches!(
                 r.path,
-                "/api/providers/drivers" | "/api/providers/status" | "/api/providers/discover"
+                "/api/providers/drivers"
+                    | "/api/providers/status"
+                    | "/api/providers/discover"
+                    | "/api/providers/slots"
+                    | "/api/providers/slots/{slot}"
+                    | "/api/providers/slots/status"
             )
     }) {
         routes += 1;

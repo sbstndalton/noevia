@@ -173,6 +173,10 @@ pub(crate) const PROVIDERS_DRIVERS: &str = "/api/providers/drivers";
 pub(crate) const PROVIDERS_STATUS: &str = "/api/providers/status";
 pub(crate) const PROVIDERS_DISCOVER: &str = "/api/providers/discover";
 pub(crate) const PROVIDER_ONE: &str = "/api/providers/{id}";
+/// The 9-slot routes (slot_routes.rs), reached through [`Native::Providers`].
+pub(crate) const PROVIDER_SLOTS: &str = "/api/providers/slots";
+pub(crate) const PROVIDER_SLOT_ONE: &str = "/api/providers/slots/{slot}";
+pub(crate) const PROVIDER_SLOTS_STATUS: &str = "/api/providers/slots/status";
 
 /// The routes [`Native::McpCredentials`] implements (sbstndalton/noevia#2202; routes.toml gives
 /// Rust exactly the methods mcp_routes.rs answers).
@@ -472,6 +476,9 @@ fn compiled(route: &Route) -> bool {
             PROVIDERS_DRIVERS,
             PROVIDERS_STATUS,
             PROVIDERS_DISCOVER,
+            PROVIDER_SLOTS,
+            PROVIDER_SLOT_ONE,
+            PROVIDER_SLOTS_STATUS,
         ]
         .contains(&route.path)
             || cfg!(feature = "rust-storage-reads"))
@@ -541,8 +548,14 @@ pub fn native_for(route: &Route) -> Option<Native> {
         p if auth && crate::connector_routes::ROUTES.contains(&p) => {
             return Some(Native::Connectors)
         }
-        PROVIDERS_LIST | PROVIDER_ONE | PROVIDERS_DRIVERS | PROVIDERS_STATUS
+        PROVIDERS_LIST
+        | PROVIDER_ONE
+        | PROVIDERS_DRIVERS
+        | PROVIDERS_STATUS
         | PROVIDERS_DISCOVER
+        | PROVIDER_SLOTS
+        | PROVIDER_SLOT_ONE
+        | PROVIDER_SLOTS_STATUS
             if auth =>
         {
             return Some(Native::Providers)
