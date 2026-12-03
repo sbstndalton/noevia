@@ -410,6 +410,13 @@ impl Reader {
         self.machine_ram().await
     }
 
+    /// The engine machine's accelerators (`id`, VRAM in GiB) from the last fresh host read, never
+    /// a probe: `None` when unread, stale, unreadable or not reported (9-slot status, slot_routes.rs).
+    pub fn cached_gpus(&self) -> Option<Vec<(String, f64)>> {
+        let host = self.machine_cached()??;
+        Some(host.gpus?.into_iter().map(|g| (g.id, g.vram_gib)).collect())
+    }
+
     /// The last read of the machine when it is at most [`MACHINE_FRESH`] old (`Some(None)`: it
     /// could not be read then).
     fn machine_cached(&self) -> Option<Option<EngineHost>> {

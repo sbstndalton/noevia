@@ -697,6 +697,14 @@ fn provider(method: &str, path: &str) -> Option<Kind> {
     {
         return None;
     }
+    // 9-slot PR1: the slot routes answer their own 404/405 (slot_routes.rs).
+    if path == crate::routes::PROVIDER_SLOTS
+        || path
+            .strip_prefix("/api/providers/slots/")
+            .is_some_and(|s| !s.is_empty() && !s.contains('/'))
+    {
+        return None;
+    }
     if let Some(rest) = path.strip_prefix("/api/providers/") {
         if !rest.is_empty()
             && !rest.contains('/')

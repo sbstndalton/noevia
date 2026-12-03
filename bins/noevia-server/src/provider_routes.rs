@@ -733,6 +733,10 @@ pub async fn serve(
     req: Request<Body>,
     path: String,
 ) -> Response<Body> {
+    // 9-slot PR1: `slots` is never a provider id (before the `{segment}` catch-all below).
+    if crate::slot_routes::owns(&path) {
+        return crate::slot_routes::serve(app, conn, req, path).await;
+    }
     if path == crate::routes::PROVIDERS_DRIVERS || path == crate::routes::PROVIDERS_STATUS {
         if !app.config.ai_providers {
             return error(404, "not found");
