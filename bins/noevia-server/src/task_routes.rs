@@ -284,7 +284,7 @@ pub async fn serve(
             };
             return reply::error(StatusCode::NOT_FOUND, message, true);
         }
-        Facts::Member if !member_reads(&target) => {
+        Facts::Member if !member_reads(&authn, &target) => {
             return reply::error(StatusCode::FORBIDDEN, "Administrator required", true)
         }
         Facts::Admin(facts) => facts,
@@ -333,11 +333,16 @@ pub async fn serve(
 /// only the front answers Code, so the reads are its own and scoped to the member's own projects.
 /// Starting, approving and cancelling stay an administrator's (code_routes.rs), as do the
 /// account-wide `/api/code/active` list and every Browser read.
-fn member_reads(target: &Target) -> bool {
-    matches!(
-        target,
-        Target::State(Surface::Code, _) | Target::Task(Surface::Code, _, _)
-    )
+///
+/// Only from a signed-in browser session: identity.rs gives every native-client (device) token the
+/// member role, whatever the account's, and a device grant was never a Code reader (task journals hold
+/// prompts, plans, output and approval requests). It keeps the administrator 403 it always had.
+fn member_reads(authn: &server_auth::Identity, target: &Target) -> bool {
+    !authn.is_device()
+        && matches!(
+            target,
+            Target::State(Surface::Code, _) | Target::Task(Surface::Code, _, _)
+        )
 }
 
 /// The project's record, `None` when the user has no such project (code_routes.rs).
