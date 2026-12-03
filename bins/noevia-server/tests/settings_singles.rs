@@ -305,8 +305,6 @@ async fn the_directory_gate_and_methods_follow_core() {
             "{m}"
         );
     }
-    let (s, _, _) = call(addr, "HEAD", DIRECTORY, &cookie(MEMBER)).await;
-    assert_eq!(s, 405);
     assert_eq!(
         up.count.load(Ordering::SeqCst),
         0,
@@ -321,6 +319,10 @@ async fn the_directory_gate_and_methods_follow_core() {
         "the trailing-slash form is the residual's"
     );
     assert_eq!(up.count.load(Ordering::SeqCst), 0);
+    // #2398: HEAD is GET's (tests/head_mirrors_get.rs): it reads the directory as GET does.
+    let (s, _, b) = call(addr, "HEAD", DIRECTORY, &cookie(MEMBER)).await;
+    assert_eq!((s, b.as_str()), (200, ""));
+    assert_eq!(up.count.load(Ordering::SeqCst), 1);
     let _ = stop.send(());
 }
 

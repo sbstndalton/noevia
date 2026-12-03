@@ -83,7 +83,8 @@ async fn native_get_composes_raw_owner_data_and_requests_exact_model_keys() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn post_start_and_every_other_verb_remain_node_owned() {
     let (_d, f, up) = rig().await;
-    for method in ["POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+    // #2398: HEAD is GET's (tests/head_mirrors_get.rs).
+    for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
         let (s, h, _) = raw_text(
             f.addr,
             method,
@@ -97,7 +98,7 @@ async fn post_start_and_every_other_verb_remain_node_owned() {
         assert!(h.contains("x-node-method: yes"), "{method}");
     }
     assert_eq!(up.count(FACTS), 0);
-    assert_eq!(up.count(PATH), 6);
+    assert_eq!(up.count(PATH), 5);
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_auth_precedes_facts_and_disabled_actor_preserves_not_found() {

@@ -247,7 +247,8 @@ async fn native_put_identity_csrf_admin_audit_caps_and_retired_selector() {
     // GET is native too (NOEVIA_RUST_SETTINGS_ROUTES retired); every other method is Node's
     // recorded 405 from the front's residual, never the dead upstream.
     assert_eq!(call(addr, "GET", p, admin, &trusted, "").await.0, 200);
-    for method in ["HEAD", "POST", "PATCH", "DELETE", "OPTIONS"] {
+    // #2398: HEAD is GET's (tests/head_mirrors_get.rs).
+    for method in ["POST", "PATCH", "DELETE", "OPTIONS"] {
         assert_eq!(
             call(addr, method, p, admin, &trusted, "").await.0,
             405,
@@ -406,6 +407,10 @@ async fn actual_node_matrix_through_native_http_with_dead_legacy() {
             "cowork_session=member-token; cowork_csrf=csrf"
         };
         let method = c["method"].as_str().unwrap();
+        if method == "HEAD" {
+            // #2398: HEAD is GET's (tests/head_mirrors_get.rs), not Node's recorded 405.
+            continue;
+        }
         let (status, body) = call_bytes(
             addr,
             method,
@@ -421,9 +426,7 @@ async fn actual_node_matrix_through_native_http_with_dead_legacy() {
             "{}",
             c["name"]
         );
-        if method != "HEAD" {
-            assert_eq!(body, c["expected"]["body"], "{}", c["name"]);
-        }
+        assert_eq!(body, c["expected"]["body"], "{}", c["name"]);
         let setting: Option<(String, SqlValue)> = db
             .query_row(
                 "SELECT typeof(value),value FROM settings WHERE key=?1",

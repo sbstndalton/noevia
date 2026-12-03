@@ -342,15 +342,14 @@ async fn every_node_route_reaches_node_and_every_rust_route_does_not() {
     // untuned discovery leaves 8; the inference machines registry leaves 7; the missing-file prune
     // (R3 piece 1) leaves 6; the delete (R3 piece 2) leaves 5; chat ports S5 and S6 move the chat turn's POST and the framing suggestion; 3 real Node rows are left.
     assert!(node_routes >= 3, "{node_routes} node routes");
-    // A rust route's other methods are Node's (Node answers POST /api/ready, HEAD on it, ...).
+    // A rust route's other methods are Node's (Node answers POST /api/ready, ...); #2398: HEAD is GET's (tests/head_mirrors_get.rs).
     for (m, p) in [
         ("GET", "/api/tool-approvals/a/"),
         ("POST", "/api/tool-approvals/a/"),
         ("POST", "/api/models/autotune"),
-        ("HEAD", "/api/models/autotune"),
         ("PATCH", "/api/models/autotune"),
         ("OPTIONS", "/api/models/autotune"),
-        // Port 9: POST and HEAD /api/ready are the refusal table's; the slash spelling is Node's.
+        // Port 9: POST /api/ready is the refusal table's; the slash spelling is Node's.
         ("POST", "/api/ready/"),
         // The model wildcard's substantive handlers stay Node's beside the residual fallback.
         ("POST", "/api/models/pull"),
@@ -367,7 +366,6 @@ async fn every_node_route_reaches_node_and_every_rust_route_does_not() {
     for (m, p) in [
         ("GET", "/api/tool-approvals/a"),
         ("POST", "/api/ready"),
-        ("HEAD", "/api/ready"),
         ("GET", "/api/projects"),
         ("DELETE", "/api/projects/p1/config"),
     ] {
@@ -862,8 +860,10 @@ async fn static_bundle_like_static_files_cjs() {
     let (res, _c) = call(front, "GET", "/.well-known/webauthn", &[], b"").await;
     assert_eq!(res.status(), 503);
     assert!(res.headers().get("x-upstream").is_none());
+    // #2398: HEAD is GET's (tests/head_mirrors_get.rs): the same fail-closed answer, never Node's.
     let (res, _c) = call(front, "HEAD", "/.well-known/webauthn", &[], b"").await;
-    assert!(res.headers().get("x-upstream").is_some());
+    assert_eq!(res.status(), 503);
+    assert!(res.headers().get("x-upstream").is_none());
 
     // A changed file is picked up (cache keyed on mtime and size).
     std::fs::write(dist.join("theme.js"), "t2()").unwrap();

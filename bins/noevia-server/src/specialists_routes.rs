@@ -496,13 +496,19 @@ pub async fn serve(
                 },
             };
             let needle = q_get(&q, "q").map(str::to_owned);
+            let after = q_get(&q, "cursor").map(str::to_owned);
             run(store, move |s| {
-                let l = s.list_pages(&space, needle.as_deref(), limit, offset)?;
+                let l = s.list_pages(&space, needle.as_deref(), limit, offset, after.as_deref())?;
                 let pages: Vec<Value> = l.pages.iter().map(page_json).collect();
-                Ok((
-                    StatusCode::OK,
-                    json!({"pages": pages, "truncated": l.truncated, "total": l.total}),
-                ))
+                let mut answer = serde_json::Map::new();
+                answer.insert("pages".into(), json!(pages));
+                answer.insert("truncated".into(), json!(l.truncated));
+                answer.insert("total".into(), json!(l.total));
+                // sbstndalton/noevia#2453: `?cursor=` goes on past what this answer looked at.
+                if let Some(cursor) = l.cursor {
+                    answer.insert("cursor".into(), json!(cursor));
+                }
+                Ok((StatusCode::OK, Value::Object(answer)))
             })
             .await
         }

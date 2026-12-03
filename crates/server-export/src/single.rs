@@ -7,8 +7,9 @@
 //! - The name is `noevia-chat-<slug>-<id>.md`, where the slug is
 //!   `String(chat.title || 'untitled-chat')` NFKD-normalised, every character outside `\x20-\x7e`
 //!   dropped, lower-cased, each run of anything but `[a-z0-9]` one `-`, leading and trailing `-`
-//!   trimmed, cut to 60 characters (after the trim, so it may end in `-`), else `untitled-chat`. This
-//!   is not the conversation export's slug, which keeps the base letters of every script.
+//!   trimmed, cut to 60 characters (after the trim, so it may end in `-`), else `untitled-chat`. As in
+//!   the conversation export's slug, no script keeps its letters: an accented Latin letter keeps its
+//!   base letter and every other non-ASCII character is dropped (`日本語` is `untitled-chat`).
 use crate::markdown;
 use js_json::JValue;
 use unicode_normalization::UnicodeNormalization;
@@ -89,6 +90,12 @@ mod tests {
         assert_eq!(s("ﬁle №5"), "file-no5");
         assert_eq!(slug(&JValue::Num(42.0)).unwrap(), "42");
         assert_eq!(slug(&JValue::Null).unwrap(), "untitled-chat");
+        // sbstndalton/noevia#2402: no script keeps its letters; only ASCII letters and digits (and
+        // the base letter of an accented Latin one) survive, as in the conversation export.
+        assert_eq!(s("Привет мир 2026"), "2026");
+        assert_eq!(s("Ελληνικά"), "untitled-chat");
+        assert_eq!(s("مرحبا"), "untitled-chat");
+        assert_eq!(s("Đà Nẵng über"), "a-nang-uber");
         // Cut after the trim: the 60th character may be a dash.
         let long = format!("{} {}", "a".repeat(59), "b".repeat(10));
         assert_eq!(s(&long), format!("{}-", "a".repeat(59)));

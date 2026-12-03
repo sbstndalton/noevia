@@ -79,7 +79,8 @@ async fn authentication_and_csrf_precede_method_refusal_and_never_call_node() {
     let (_d, f, up) = rig().await;
     assert_eq!(get(f.addr, PATH, "").await.0, 401);
     assert_eq!(raw(f.addr, "POST", PATH, ADMIN, "", b"").await.0, 403);
-    for method in ["POST", "DELETE", "PUT", "HEAD", "OPTIONS", "PATCH"] {
+    // #2398: HEAD is GET's (tests/head_mirrors_get.rs).
+    for method in ["POST", "DELETE", "PUT", "OPTIONS", "PATCH"] {
         assert_eq!(
             write(f.addr, method, PATH, ADMIN, "").await.0,
             405,

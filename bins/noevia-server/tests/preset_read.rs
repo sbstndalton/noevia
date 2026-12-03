@@ -84,7 +84,6 @@ async fn writer_methods_still_proxy_and_trailing_path_is_native_missing() {
     for (method, path) in [
         ("PUT", PATH),
         ("POST", PATH),
-        ("HEAD", PATH),
         ("GET", "/api/models/preset/"),
     ] {
         let (status, headers, _) = raw_text(f.addr, method, path, ADMIN, "", b"").await;

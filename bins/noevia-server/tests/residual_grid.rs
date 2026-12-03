@@ -793,7 +793,8 @@ async fn residual_grid_native_answers_equal_the_node_stack() {
     );
     let classify = std::env::var("RESIDUAL_GRID_CLASSIFY").is_ok_and(|v| v == "1");
     let (addr, _up, accts, _data) = booted().await;
-    let out = replay(addr, cases, policy, &accts, None, classify).await;
+    let cases = superseded_left_out(cases);
+    let out = replay(addr, &cases, policy, &accts, None, classify).await;
     if let Ok(path) = std::env::var("RESIDUAL_GRID_REPORT") {
         std::fs::write(
             &path,
@@ -887,7 +888,7 @@ async fn residual_fallback_wire_answers_equal_node() {
     let wire: Value =
         serde_json::from_str(include_str!("fixtures/residual-fallback-node.json")).unwrap();
     let (addr, _up, accts, _data) = booted().await;
-    let cases = wire["cases"].as_array().unwrap();
+    let cases = &superseded_left_out(wire["cases"].as_array().unwrap());
     assert!(cases.len() > 1000, "fallback oracle unexpectedly empty");
     let baseline = fixture();
     let out = replay(addr, cases, &baseline["policy"], &accts, None, false).await;
@@ -939,6 +940,21 @@ fn dated_fixture_cases() -> Vec<Value> {
             c["status"] == 200
                 && c["method"] == "GET"
                 && DATED_ROUTES.contains(&c["route"].as_str().unwrap())
+        })
+        .cloned()
+        .collect()
+}
+
+/// The recorded cases whose Node answer was a bug the front no longer copies: HEAD is GET's
+/// (sbstndalton/noevia#2398, tests/head_mirrors_get.rs), and a web-address route with a trailing
+/// slash is its canonical path's (#2412, tests/web_address.rs), not Node's 503 or its writer.
+fn superseded_left_out(cases: &[Value]) -> Vec<Value> {
+    cases
+        .iter()
+        .filter(|c| {
+            let path = c["path"].as_str().unwrap_or_default();
+            c["method"] != "HEAD"
+                && !(path.starts_with("/api/admin/web-address/") && path.ends_with('/'))
         })
         .cloned()
         .collect()
