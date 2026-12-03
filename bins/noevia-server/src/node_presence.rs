@@ -393,9 +393,27 @@ mod tests {
             Self { _held: held, addr }
         }
 
-        /// Node listening on this port (until the listener is dropped).
-        async fn listen(&self) -> tokio::net::TcpListener {
-            tokio::net::TcpListener::bind(&self.addr).await.unwrap()
+        /// Node listening on this port, until the returned value is dropped.
+        async fn listen(&self) -> Listening {
+            Listening(Some(
+                tokio::net::TcpListener::bind(&self.addr).await.unwrap(),
+            ))
+        }
+    }
+
+    /// Node's listener. Dropping it stops listening with `shutdown`, not with `close` alone
+    /// (sbstndalton/noevia-rs#872): a parallel test that spawns a process (the real `node` process test below)
+    /// forks this whole test process, and until the child's exec its copy of every descriptor keeps a merely
+    /// closed listener open, still accepting and still holding the port. `shutdown` acts on the socket itself,
+    /// so every copy stops listening at once.
+    struct Listening(Option<tokio::net::TcpListener>);
+
+    impl Drop for Listening {
+        fn drop(&mut self) {
+            if let Some(Ok(listener)) = self.0.take().map(|l| l.into_std()) {
+                let socket = std::net::TcpStream::from(std::os::fd::OwnedFd::from(listener));
+                let _ = socket.shutdown(std::net::Shutdown::Both);
+            }
         }
     }
 
