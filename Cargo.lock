@@ -513,6 +513,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "chat-egress"
+version = "0.1.0"
+dependencies = [
+ "js-json",
+ "prompt-framing",
+ "provider-egress",
+ "regex",
+]
+
+[[package]]
 name = "chat-graph-pages"
 version = "0.1.0"
 
@@ -536,6 +546,7 @@ dependencies = [
 name = "chat-prepare"
 version = "0.1.0"
 dependencies = [
+ "chat-egress",
  "chat-turn",
  "chrono",
  "chrono-tz",
