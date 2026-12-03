@@ -12,7 +12,8 @@
 //! it is what marks a task from a process that no longer exists as interrupted, so a read here never shows
 //! one as running. No answer from Node is a 503, never a task list without its approvals.
 //!
-//! The order is core's: the flag (404), the administrator (403), then the project (404).
+//! The order is core's: the flag (404), the administrator (403), then the project (404). One exception
+//! (noevia-rs#865): a member reads their own project's Code panel and tasks; it has no administrator 403.
 use crate::{identity::Rejection, reply, App};
 use axum::{
     body::Body,
@@ -293,11 +294,13 @@ pub async fn serve(
             };
             return reply::error(StatusCode::NOT_FOUND, message, true);
         }
-        Facts::Member => {
+        Facts::Member if !member_reads(&authn, &target) => {
             return reply::error(StatusCode::FORBIDDEN, "Administrator required", true)
         }
         Facts::Admin(facts) => facts,
-        Facts::Front => match match surface {
+        // A member's Code read (noevia-web#218) takes the front's own facts for the member's own
+        // tenant, as an administrator's does: their own projects, journals and waiting cards only.
+        Facts::Front | Facts::Member => match match surface {
             Surface::Code => crate::code_routes::facts(app, &data_dir, &user).await,
             Surface::Browser => crate::browser_routes::facts(app, &data_dir, &user).await,
         } {
@@ -334,6 +337,22 @@ pub async fn serve(
     })
     .await;
     work.unwrap_or_else(|_| Rejection::Unavailable.into_response())
+}
+
+/// A member may read a project's Code panel and its tasks, read-only (noevia-web#218, noevia-rs#865):
+/// only the front answers Code, so the reads are its own and scoped to the member's own projects.
+/// Starting, approving and cancelling stay an administrator's (code_routes.rs), as do the
+/// account-wide `/api/code/active` list and every Browser read.
+///
+/// Only from a signed-in browser session: identity.rs gives every native-client (device) token the
+/// member role, whatever the account's, and a device grant was never a Code reader (task journals hold
+/// prompts, plans, output and approval requests). It keeps the administrator 403 it always had.
+fn member_reads(authn: &server_auth::Identity, target: &Target) -> bool {
+    !authn.is_device()
+        && matches!(
+            target,
+            Target::State(Surface::Code, _) | Target::Task(Surface::Code, _, _)
+        )
 }
 
 /// The project's record, `None` when the user has no such project (code_routes.rs).

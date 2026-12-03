@@ -225,6 +225,35 @@ impl Front {
     async fn call(&self, method: &str, path: &str) -> (u16, Value) {
         call(self.addr, method, path, &self.jar, &self.csrf).await
     }
+    /// A native-client access token (`nva_…`) for this account, as device-auth.cjs stores one.
+    fn device_token(&self) -> String {
+        const TOKEN: &str = "nva_synthetic-task-reads-device-0001";
+        let c = Connection::open(server_store::db_path(&self.data)).unwrap();
+        let now = noevia_server::identity::now_ms();
+        c.execute(
+            "INSERT OR IGNORE INTO device_grants VALUES('g-task',?3,'Synthetic client',?1,?1,?2,'ip','ua')",
+            (now, now + 86_400_000, &self.user),
+        )
+        .unwrap();
+        c.execute(
+            "INSERT OR IGNORE INTO device_tokens VALUES(?1,'g-task','access',?2,?3,NULL,NULL)",
+            (server_auth::js::digest(TOKEN), now, now + 3_600_000),
+        )
+        .unwrap();
+        TOKEN.to_owned()
+    }
+    /// One request with only `headers` (no session cookie, no CSRF).
+    async fn bare(&self, method: &str, path: &str, headers: &str) -> (u16, Value) {
+        let mut s = TcpStream::connect(self.addr).await.unwrap();
+        let req = format!("{method} {path} HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\n{headers}content-length: 0\r\n\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.unwrap();
+        let text = String::from_utf8_lossy(&out).into_owned();
+        let status = text.split(' ').nth(1).unwrap().parse().unwrap();
+        let body = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
     fn set_node(&self, status: u16, body: Value) {
         *self.node.answer.lock().unwrap() = (status, body.to_string());
     }
@@ -349,17 +378,15 @@ async fn the_flag_comes_first_then_the_role_and_a_signed_out_read_never_reaches_
         401
     );
     assert_eq!(f.node.seen.lock().unwrap().len(), before);
-    // A member: 403. Code's flag is the front's own (Node not asked); Browser's is Node's answer, and
-    // the question says it is not an administrator.
+    // A member: 403 for the account-wide list. Code's flag is the front's own (Node not asked); Browser's
+    // is Node's answer, and the question says it is not an administrator. (A member's project Code reads
+    // are theirs: a_member_reads_their_own_code_panel_and_tasks_but_never_acts.)
     f.set_role("member");
-    for path in ["/api/code/active", "/api/projects/p1/code"] {
-        let (s, v) = f.call("GET", path).await;
-        assert_eq!(
-            (s, v["error"].as_str()),
-            (403, Some("Administrator required")),
-            "{path}"
-        );
-    }
+    let (s, v) = f.call("GET", "/api/code/active").await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (403, Some("Administrator required"))
+    );
     assert_eq!(
         f.node.seen.lock().unwrap().len(),
         before,
@@ -434,4 +461,191 @@ async fn the_browser_writes_stay_with_node_and_the_code_actions_are_the_front_s(
     ] {
         assert_ne!(f.call(m, &p).await.0, 502, "{m} {p}: the front's");
     }
+}
+
+/// noevia-rs#865 (the server half of noevia-web#218): every role against the Code view. Signed out is the
+/// gate's 401; a member reads their own project's panel and tasks (200) and is refused every start,
+/// approval and cancel (403) and the account-wide list; an administrator reads and acts.
+#[tokio::test]
+async fn a_member_reads_their_own_code_panel_and_tasks_but_never_acts() {
+    let f = front(false).await;
+    let panel = "/api/projects/p1/code".to_owned();
+    let task = format!("/api/projects/p1/code/{TASK}");
+    let writes = [
+        ("POST", panel.clone()),
+        ("POST", format!("{task}/approve")),
+        ("POST", format!("{task}/cancel")),
+    ];
+    // Signed out: 401 on every read and write.
+    for (m, p) in [("GET", &panel), ("GET", &task)]
+        .into_iter()
+        .chain(writes.iter().map(|(m, p)| (*m, p)))
+    {
+        assert_eq!(call(f.addr, m, p, "x=y", "t").await.0, 401, "{m} {p}");
+    }
+    // The administrator's answers, then the same reads as a member.
+    let (s, admin_panel) = f.call("GET", &panel).await;
+    assert_eq!(s, 200, "{admin_panel}");
+    let (s, admin_task) = f.call("GET", &task).await;
+    assert_eq!(s, 200, "{admin_task}");
+    for (m, p) in &writes {
+        let (s, v) = f.call(m, p).await;
+        assert_ne!(s, 403, "{m} {p}: an administrator acts: {v}");
+    }
+    f.set_role("member");
+    let (s, v) = f.call("GET", &panel).await;
+    assert_eq!((s, &v), (200, &admin_panel), "the member's panel");
+    assert_eq!(v["tasks"][0]["task"], "Synthetic task");
+    assert!(v.get("approvals").is_none(), "{v}");
+    let (s, v) = f.call("GET", &task).await;
+    assert_eq!((s, &v), (200, &admin_task), "the member's task");
+    // Still their own projects only: another's task, a missing project, a malformed id.
+    let (s, v) = f
+        .call("GET", &format!("/api/projects/p2/code/{TASK}"))
+        .await;
+    assert_eq!((s, v["error"].as_str()), (404, Some("Task not found")));
+    let (s, v) = f.call("GET", "/api/projects/nope/code").await;
+    assert_eq!((s, v["error"].as_str()), (404, Some("project not found")));
+    // Every write: 403, before the body or the task is looked at.
+    for (m, p) in &writes {
+        let (s, v) = f.call(m, p).await;
+        assert_eq!(
+            (s, v["error"].as_str()),
+            (403, Some("Administrator required")),
+            "{m} {p}"
+        );
+    }
+    // Neither the account-wide list nor any other method on a read path is a member's.
+    for (m, p) in [
+        ("GET", "/api/code/active".to_owned()),
+        ("POST", "/api/code/active".to_owned()),
+        ("PUT", panel.clone()),
+        ("DELETE", task.clone()),
+    ] {
+        let (s, v) = f.call(m, &p).await;
+        assert_eq!(
+            (s, v["error"].as_str()),
+            (403, Some("Administrator required")),
+            "{m} {p}"
+        );
+    }
+}
+
+/// noevia-rs#865 review R1: a native-client (device) token is never a Code reader, whatever the account's
+/// role. identity.rs gives every device identity the member role, so the read rule checks the credential
+/// too: a signed-in browser session is required, and the answer is the administrator 403 it always was.
+#[tokio::test]
+async fn a_device_token_never_reads_code_even_for_an_administrator_account() {
+    let f = front(false).await;
+    let bearer = format!("authorization: Bearer {}\r\n", f.device_token());
+    let reads = [
+        "/api/projects/p1/code".to_owned(),
+        format!("/api/projects/p1/code/{TASK}"),
+    ];
+    for role in ["admin", "member"] {
+        f.set_role(role);
+        for p in &reads {
+            for m in ["GET", "HEAD"] {
+                let (s, v) = f.bare(m, p, &bearer).await;
+                assert_eq!(s, 403, "{role} device {m} {p}: {v}");
+                if m == "GET" {
+                    assert_eq!(v["error"], "Administrator required", "{role} {p}");
+                }
+            }
+        }
+        for p in [
+            "/api/projects/p1/code".to_owned(),
+            format!("/api/projects/p1/code/{TASK}/approve"),
+            format!("/api/projects/p1/code/{TASK}/cancel"),
+        ] {
+            assert_eq!(
+                f.bare("POST", &p, &bearer).await.0,
+                403,
+                "{role} device POST {p}"
+            );
+        }
+    }
+    // The same account in a browser session, as a member: their own project reads.
+    f.set_role("member");
+    for p in &reads {
+        let (s, v) = f.call("GET", p).await;
+        assert_eq!(s, 200, "browser member {p}: {v}");
+    }
+}
+
+/// noevia-rs#865 review R5: a member's request variants (HEAD, a trailing slash, dot-segments, an encoded
+/// slash, an encoded path letter) never read another project, never act, and never get past the rule.
+#[tokio::test]
+async fn a_members_path_variants_never_read_another_project_or_act() {
+    let f = front(false).await;
+    f.set_role("member");
+    let ok = |s: u16| (200..300).contains(&s);
+    // HEAD is GET without a body: their own project only.
+    assert_eq!(f.call("HEAD", "/api/projects/p1/code").await.0, 200);
+    assert_eq!(
+        f.call("HEAD", &format!("/api/projects/p2/code/{TASK}"))
+            .await
+            .0,
+        404,
+        "another project's task"
+    );
+    assert_eq!(f.call("HEAD", "/api/projects/nope/code").await.0, 404);
+    // Dot-segments are resolved before routing: the answer is that of the resolved path.
+    let (s, v) = f.call("GET", "/api/projects/nope/../p1/code").await;
+    assert_eq!(s, 200, "resolves to their own p1: {v}");
+    let (s, v) = f
+        .call(
+            "GET",
+            &format!("/api/projects/p1/code/../../p2/code/{TASK}"),
+        )
+        .await;
+    assert_eq!((s, v["error"].as_str()), (404, Some("Task not found")));
+    // Reads the Code rule does not name are no Code read at all, and never a task list.
+    for p in [
+        "/api/projects/p1/code/".to_owned(),
+        format!("/api/projects/p1/code/{TASK}/"),
+        "/api/projects/p1/%63ode".to_owned(),
+        format!("/api/projects/p1/%63ode/{TASK}"),
+        "/api/projects/p1%2F..%2Fp2/code".to_owned(),
+        format!("/api/projects/p2%2F..%2Fp1/code/{TASK}"),
+    ] {
+        let (s, v) = f.call("GET", &p).await;
+        assert!(
+            !ok(s) || v.get("tasks").is_none() && v.get("task").is_none(),
+            "GET {p}: {s} {v}"
+        );
+        assert!(!v.to_string().contains("Synthetic task"), "GET {p}: {v}");
+        if p.contains("%2F") {
+            assert_eq!(
+                (s, v["error"].as_str()),
+                (404, Some("project not found")),
+                "{p}"
+            );
+        }
+    }
+    // No variant acts: every write is refused or never reaches the Code service.
+    for p in [
+        "/api/projects/p1/code/".to_owned(),
+        "/api/projects/p1/%63ode".to_owned(),
+        "/api/projects/p1%2Fcode/code".to_owned(),
+        format!("/api/projects/p1/code/x/../{TASK}/approve"),
+        format!("/api/projects/p1/code/{TASK}/x/../cancel"),
+        format!("/api/projects/p1/code/{TASK}/approve/"),
+        format!("/api/projects/p1/%63ode/{TASK}/cancel"),
+    ] {
+        let (s, v) = f.call("POST", &p).await;
+        assert!(!ok(s), "POST {p}: {s} {v}");
+        if !p.contains("%63ode") && !p.ends_with('/') {
+            assert_eq!(
+                (s, v["error"].as_str()),
+                (403, Some("Administrator required")),
+                "POST {p}"
+            );
+        }
+    }
+    // The task is untouched: still the interrupted one, no decision recorded.
+    let (s, v) = f
+        .call("GET", &format!("/api/projects/p1/code/{TASK}"))
+        .await;
+    assert_eq!((s, v["status"].as_str()), (200, Some("interrupted")), "{v}");
 }

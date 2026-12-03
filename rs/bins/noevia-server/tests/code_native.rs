@@ -1140,12 +1140,19 @@ async fn a_direct_task_runs_cancels_and_stays_in_its_tenant() {
         assert_eq!(mine["tasks"][0]["id"], json!(task));
         assert_eq!(mine["tasks"][0]["approval"], card);
 
-        // The member is refused before anything (the reads too); the other administrator finds nothing.
+        // A member reads only their own panel (noevia-rs#865): the same empty one, never the owner's
+        // task or card, which is not found in their tenant. Every action is refused before anything.
         let decide = json!({"decision": "approve", "approvalId": card_id});
         let other_task = r.code(&format!("/{task}"));
+        let (status, members) = r.call(MEMBER, "GET", &r.code(""), None).await;
+        assert_eq!((status, &members), (200, &state), "the member's own panel");
+        assert!(!members.to_string().contains(&card_id), "{members}");
+        assert_eq!(
+            r.call(MEMBER, "GET", &other_task, None).await,
+            (404, json!({"error": "Task not found"})),
+            "the owner's task is not the member's"
+        );
         for (method, tail, body) in [
-            ("GET", String::new(), None),
-            ("GET", format!("/{task}"), None),
             (
                 "POST",
                 String::new(),

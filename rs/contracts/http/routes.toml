@@ -889,7 +889,9 @@ methods = ["DELETE"]
 # Code mode (track R7, bins/noevia-server code_routes.rs; core's routes/code.cjs is gone, core#420):
 # every method of these paths is the front's. GET reads the panel or a task (task_routes.rs); POST
 # starts a task, answers an approval card or cancels one; any other method gets core's 405 "method
-# not allowed", after the flag (404), administrator (403) and project (404) checks.
+# not allowed", after the flag (404), administrator (403) and project (404) checks. A member may GET
+# their own project's panel and tasks from a browser session (read-only, noevia-rs#865; a device token
+# never reads Code); every POST stays administrator-only.
 [[route]]
 path = "/api/projects/{projectId}/code"
 owner = "rust"
