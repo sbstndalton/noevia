@@ -70,7 +70,7 @@
             "source": "builtin",
             "inApp": true,
             "state": "unavailable",
-            "reason": "Connect this account in Settings → Connected apps first.",
+            "reason": "Connect this account in Settings → Integrations first.",
             "reasonCode": "connect",
             "active": false,
             "tools": [
@@ -79,7 +79,7 @@
                 "description": "Search the user's Google Drive (files noevia created or was given) by name or text.",
                 "write": false,
                 "permission": "unavailable",
-                "reason": "Connect this account in Settings → Connected apps first.",
+                "reason": "Connect this account in Settings → Integrations first.",
                 "reasonCode": "connect"
               },
               {
@@ -87,7 +87,7 @@
                 "description": "Read a text file, Google Doc, Sheet (as CSV) or Slides deck from Google Drive, by Drive file id. Not for files uploaded to this project; use the project file tools for those.",
                 "write": false,
                 "permission": "unavailable",
-                "reason": "Connect this account in Settings → Connected apps first.",
+                "reason": "Connect this account in Settings → Integrations first.",
                 "reasonCode": "connect"
               },
               {
@@ -95,7 +95,7 @@
                 "description": "Get a Google Drive file's name, type, size, dates and link.",
                 "write": false,
                 "permission": "unavailable",
-                "reason": "Connect this account in Settings → Connected apps first.",
+                "reason": "Connect this account in Settings → Integrations first.",
                 "reasonCode": "connect"
               },
               {
@@ -103,7 +103,7 @@
                 "description": "List the most recently changed files in Google Drive.",
                 "write": false,
                 "permission": "unavailable",
-                "reason": "Connect this account in Settings → Connected apps first.",
+                "reason": "Connect this account in Settings → Integrations first.",
                 "reasonCode": "connect"
               },
               {
@@ -111,7 +111,7 @@
                 "description": "Create a new text file in the user's Google Drive. Not for files uploaded to this project; use the project file tools for those.",
                 "write": true,
                 "permission": "unavailable",
-                "reason": "Connect this account in Settings → Connected apps first.",
+                "reason": "Connect this account in Settings → Integrations first.",
                 "reasonCode": "connect"
               },
               {
@@ -119,7 +119,7 @@
                 "description": "Replace the whole content of a text file in Google Drive, by Drive file id. Read it with drive_read_file first, in the same reply. Not for files uploaded to this project; use the project file tools for those.",
                 "write": true,
                 "permission": "unavailable",
-                "reason": "Connect this account in Settings → Connected apps first.",
+                "reason": "Connect this account in Settings → Integrations first.",
                 "reasonCode": "connect"
               },
               {
@@ -127,7 +127,7 @@
                 "description": "Move a Google Drive file to the trash (recoverable for 30 days).",
                 "write": true,
                 "permission": "unavailable",
-                "reason": "Connect this account in Settings → Connected apps first.",
+                "reason": "Connect this account in Settings → Integrations first.",
                 "reasonCode": "connect"
               }
             ]

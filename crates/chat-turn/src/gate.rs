@@ -270,7 +270,7 @@ fn lookup_failed<H: Host>(host: &H, name: &str) -> String {
 }
 
 fn blocked_text(name: &str) -> String {
-    format!("ERROR: {name} is blocked in this account's settings, so it was not run. Do not retry it; tell the user they can change it in Settings → Connectors.")
+    format!("ERROR: {name} is blocked in this account's settings, so it was not run. Do not retry it; tell the user they can change it in Settings → Integrations.")
 }
 
 /// `String(error).replace(/\.?$/, '.')`.
