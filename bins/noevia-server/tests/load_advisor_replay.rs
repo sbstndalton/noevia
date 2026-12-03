@@ -16,7 +16,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::sync::Notify;
 
 const FIXTURE: &str = include_str!("fixtures/load-advisor/scenarios.json");
 const SOURCES: &str = include_str!("fixtures/load-advisor/SOURCES.sha256");
@@ -34,27 +35,45 @@ struct Stub {
     port: u16,
     state: Arc<Mutex<State>>,
     accept: Option<tokio::task::JoinHandle<()>>,
+    /// A "closed" stub's port: bound, never listening, so a connection is refused and no other
+    /// listener (another test binary's) can take the port meanwhile (noevia-rs#820).
+    _reserved: Option<TcpSocket>,
+    /// Holds the first reply until [`Stub::release`] (the `concurrent` calls).
+    release: Arc<Notify>,
 }
 
 impl Stub {
-    async fn start(spec: &JValue) -> Stub {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+    /// `hold_first`: the first reply waits for [`Stub::release`] as well as its scripted delay, so
+    /// the first question is still open when the second is asked, however the host schedules the
+    /// test (noevia-rs#820: the scripted 300 ms alone was a race against the scheduler).
+    async fn start(spec: &JValue, hold_first: bool) -> Stub {
         let state = Arc::new(Mutex::new(State::default()));
+        let release = Arc::new(Notify::new());
         if spec.get("closed") == &JValue::Bool(true) {
-            drop(listener);
+            let socket = TcpSocket::new_v4().unwrap();
+            socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+            let port = socket.local_addr().unwrap().port();
+            assert!(
+                std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+                "the closed stub's port can be taken by another listener"
+            );
             return Stub {
                 port,
                 state,
                 accept: None,
+                _reserved: Some(socket),
+                release,
             };
         }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
         let replies = match spec.get("replies") {
             JValue::Arr(r) => r.clone(),
             _ => Vec::new(),
         };
         let single = spec.get("singleWorker") == &JValue::Bool(true);
         let shared = Arc::clone(&state);
+        let held = hold_first.then(|| Arc::clone(&release));
         let accept = tokio::spawn(async move {
             loop {
                 let Ok((socket, _)) = listener.accept().await else {
@@ -63,8 +82,9 @@ impl Stub {
                 shared.lock().unwrap().open += 1;
                 let state = Arc::clone(&shared);
                 let replies = replies.clone();
+                let held = held.clone();
                 tokio::spawn(async move {
-                    serve(socket, &state, &replies, single).await;
+                    serve(socket, &state, &replies, single, held).await;
                     state.lock().unwrap().open -= 1;
                 });
             }
@@ -73,7 +93,13 @@ impl Stub {
             port,
             state,
             accept: Some(accept),
+            _reserved: None,
+            release,
         }
+    }
+
+    fn release(&self) {
+        self.release.notify_one();
     }
 
     fn requests(&self) -> usize {
@@ -200,7 +226,13 @@ async fn until_closed(socket: &mut TcpStream) {
     .await;
 }
 
-async fn serve(mut socket: TcpStream, state: &Mutex<State>, replies: &[JValue], single: bool) {
+async fn serve(
+    mut socket: TcpStream,
+    state: &Mutex<State>,
+    replies: &[JValue],
+    single: bool,
+    held: Option<Arc<Notify>>,
+) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let req = loop {
@@ -212,7 +244,7 @@ async fn serve(mut socket: TcpStream, state: &Mutex<State>, replies: &[JValue], 
             _ => return,
         }
     };
-    let reply = {
+    let (reply, first) = {
         let mut s = state.lock().unwrap();
         let index = s.arrivals;
         s.arrivals += 1;
@@ -250,7 +282,7 @@ async fn serve(mut socket: TcpStream, state: &Mutex<State>, replies: &[JValue], 
         ]);
         s.requests.push(record);
         s.pending += 1;
-        reply
+        (reply, index == 0)
     };
     let finish = || state.lock().unwrap().pending -= 1;
     if reply.get("reset") == &JValue::Bool(true) {
@@ -262,6 +294,9 @@ async fn serve(mut socket: TcpStream, state: &Mutex<State>, replies: &[JValue], 
         until_closed(&mut socket).await;
         finish();
         return;
+    }
+    if let Some(release) = held.filter(|_| first) {
+        release.notified().await;
     }
     let delay = reply.get("delayMs").as_num().unwrap_or(0.0);
     tokio::time::sleep(Duration::from_millis(delay as u64)).await;
@@ -280,7 +315,8 @@ fn input(sc: &JValue, i: usize) -> JValue {
 }
 
 async fn replay(sc: &JValue) -> (JValue, Vec<String>) {
-    let stub = Stub::start(sc.get("stub")).await;
+    let concurrent = sc.get("calls").as_str() == Some("concurrent");
+    let stub = Stub::start(sc.get("stub"), concurrent).await;
     let env: HashMap<String, String> = match sc.get("env") {
         JValue::Obj(items) => items
             .iter()
@@ -316,6 +352,7 @@ async fn replay(sc: &JValue) -> (JValue, Vec<String>) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             let b = advisor.judge(&input(sc, 1)).await;
+            stub.release();
             vec![a.await.unwrap(), b]
         }
         other => panic!("calls {other}"),
