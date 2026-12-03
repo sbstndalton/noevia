@@ -560,11 +560,13 @@ fn idle_sessions_are_refused_and_swept_while_a_recently_used_one_signs_in() {
         session: Some("raw-six".into()),
         csrf: None,
         ip: "198.51.100.9".into(),
+        ..Browser::default()
     };
     let mut eight = Browser {
         session: Some("raw-eight".into()),
         csrf: None,
         ip: "198.51.100.9".into(),
+        ..Browser::default()
     };
     assert_eq!(
         call(&w, &mut six, "GET", "/api/auth/session", "", T0).0,
