@@ -182,57 +182,61 @@ impl Store {
             None => None,
         };
         let after = after.map(Cursor::parse).transpose()?;
-        self.locked(|| {
+        // The rows are taken holding the account's lock; the content is read after it is let go,
+        // so a search reading up to its budget never keeps the account's writes waiting
+        // (noevia-rs#854). A page written meanwhile is read as it is then (a write replaces the
+        // file whole); one deleted meanwhile is not a match.
+        let mut rows = self.locked(|| {
             self.require_space(space)?;
-            let mut rows = self.page_index(space)?.pages;
-            rows.sort_by(|a, b| {
-                b.updated_at
-                    .cmp(&a.updated_at)
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-            let total = rows.len();
-            let (mut pages, mut truncated, mut last) = (Vec::new(), false, None);
-            let (mut skipped, mut scanned) = (0usize, 0u64);
-            for row in rows
-                .into_iter()
-                .filter(|r| after.as_ref().is_none_or(|c| c.precedes(r)))
-            {
-                if let Some(needle) = &needle {
-                    let mut hit = row.title.to_lowercase().contains(needle.as_str());
-                    if !hit {
-                        // The first page is read whatever its size, so a cursor always moves on.
-                        let next = scanned.saturating_add(row.bytes);
-                        if scanned > 0 && next > SEARCH_BYTE_BUDGET {
-                            truncated = true;
-                            break;
-                        }
-                        scanned = next;
-                        hit = self
-                            .read_content(space, &row.id)
-                            .is_ok_and(|c| c.to_lowercase().contains(needle.as_str()));
+            Ok(self.page_index(space)?.pages)
+        })?;
+        rows.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let total = rows.len();
+        let (mut pages, mut truncated, mut last) = (Vec::new(), false, None);
+        let (mut skipped, mut scanned) = (0usize, 0u64);
+        for row in rows
+            .into_iter()
+            .filter(|r| after.as_ref().is_none_or(|c| c.precedes(r)))
+        {
+            if let Some(needle) = &needle {
+                let mut hit = row.title.to_lowercase().contains(needle.as_str());
+                if !hit {
+                    // The first page is read whatever its size, so a cursor always moves on.
+                    let next = scanned.saturating_add(row.bytes);
+                    if scanned > 0 && next > SEARCH_BYTE_BUDGET {
+                        truncated = true;
+                        break;
                     }
-                    if !hit {
-                        last = Some(Cursor::of(&row));
-                        continue;
-                    }
+                    scanned = next;
+                    hit = self
+                        .read_content(space, &row.id)
+                        .is_ok_and(|c| c.to_lowercase().contains(needle.as_str()));
                 }
-                if pages.len() == limit {
-                    truncated = true;
-                    break;
-                }
-                last = Some(Cursor::of(&row));
-                if skipped < offset {
-                    skipped += 1;
+                if !hit {
+                    last = Some(Cursor::of(&row));
                     continue;
                 }
-                pages.push(row);
             }
-            Ok(PageList {
-                pages,
-                truncated,
-                total,
-                cursor: last.filter(|_| truncated).map(|c| c.text()),
-            })
+            if pages.len() == limit {
+                truncated = true;
+                break;
+            }
+            last = Some(Cursor::of(&row));
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            pages.push(row);
+        }
+        Ok(PageList {
+            pages,
+            truncated,
+            total,
+            cursor: last.filter(|_| truncated).map(|c| c.text()),
         })
     }
 

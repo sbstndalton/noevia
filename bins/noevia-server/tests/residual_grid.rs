@@ -945,15 +945,21 @@ fn dated_fixture_cases() -> Vec<Value> {
         .collect()
 }
 
+/// The routes whose GET changes state (routes.toml `get_has_effects`): HEAD is not GET there
+/// (noevia-rs#854), so Node's recorded HEAD answer still holds.
+const HEAD_NOT_GET: &[&str] = &["/api/mcp-oauth/callback"];
+
 /// The recorded cases whose Node answer was a bug the front no longer copies: HEAD is GET's
-/// (sbstndalton/noevia#2398, tests/head_mirrors_get.rs), and a web-address route with a trailing
-/// slash is its canonical path's (#2412, tests/web_address.rs), not Node's 503 or its writer.
+/// (sbstndalton/noevia#2398, tests/head_mirrors_get.rs) except on [`HEAD_NOT_GET`], and a
+/// web-address route with a trailing slash is its canonical path's (#2412, tests/web_address.rs),
+/// not Node's 503 or its writer.
 fn superseded_left_out(cases: &[Value]) -> Vec<Value> {
     cases
         .iter()
         .filter(|c| {
             let path = c["path"].as_str().unwrap_or_default();
-            c["method"] != "HEAD"
+            let route = c["route"].as_str().unwrap_or_default();
+            (c["method"] != "HEAD" || HEAD_NOT_GET.contains(&route))
                 && !(path.starts_with("/api/admin/web-address/") && path.ends_with('/'))
         })
         .cloned()
