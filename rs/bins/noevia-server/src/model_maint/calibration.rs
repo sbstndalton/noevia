@@ -663,7 +663,9 @@ impl Maint {
             return (Applied::Uncovered, 503);
         }
         // #2356: the write itself is fenced on the hold, so a preemption between the check and the
-        // write (the memory watchdog never waits) writes nothing.
+        // write (the memory watchdog never waits) writes nothing: the web writer checks again right
+        // before its rename, and the model-loader refuses a write whose fence the preemption raised
+        // (noevia-rs#862).
         let fence = holding.write_fence();
         if let Err(e) = ini
             .commit_if(&candidate, backup, std::sync::Arc::clone(&fence))

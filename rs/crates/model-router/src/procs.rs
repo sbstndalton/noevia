@@ -2,10 +2,13 @@
 //! a pid together with its start time cannot. Used for process groups that outlived SIGKILL
 //! (noevia#2447) and for the record of running backends that a restarted router reaps
 //! (noevia#2444). Without `/proc` nothing can be verified: groups fall back to `killpg(pgid, 0)`
-//! and a restarted router reaps nothing.
+//! and a restarted router reaps nothing. A record names the boot it was made in, since start times
+//! count from boot, and a lock held for the router's lifetime keeps a second router off the record
+//! (noevia-rs#859).
 
 use nix::sys::signal::killpg;
 use nix::unistd::Pid;
+use rustix::fs::{flock, FlockOperation};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -25,6 +28,13 @@ pub fn stat(pid: i32) -> Option<(i32, u64)> {
 
 fn have_proc() -> bool {
     Path::new("/proc/self/stat").exists()
+}
+
+/// This boot's identity (`/proc/sys/kernel/random/boot_id`); `None` without `/proc`.
+pub fn boot_id() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 /// One process, identified by its pid and its start time.
@@ -71,10 +81,24 @@ pub struct StuckGroup {
 
 impl StuckGroup {
     pub fn snapshot(pgid: i32) -> StuckGroup {
+        match members(pgid) {
+            Some(ms) => StuckGroup::with_members(pgid, ms),
+            None => StuckGroup::unreadable(pgid),
+        }
+    }
+
+    /// A group whose members could not be listed (`/proc` unreadable).
+    pub fn unreadable(pgid: i32) -> StuckGroup {
         StuckGroup {
             pgid,
-            members: members(pgid),
+            members: None,
         }
+    }
+
+    /// Whether its members were listed, so that [`Self::alive`] follows those processes rather
+    /// than the bare number.
+    pub fn verified(&self) -> bool {
+        self.members.is_some()
     }
 
     pub fn with_members(pgid: i32, members: Vec<Member>) -> StuckGroup {
@@ -99,9 +123,39 @@ pub struct Owned {
     pub pgid: i32,
     /// `None` when `/proc` could not be read at spawn: such an entry is never reaped.
     pub start: Option<u64>,
+    /// The boot it was started in ([`boot_id`]). Start times count from boot, so an entry of
+    /// another boot (or of none) is never acted on (noevia-rs#859).
+    #[serde(default)]
+    pub boot: Option<String>,
 }
 
 const STATE_FILE: &str = "router-backends.json";
+const LOCK_FILE: &str = "router-backends.lock";
+
+/// Take the record's lock for the router's lifetime: an exclusive flock, released when the file
+/// is closed (the router exits, however it ends). A second router on the same logdir would see
+/// the first one's live backends as orphans and stop them, so it is refused (noevia-rs#859). The
+/// lock is a file of its own because the record is replaced by a rename on every write.
+pub fn lock_state(logdir: &Path) -> std::io::Result<std::fs::File> {
+    let path = logdir.join(LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)?;
+    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(file),
+        Err(e) if e == rustix::io::Errno::WOULDBLOCK => Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            format!(
+                "another noevia-router is running with logdir {} (it holds {}); give each router its own --logdir",
+                logdir.display(),
+                path.display()
+            ),
+        )),
+        Err(e) => Err(e.into()),
+    }
+}
 
 fn state_path(logdir: &Path) -> PathBuf {
     logdir.join(STATE_FILE)
@@ -166,6 +220,11 @@ pub fn classify(entry: &Owned) -> Orphan {
     if !have_proc() {
         return Orphan::Gone;
     }
+    if entry.boot.is_none() || entry.boot != boot_id() {
+        // Recorded in another boot (or before boots were recorded): its pid and start time may
+        // name an unrelated process of this boot.
+        return Orphan::Gone;
+    }
     if stat(entry.pgid) == Some((entry.pgid, start)) {
         return Orphan::Ours;
     }
@@ -211,6 +270,7 @@ mod tests {
             model: "m".into(),
             pgid: pid,
             start: Some(start),
+            boot: boot_id(),
         };
         record(dir.path(), ours.clone());
         assert_eq!(load(dir.path()), vec![ours.clone()]);
@@ -221,6 +281,11 @@ mod tests {
             ..ours.clone()
         };
         assert_eq!(classify(&stranger), Orphan::Gone);
+        let other_boot = Owned {
+            boot: Some("another-boot".into()),
+            ..ours.clone()
+        };
+        assert_eq!(classify(&other_boot), Orphan::Gone);
         assert!(StuckGroup::snapshot(pid).alive());
         assert!(!StuckGroup::with_members(
             pid,

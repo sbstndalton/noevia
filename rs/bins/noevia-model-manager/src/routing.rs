@@ -75,6 +75,8 @@ const ROUTES: &[(&str, &str)] = &[
     ("PUT", "/api/v1/embedding-service"),
     ("GET", "/api/v1/idle-unload"),
     ("PUT", "/api/v1/idle-unload"),
+    // noevia-rs#862: the web front's models.ini write fence (native only).
+    ("POST", "/api/v1/models-ini/fence"),
 ];
 fn matches(pattern: &str, path: &str) -> Option<String> {
     // Python regex '$' also matches before one final newline. A final dynamic

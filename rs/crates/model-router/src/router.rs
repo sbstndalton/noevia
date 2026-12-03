@@ -69,6 +69,8 @@ struct Inner {
     shutdown: watch::Sender<bool>,
     /// Set once the backends a SIGKILLed predecessor left running have been dealt with.
     reaped: OnceCell<()>,
+    /// The record's lock ([`procs::lock_state`]), held while this router lives.
+    _state_lock: std::fs::File,
 }
 
 impl Inner {
@@ -138,6 +140,7 @@ impl Drop for Ticket {
 impl Router {
     pub fn new(config: Config) -> std::io::Result<Router> {
         std::fs::create_dir_all(&config.logdir)?;
+        let state_lock = procs::lock_state(&config.logdir)?;
         let events = Events::open(&config.logdir)?;
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -170,6 +173,7 @@ impl Router {
                 events,
                 shutdown,
                 reaped: OnceCell::new(),
+                _state_lock: state_lock,
             }),
         })
     }
@@ -347,7 +351,7 @@ impl Router {
                     let grace = cfg
                         .resolve(&entry.model)
                         .map_or(Duration::from_secs(10), |m| m.stop_timeout);
-                    match stop_orphan(entry.pgid, grace).await {
+                    match stop_orphan(StuckGroup::snapshot(entry.pgid), grace).await {
                         None => "stopped",
                         Some(g) => {
                             stuck.push(g);
@@ -649,11 +653,15 @@ fn retain_alive(groups: &mut Vec<StuckGroup>, logdir: &std::path::Path) {
 }
 
 /// SIGTERM a verified orphan group, SIGKILL it after `grace`, and wait up to 10 s more. Returns
-/// what is left of the group, if anything. A signal is sent only while a process seen in the group
-/// before the SIGTERM still runs, which keeps the number ours; processes that joined it later are
-/// kept as stuck instead, never signalled.
-async fn stop_orphan(pgid: i32, grace: Duration) -> Option<StuckGroup> {
-    let ours = StuckGroup::snapshot(pgid);
+/// what is left of the group, if anything. `ours` is the group's members seen before the SIGTERM:
+/// a signal is sent only while one of them still runs, which keeps the number ours; processes that
+/// joined it later are kept as stuck instead, never signalled. When the members could not be
+/// listed nothing is signalled and the group is kept as stuck (noevia-rs#859: fail closed).
+async fn stop_orphan(ours: StuckGroup, grace: Duration) -> Option<StuckGroup> {
+    if !ours.verified() {
+        return Some(ours);
+    }
+    let pgid = ours.pgid;
     'signals: for (sig, wait) in [
         (Signal::SIGTERM, grace),
         (Signal::SIGKILL, Duration::from_secs(10)),
@@ -723,16 +731,19 @@ mod tests {
         }
     }
 
-    fn router(dir: &std::path::Path) -> Router {
-        let cfg = Config::parse(
+    fn config(dir: &std::path::Path) -> Config {
+        Config::parse(
             &format!(
                 "[router]\nlogdir = \"{}\"\n[[models]]\nname = \"idle\"\ncmd = \"exec sleep 30\"\nproxy = \"http://127.0.0.1:9\"\nhealth = \"none\"\nstop_timeout = 2\n",
                 dir.display()
             ),
             dir,
         )
-        .unwrap();
-        Router::new(cfg).unwrap()
+        .unwrap()
+    }
+
+    fn router(dir: &std::path::Path) -> Router {
+        Router::new(config(dir)).unwrap()
     }
 
     /// A stuck group recorded for `pgid` whose processes have all died since; the number now
@@ -794,5 +805,78 @@ mod tests {
         assert!(err.contains("outlived SIGKILL"), "{err}");
         drop(stuck);
         r.shutdown().await;
+    }
+
+    /// noevia-rs#859 R1: when the group's members cannot be listed, the stop of a recorded orphan
+    /// signals nothing (no fallback to the bare pgid, which a stranger may have reused).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unverifiable_orphan_is_never_signalled() {
+        let stranger = Stranger::spawn();
+        let left = stop_orphan(
+            StuckGroup::unreadable(stranger.pgid()),
+            Duration::from_millis(200),
+        )
+        .await;
+        assert!(
+            procs::stat(stranger.pgid()).is_some(),
+            "a group that could not be verified was signalled"
+        );
+        assert_eq!(left.map(|g| g.pgid), Some(stranger.pgid()), "kept as stuck");
+    }
+
+    /// noevia-rs#859 R2: a recorded backend of another boot, or of no recorded boot, is dropped and
+    /// never signalled, even when a live process matches its pid, group and start time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn entries_of_another_boot_are_dropped_unsignalled() {
+        let dir = tempfile::tempdir().unwrap();
+        let other_boot = Stranger::spawn();
+        let no_boot = Stranger::spawn();
+        let start = |pgid: i32| procs::stat(pgid).unwrap().1;
+        std::fs::write(
+            dir.path().join("router-backends.json"),
+            serde_json::to_vec(&json!([
+                {"model": "idle", "pgid": other_boot.pgid(), "start": start(other_boot.pgid()),
+                 "boot": "00000000-0000-0000-0000-000000000000"},
+                {"model": "idle", "pgid": no_boot.pgid(), "start": start(no_boot.pgid())},
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let r = router(dir.path());
+        r.reap_orphans().await;
+        assert!(
+            procs::stat(other_boot.pgid()).is_some(),
+            "an entry of another boot was signalled"
+        );
+        assert!(
+            procs::stat(no_boot.pgid()).is_some(),
+            "an entry without a boot was signalled"
+        );
+        assert!(procs::load(dir.path()).is_empty(), "both entries dropped");
+        r.shutdown().await;
+    }
+
+    /// noevia-rs#859 R3: a second router on the same logdir refuses to start (it would reap the
+    /// first one's live backend); the lock goes with the first router.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_router_on_the_same_logdir_refuses_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = router(dir.path());
+        let err = match Router::new(config(dir.path())) {
+            Ok(_) => panic!("a second router started on a live router's logdir"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("another noevia-router"), "{err}");
+        drop(first);
+        // A spawn in another test may hold the lock file's descriptor for a moment (between its
+        // fork and its exec).
+        let t0 = std::time::Instant::now();
+        while let Err(e) = Router::new(config(dir.path())) {
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "the lock outlived the first router: {e}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

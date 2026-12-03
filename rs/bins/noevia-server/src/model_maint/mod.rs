@@ -697,7 +697,25 @@ impl Maint {
     pub fn preempt_maintenance(&self) -> bool {
         let holds = self.preemptible.preempt();
         let lease = self.authority.preempt();
-        holds > 0 || lease
+        let preempted = holds > 0 || lease;
+        // noevia-rs#862: after the holds are fenced, so a write that reads the raised generation
+        // also finds its hold preempted.
+        if preempted {
+            if let Some(ini) = &self.ini {
+                ini.raise_write_fence();
+            }
+        }
+        preempted
+    }
+
+    /// noevia-rs#862: sends the write fence [`Self::preempt_maintenance`] raised to the
+    /// model-loader, so it refuses the preempted owner's models.ini write still on its way.
+    /// Bounded; true when there is nothing to tell.
+    pub async fn send_write_fence(&self) -> bool {
+        match &self.ini {
+            Some(ini) => ini.send_write_fence().await,
+            None => true,
+        }
     }
 
     /// Whether a job of this process holds the engine (the local flag).

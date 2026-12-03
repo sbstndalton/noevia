@@ -141,6 +141,8 @@ struct World {
     quarantine_attempts: Mutex<usize>,
     unload_delay: Mutex<bool>,
     accepted: tokio::sync::Notify,
+    /// The write fences the model-loader was sent (noevia-rs#862).
+    fences: Mutex<Vec<Value>>,
 }
 
 impl World {
@@ -212,6 +214,13 @@ async fn deployment() -> Deployment {
             .push(format!("{} {} token={token}", req.method, req.path));
         if req.method == "GET" && req.path == "/api/v1/backends" {
             return answer(w.step.lock().unwrap().get("backends"));
+        }
+        if req.method == "POST" && req.path == "/api/v1/models-ini/fence" {
+            w.fences
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(&req.body).unwrap_or(Value::Null));
+            return Answer::Text(200, r#"{"ok":true}"#.into());
         }
         Answer::Text(404, "{}".into())
     }))
@@ -539,6 +548,56 @@ async fn the_forced_unload_preempts_the_maintenance_owner_before_it_unloads() {
         "the watch took no lease"
     );
     tick.abort();
+    hold.release().await;
+}
+
+/// noevia-rs#862: with the model-loader writer, the watchdog's preemption raises the maintenance write
+/// fence and the model-loader has it before the unload is sent, so the owner's models.ini write still
+/// on its way is refused there.
+#[tokio::test]
+async fn the_model_loader_has_the_raised_write_fence_before_the_unload_is_sent() {
+    let d = deployment().await;
+    std::fs::write(d.gtt(), "0").unwrap();
+    std::fs::write(d.vram(), "0").unwrap();
+    let ini = d.dir.path().join("models.ini");
+    std::fs::write(&ini, "[chat]\nmodel = /models/chat.gguf\n").unwrap();
+    let mut extra = serde_json::Map::new();
+    extra.insert(
+        "LLAMACPP_PRESET_PATH".into(),
+        json!(ini.display().to_string()),
+    );
+    extra.insert("MODELS_INI_WRITER".into(), json!("model-loader"));
+    let env = d.env(false, true, &extra);
+    let maint = d.maint(&env);
+    let watch = d.watch(&env, Arc::clone(&maint));
+    let hold = maint
+        .acquire("synthetic calibration", Duration::from_secs(600), false)
+        .await
+        .expect("lease granted");
+    *d.world.step.lock().unwrap() = over();
+    std::fs::write(d.gtt(), (20u64 << 30).to_string()).unwrap();
+    watch.tick().await;
+    let unloaded = tokio::time::timeout(Duration::from_secs(5), watch.tick())
+        .await
+        .expect("never waits behind the hold");
+    assert_eq!(unloaded.unwrap().state(), "unloaded");
+    let requests = d.world.requests.lock().unwrap().clone();
+    let fence = requests
+        .iter()
+        .position(|r| r.starts_with("POST /api/v1/models-ini/fence token=synthetic-loader-token"));
+    let unload = requests.iter().position(|r| r == "POST /models/unload");
+    assert!(
+        fence.is_some_and(|f| unload.is_some_and(|u| f < u)),
+        "the fence reaches the model-loader before the unload: {requests:?}"
+    );
+    let fences = d.world.fences.lock().unwrap().clone();
+    assert_eq!(fences.len(), 1, "{fences:?}");
+    assert_eq!(fences[0]["generation"], 1, "{fences:?}");
+    assert!(
+        fences[0]["epoch"].as_str().is_some_and(|e| e.len() == 32),
+        "{fences:?}"
+    );
+    assert!(!hold.excluded(), "the preempted hold claims no exclusion");
     hold.release().await;
 }
 
