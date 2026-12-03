@@ -634,15 +634,26 @@ mod tests {
 
     /// sbstndalton/noevia#3274: Node bound to another address or port, or not listening yet, still runs as a
     /// process in this pid namespace: never absent, however long the configured address refuses. A real child
-    /// process named `node` (the system `sleep` under that name), read from the real process table.
+    /// process named `node` (a shell script of that name: the kernel names a script's process after the
+    /// script), read from the real process table.
     #[tokio::test]
     async fn a_node_process_that_does_not_listen_at_the_address_is_never_absent() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("qa-node-presence-bin-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let node = dir.join("node");
-        let _ = std::fs::remove_file(&node);
-        std::os::unix::fs::symlink("/bin/sleep", &node).unwrap();
-        let mut child = std::process::Command::new(&node).arg("30").spawn().unwrap();
+        std::fs::write(&node, "#!/bin/sh\nsleep 20\n").unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = std::process::Command::new(&node).spawn().unwrap();
+        // Wait until the kernel lists it under that name (the exec has happened).
+        let comm = format!("/proc/{}/comm", child.id());
+        for _ in 0..50 {
+            if std::fs::read_to_string(&comm).is_ok_and(|c| c.trim_end() == "node") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(std::fs::read_to_string(&comm).unwrap().trim_end(), "node");
         let p = NodePresence::new(&dead_port().await);
         let absent = p.confirm_absent(SETTLE + Duration::from_secs(1)).await;
         let _ = child.kill();
