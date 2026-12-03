@@ -375,12 +375,28 @@ mod tests {
         d
     }
 
-    /// A port nothing listens on (bound, then closed).
-    async fn dead_port() -> String {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let a = l.local_addr().unwrap().to_string();
-        drop(l);
-        a
+    /// A loopback port held for the whole test (sbstndalton/noevia-rs#872): bound with `SO_REUSEADDR` but never
+    /// listening, so a connect to it is refused, no ephemeral bind elsewhere (a parallel test, another process)
+    /// is handed it, and the test itself can listen on it, and stop, as often as it likes. A port that was
+    /// bound and closed again was free for anyone: a parallel test's listener took it, and "refused" accepted.
+    struct Port {
+        _held: tokio::net::TcpSocket,
+        addr: String,
+    }
+
+    impl Port {
+        fn new() -> Self {
+            let held = tokio::net::TcpSocket::new_v4().unwrap();
+            held.set_reuseaddr(true).unwrap();
+            held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = held.local_addr().unwrap().to_string();
+            Self { _held: held, addr }
+        }
+
+        /// Node listening on this port (until the listener is dropped).
+        async fn listen(&self) -> tokio::net::TcpListener {
+            tokio::net::TcpListener::bind(&self.addr).await.unwrap()
+        }
     }
 
     #[test]
@@ -396,13 +412,15 @@ mod tests {
     }
 
     /// A manual clock: looks are taken by hand, so "consecutive" is exact.
-    async fn manual(settle: Duration) -> NodePresence {
-        NodePresence::manual(&dead_port().await, settle, &no_procs())
+    fn manual(settle: Duration) -> (Port, NodePresence) {
+        let port = Port::new();
+        let p = NodePresence::manual(&port.addr, settle, &no_procs());
+        (port, p)
     }
 
     #[tokio::test]
     async fn refusals_prove_absence_only_after_the_settle_time() {
-        let p = manual(FAST).await;
+        let (_port, p) = manual(FAST);
         p.sample_once().await; // the first refusal starts the clock
         assert!(!p.reading());
         for _ in 0..4 {
@@ -416,7 +434,7 @@ mod tests {
     /// a settle time of continuous refusals.
     #[tokio::test]
     async fn a_stale_refusal_does_not_count_towards_the_settle_time() {
-        let p = manual(FAST).await;
+        let (_port, p) = manual(FAST);
         p.sample_once().await;
         tokio::time::sleep(FAST + GAP + Duration::from_millis(100)).await;
         p.sample_once().await;
@@ -436,7 +454,7 @@ mod tests {
     /// not claimed (a stalled sampler is never proof).
     #[tokio::test]
     async fn an_old_reading_proves_nothing() {
-        let p = manual(Duration::ZERO).await;
+        let (_port, p) = manual(Duration::ZERO);
         p.sample_once().await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         p.sample_once().await;
@@ -449,19 +467,19 @@ mod tests {
     /// carry over into the second.
     #[tokio::test]
     async fn a_node_restart_does_not_carry_the_absence_clock_over() {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap().to_string();
-        let p = NodePresence::manual(&addr, FAST, &no_procs());
+        let port = Port::new();
+        let l = port.listen().await;
+        let p = NodePresence::manual(&port.addr, FAST, &no_procs());
         drop(l);
         p.sample_once().await; // first outage: clock starts
                                // Node is back on the same port for a while (nobody looks), then goes away again.
-        let l = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        let l = port.listen().await;
         tokio::time::sleep(FAST + GAP).await;
         drop(l);
         p.sample_once().await;
         assert!(!p.reading(), "the second outage starts its own clock");
         // An accepted connect in between clears the run as well, however soon it is followed by refusals.
-        let l = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        let l = port.listen().await;
         p.sample_once().await;
         drop(l);
         for _ in 0..5 {
@@ -472,7 +490,7 @@ mod tests {
             p.reading(),
             "refusals only after the accept: the clock ran from there"
         );
-        let l = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        let l = port.listen().await;
         p.sample_once().await;
         assert!(!p.reading(), "accepted: present at once");
         drop(l);
@@ -482,7 +500,8 @@ mod tests {
     /// is never absent.
     #[tokio::test]
     async fn the_sampler_proves_absence_without_a_caller_waiting() {
-        let p = NodePresence::with_settle(&dead_port().await, FAST, &no_procs());
+        let port = Port::new();
+        let p = NodePresence::with_settle(&port.addr, FAST, &no_procs());
         // The first ask only starts the sampler: nothing proven, and it does not wait.
         let began = std::time::Instant::now();
         assert!(!p.proven_absent().await);
@@ -496,9 +515,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_accepted_connection_is_never_absent_and_resets_the_clock() {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap().to_string();
-        let p = NodePresence::with_settle(&addr, FAST, &no_procs());
+        let port = Port::new();
+        let l = port.listen().await;
+        let p = NodePresence::with_settle(&port.addr, FAST, &no_procs());
         assert!(!p.proven_absent().await);
         assert!(!p.confirm_absent(Duration::from_secs(2)).await);
         drop(l);
@@ -506,7 +525,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(p.confirm_absent(Duration::from_secs(3)).await);
         // It comes back on the same port: present, and the next outage starts the clock afresh.
-        let l = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        let l = port.listen().await;
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(!p.proven_absent().await);
         drop(l);
@@ -524,14 +543,12 @@ mod tests {
     /// (never absent).
     #[tokio::test]
     async fn a_node_coming_back_during_the_wait_ends_the_proof() {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap().to_string();
-        drop(l);
-        let p = NodePresence::with_settle(&addr, Duration::from_millis(1_200), &no_procs());
-        let back = addr.clone();
+        let port = std::sync::Arc::new(Port::new());
+        let p = NodePresence::with_settle(&port.addr, Duration::from_millis(1_200), &no_procs());
+        let back = std::sync::Arc::clone(&port);
         let node = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            tokio::net::TcpListener::bind(&back).await.unwrap()
+            back.listen().await
         });
         assert!(
             !p.confirm_absent(Duration::from_secs(3)).await,
@@ -562,16 +579,19 @@ mod tests {
 
     #[tokio::test]
     async fn confirm_absent_waits_out_the_settle_time_within_its_budget() {
-        let p = NodePresence::with_settle(&dead_port().await, FAST, &no_procs());
+        let port = Port::new();
+        let p = NodePresence::with_settle(&port.addr, FAST, &no_procs());
         assert!(p.confirm_absent(Duration::from_secs(3)).await);
-        let q = NodePresence::with_settle(&dead_port().await, Duration::from_secs(30), &no_procs());
+        let other = Port::new();
+        let q = NodePresence::with_settle(&other.addr, Duration::from_secs(30), &no_procs());
         assert!(!q.confirm_absent(Duration::from_millis(600)).await);
     }
 
     #[tokio::test]
     async fn eager_start_proves_absence_before_first_check() {
         // Without start(), the first proven_absent() only starts the sampler and returns false even after waiting.
-        let lazy = NodePresence::with_settle(&dead_port().await, FAST, &no_procs());
+        let (lp, ep) = (Port::new(), Port::new());
+        let lazy = NodePresence::with_settle(&lp.addr, FAST, &no_procs());
         tokio::time::sleep(FAST + Duration::from_millis(350)).await;
         assert!(
             !lazy.proven_absent().await,
@@ -579,7 +599,7 @@ mod tests {
         );
 
         // With start(), the sampler runs from boot so the very first proven_absent() after SETTLE is true.
-        let eager = NodePresence::with_settle(&dead_port().await, FAST, &no_procs());
+        let eager = NodePresence::with_settle(&ep.addr, FAST, &no_procs());
         eager.start();
         eager.start(); // idempotent
         assert!(
@@ -596,9 +616,9 @@ mod tests {
     /// #3346: `absence_unproven` (the Retry-After decision) holds only while absence may still be proven.
     #[tokio::test]
     async fn absence_is_unproven_only_until_proven_or_node_answers() {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap().to_string();
-        let p = NodePresence::manual(&addr, FAST, &no_procs());
+        let port = Port::new();
+        let l = port.listen().await;
+        let p = NodePresence::manual(&port.addr, FAST, &no_procs());
         assert!(p.absence_unproven(), "nothing looked yet");
         p.sample_once().await;
         assert!(!p.absence_unproven(), "Node answered: not pending absence");
@@ -654,7 +674,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(std::fs::read_to_string(&comm).unwrap().trim_end(), "node");
-        let p = NodePresence::new(&dead_port().await);
+        let port = Port::new();
+        let p = NodePresence::new(&port.addr);
         let absent = p.confirm_absent(SETTLE + Duration::from_secs(1)).await;
         let _ = child.kill();
         let _ = child.wait();
@@ -666,7 +687,8 @@ mod tests {
     /// as is present; with none listed, refusals prove absence as before; an unreadable table proves nothing.
     #[tokio::test]
     async fn the_process_table_decides_before_the_address() {
-        let port = dead_port().await;
+        let held = Port::new();
+        let port = &held.addr;
         for (tag, comm, cmdline) in [
             ("comm", "node\n", b"node\0server/index.cjs\0".as_slice()),
             (
@@ -676,7 +698,7 @@ mod tests {
             ),
             ("nodejs", "nodejs\n", b"nodejs\0".as_slice()),
         ] {
-            let p = NodePresence::manual(&port, Duration::ZERO, &procs_with(tag, comm, cmdline));
+            let p = NodePresence::manual(port, Duration::ZERO, &procs_with(tag, comm, cmdline));
             for _ in 0..3 {
                 p.sample_once().await;
             }
@@ -684,7 +706,7 @@ mod tests {
             assert!(!p.absence_unproven(), "{tag}: present, not pending");
         }
         let other = procs_with("other", "sleep\n", b"/usr/bin/sleep\x0030\0");
-        let p = NodePresence::manual(&port, Duration::ZERO, &other);
+        let p = NodePresence::manual(port, Duration::ZERO, &other);
         p.sample_once().await;
         p.sample_once().await;
         assert!(
@@ -693,7 +715,7 @@ mod tests {
         );
         let gone =
             std::env::temp_dir().join(format!("qa-node-presence-none-{}", std::process::id()));
-        let p = NodePresence::manual(&port, Duration::ZERO, &gone);
+        let p = NodePresence::manual(port, Duration::ZERO, &gone);
         for _ in 0..3 {
             p.sample_once().await;
         }
