@@ -1043,7 +1043,11 @@ async fn a_connection_saved_before_owners_were_recorded_is_no_administrators_dri
     }
     let (_, view) = gdrive_view(&f, ADMIN).await;
     assert_eq!(view["state"], "disconnected", "{view}");
-    assert!(view["backup"].is_null(), "{view}");
+    assert_eq!(
+        view["backup"],
+        serde_json::json!({"unclaimed": true, "unreadable": false}),
+        "#867: the administrator is told the slot is unclaimed: {view}"
+    );
     assert_eq!(
         session(&f, B, false, None).await.0,
         409,
@@ -1064,7 +1068,11 @@ async fn a_connection_saved_before_owners_were_recorded_is_no_administrators_dri
     .unwrap();
     let (_, view) = gdrive_view(&f2, ADMIN).await;
     assert_eq!(view["state"], "disconnected", "{view}");
-    assert!(view["backup"].is_null(), "{view}");
+    assert_eq!(
+        view["backup"],
+        serde_json::json!({"unclaimed": false, "unreadable": true}),
+        "#867: the administrator is told the slot is unreadable: {view}"
+    );
 }
 
 #[tokio::test]
@@ -1617,6 +1625,176 @@ async fn an_unreadable_users_table_is_a_503_not_a_member() {
     // A request that makes no claim of being an administrator needs no check of the table.
     let (s, _) = session(&f, B, false, None).await;
     assert_eq!(s, 409, "a member's own Drive is not connected: not a 503");
+}
+
+/// A front with a backup folder and key (the off-site backup set up) and a planted backup slot.
+async fn front_with_backup_slot(
+    d: &std::path::Path,
+    root: &std::path::Path,
+    up: &Upstream,
+    key_hex: &str,
+    slot_record: &[u8],
+) -> Front {
+    seed(d);
+    let backups = root.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let key = root.join("backup.key");
+    std::fs::write(&key, format!("{key_hex}\n")).unwrap();
+    let env = [
+        ("OFFSITE_BACKUP_DIR", backups.display().to_string()),
+        ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
+        ("NOEVIA_FEATURE_OFFSITE_BACKUP", "1".to_string()),
+    ];
+    let f = front(d, &up.base(), &env).await;
+    std::fs::write(
+        d.join("google-drive.sealed"),
+        backup_sealer().seal(slot_record, &[4; 12]).unwrap(),
+    )
+    .unwrap();
+    f
+}
+
+/// What the Drive connector answer tells about the slot must carry no secret, email or owner.
+fn assert_no_slot_secrets(view: &serde_json::Value) {
+    let text = view.to_string();
+    for secret in ["legacy-refresh", "old@example.test", "refreshToken", A, C] {
+        assert!(!text.contains(secret), "{secret} leaked: {text}");
+    }
+}
+
+/// #867 (web#189): an ownerless backup slot is no administrator's Drive (#2623), but every
+/// administrator is told it is there and unclaimed, so the page offers the reclaim instead of a
+/// plain Connect that would make a personal Drive. A member is told nothing. Claiming it is one step:
+/// the off-site backup's Google connect, after which the claimer sees the backup block and the flag
+/// is gone for everyone.
+#[tokio::test]
+async fn an_ownerless_backup_slot_is_flagged_unclaimed_to_administrators_only() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let up = upstream().await;
+    let g = install_oauth(&up, "admin@example.test", Duration::ZERO);
+    let f = front_with_backup_slot(
+        d.path(),
+        root.path(),
+        &up,
+        BACKUP_KEY_HEX,
+        br#"{"refreshToken":"legacy-refresh","email":"old@example.test","connectedAt":5}"#,
+    )
+    .await;
+    for cookie in [ADMIN, ADMIN2] {
+        let (_, view) = gdrive_view(&f, cookie).await;
+        assert_eq!(view["state"], "disconnected", "{view}");
+        assert_eq!(
+            view["backup"],
+            serde_json::json!({"unclaimed": true, "unreadable": false}),
+            "{view}"
+        );
+        assert!(view["email"].is_null(), "{view}");
+        assert_no_slot_secrets(&view);
+    }
+    let (_, member) = gdrive_view(&f, MEMBER).await;
+    assert!(
+        member["backup"].is_null(),
+        "a member is told nothing: {member}"
+    );
+    assert_no_slot_secrets(&member);
+
+    // One-step claim: the off-site backup's Google connect binds the slot to the administrator.
+    let r = send(
+        f.addr,
+        "POST",
+        "/api/admin/offsite-backup/google/connect",
+        ADMIN,
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.json()["state"], "pending", "{}", r.text);
+    g.granted.store(1, Ordering::SeqCst);
+    let started = Instant::now();
+    while read_backup_file(d.path()).is_none_or(|v| v["owner"] != A) {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the slot was not claimed"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Claimed: the owner sees the backup block without the flags; the other administrator, nothing.
+    let (_, mine) = gdrive_view(&f, ADMIN).await;
+    assert_eq!(mine["state"], "connected", "{mine}");
+    assert_eq!(mine["backup"]["copyEnabled"], true, "{mine}");
+    assert!(mine["backup"].get("unclaimed").is_none(), "{mine}");
+    assert!(mine["backup"].get("unreadable").is_none(), "{mine}");
+    let (_, other) = gdrive_view(&f, ADMIN2).await;
+    assert_eq!(other["state"], "disconnected", "{other}");
+    assert!(other["backup"].is_null(), "{other}");
+    let (_, member) = gdrive_view(&f, MEMBER).await;
+    assert!(member["backup"].is_null(), "{member}");
+}
+
+/// #867: a backup slot that cannot be opened (the key file was replaced) is reported to every
+/// administrator as unreadable rather than as plain "Not connected"; a member is told nothing.
+#[tokio::test]
+async fn an_unreadable_backup_slot_is_flagged_to_administrators_only() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let up = upstream().await;
+    install_oauth(&up, "x@example.test", Duration::ZERO);
+    let f = front_with_backup_slot(
+        d.path(),
+        root.path(),
+        &up,
+        &"01".repeat(32),
+        br#"{"refreshToken":"legacy-refresh","email":"old@example.test","connectedAt":5}"#,
+    )
+    .await;
+    for cookie in [ADMIN, ADMIN2] {
+        let (_, view) = gdrive_view(&f, cookie).await;
+        assert_eq!(view["state"], "disconnected", "{view}");
+        assert_eq!(
+            view["backup"],
+            serde_json::json!({"unclaimed": false, "unreadable": true}),
+            "{view}"
+        );
+        assert_no_slot_secrets(&view);
+    }
+    let (_, member) = gdrive_view(&f, MEMBER).await;
+    assert!(
+        member["backup"].is_null(),
+        "a member is told nothing: {member}"
+    );
+}
+
+/// #867: a slot claimed by one administrator raises no flag for anyone: the owner sees the backup
+/// block, another administrator and a member see none.
+#[tokio::test]
+async fn a_claimed_backup_slot_raises_no_flag() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let up = upstream().await;
+    install_oauth(&up, "x@example.test", Duration::ZERO);
+    let record = format!(
+        r#"{{"refreshToken":"legacy-refresh","email":"old@example.test","connectedAt":5,"owner":"{A}"}}"#
+    );
+    let f = front_with_backup_slot(
+        d.path(),
+        root.path(),
+        &up,
+        BACKUP_KEY_HEX,
+        record.as_bytes(),
+    )
+    .await;
+    let (_, mine) = gdrive_view(&f, ADMIN).await;
+    assert_eq!(mine["state"], "connected", "{mine}");
+    assert!(mine["backup"].is_object(), "{mine}");
+    assert!(mine["backup"].get("unclaimed").is_none(), "{mine}");
+    assert!(mine["backup"].get("unreadable").is_none(), "{mine}");
+    for cookie in [ADMIN2, MEMBER] {
+        let (_, view) = gdrive_view(&f, cookie).await;
+        assert_eq!(view["state"], "disconnected", "{view}");
+        assert!(view["backup"].is_null(), "{view}");
+        assert_no_slot_secrets(&view);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
