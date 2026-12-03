@@ -36,6 +36,7 @@ use js_json::JValue;
 
 use crate::cap::remaining_cap;
 use crate::effort::Rejected;
+use crate::egress::Egress;
 use crate::gate::{Call, RecentWrites, Tools};
 use crate::host::Host;
 use crate::js;
@@ -143,19 +144,45 @@ pub(crate) struct Turn<'a, H: Host> {
     skills: &'a Skills,
     /// #3570: the stages' milliseconds, logged as one line when the turn ends.
     stages: Stages,
+    /// #844: an external row's or a cloud route's egress gate.
+    egress: Option<&'a Egress>,
 }
 
 /// What index.cjs writes when a turn's handler throws after the stream began (a state file that cannot
 /// be saved mid-turn): the reply ends here, with no `done`.
 pub const FAILED_TEXT: &str = "The request could not be completed. Please retry.";
 
-/// Runs the rest of a prepared turn.
+/// Runs the rest of a prepared turn that carries no `egress` facts (the default row, a plain provider row).
 pub async fn run<H: Host>(
     host: &H,
     process: &Process,
     helpers: &Helpers<'_>,
     p: &Prepared,
 ) -> Ended {
+    run_gated(host, process, helpers, p, None).await
+}
+
+/// Runs the rest of a prepared turn with the egress gate the front built for it (#844 PR-B). The frame's `egress`
+/// facts and `egress` must agree: a frame naming egress run without a gate, a gate for a frame that names none, or a
+/// gate built from no catalogue (`known_tools` empty) ends the turn with the failure text before anything is asked
+/// of the engine (P02, fail closed).
+pub async fn run_gated<H: Host>(
+    host: &H,
+    process: &Process,
+    helpers: &Helpers<'_>,
+    p: &Prepared,
+    egress: Option<&Egress>,
+) -> Ended {
+    let agreed = match (&p.egress, egress) {
+        (None, None) => true,
+        (Some(_), Some(e)) => e.turn.ready(),
+        _ => false,
+    };
+    if !agreed {
+        host.emit(&event("error", vec![("text", js::s(FAILED_TEXT))]));
+        host.release_lease();
+        return Ended::Error;
+    }
     let skills = Skills::new(p);
     let mut t = Turn {
         host,
@@ -168,6 +195,7 @@ pub async fn run<H: Host>(
         exchange_key: host.uuid(),
         skills: &skills,
         stages: Stages::default(),
+        egress,
     };
     let ended = match t.prepare().await {
         // chat.cjs: a compaction-only turn ends after its meter, with no round and no title.
@@ -485,6 +513,11 @@ impl<H: Host> Turn<'_, H> {
             s.messages = with_system_note(&s.messages, TOOLS_OFF_MODEL_NOTE);
             s.changed = true;
         }
+        // #844 chat.cjs `:2176`: an ungranted cloud route whose private tools were taken off is told so.
+        if let Some(note) = self.egress.and_then(|e| e.turn.system_note()) {
+            s.messages = with_system_note(&s.messages, note);
+            s.changed = true;
+        }
         if !s.tools_off && !p.route_note.is_empty() {
             s.messages = with_system_note(&s.messages, &p.route_note);
             s.changed = true;
@@ -526,6 +559,7 @@ impl<H: Host> Turn<'_, H> {
         // #769: the untrusted text this exchange has put in front of the model, for the write check.
         gate.provenance = p.provenance.then(Taint::new);
         gate.skills = Some(self.skills);
+        gate.egress = self.egress;
         // The tool gate's prefetch: the decided read runs before the model; when it cannot, the tool is required instead.
         if let (Some(tool), Some(args)) = (p.gate_tool.as_deref(), p.gate_prefetch.as_ref()) {
             if self.prefetch(&mut s, &mut gate, tool, args).await {
@@ -562,7 +596,8 @@ impl<H: Host> Turn<'_, H> {
         }
         let mut round: i32 = 0;
         loop {
-            if round >= if s.final_pass { 4 } else { 3 } || host.left() {
+            // #844: a held tool result never goes on to the cloud model (chat.cjs's loop condition `!cloudHold`).
+            if round >= if s.final_pass { 4 } else { 3 } || host.left() || gate.held().is_some() {
                 break;
             }
             // chat.cjs: `new Map([...toolRoutes, ...nextToolRoutes])` (the widened list's routes win from here).
@@ -819,6 +854,11 @@ impl<H: Host> Turn<'_, H> {
                 s.last = current;
                 break;
             }
+            // #779 F2 (#844): a held tool result never goes on to the cloud model: no further round, no final pass.
+            if gate.held().is_some() {
+                s.last = current;
+                break;
+            }
             let needs_final = if calls > 0 {
                 round >= s.tool_rounds - 1
             } else {
@@ -907,6 +947,21 @@ impl<H: Host> Turn<'_, H> {
                 ],
             ));
             return Ended::Error;
+        }
+        // #844 chat.cjs `:2870`: a held result ends the reply paused (no fallback note, no title).
+        if let Some(flag) = gate.held() {
+            if !s.paused {
+                s.paused = true;
+                host.emit(&event(
+                    "paused",
+                    vec![
+                        ("reason", js::s("sensitive-tool-result")),
+                        ("flag", js::s(flag)),
+                        ("applied", js::count(s.applied.len())),
+                        ("text", js::s(crate::egress::HELD_TEXT)),
+                    ],
+                ));
+            }
         }
         self.close(&s).await
     }
@@ -1053,6 +1108,8 @@ impl<H: Host> Turn<'_, H> {
             s.round_wrote |= outcome.wrote;
             host.emit(&outcome.event);
             s.messages.push(outcome.message);
+            // #844 chat.cjs `holdForCloud(tc.name, result)` for every result of the round (the rest still run).
+            gate.hold(host, &call.name, &outcome.result);
             if let Some(result) = &outcome.read {
                 self.skills.note_read(host, &call.args, result).await;
             }
@@ -1074,8 +1131,8 @@ impl<H: Host> Turn<'_, H> {
     /// chat.cjs `prefetchTool`: the gate's read before the first round, its `tool` and `tool_result` events, then the
     /// round's messages with the note and the exchange (the result framed). False when it did not run or failed (the
     /// tool is then required instead); the checks are chat.cjs's (a revoked skill, the page save, a client gone, an
-    /// account policy other than allow). The framing reasoner's packet comes from core's condense op (#740); the cloud
-    /// hold never applies here: core keeps those turns.
+    /// account policy other than allow, then #844's egress gate, unaudited). The framing reasoner's packet comes from
+    /// core's condense op (#740). A result the cloud hold flags is not handed on (#844, chat.cjs `:1948`).
     async fn prefetch(
         &mut self,
         s: &mut Rounds,
@@ -1091,6 +1148,8 @@ impl<H: Host> Turn<'_, H> {
             // chat.cjs `policyMode(userId, tool)` with isWriteTool(tool): never a write here (refused above, as core
             // never prefetches one).
             || host.tool_policy(tool, false) != "allow"
+            // #844 chat.cjs `egressToolRefusal(userId, tool, JSON.stringify(args))`: nothing refused is pre-run.
+            || gate.egress_refuses(tool, &js::stringify(args))
         {
             return false;
         }
@@ -1143,6 +1202,10 @@ impl<H: Host> Turn<'_, H> {
                 rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
             });
         if failed || is_error {
+            return false;
+        }
+        // #844: a held pre-run result is not handed to the model (and the round loop never starts).
+        if gate.hold(host, &call.name, &result) {
             return false;
         }
         self.skills.note_read(host, &call.args, &result).await;
@@ -1325,7 +1388,8 @@ impl<H: Host> Turn<'_, H> {
             chat_id: &t.chat_id,
             compact_only: false,
             diary: false,
-            local: true,
+            // #844 chat.cjs `offBoxTurn`: an external row's or a cloud route's reply is never titled.
+            local: !self.egress.is_some_and(|e| e.turn.off_box()),
             machine: false,
         };
         // chat.cjs's conditions in its order, the store and the engine asked only when the ones before hold.
