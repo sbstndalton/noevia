@@ -262,6 +262,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "aiProviders",
                 r,
             );
+            let r = crate::chat_model::with_flag_named(
+                app.config.ai_slots,
+                &request.method,
+                &request.path,
+                "aiSlots",
+                r,
+            );
             account_response(r)
         }
         Outcome::Pass => {

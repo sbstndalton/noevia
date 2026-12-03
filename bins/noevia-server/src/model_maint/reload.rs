@@ -289,12 +289,15 @@ struct State {
 
 /// How a job's write reaches the disk ([`write_locked_within`]; tests put a failing one in).
 type WriteFn = fn(&Path, &[u8], Duration) -> std::io::Result<()>;
+/// Where a `[models]` line goes ([`stderr_note`]; tests check the state lock is free there).
+type LogFn = fn(&Shared, std::fmt::Arguments<'_>);
 
 struct Shared {
     file: Option<PathBuf>,
     epoch: String,
     timing: Timing,
     write: WriteFn,
+    log: LogFn,
     state: Mutex<State>,
     wake: Condvar,
 }
@@ -351,8 +354,10 @@ impl Shared {
         gen
     }
 
-    /// Tickets past their deadline count as a forget (origin `expired`).
-    fn sweep(&self, st: &mut State) {
+    /// Tickets past their deadline count as a forget (origin `expired`). Answers how many ended, for
+    /// [`Shared::note_expired`] once the caller has released the state lock (#810).
+    #[must_use = "log the expired tickets with note_expired once the state lock is released"]
+    fn sweep(&self, st: &mut State) -> usize {
         let now = Instant::now();
         let expired: Vec<String> = st
             .open
@@ -360,13 +365,24 @@ impl Shared {
             .filter(|(_, t)| t.deadline <= now)
             .map(|(k, _)| k.clone())
             .collect();
-        for k in expired {
-            st.open.remove(&k);
+        for k in &expired {
+            st.open.remove(k);
             self.push(st, TOMBSTONE.into(), Who::rust(ORIGIN_EXPIRED), None, None);
-            note(format_args!(
+        }
+        expired.len()
+    }
+
+    /// Logs the tickets [`Shared::sweep`] ended. Never called with the state lock held.
+    fn note_expired(&self, expired: usize) {
+        for _ in 0..expired {
+            self.note(format_args!(
                 "a preset reload did not settle in time; the reload baseline is treated as unknown"
             ));
         }
+    }
+
+    fn note(&self, msg: std::fmt::Arguments<'_>) {
+        (self.log)(self, msg);
     }
 
     fn next_deadline(st: &State) -> Option<Instant> {
@@ -395,8 +411,9 @@ impl Shared {
 }
 
 /// Logs a `[models]` line. Unlike `eprintln!` it cannot panic (a closed or broken stderr), so a
-/// log line between two steps of a state change can never skip the second one (#2339).
-fn note(msg: std::fmt::Arguments<'_>) {
+/// log line between two steps of a state change can never skip the second one (#2339). Callers
+/// never hold the state lock here: a full stderr pipe would block every baseline caller (#810).
+fn stderr_note(_: &Shared, msg: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr(), "[models] {msg}");
 }
 
@@ -423,7 +440,7 @@ impl Drop for WriterExit {
         }
         drop(st);
         if std::thread::panicking() {
-            note(format_args!(
+            self.0.note(format_args!(
                 "the preset reload baseline writer stopped; the baseline is unknown until a restart"
             ));
         }
@@ -450,7 +467,13 @@ fn writer(shared: Arc<Shared>) {
         let job = {
             let mut st = shared.lock();
             loop {
-                shared.sweep(&mut st);
+                let expired = shared.sweep(&mut st);
+                if expired > 0 {
+                    drop(st);
+                    shared.note_expired(expired);
+                    st = shared.lock();
+                    continue;
+                }
                 if let Some(job) = st.queue.pop_front() {
                     break job;
                 }
@@ -465,7 +488,7 @@ fn writer(shared: Arc<Shared>) {
         // replaced since (a legacy Node recording in shared mode).
         let seen = std::fs::read(&file).ok();
         let result = (shared.write)(&file, job.body.as_bytes(), shared.timing.lock_wait);
-        {
+        let failed = {
             let mut st = shared.lock();
             match &result {
                 Ok(()) => {
@@ -473,6 +496,7 @@ fn writer(shared: Arc<Shared>) {
                     if st.failed.as_ref().is_some_and(|f| f.gen < job.gen) {
                         st.failed = None;
                     }
+                    None
                 }
                 Err(e) => {
                     st.failed = Some(Failure {
@@ -481,11 +505,14 @@ fn writer(shared: Arc<Shared>) {
                         node: job.who.node,
                         node_session: job.node_session.clone(),
                     });
-                    note(format_args!(
-                        "could not save the preset reload baseline; it is treated as unknown: {e}"
-                    ));
+                    Some(e)
                 }
             }
+        };
+        if let Some(e) = failed {
+            shared.note(format_args!(
+                "could not save the preset reload baseline; it is treated as unknown: {e}"
+            ));
         }
         if let Some(done) = job.done {
             let _ = done.send(result.is_ok());
@@ -507,7 +534,13 @@ fn heal(shared: &Shared, file: &Path, gen: u64, seen: Option<&[u8]>) {
         {
             let mut st = shared.lock();
             loop {
-                shared.sweep(&mut st);
+                let expired = shared.sweep(&mut st);
+                if expired > 0 {
+                    drop(st);
+                    shared.note_expired(expired);
+                    st = shared.lock();
+                    continue;
+                }
                 let still = st.gen == gen
                     && st.queue.is_empty()
                     && !st.closed
@@ -587,15 +620,22 @@ impl Guard {
 
     /// `epoch`: this start's NOEVIA_START_ID.
     pub fn with(file: Option<PathBuf>, epoch: &str, timing: Timing) -> Guard {
-        Guard::build(file, epoch, timing, write_locked_within)
+        Guard::build(file, epoch, timing, write_locked_within, stderr_note)
     }
 
-    fn build(file: Option<PathBuf>, epoch: &str, timing: Timing, write: WriteFn) -> Guard {
+    fn build(
+        file: Option<PathBuf>,
+        epoch: &str,
+        timing: Timing,
+        write: WriteFn,
+        log: LogFn,
+    ) -> Guard {
         let shared = Arc::new(Shared {
             file,
             epoch: epoch.to_owned(),
             timing,
             write,
+            log,
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
         });
@@ -605,7 +645,7 @@ impl Guard {
                 .name("preset-baseline".into())
                 .spawn(move || writer(s));
             if let Err(e) = spawned {
-                note(format_args!(
+                shared.note(format_args!(
                     "the preset reload baseline has no writer, so it is unknown: {e}"
                 ));
                 let mut st = shared.lock();
@@ -647,12 +687,17 @@ impl Guard {
     /// file, unreadable, or the `{}` tombstone.
     fn load(&self) -> Option<Baseline> {
         let file = self.shared.file.as_ref()?;
-        {
+        let (expired, unknown) = {
             let mut st = self.shared.lock();
-            self.shared.sweep(&mut st);
-            if st.failed.is_some() || st.written < st.gen || !st.open.is_empty() {
-                return None;
-            }
+            let expired = self.shared.sweep(&mut st);
+            (
+                expired,
+                st.failed.is_some() || st.written < st.gen || !st.open.is_empty(),
+            )
+        };
+        self.shared.note_expired(expired);
+        if unknown {
+            return None;
         }
         read_baseline(file)
     }
@@ -660,13 +705,14 @@ impl Guard {
     /// Queue a write and wait until it was tried.
     fn mutate(&self, body: String, who: Who, node_session: Option<String>) -> Saved {
         let (tx, rx) = sync_channel(1);
-        let (gen, within) = {
+        let (gen, within, expired) = {
             let mut st = self.shared.lock();
-            self.shared.sweep(&mut st);
+            let expired = self.shared.sweep(&mut st);
             let node = who.node;
             let gen = self.shared.push(&mut st, body, who, node_session, Some(tx));
-            (gen, self.shared.reply_within(&st, node))
+            (gen, self.shared.reply_within(&st, node), expired)
         };
+        self.shared.note_expired(expired);
         Saved {
             gen,
             saved: rx.recv_timeout(within).unwrap_or(false),
@@ -710,7 +756,7 @@ impl Guard {
     fn begin_as(&self, who: Who, node_session: Option<String>) -> Begun {
         let life = self.shared.timing.ticket_life;
         let mut st = self.shared.lock();
-        self.shared.sweep(&mut st);
+        let expired = self.shared.sweep(&mut st);
         st.gen += 1;
         st.serial += 1;
         let gen = st.gen;
@@ -739,6 +785,8 @@ impl Guard {
         );
         // The writer waits for the earliest deadline.
         self.shared.wake.notify_all();
+        drop(st);
+        self.shared.note_expired(expired);
         Begun {
             ticket,
             gen,
@@ -759,10 +807,10 @@ impl Guard {
         let (tx, rx) = sync_channel(1);
         // Asked over the bridge: the bridge passes a Node `stale`, the front's own settle a Rust one.
         let node = stale.node;
-        let (gen, known, within) = {
+        let (gen, known, within, expired) = {
             let mut st = self.shared.lock();
-            self.shared.sweep(&mut st);
-            match st.open.remove(ticket) {
+            let expired = self.shared.sweep(&mut st);
+            let (gen, known, within) = match st.open.remove(ticket) {
                 None => {
                     let session = stale.node.then(|| st.node_session.clone()).flatten();
                     let gen = self
@@ -786,8 +834,10 @@ impl Guard {
                         .push(&mut st, body, t.who, t.node_session, Some(tx));
                     (gen, true, self.shared.reply_within(&st, node))
                 }
-            }
+            };
+            (gen, known, within, expired)
         };
+        self.shared.note_expired(expired);
         let saved = Saved {
             gen,
             saved: rx.recv_timeout(within).unwrap_or(false),
@@ -804,7 +854,8 @@ impl Guard {
     /// end as a forget. A failure the front caused stays until a later write succeeds.
     pub fn session(&self, node_boot: &str) -> String {
         let mut st = self.shared.lock();
-        self.shared.sweep(&mut st);
+        let expired = self.shared.sweep(&mut st);
+        let mut lifted_origin = None;
         st.bridged = true;
         if st.node_session.as_deref() != Some(node_boot) {
             st.node_session = Some(node_boot.to_owned());
@@ -814,11 +865,9 @@ impl Guard {
                 .filter(|f| f.node && f.node_session.as_deref() != Some(node_boot))
                 .map(|f| (f.gen, f.origin.clone()));
             if let Some((gen, origin)) = lifted {
-                note(format_args!(
-                    "Node restarted: its failed preset reload baseline write ({origin}) no longer counts"
-                ));
                 st.failed = None;
                 st.written = st.written.max(gen);
+                lifted_origin = Some(origin);
             }
             let old: Vec<String> = st
                 .open
@@ -836,6 +885,13 @@ impl Guard {
                     None,
                 );
             }
+        }
+        drop(st);
+        self.shared.note_expired(expired);
+        if let Some(origin) = lifted_origin {
+            self.shared.note(format_args!(
+                "Node restarted: its failed preset reload baseline write ({origin}) no longer counts"
+            ));
         }
         self.shared.epoch.clone()
     }
@@ -887,7 +943,8 @@ impl Guard {
             json!({ "baseline": base.text, "current": current, "loaded": loaded }).to_string();
         let (status, reply) = preset_reload::check_json(&request);
         if status != 0 {
-            note(format_args!("preset reload check failed closed: {reply}"));
+            self.shared
+                .note(format_args!("preset reload check failed closed: {reply}"));
             return unsafe_because("check_failed");
         }
         let v: Value = serde_json::from_str(&reply).unwrap_or(Value::Null);
@@ -1818,6 +1875,101 @@ mod tests {
         assert!(g.known());
     }
 
+    /// Lines logged through [`lock_free_note`]: the authority's epoch, the line, and whether the
+    /// state lock was free when it was logged.
+    static NOTES: std::sync::Mutex<Vec<(String, String, bool)>> = std::sync::Mutex::new(Vec::new());
+
+    /// A log sink that records whether the caller still held the state lock (#810). No other
+    /// thread holds it in the tests below, so a busy lock means the logging thread holds it.
+    fn lock_free_note(shared: &Shared, msg: std::fmt::Arguments<'_>) {
+        let free = !matches!(
+            shared.state.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        );
+        NOTES
+            .lock()
+            .unwrap()
+            .push((shared.epoch.clone(), msg.to_string(), free));
+    }
+
+    fn notes_of(epoch: &str) -> Vec<(String, bool)> {
+        NOTES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(e, _, _)| e == epoch)
+            .map(|(_, m, free)| (m.clone(), *free))
+            .collect()
+    }
+
+    fn refused_write(_: &Path, _: &[u8], _: Duration) -> std::io::Result<()> {
+        Err(std::io::Error::other("synthetic refusal"))
+    }
+
+    #[test]
+    fn an_expired_ticket_is_logged_after_the_state_lock_is_released() {
+        let epoch = "note-810-expired";
+        let t = timing(0, Duration::from_millis(1));
+        let g = Guard::build(None, epoch, t, write_locked_within, lock_free_note);
+        g.begin("first");
+        std::thread::sleep(Duration::from_millis(20));
+        g.begin("second");
+        let notes = notes_of(epoch);
+        assert!(
+            notes
+                .iter()
+                .any(|(m, _)| m.contains("did not settle in time")),
+            "the expiry is logged: {notes:?}"
+        );
+        assert!(
+            notes.iter().all(|(_, free)| *free),
+            "logged under the lock: {notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_write_is_logged_after_the_state_lock_is_released() {
+        let epoch = "note-810-write";
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("native-preset-reload-x.json");
+        let t = timing(0, Duration::from_secs(30));
+        let g = Guard::build(Some(file), epoch, t, refused_write, lock_free_note);
+        assert!(!g.forget());
+        let notes = notes_of(epoch);
+        assert!(
+            notes.iter().any(|(m, _)| m.contains("could not save")),
+            "the failed write is logged: {notes:?}"
+        );
+        assert!(
+            notes.iter().all(|(_, free)| *free),
+            "logged under the lock: {notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_lifted_node_failure_is_logged_after_the_state_lock_is_released() {
+        let epoch = "note-810-session";
+        let t = timing(0, Duration::from_secs(30));
+        let g = Guard::build(None, epoch, t, write_locked_within, lock_free_note);
+        g.shared.lock().failed = Some(Failure {
+            gen: 1,
+            origin: "node-x".into(),
+            node: true,
+            node_session: Some("boot-a".into()),
+        });
+        g.session("boot-b");
+        assert!(g.shared.lock().failed.is_none());
+        let notes = notes_of(epoch);
+        assert!(
+            notes.iter().any(|(m, _)| m.contains("Node restarted")),
+            "the lift is logged: {notes:?}"
+        );
+        assert!(
+            notes.iter().all(|(_, free)| *free),
+            "logged under the lock: {notes:?}"
+        );
+    }
+
     type DyingGate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
     static DYING_GATE: std::sync::Mutex<Option<DyingGate>> = std::sync::Mutex::new(None);
 
@@ -1852,7 +2004,7 @@ mod tests {
         // observe replies from writer exit, never a successful timeout fallback.
         let mut t = timing(0, Duration::from_secs(30));
         t.lock_wait = Duration::from_secs(600);
-        let g = Guard::build(Some(file.clone()), "", t, dying_write);
+        let g = Guard::build(Some(file.clone()), "", t, dying_write, stderr_note);
         assert!(g.known());
         let (done, replies) = std::sync::mpsc::channel();
         let first = {
@@ -1899,6 +2051,7 @@ mod tests {
             "",
             timing(0, Duration::from_secs(30)),
             slow_write,
+            stderr_note,
         );
         let started = Instant::now();
         assert!(!g.forget(), "the waiter gives up");
