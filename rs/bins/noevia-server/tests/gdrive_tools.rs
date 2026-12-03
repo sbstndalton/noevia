@@ -962,7 +962,16 @@ async fn empty_mime_textual_ext_and_node_ext_list_parity() {
 
 #[tokio::test]
 async fn octet_stream_textual_update_keeps_content_type() {
-    let (_d, up, f) = connected_front(true).await;
+    // noevia#3114 (release): a write carries core's lease (answered open here).
+    let core = fence_core().await;
+    let (_d, up, f) = connected_front_with(
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", core.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", "qa-bridge-token".to_string()),
+        ],
+    )
+    .await;
     up.set(move |r: &Seen| {
         let path = r.path.split('?').next().unwrap_or("");
         match (r.method.as_str(), path) {
@@ -1000,11 +1009,11 @@ async fn octet_stream_textual_update_keeps_content_type() {
         f.store,
         "gdrive/tool",
         STORE_TOKEN,
-        &tool(
+        &fenced(tool(
             "drive_update_file",
             r#"{"fileId":"oct-md","content":"updated text"}"#,
             "ex-upd-1",
-        ),
+        )),
     )
     .await;
     assert_eq!(st, 200, "{body}");
@@ -1029,7 +1038,16 @@ async fn octet_stream_textual_update_keeps_content_type() {
 // `text/plain; charset=UTF-8` (no bare `; charset=UTF-8` header).
 #[tokio::test]
 async fn empty_mime_update_sends_text_plain_content_type() {
-    let (_d, up, f) = connected_front(true).await;
+    // noevia#3114 (release): a write carries core's lease (answered open here).
+    let core = fence_core().await;
+    let (_d, up, f) = connected_front_with(
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", core.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", "qa-bridge-token".to_string()),
+        ],
+    )
+    .await;
     up.set(move |r: &Seen| {
         let path = r.path.split('?').next().unwrap_or("");
         match (r.method.as_str(), path) {
@@ -1070,11 +1088,11 @@ async fn empty_mime_update_sends_text_plain_content_type() {
         f.store,
         "gdrive/tool",
         STORE_TOKEN,
-        &tool(
+        &fenced(tool(
             "drive_update_file",
             r#"{"fileId":"empty-md","content":"updated text"}"#,
             "ex-upd-empty",
-        ),
+        )),
     )
     .await;
     assert_eq!(st, 200, "{body}");
