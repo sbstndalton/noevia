@@ -105,7 +105,10 @@ async fn media_notification_preserves_text(fail: bool) {
     })
     .await
     .is_ok();
-    // A new two-second drain must not retry a dropped media notification.
+    // A new two-second drain must not retry a dropped media notification. A run deferred by a
+    // missed ownership proof (rs#669) runs again and notifies again, as Node's indexSource does,
+    // so the count is taken at completion: the drain after it adds nothing.
+    let at_completion = notices.load(Ordering::SeqCst);
     if completed {
         tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
     }
@@ -116,10 +119,11 @@ async fn media_notification_preserves_text(fail: bool) {
         completed,
         "text job must complete on its last attempt even when media notification fails"
     );
+    assert!(at_completion >= 1, "notify independently of text success");
     assert_eq!(
         notices.load(Ordering::SeqCst),
-        1,
-        "notify once, independently of text success"
+        at_completion,
+        "a completed job's dropped notification is never retried"
     );
     assert!(
         !prepared.load(Ordering::SeqCst),
@@ -153,6 +157,68 @@ async fn media_notification_is_sent_once_before_source_preparation() {
 async fn failed_media_notification_does_not_fail_text_or_retry_notification() {
     media_notification_preserves_text(true).await;
 }
+/// noevia-rs#669: the publication proof taken while a source is prepared must answer within
+/// 250 ms. Under load it can miss that window; the pass then loses ownership and must yield the
+/// job uncharged, not fail it on its last text attempt. Here every ownership answer of the first
+/// run is held 400 ms, so its proof always misses; the second run is answered at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missed_ownership_proof_on_last_attempt_defers_instead_of_failing() {
+    let (_tmp, store, dir) =
+        queued_media_source(serde_json::json!({"name":"a.md","content":"synthetic text"}));
+    let notices = Arc::new(AtomicUsize::new(0));
+    let seen = notices.clone();
+    let stub = server_async(move |route, _| {
+        let seen = seen.clone();
+        async move {
+            if route == "/internal/embedding-worker-owner/source-changed" {
+                seen.fetch_add(1, Ordering::SeqCst);
+            } else if route == "/internal/embedding-worker-owner"
+                && seen.load(Ordering::SeqCst) == 1
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            }
+            outbox_ready_reply(&route)
+        }
+    })
+    .await;
+    let http = Http::new(&stub.base, None, &stub.base, None).unwrap();
+    let worker = runtime::start(
+        store,
+        http,
+        stub.base.clone(),
+        "synthetic-token".into(),
+        START.into(),
+        Options::default(),
+        None,
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(dir.join("index-outbox.db")).unwrap();
+    let state = || {
+        db.query_row("SELECT state FROM jobs", [], |r| r.get::<_, String>(0))
+            .ok()
+    };
+    let settled = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !server_projects::outbox::jobs(&dir).unwrap().is_empty()
+            && state().as_deref() != Some("failed")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok();
+    let last = state();
+    worker.shutdown().await;
+    assert!(settled, "the job neither completed nor failed: {last:?}");
+    assert_eq!(
+        last, None,
+        "a missed ownership proof must not fail the last text attempt"
+    );
+    assert!(
+        notices.load(Ordering::SeqCst) >= 2,
+        "the deferred job runs again"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_text_job_persists_a_bounded_sanitized_diagnostic() {
     let (_tmp, store, dir) =
