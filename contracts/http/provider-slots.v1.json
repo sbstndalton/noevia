@@ -301,7 +301,8 @@
     "body_too_large": 413,
     "confirm_required": 400,
     "invalid_body": 400,
-    "slots_damaged": 500
+    "slots_damaged": 500,
+    "generation_exhausted": 500
   },
   "memberRowKeys": [
     "slot",

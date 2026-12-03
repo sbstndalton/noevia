@@ -1292,23 +1292,42 @@ fn r2_a_legacy_private_binding_belongs_to_the_rows_owner() {
     assert_eq!(mine["slots"][4]["driver"], "openai-compatible");
     for viewer in ["admin-c", "member-b"] {
         let other = facts_of(viewer);
-        assert_eq!(effective_slot_for(&row.record, &other), SlotView::Unavailable);
+        assert_eq!(
+            effective_slot_for(&row.record, &other),
+            SlotView::Unavailable
+        );
         assert_eq!(problems(row, &all, &other), vec!["provider_missing"]);
-        assert_eq!(member_view(&all, &other)["slots"][4]["answeredBy"], Value::Null);
+        assert_eq!(
+            member_view(&all, &other)["slots"][4]["answeredBy"],
+            Value::Null
+        );
     }
     // The owner's next write, to any slot, records them as the owner.
-    let w = parse_collection(&one("sota_local", json!({"policy": {"minComplexityThreshold": 5}})))
-        .unwrap();
+    let w = parse_collection(&one(
+        "sota_local",
+        json!({"policy": {"minComplexityThreshold": 5}}),
+    ))
+    .unwrap();
     let next = apply(&stored, &seeds(), &w.patches, &facts());
-    assert_eq!(next[&Slot::Creative].provider_owner.as_deref(), Some(ADMIN_A));
+    assert_eq!(
+        next[&Slot::Creative].provider_owner.as_deref(),
+        Some(ADMIN_A)
+    );
     // Another account's write leaves it unowned (they cannot see the row).
     let next = apply(&stored, &seeds(), &w.patches, &facts_of("admin-c"));
     assert_eq!(next[&Slot::Creative].provider_owner, None);
     // A binding recorded for someone else is never adopted, even by a row of the same id.
     let mut theirs = stored.clone();
-    theirs.slots.get_mut(&Slot::Creative).unwrap().provider_owner = Some("admin-c".into());
+    theirs
+        .slots
+        .get_mut(&Slot::Creative)
+        .unwrap()
+        .provider_owner = Some("admin-c".into());
     let next = apply(&theirs, &seeds(), &w.patches, &facts());
-    assert_eq!(next[&Slot::Creative].provider_owner.as_deref(), Some("admin-c"));
+    assert_eq!(
+        next[&Slot::Creative].provider_owner.as_deref(),
+        Some("admin-c")
+    );
     assert_eq!(
         effective_slot_for(&next[&Slot::Creative], &facts()),
         SlotView::Unavailable

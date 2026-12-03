@@ -1323,11 +1323,17 @@ async fn r2_a_legacy_private_binding_belongs_to_the_rows_owner() {
     let other = get(&f, SLOTS, ADMIN2).await;
     let c = row(&other.body, "creative");
     assert_eq!(c["problems"], json!(["provider_missing"]));
-    assert_eq!((&c["providerId"], &c["modelId"]), (&Value::Null, &Value::Null));
+    assert_eq!(
+        (&c["providerId"], &c["modelId"]),
+        (&Value::Null, &Value::Null)
+    );
     let m = get(&f, SLOTS, MEMBER).await;
     assert_eq!(row(&m.body, "creative")["answeredBy"], Value::Null);
     assert!(!m.body.to_string().contains(&private_id));
-    assert_eq!(row(&get(&f, STATUS, MEMBER).await.body, "creative")["state"], "unavailable");
+    assert_eq!(
+        row(&get(&f, STATUS, MEMBER).await.body, "creative")["state"],
+        "unavailable"
+    );
 
     // Another administrator's write leaves the binding unowned.
     let edit = |g: u64| json!({"generation": g, "policy": {"minComplexityThreshold": 5}});
@@ -1340,7 +1346,9 @@ async fn r2_a_legacy_private_binding_belongs_to_the_rows_owner() {
     )
     .await;
     assert_eq!(theirs.status, 200, "{}", theirs.body);
-    assert!(stored(&f)["slots"]["creative"].get("providerOwner").is_none());
+    assert!(stored(&f)["slots"]["creative"]
+        .get("providerOwner")
+        .is_none());
     // The owner's next write, to another slot, records them.
     let ours = put(&f, "/api/providers/slots/sota_local", edit(2)).await;
     assert_eq!(ours.status, 200, "{}", ours.body);
@@ -1348,7 +1356,10 @@ async fn r2_a_legacy_private_binding_belongs_to_the_rows_owner() {
     assert_eq!(row(&ours.body, "creative")["problems"], json!([]));
     // From now on it is an ordinary owned binding: still missing for the other administrator.
     let other = get(&f, SLOTS, ADMIN2).await;
-    assert_eq!(row(&other.body, "creative")["problems"], json!(["provider_missing"]));
+    assert_eq!(
+        row(&other.body, "creative")["problems"],
+        json!(["provider_missing"])
+    );
 }
 
 /// R2: a single-slot reset by the owner records them on the legacy binding too.
@@ -1390,7 +1401,10 @@ async fn r4_provider_owner_in_a_body_is_refused_on_both_puts() {
     let mut single = binding.clone();
     single["generation"] = json!(0);
     for (path, body) in [
-        (SLOTS, json!({"generation": 0, "slots": {"creative": binding}})),
+        (
+            SLOTS,
+            json!({"generation": 0, "slots": {"creative": binding}}),
+        ),
         ("/api/providers/slots/creative", single),
     ] {
         let a = put(&f, path, body).await;
