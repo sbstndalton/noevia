@@ -1076,12 +1076,22 @@ fn hidden_project_path(path: &str) -> bool {
 /// front's or Node's, so no handler answers HEAD on its own: the request is served as GET. hyper's
 /// connection still knows the request was HEAD, so it sends no body and states `content-length`
 /// only when the GET body's length is known (never a made-up `0` for a stream).
+///
+/// noevia-rs#854: not on a route whose GET changes state (routes.toml `get_has_effects`, such as
+/// the sign-in callback that spends its one-time code). HEAD must be safe, so there it stays HEAD,
+/// a method the route does not answer, and nothing is spent. Both spellings of the path are
+/// checked, as dispatch matches both.
 async fn handle(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
     mut req: Request<Body>,
 ) -> Response<Body> {
-    if req.method() == Method::HEAD {
+    if req.method() == Method::HEAD
+        && routes::head_is_get(req.uri().path())
+        && identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_none_or(routes::head_is_get)
+    {
         *req.method_mut() = Method::GET;
     }
     answer(app, conn, req).await

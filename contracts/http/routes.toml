@@ -7,6 +7,9 @@
 # names do not matter for the match ({id} == {chatId}); {*} is a computed segment, {*?} an
 # optional suffix or query. A path kept for a non-web caller sets client = false.
 #
+# HEAD is served as GET on every route (sbstndalton/noevia#2398) except one marked
+# get_has_effects = true, whose GET changes state: there HEAD stays a method the route does not answer.
+#
 # M1: bins/noevia-server (the Rust front) reads this file at build time. A route with
 # owner = "rust" is answered natively, for the listed `methods` (all methods when absent); every
 # other request is proxied to Node (bins/noevia-server/src/legacy_proxy.rs). Its tests fail when a
@@ -592,6 +595,8 @@ path = "/api/mcp-oauth/callback"
 owner = "rust"
 methods = ["GET"]
 client = false
+# Its GET spends the one-time sign-in code: HEAD is not served as GET here (noevia-rs#854).
+get_has_effects = true
 
 [[route]]
 path = "/api/mcp-oauth/servers"

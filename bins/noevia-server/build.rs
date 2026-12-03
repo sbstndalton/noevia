@@ -29,6 +29,10 @@ struct Entry {
     /// Retained only to reject stale deployment ownership switches explicitly (#1071).
     #[serde(default)]
     switch: Option<String>,
+    /// The route's GET changes state (a one-time sign-in code is spent): HEAD is not served as
+    /// GET there (sbstndalton/noevia-rs#854).
+    #[serde(default)]
+    get_has_effects: bool,
 }
 
 /// The switches a route may name (bins/noevia-server src/routes.rs `Switches`).
@@ -95,10 +99,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                 return Err(format!("routes.toml {}: unknown switch {other:?}", r.path).into())
             }
         };
+        if r.get_has_effects
+            && (r.catch_all || !(r.methods.is_empty() || r.methods.iter().any(|m| m == "GET")))
+        {
+            return Err(format!(
+                "routes.toml {}: get_has_effects is for a route that answers GET",
+                r.path
+            )
+            .into());
+        }
         writeln!(
             out,
-            "    Route {{ path: {:?}, owner: {owner}, methods: &{:?}, catch_all: {}, switch: {switch}, node_executor: {node_executor} }},",
-            r.path, r.methods, r.catch_all
+            "    Route {{ path: {:?}, owner: {owner}, methods: &{:?}, catch_all: {}, switch: {switch}, node_executor: {node_executor}, get_has_effects: {} }},",
+            r.path, r.methods, r.catch_all, r.get_has_effects
         )?;
     }
     if catch_alls > 1 {
