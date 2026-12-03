@@ -348,7 +348,7 @@
       "now": 1000000,
       "connected": false,
       "stub": null,
-      "expect": "ERROR: Google Drive is not connected for this account. Connect it in Settings → Connectors."
+      "expect": "ERROR: Google Drive is not connected for this account. Connect it in Settings → Integrations."
     },
     {
       "op": "execute",
