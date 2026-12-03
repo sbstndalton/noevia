@@ -394,8 +394,14 @@ pub fn carried_public_boxes(history: &[Entry], boxes: &[Toolbox]) -> Vec<String>
     out
 }
 
-/// Local-only follow-up carry: `true` if the last `CARRY_USER_TURNS` user turns have a
-/// `diary_*` tool result not followed by a newer non-diary private tool result.
+/// Local-only follow-up carry: `true` if, within the last `CARRY_USER_TURNS` user turns, the newest
+/// private signal is the Diary: a user turn Automatic gives the Diary (`automatic_boxes_for`), or a
+/// `diary_*` tool result. A newer user turn that asks for another private box (Nextcloud) or a newer
+/// non-diary private tool result ends the carry. Callers ask only on a local turn (#1702).
+///
+/// noevia-rs#894: the web client sends a finished reply's text but never its private tool reads
+/// (#1700, `finishedReads` is public-only), so a live Diary chat's history has no `diary_*` entry.
+/// The user turn that routed the Diary is what the server still sees, so it carries the box.
 pub fn carried_local_diary(history: &[Entry], boxes: &[Toolbox]) -> bool {
     let mut users = 0;
     for h in history.iter().rev() {
@@ -404,6 +410,13 @@ pub fn carried_local_diary(history: &[Entry], boxes: &[Toolbox]) -> bool {
         }
         if h.role == "user" {
             users += 1;
+            let ids = automatic_boxes_for(&h.content);
+            if ids.contains(&"diary") {
+                return true;
+            }
+            if ids.iter().any(|id| id.starts_with("nextcloud-")) {
+                return false;
+            }
         } else if h.role == "tool" || h.role == "function" {
             let name = h.name.as_deref().unwrap_or_default();
             if name.starts_with("diary_") {
@@ -602,9 +615,10 @@ mod tests {
             mk_box("web-search", "web_search"),
         ];
 
-        // Mere mention of diary without a diary_* tool result -> no carry.
-        let mention_only = vec![mk_entry("user", "what's in my diary?", None)];
-        assert!(!carried_local_diary(&mention_only, &boxes));
+        // #894: a user turn that Automatic gave the Diary carries it even without a diary_* tool
+        // result (the web client never resends private reads, #1700).
+        let asked_only = vec![mk_entry("user", "what's in my diary?", None)];
+        assert!(carried_local_diary(&asked_only, &boxes));
 
         // A non-diary_* tool offered by the diary box -> no carry.
         let non_prefix_tool = vec![
