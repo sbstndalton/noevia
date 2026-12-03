@@ -22,6 +22,7 @@ pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
 /// so it has no admin toggle, only this operator switch.
 pub const PER_CHAT_MODEL: &str = "NOEVIA_FEATURE_PER_CHAT_MODEL";
 pub const AI_PROVIDERS: &str = "NOEVIA_FEATURE_AI_PROVIDERS";
+pub const AI_SLOTS: &str = "NOEVIA_FEATURE_AI_SLOTS";
 pub const PROVIDER_STATUS_INTERVAL_SECS: &str = "NOEVIA_PROVIDER_STATUS_INTERVAL_SECS";
 
 #[derive(Debug, Clone)]
@@ -73,6 +74,10 @@ pub struct Config {
     pub per_chat_model: bool,
     /// `NOEVIA_FEATURE_AI_PROVIDERS` (the `aiProviders` flag, default off): driver registry, driver/machine fields, and status poller.
     pub ai_providers: bool,
+    /// `NOEVIA_FEATURE_AI_SLOTS` (the `aiSlots` flag, default off): whether chat routing consumes the
+    /// 9-slot configuration. Parsed and published as `flags.aiSlots` only (9-slot PR1); needs
+    /// `aiProviders`, which gates `/api/providers/slots*`.
+    pub ai_slots: bool,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
@@ -731,6 +736,12 @@ impl Config {
         let ai_providers = server_features::parse_env(get(AI_PROVIDERS).as_deref())
             .map_err(|e| format!("{AI_PROVIDERS}: {e}"))?
             .unwrap_or(false);
+        let ai_slots = server_features::parse_env(get(AI_SLOTS).as_deref())
+            .map_err(|e| format!("{AI_SLOTS}: {e}"))?
+            .unwrap_or(false);
+        if ai_slots && !ai_providers {
+            return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
+        }
         let provider_status_interval_secs = match get(PROVIDER_STATUS_INTERVAL_SECS)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -748,6 +759,7 @@ impl Config {
             front_only,
             per_chat_model,
             ai_providers,
+            ai_slots,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,
