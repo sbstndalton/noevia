@@ -1036,11 +1036,18 @@ async fn sigkilled_routers_backend_is_reaped_on_restart() {
     router.wait().unwrap();
     assert!(port_open(h.pa), "the backend outlives a SIGKILLed router");
     h.spawn_router();
-    eventually("the orphaned backend stopped", Duration::from_secs(30), || {
-        orphans.all_gone() && !port_open(h.pa)
+    eventually(
+        "the orphaned backend stopped",
+        Duration::from_secs(30),
+        || orphans.all_gone() && !port_open(h.pa),
+    )
+    .await;
+    eventually("the reaped event", Duration::from_secs(5), || {
+        h.events()
+            .iter()
+            .any(|e| e["kind"] == "reaped" && e["backends"][0]["outcome"] == "stopped")
     })
     .await;
-    assert!(h.events().iter().any(|e| e["kind"] == "reaped"));
     assert_eq!(h.chat("dense-a", "y", false).await.0, 200);
     h.finish();
 }

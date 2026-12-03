@@ -14,6 +14,7 @@ pub mod config;
 pub mod events;
 pub mod gpu_lock;
 pub mod http;
+pub mod procs;
 pub mod router;
 
 pub use config::{Config, Model};
@@ -29,6 +30,12 @@ pub async fn serve(
     router: Router,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    // Stop backends a SIGKILLed predecessor left running before anything new starts (a swap
+    // waits for this too).
+    tokio::spawn({
+        let router = router.clone();
+        async move { router.reap_orphans().await }
+    });
     let ticker = {
         let router = router.clone();
         tokio::spawn(async move {
