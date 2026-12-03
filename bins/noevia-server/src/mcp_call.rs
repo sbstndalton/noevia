@@ -925,34 +925,49 @@ impl Backend for AppBackend {
         name: &str,
         arguments: &JValue,
     ) -> Result<JValue, Failed> {
-        if self
-            .fence
-            .as_ref()
-            .is_some_and(crate::write_fence::WriteFence::refused)
-        {
-            return Err(Failed {
-                http_status: None,
-                retry_after: None,
-                message: CallFailure::Fenced.text(),
-            });
-        }
         let egress = if server.directory {
             &self.calls.guarded
         } else {
             &self.calls.open
         };
         let stop = self.stop.clone_signal();
-        let stopped = stop.wait();
-        crate::mcp_egress::call_tool(
+        send(
             egress,
             &server.url,
             headers,
             name,
             arguments,
             &self.mcp.rpc_id,
-            stopped,
+            stop.wait(),
             self.fence.as_ref(),
         )
+        .await
+    }
+}
+
+/// One round of a call ([`Backend::call`]) over `egress`: a fence already found closed sends nothing, and
+/// otherwise the fence is carried to `tools/call`, asked as its body is written (noevia-rs#425/#566), so a
+/// revoke that lands during the credential, the handshake or the address checks of this round (the OAuth
+/// retry is another round) sends no call.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send(
+    egress: &Egress,
+    url: &str,
+    headers: &[(String, String)],
+    name: &str,
+    arguments: &JValue,
+    rpc_id: &std::sync::atomic::AtomicI64,
+    stopped: impl Future<Output = ()>,
+    fence: Option<&crate::write_fence::WriteFence>,
+) -> Result<JValue, Failed> {
+    if fence.is_some_and(crate::write_fence::WriteFence::refused) {
+        return Err(Failed {
+            http_status: None,
+            retry_after: None,
+            message: CallFailure::Fenced.text(),
+        });
+    }
+    crate::mcp_egress::call_tool(egress, url, headers, name, arguments, rpc_id, stopped, fence)
         .await
         .map_err(|f| Failed {
             http_status: match &f {
@@ -965,7 +980,6 @@ impl Backend for AppBackend {
             },
             message: f.text(),
         })
-    }
 }
 
 impl<T> Credential<T> {

@@ -2111,4 +2111,224 @@ mod tests {
         };
         assert_eq!(f.call_text(), format!("MCP 500: {}", "😀".repeat(100)));
     }
+
+    // ── noevia-rs#425: a fenced write revoked while the executor awaits sends no `tools/call` ──
+
+    /// Where [`Suspending`] holds the call until the test has revoked.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Hold {
+        /// The account's own key (`personal`) is being read.
+        Key,
+        /// The OAuth retry: the broker is asked for a token past the one the server refused.
+        Refresh,
+        /// Nowhere: the revoke lands in the `tools/call` address guard instead.
+        None,
+    }
+
+    /// [`crate::mcp_call::Backend`] over a synthetic server, whose rounds go through the front's own
+    /// [`crate::mcp_call::send`] with the call's fence, and which parks at [`Hold`] until released.
+    struct Suspending {
+        server: crate::mcp_discovery_actor::ServerSpec,
+        egress: Egress,
+        hold: Hold,
+        fence: crate::write_fence::WriteFence,
+        rpc_id: AtomicI64,
+        held: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    impl Suspending {
+        async fn park(&self) {
+            self.held.notify_one();
+            self.release.notified().await;
+        }
+    }
+
+    impl crate::mcp_call::Backend for Suspending {
+        fn now_ms(&self) -> f64 {
+            0.0
+        }
+        async fn servers(&self) -> Vec<crate::mcp_discovery_actor::ServerSpec> {
+            vec![self.server.clone()]
+        }
+        async fn key_headers(
+            &self,
+            _user: &str,
+            _server: &str,
+        ) -> crate::mcp_call::Credential<Vec<(String, String)>> {
+            if self.hold == Hold::Key {
+                self.park().await;
+            }
+            crate::mcp_call::Credential::Ready(vec![(
+                "Authorization".into(),
+                "Bearer qa-key".into(),
+            )])
+        }
+        async fn oauth_session(
+            &self,
+            _user: &str,
+            _server: &str,
+            rejected: Option<&str>,
+        ) -> crate::mcp_call::Credential<crate::mcp_call::Session> {
+            if rejected.is_some() && self.hold == Hold::Refresh {
+                self.park().await;
+            }
+            crate::mcp_call::Credential::Ready(crate::mcp_call::Session {
+                access: if rejected.is_some() { "qa-new" } else { "qa-old" }.into(),
+                generation: "g".into(),
+            })
+        }
+        async fn reject(&self, _user: &str, _server: &str, _generation: &str) {}
+        async fn directory_headers(&self, _id: &str) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn static_token(&self, _env: &str) -> Option<String> {
+            None
+        }
+        fn internal_token(
+            &self,
+            _uid: Option<&str>,
+            _pid: Option<&str>,
+            _write: bool,
+            _target: Option<&str>,
+        ) -> Option<String> {
+            None
+        }
+        async fn url_public(&self, _url: &str) -> bool {
+            true
+        }
+        async fn call(
+            &self,
+            _server: &crate::mcp_discovery_actor::ServerSpec,
+            headers: &[(String, String)],
+            name: &str,
+            arguments: &JValue,
+        ) -> Result<JValue, crate::mcp_call::Failed> {
+            crate::mcp_call::send(
+                &self.egress,
+                &self.server.url,
+                headers,
+                name,
+                arguments,
+                &self.rpc_id,
+                never(),
+                Some(&self.fence),
+            )
+            .await
+        }
+    }
+
+    /// Runs one fenced write through [`crate::mcp_call::execute`], revoking at `hold` (or in the
+    /// `tools/call` address guard), and answers the methods the server received.
+    async fn revoked_mid_call(auth: &str, hold: Hold, first_call_401: bool) -> Vec<String> {
+        let calls = Arc::new(AtomicI64::new(0));
+        let counted = Arc::clone(&calls);
+        let (url, seen) = serve_call(on_call(move |id| {
+            if first_call_401 && counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Act::Send(status_reply("401 Unauthorized", "", ""))
+            } else {
+                Act::Send(plain_reply(
+                    "",
+                    &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#),
+                ))
+            }
+        }))
+        .await;
+        let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut egress = egress();
+        if hold == Hold::None {
+            // The third guard is `tools/call`'s (initialize, initialized, then the call): the revoke lands
+            // while its address is still being checked.
+            let (r, guards) = (Arc::clone(&revoked), Arc::new(AtomicI64::new(0)));
+            egress.after_guard = Some(Arc::new(move || {
+                if guards.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
+                    r.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+        }
+        let r = Arc::clone(&revoked);
+        let fence = crate::write_fence::WriteFence::new(move || {
+            let open = !r.load(std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { open })
+        });
+        let backend = Arc::new(Suspending {
+            server: crate::mcp_discovery_actor::ServerSpec {
+                id: "qa".into(),
+                url,
+                auth: auth.into(),
+                directory: false,
+                title: None,
+                added_by: None,
+                token_env: None,
+            },
+            egress,
+            hold,
+            fence: fence.clone(),
+            rpc_id: AtomicI64::new(0),
+            held: Arc::new(tokio::sync::Notify::new()),
+            release: Arc::new(tokio::sync::Notify::new()),
+        });
+        let request = crate::mcp_call::Request {
+            user: "qa-user".into(),
+            workspace_user: None,
+            server: "qa".into(),
+            name: "qa_note_write".into(),
+            arguments: JValue::Null,
+            project: None,
+            edit_target: None,
+            write: true,
+            nextcloud: None,
+            write_fence: None,
+        };
+        let task = {
+            let backend = Arc::clone(&backend);
+            tokio::spawn(async move {
+                let limits = std::sync::Mutex::new(tool_rate_limit::RateLimit::default());
+                crate::mcp_call::execute(&*backend, &limits, &request).await
+            })
+        };
+        if hold != Hold::None {
+            tokio::time::timeout(Duration::from_secs(10), backend.held.notified())
+                .await
+                .expect("the call parks at its hold");
+            revoked.store(true, std::sync::atomic::Ordering::SeqCst);
+            backend.release.notify_one();
+        }
+        let answer = tokio::time::timeout(Duration::from_secs(30), task)
+            .await
+            .expect("the call ends")
+            .unwrap();
+        assert!(fence.refused(), "the fence was asked and found closed");
+        assert!(
+            answer.text.contains(&CallFailure::Fenced.text()),
+            "{}",
+            answer.text
+        );
+        let rpcs: Vec<String> = seen.lock().unwrap().iter().map(|s| s.rpc()).collect();
+        rpcs
+    }
+
+    /// noevia-rs#425: revoked while the account's key is read, the write is never called.
+    #[tokio::test]
+    async fn rs425_a_revoke_while_the_credential_is_read_sends_no_tools_call() {
+        let rpcs = revoked_mid_call("personal", Hold::Key, false).await;
+        assert!(!rpcs.iter().any(|r| r == "tools/call"), "{rpcs:?}");
+    }
+
+    /// noevia-rs#425: revoked while the OAuth retry asks for a fresh token, the retry is never called
+    /// (the first round reached the server and was refused with 401: one `tools/call`, no second).
+    #[tokio::test]
+    async fn rs425_a_revoke_during_the_oauth_retry_sends_no_second_tools_call() {
+        let rpcs = revoked_mid_call("oauth", Hold::Refresh, true).await;
+        let calls = rpcs.iter().filter(|r| *r == "tools/call").count();
+        assert_eq!(calls, 1, "{rpcs:?}");
+    }
+
+    /// noevia-rs#425: revoked while the `tools/call` address is resolved and checked, nothing is called.
+    #[tokio::test]
+    async fn rs425_a_revoke_during_the_final_address_check_sends_no_tools_call() {
+        let rpcs = revoked_mid_call("none", Hold::None, false).await;
+        assert!(rpcs.iter().any(|r| r == "initialize"), "{rpcs:?}");
+        assert!(!rpcs.iter().any(|r| r == "tools/call"), "{rpcs:?}");
+    }
 }
