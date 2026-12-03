@@ -50,23 +50,28 @@ fn opt(s: Option<&str>) -> Value {
     s.map_or(Value::Null, Value::from)
 }
 
-/// The admin `GET` body (and every write's `200`).
+/// The admin `GET` body (and every write's `200`). A slot nothing serves for this administrator
+/// (another account's private row, a row that is gone) shows neither its provider nor its model
+/// (noevia-rs#892 R3), so both cases read the same.
 pub fn admin_view(generation: u64, routing_active: bool, rows: &[Row], facts: &Facts) -> Value {
     let slots = rows
         .iter()
         .map(|row| {
             let r = &row.record;
-            let driver = match effective_slot_for(r, facts) {
+            let view = effective_slot_for(r, facts);
+            let driver = match view {
                 SlotView::Serves(p) => Some(p.driver.as_str()),
                 _ => None,
             };
+            let shown =
+                |id: &Option<String>| opt(id.as_deref().filter(|_| view != SlotView::Unavailable));
             let mut m = Map::new();
             m.insert("slot".into(), row.slot.as_str().into());
             m.insert("source".into(), row.source.as_str().into());
             m.insert("enabled".into(), (r.enabled && !r.is_unset()).into());
-            m.insert("providerId".into(), opt(r.provider_id.as_deref()));
+            m.insert("providerId".into(), shown(&r.provider_id));
             m.insert("driver".into(), opt(driver));
-            m.insert("modelId".into(), opt(r.model_id.as_deref()));
+            m.insert("modelId".into(), shown(&r.model_id));
             m.insert(
                 "modelKnown".into(),
                 model_known(row, facts).map_or(Value::Null, Value::from),

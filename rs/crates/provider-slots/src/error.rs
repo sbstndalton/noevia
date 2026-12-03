@@ -71,6 +71,18 @@ impl SlotError {
         }
     }
 
+    /// The file's generation is `u64::MAX`: no write can store the next one, and it never wraps
+    /// (noevia-rs#892 R6). The manual recovery is in the crate docs.
+    pub fn generation_exhausted() -> SlotError {
+        SlotError {
+            status: 500,
+            ..SlotError::new(
+                "generation_exhausted",
+                "provider-slots.json is at its last generation; nothing was changed.",
+            )
+        }
+    }
+
     pub fn confirm_required() -> SlotError {
         SlotError::new("confirm_required", "confirm=all required")
     }
