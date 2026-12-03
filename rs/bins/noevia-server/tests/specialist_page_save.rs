@@ -140,7 +140,10 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
             (409, json!({"fenced": true, "error": "missing writeFence"}))
         );
     }
-    assert_eq!(mine.list_pages(&space, None, None, 0, None).unwrap().total, 0);
+    assert_eq!(
+        mine.list_pages(&space, None, None, 0, None).unwrap().total,
+        0
+    );
     let root = dir.path().to_path_buf();
     let save = |body: &Value| {
         let mut body = body.clone();

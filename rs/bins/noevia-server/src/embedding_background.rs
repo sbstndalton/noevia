@@ -251,9 +251,14 @@ mod tests {
         let addr = l.local_addr().unwrap().to_string();
         drop(l);
         // An empty process table (noevia-rs#871 gave NodePresence a procs root), so the build host's own processes never count.
-        let procs = std::env::temp_dir().join(format!("qa-embedding-bg-procs-{}", std::process::id()));
+        let procs =
+            std::env::temp_dir().join(format!("qa-embedding-bg-procs-{}", std::process::id()));
         std::fs::create_dir_all(&procs).unwrap();
-        let p = Arc::new(NodePresence::manual(&addr, Duration::from_millis(200), &procs));
+        let p = Arc::new(NodePresence::manual(
+            &addr,
+            Duration::from_millis(200),
+            &procs,
+        ));
         p.sample_once().await;
         for _ in 0..4 {
             tokio::time::sleep(Duration::from_millis(80)).await;
