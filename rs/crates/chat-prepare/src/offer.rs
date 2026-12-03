@@ -384,9 +384,10 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
     let mut pinned = sel.added.clone();
     if sel.automatic_tools
         && !t.compact_only
+        && t.local
         && sel.selected.iter().any(|id| id == "diary")
         && (tools_mode::automatic_boxes_for(t.message).contains(&"diary")
-            || (t.local && tools_mode::carried_local_diary(t.history, t.boxes)))
+            || tools_mode::carried_local_diary(t.history, t.boxes))
         && !pinned.iter().any(|id| id == "diary")
     {
         pinned.push("diary".to_string());

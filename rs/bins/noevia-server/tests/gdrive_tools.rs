@@ -798,8 +798,14 @@ async fn octet_stream_textual_read_validates_utf8_nul_and_cap() {
     )
     .await;
     assert!(
-        body["error"].as_str().unwrap_or("").contains("binary")
-            || body["text"].as_str().unwrap_or("").contains("binary"),
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is binary data and cannot be read as text.")
+            || body["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("is binary data and cannot be read as text."),
         "{body}"
     );
 
@@ -812,8 +818,14 @@ async fn octet_stream_textual_read_validates_utf8_nul_and_cap() {
     )
     .await;
     assert!(
-        body["error"].as_str().unwrap_or("").contains("binary")
-            || body["text"].as_str().unwrap_or("").contains("binary"),
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is binary data and cannot be read as text.")
+            || body["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("is binary data and cannot be read as text."),
         "{body}"
     );
 
@@ -826,8 +838,14 @@ async fn octet_stream_textual_read_validates_utf8_nul_and_cap() {
     )
     .await;
     assert!(
-        body["error"].as_str().unwrap_or("").contains("limit")
-            || body["text"].as_str().unwrap_or("").contains("limit"),
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("text verification cap.")
+            || body["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("text verification cap."),
         "{body}"
     );
 
@@ -849,5 +867,160 @@ async fn octet_stream_textual_read_validates_utf8_nul_and_cap() {
                 .unwrap_or("")
                 .contains("only text files"),
         "{body}"
+    );
+}
+
+#[tokio::test]
+async fn empty_mime_textual_ext_and_node_ext_list_parity() {
+    let (_d, up, f) = connected_front(true).await;
+    up.set(move |r: &Seen| {
+        let path = r.path.split('?').next().unwrap_or("");
+        match (r.method.as_str(), path) {
+            ("POST", "/token") => reply(
+                "200 OK",
+                r#"{"access_token":"access-1","expires_in":3600}"#,
+            ),
+            ("GET", "/drive/v3/files/empty-md") if r.path.contains("alt=media") => (
+                Duration::ZERO,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n# note ok".to_vec(),
+            ),
+            ("GET", "/drive/v3/files/empty-md") => reply(
+                "200 OK",
+                r#"{"id":"empty-md","name":"note.md","mimeType":"","size":"9","version":"1"}"#,
+            ),
+            ("GET", "/drive/v3/files/missing-bad") if r.path.contains("alt=media") => (
+                Duration::ZERO,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\xff\xfe\x00\x01".to_vec(),
+            ),
+            ("GET", "/drive/v3/files/missing-bad") => reply(
+                "200 OK",
+                r#"{"id":"missing-bad","name":"bad.txt","size":"4","version":"1"}"#,
+            ),
+            ("GET", "/drive/v3/files/py-octet") => reply(
+                "200 OK",
+                r#"{"id":"py-octet","name":"script.py","mimeType":"application/octet-stream","size":"12","version":"1"}"#,
+            ),
+            _ => reply("404 Not Found", ""),
+        }
+    });
+
+    // Empty mimeType + .md -> accepted and read as text.
+    let (st, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool("drive_read_file", r#"{"fileId":"empty-md"}"#, "ex-empty-1"),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["text"], "note.md:\n# note ok");
+
+    // Missing mimeType + .txt with binary/invalid UTF-8 -> rejected with Node error text.
+    let (_, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool(
+            "drive_read_file",
+            r#"{"fileId":"missing-bad"}"#,
+            "ex-empty-2",
+        ),
+    )
+    .await;
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is binary data and cannot be read as text.")
+            || body["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("is binary data and cannot be read as text."),
+        "{body}"
+    );
+
+    // .py is not in Node's textual extension list -> rejected.
+    let (_, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool("drive_read_file", r#"{"fileId":"py-octet"}"#, "ex-empty-3"),
+    )
+    .await;
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("only text files")
+            || body["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("only text files"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn octet_stream_textual_update_keeps_content_type() {
+    let (_d, up, f) = connected_front(true).await;
+    up.set(move |r: &Seen| {
+        let path = r.path.split('?').next().unwrap_or("");
+        match (r.method.as_str(), path) {
+            ("POST", "/token") => reply(
+                "200 OK",
+                r#"{"access_token":"access-1","expires_in":3600}"#,
+            ),
+            ("GET", "/drive/v3/files/oct-md") if r.path.contains("alt=media") => (
+                Duration::ZERO,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
+            ),
+            ("GET", "/drive/v3/files/oct-md") => reply(
+                "200 OK",
+                r#"{"id":"oct-md","name":"entry.md","mimeType":"application/octet-stream","size":"5","version":"1"}"#,
+            ),
+            ("PATCH", "/upload/drive/v3/files/oct-md") => reply(
+                "200 OK",
+                r#"{"id":"oct-md","name":"entry.md","mimeType":"application/octet-stream","version":"2"}"#,
+            ),
+            _ => reply("404 Not Found", ""),
+        }
+    });
+
+    let (st, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool("drive_read_file", r#"{"fileId":"oct-md"}"#, "ex-upd-1"),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["text"], "entry.md:\nhello");
+
+    let (st, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool(
+            "drive_update_file",
+            r#"{"fileId":"oct-md","content":"updated text"}"#,
+            "ex-upd-1",
+        ),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["text"], "Updated entry.md (id oct-md).");
+
+    let requests = up.seen();
+    let patch = requests
+        .iter()
+        .find(|r| r.method == "PATCH")
+        .expect("PATCH request");
+    assert!(
+        patch
+            .headers
+            .to_ascii_lowercase()
+            .contains("content-type: application/octet-stream; charset=utf-8"),
+        "expected octet-stream content-type, got:\n{}",
+        patch.headers
     );
 }

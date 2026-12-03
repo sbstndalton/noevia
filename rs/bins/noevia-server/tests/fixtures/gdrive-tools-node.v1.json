@@ -2,11 +2,11 @@
  "version": 1,
  "generator": "noevia-rs bins/noevia-server/tests/gdrive-tools-oracle.cjs (from noevia-core server/gdrive-tools.cjs, gdrive-files.cjs, gdrive-broker.cjs)",
  "sources": {
-  "server/gdrive-tools.cjs": "4829829e378cac40f888ea169c2793c0e1605268246771968c37b9fb8ff5a2c9",
-  "server/gdrive-files.cjs": "62f9d7fa28bc963872bf3edddfb23fb1b484762f7314f33cddea13c50140a69b",
-  "server/gdrive-broker.cjs": "b1a68316798433c45d9ab9dc436831ddffb3feceb89eebef94f0c979af8cb5fd"
+  "server/gdrive-tools.cjs": "49eafc2aecf037d59783b266d4925b0f7d97a6b9a1f4e31de1b2447e86762caa",
+  "server/gdrive-files.cjs": "8cf6fa993e5fd0fdcca0b935e06d3fa4330046612ff93a04b249a9a552ae143c",
+  "server/gdrive-broker.cjs": "b0d31d7a98d702fede0949b369578f7fe8f51a8f2eb61ba2920dad1a2a70dea1"
  },
- "coreRef": "a72ae943ffaa8f46e5f13cb3bfe098430ce2ccaf",
+ "coreRef": "c379960cb2c1381434a9e9fc1ca30460b62a0f7c",
  "api": "http://127.0.0.1:9/drive/v3",
  "upload": "http://127.0.0.1:9/upload/drive/v3",
  "boundary": "noevia0123456789abcdef",
@@ -2577,7 +2577,7 @@
         "status": 200,
         "json": {
          "id": "bin",
-         "name": "QA bin.txt",
+         "name": "QA bin.bin",
          "mimeType": "",
          "size": "12",
          "modifiedTime": "2026-11-01T10:00:00.000Z",
@@ -2599,7 +2599,66 @@
       }
      ],
      "rejected": [],
-     "answer": "ERROR: QA bin.txt is a binary file; only text files and Google Docs, Sheets and Slides can be read."
+     "answer": "ERROR: QA bin.bin is a binary file; only text files and Google Docs, Sheets and Slides can be read."
+    },
+    {
+     "at": 1800000000000,
+     "request": {
+      "op": "execute",
+      "user": {
+       "id": "user-1",
+       "role": "member"
+      },
+      "name": "drive_read_file",
+      "arguments": {
+       "fileId": "emptyTxt"
+      },
+      "chatKey": null,
+      "exchangeKey": "ex-1",
+      "cap": 8000
+     },
+     "script": {
+      "http": [
+       {
+        "status": 200,
+        "json": {
+         "id": "emptyTxt",
+         "name": "QA emptyTxt.txt",
+         "mimeType": "",
+         "size": "12",
+         "modifiedTime": "2026-11-01T10:00:00.000Z",
+         "version": "7",
+         "webViewLink": "https://drive.example.test/emptyTxt"
+        }
+       },
+       {
+        "status": 200,
+        "text": "qa empty mime"
+       }
+      ],
+      "sessions": []
+     },
+     "requests": [
+      {
+       "method": "GET",
+       "url": "http://127.0.0.1:9/drive/v3/files/emptyTxt?fields=id%2Cname%2CmimeType%2Csize%2CmodifiedTime%2CcreatedTime%2CwebViewLink%2Ctrashed%2Cversion",
+       "headers": {
+        "Authorization": "Bearer qa-token-user-1-1"
+       },
+       "body": null
+      },
+      {
+       "method": "GET",
+       "url": "http://127.0.0.1:9/drive/v3/files/emptyTxt?alt=media",
+       "headers": {
+        "Range": "bytes=0-65536",
+        "Authorization": "Bearer qa-token-user-1-1"
+       },
+       "body": null
+      }
+     ],
+     "rejected": [],
+     "answer": "QA emptyTxt.txt:\nqa empty mime"
     },
     {
      "at": 1800000000000,
