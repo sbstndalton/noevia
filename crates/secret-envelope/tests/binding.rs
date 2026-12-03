@@ -130,6 +130,42 @@ fn open_refuses_a_binding_context_user() {
     }
 }
 
+/// sbstndalton/noevia-rs#843 R-a: every public entry point that takes a raw user refuses a
+/// `bind1|` one, whatever else is wrong with the call (the refusal comes first), and the only
+/// public decrypt is `open` (`decrypt_with` is private; the `compile_fail` doc-test on `open`
+/// proves it).
+#[test]
+fn a_binding_context_user_fails_through_every_public_entry_point() {
+    let b = Binding::provider_key(Owner::Account(A), "prov-1").unwrap();
+    let bound = units(&seal_bound(&KEY, &[5; 12], b"sk-qa-a1", &b).unwrap());
+    let oversized = vec![u16::from(b'a'); secret_envelope::MAX_ENVELOPE_UNITS + 1];
+    let mut long_user = b"bind1|".to_vec();
+    long_user.resize(secret_envelope::MAX_USER_BYTES + 1, b'x');
+    for user in [&b"bind1|"[..], b"bind1|x", b.as_bytes(), &long_user] {
+        for (current, previous, value) in [
+            (&KEY[..], None, &bound[..]),
+            (&KEY[..], Some(&OTHER[..]), &bound[..]),
+            (&KEY[..], None, &oversized[..]),
+            (&KEY[..20], None, &bound[..]),
+            (&KEY[..], Some(&OTHER[..3]), &bound[..]),
+            (&KEY[..], None, &units("plain")[..]),
+        ] {
+            assert_eq!(
+                open(current, previous, value, Some(user)).unwrap_err(),
+                Error::Unopenable
+            );
+        }
+        assert_eq!(
+            seal(&KEY, &[6; 12], b"sk-qa", Some(user)).unwrap_err(),
+            Error::Input
+        );
+        assert_eq!(
+            seal(&KEY[..3], &[6; 3], b"sk-qa", Some(user)).unwrap_err(),
+            Error::Input
+        );
+    }
+}
+
 #[test]
 fn a_bound_value_opens_only_for_its_own_row() {
     let a1 = Binding::provider_key(Owner::Account(A), "prov-1").unwrap();

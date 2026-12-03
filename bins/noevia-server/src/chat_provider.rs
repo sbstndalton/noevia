@@ -264,17 +264,15 @@ impl DefaultKey {
         if url != self.url {
             return None;
         }
-        let text = zeroize::Zeroizing::new(format!("Bearer {}", self.key.as_str()));
-        let mut value = reqwest::header::HeaderValue::from_str(&text).ok()?;
-        value.set_sensitive(true);
-        Some(value)
+        crate::bearer::bearer(self.key.as_str())
     }
 }
 
 impl std::fmt::Debug for DefaultKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // #843 N2: through printable_url, so credentials in the address are not printed.
         f.debug_struct("DefaultKey")
-            .field("url", &self.url)
+            .field("url", &chat_upstream::target::printable_url(&self.url))
             .finish_non_exhaustive()
     }
 }

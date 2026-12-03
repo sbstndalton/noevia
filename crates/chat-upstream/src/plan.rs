@@ -28,7 +28,8 @@ impl Call {
     }
 }
 
-/// What the host sends. `headers` hold the key in clear when one is sent: never log them.
+/// What the host sends. `headers` hold the key in clear when one is sent: never log them. Their
+/// values are wiped when the request is dropped ([`wipe_values`]; sbstndalton/noevia-rs#843 R-c).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub url: String,
@@ -49,14 +50,29 @@ impl std::fmt::Debug for Request {
     }
 }
 
+impl Drop for Request {
+    fn drop(&mut self) {
+        wipe_values(&mut self.headers);
+    }
+}
+
+/// Wipes every header value in place (its whole buffer, then empties it): a value may be the
+/// `Authorization` bearer holding the row's key (sbstndalton/noevia-rs#843 R-c).
+pub fn wipe_values(headers: &mut [(String, String)]) {
+    for (_, v) in headers {
+        zeroize::Zeroize::zeroize(v);
+    }
+}
+
 /// The request for `call` on `target`, with `row_key` the row's key as unsealed now (ignored when
 /// the target sends no key). Header order is `providerHeaders`': `Content-Type`, then
 /// `Authorization`.
 pub fn request(target: &Target, call: Call, row_key: Option<&str>) -> Request {
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
     if target.key == KeyUse::RowKey {
-        if let Some(v) = authorization(row_key) {
-            headers.push(("Authorization".to_string(), v));
+        if let Some(mut v) = authorization(row_key) {
+            // Moved, not copied: the one buffer is wiped when this request drops.
+            headers.push(("Authorization".to_string(), std::mem::take(&mut *v)));
         }
     }
     Request {
