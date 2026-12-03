@@ -287,6 +287,30 @@ pub fn owns_backup(admin: bool, user: &str, backup: &BackupFacts, personal_file:
     }
 }
 
+/// What an administrator whose Drive is not the backup slot is told about it (#867, web#189): the
+/// slot holds a saved connection nobody owns (`unclaimed`: the off-site backup keeps using it, and an
+/// administrator claims it in one step by connecting from the off-site backup settings), or it cannot
+/// be opened or decrypted (`unreadable`). Nothing else about the slot: no token, email or owner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BackupNotice {
+    pub unclaimed: bool,
+    pub unreadable: bool,
+}
+
+impl BackupNotice {
+    /// Read from the backup slot's state and recorded owner.
+    pub fn of(state: &str, owner: Option<&str>) -> BackupNotice {
+        BackupNotice {
+            unclaimed: state == "connected" && owner.is_none_or(str::is_empty),
+            unreadable: state == "error",
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        self.unclaimed || self.unreadable
+    }
+}
+
 /// May `user` be given a token from the backup slot: only a settled (`connected`) saved connection whose
 /// recorded owner is `user`. Never a pending sign-in (the slot still holds the previous connection) and
 /// never an owner-less or another administrator's connection (#3420).
@@ -772,6 +796,16 @@ impl Drive {
             state: s.state.to_owned(),
             owner: s.owner,
         }
+    }
+
+    /// [`BackupNotice`] for an administrator's Connectors page. Only with a backup folder set up (no
+    /// off-site backup, no slot to speak of); a slot whose key file is gone reads as unreadable.
+    pub fn backup_notice(&self) -> BackupNotice {
+        if !self.off.use_dir() {
+            return BackupNotice::default();
+        }
+        let s = self.state(&Slot::Backup);
+        BackupNotice::of(s.state, s.owner.as_deref())
     }
 
     /// `forUser(user)`: the slot this account's tools and Connectors page use, and whether it is the
@@ -1757,6 +1791,21 @@ pub fn of(app: &App) -> Option<Arc<Drive>> {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backup_notice_flags_only_an_ownerless_or_unreadable_slot() {
+        let n = |unclaimed, unreadable| BackupNotice {
+            unclaimed,
+            unreadable,
+        };
+        assert_eq!(BackupNotice::of("connected", None), n(true, false));
+        assert_eq!(BackupNotice::of("connected", Some("")), n(true, false));
+        assert_eq!(BackupNotice::of("connected", Some("u1")), n(false, false));
+        assert_eq!(BackupNotice::of("error", None), n(false, true));
+        for state in ["pending", "disconnected", "not-configured"] {
+            assert!(!BackupNotice::of(state, None).any(), "{state}");
+        }
+    }
 
     #[test]
     fn the_backup_token_is_the_saved_connections_owners_alone() {
