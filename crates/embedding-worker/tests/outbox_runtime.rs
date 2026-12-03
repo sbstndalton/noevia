@@ -219,6 +219,37 @@ async fn missed_ownership_proof_on_last_attempt_defers_instead_of_failing() {
     );
 }
 
+/// noevia-rs#669 (after-stress): another test binary's TLS client reached the stub on a reused
+/// port; the stub panicked on the non-UTF-8 hello and every later ownership request of the test
+/// failed. A stray connection is dropped and the stub keeps answering.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stub_survives_a_stray_non_http_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let stub = server(default_reply).await;
+    let address = stub.base.trim_start_matches("http://").to_owned();
+    let mut stray = tokio::net::TcpStream::connect(&address).await.unwrap();
+    stray
+        .write_all(&[
+            0x16, 0x03, 0x01, 0x00, 0xf2, 0x01, 0x00, 0x00, 0xee, 0x03, 0x03,
+        ])
+        .await
+        .unwrap();
+    let mut gone = Vec::new();
+    let _ = stray.read_to_end(&mut gone).await;
+    let mut client = tokio::net::TcpStream::connect(&address).await.unwrap();
+    client
+        .write_all(b"GET /internal/embedding-worker-owner HTTP/1.1\r\nHost: stub\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = Vec::new();
+    let _ = client.read_to_end(&mut answer).await;
+    assert!(
+        answer.starts_with(b"HTTP/1.1 200 "),
+        "the stub stopped answering after a stray connection: {:?}",
+        String::from_utf8_lossy(&answer)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_text_job_persists_a_bounded_sanitized_diagnostic() {
     let (_tmp, store, dir) =
