@@ -7,6 +7,7 @@
 //! - [`native`]: the continuation: the model's lease, the runtime limit and the context fit, the rounds
 //!   (request with reasoning effort and thinking cap, stream, fallback, tool rounds), the close and the
 //!   title; [`host`] is what it asks of the process that runs it;
+//! - [`egress`]: an external or cloud-route turn's per-call egress gate and cloud hold (#844);
 //! - [`gate`]: one tool call through the per-call permission gate; [`skills`]: the instruction skills' checks;
 //!   [`taint`]: the provenance policy's store and write check (#769);
 //! - [`after`]: what a turn keeps when it ends (the interrupted reply, the partial);
@@ -28,6 +29,7 @@ pub mod after;
 pub mod cap;
 pub mod client_result;
 pub mod effort;
+pub mod egress;
 pub mod event;
 pub mod gate;
 pub mod guard;

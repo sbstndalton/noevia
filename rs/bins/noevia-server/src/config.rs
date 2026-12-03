@@ -312,6 +312,11 @@ pub struct Config {
     /// provider row's turn and the front calls the row itself (`NOEVIA_RUST_CHAT_PROVIDERS`, chat_native.rs
     /// `ChatProviders`, chat_provider.rs); off by default. A value it cannot read refuses startup.
     pub chat_providers: crate::chat_native::ChatProviders,
+    /// #844 PR-B: whether the native executor's hand-off names `egress-gate-v1`, so core hands off an external row's
+    /// and a cloud route's turn and the front runs the egress gate (`NOEVIA_RUST_CHAT_EGRESS`, chat_native.rs
+    /// `ChatEgress`); off by default. A value it cannot read, or `1` without `NOEVIA_RUST_CHAT_PROVIDERS=1` and a
+    /// native executor, refuses startup.
+    pub chat_egress: crate::chat_native::ChatEgress,
     /// GET /api/providers/chatgpt (M6, sbstndalton/noevia#1373). An invalid
     /// NOEVIA_FEATURE_CHATGPT_OAUTH refuses startup (Node does not start with one either).
     pub rust_chatgpt_status: Option<ChatgptStatus>,
@@ -659,6 +664,19 @@ impl Config {
         let chat_providers = crate::chat_native::ChatProviders::parse(
             get(crate::chat_native::PROVIDERS_SWITCH).as_deref(),
         )?;
+        let chat_egress = crate::chat_native::ChatEgress::parse(
+            get(crate::chat_native::EGRESS_SWITCH).as_deref(),
+        )?;
+        if chat_egress == crate::chat_native::ChatEgress::On
+            && (chat_providers != crate::chat_native::ChatProviders::On
+                || chat_executor == crate::chat_native::Switch::Node)
+        {
+            return Err(format!(
+                "{}=1 requires {}=1 and NOEVIA_CHAT_EXECUTOR=native or native:<account id>,...",
+                crate::chat_native::EGRESS_SWITCH,
+                crate::chat_native::PROVIDERS_SWITCH
+            ));
+        }
         let auto_roles_native = crate::auto_roles_routes::parse_native_switch(
             get(crate::auto_roles_routes::NATIVE_SWITCH).as_deref(),
         )?;
@@ -810,6 +828,7 @@ impl Config {
             chat_saves,
             chat_routed_local,
             chat_providers,
+            chat_egress,
             host,
             port,
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
@@ -1526,6 +1545,60 @@ mod front_routes_tests {
         for v in ["true", "on", "yes", "2"] {
             let err = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_PROVIDERS", v)]).unwrap_err();
             assert!(err.contains("NOEVIA_RUST_CHAT_PROVIDERS"), "{v:?}: {err}");
+            assert!(!err.contains(v), "must not echo the value: {err}");
+        }
+    }
+
+    /// #844 PR-B: `NOEVIA_RUST_CHAT_EGRESS` is off unless it says 1; `1` needs the providers switch and a native
+    /// executor; any other value refuses startup without repeating it; it changes no other switch.
+    #[test]
+    fn chat_egress_is_off_by_default_and_needs_providers_and_the_native_executor() {
+        use crate::chat_native::{ChatEgress, ChatProviders};
+        let off = lookup(&[UP, DATA]).unwrap();
+        assert_eq!(off.chat_egress, ChatEgress::Off);
+        for v in ["", "0", " 0 "] {
+            let c = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_EGRESS", v)]).unwrap();
+            assert_eq!(c.chat_egress, ChatEgress::Off, "{v:?}");
+            assert_eq!(c.chat_providers, off.chat_providers, "{v:?}");
+            assert_eq!(c.switches(), off.switches(), "{v:?}");
+        }
+        let on = [
+            UP,
+            DATA,
+            ("NOEVIA_CHAT_EXECUTOR", "native"),
+            ("NOEVIA_RUST_CHAT_PROVIDERS", "1"),
+            ("NOEVIA_RUST_CHAT_EGRESS", "1"),
+        ];
+        if cfg!(feature = "rust-storage-reads") {
+            let c = lookup(&on).unwrap();
+            assert_eq!(c.chat_egress, ChatEgress::On);
+            assert_eq!(c.chat_providers, ChatProviders::On);
+        }
+        for missing in [
+            [
+                UP,
+                DATA,
+                ("NOEVIA_CHAT_EXECUTOR", "native"),
+                ("NOEVIA_RUST_CHAT_EGRESS", "1"),
+            ],
+            [
+                UP,
+                DATA,
+                ("NOEVIA_RUST_CHAT_PROVIDERS", "1"),
+                ("NOEVIA_RUST_CHAT_EGRESS", "1"),
+            ],
+            [
+                UP,
+                DATA,
+                ("NOEVIA_CHAT_EXECUTOR", "node"),
+                ("NOEVIA_RUST_CHAT_EGRESS", "1"),
+            ],
+        ] {
+            assert!(lookup(&missing).is_err(), "{missing:?}");
+        }
+        for v in ["true", "on", "yes", "2"] {
+            let err = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_EGRESS", v)]).unwrap_err();
+            assert!(err.contains("NOEVIA_RUST_CHAT_EGRESS"), "{v:?}: {err}");
             assert!(!err.contains(v), "must not echo the value: {err}");
         }
     }

@@ -1,7 +1,8 @@
 //! One tool call of a native turn, from the model's request to the result the model and the client
-//! get: chat.cjs's tool loop (lines ~2250-2600) for the turns core hands off. Those carry only the
-//! local default provider (rust-chat-native.cjs `refusal`), so the parts of the loop for the others
-//! are not here. With the provenance policy on (#769, [`crate::taint`]) a write whose sensitive
+//! get: chat.cjs's tool loop (lines ~2250-2600) for the turns core hands off. An external row's or a
+//! cloud route's turn (#844) also runs chat.cjs `egressToolRefusal` after the oversized-call check and
+//! before the account's policy ([`crate::egress`]), and every result of such a turn goes through the
+//! cloud hold ([`Tools::hold`]). With the provenance policy on (#769, [`crate::taint`]) a write whose sensitive
 //! arguments hold untrusted text (or that could not be checked) is audited `tool.provenance` and asked
 //! about on its own card, even under "Allow for this chat", the card naming the sources. A loaded
 //! instruction skill revoked meanwhile ([`crate::skills`], #272) refuses the call before it starts,
@@ -49,6 +50,7 @@ use std::sync::Mutex;
 use js_json::JValue;
 
 use crate::client_result::ClientResults;
+use crate::egress::Egress;
 use crate::host::{EditTarget, GrantRun, Host, Ran, Target, ToolRun};
 use crate::js;
 use crate::skills::Skills;
@@ -214,6 +216,8 @@ pub struct Outcome {
     pub links: Vec<String>,
     /// The whole result of a call that succeeded, for the skill reads (chat.cjs `noteSkillRead`).
     pub read: Option<String>,
+    /// The whole result (the client's and the model's copies are cut from it): what the cloud hold reads.
+    pub result: String,
 }
 
 /// The turn's tool state shared across its rounds.
@@ -251,6 +255,10 @@ pub struct Tools<'a> {
     not_run: HashSet<String>,
     /// #3494: what the client is sent of each tool result, bounded per result and per reply.
     client: ClientResults,
+    /// #844: an external row's or a cloud route's egress gate (`None` for every other turn).
+    pub egress: Option<&'a Egress>,
+    /// #844: chat.cjs `cloudHold`.
+    hold: chat_egress::CloudHold,
 }
 
 fn audit_denied<H: Host>(host: &H, name: &str, reason: &str) {
@@ -344,7 +352,36 @@ impl<'a> Tools<'a> {
             not_approved: HashSet::new(),
             not_run: HashSet::new(),
             client: ClientResults::default(),
+            egress: None,
+            hold: chat_egress::CloudHold::default(),
         }
+    }
+
+    /// #844 chat.cjs `egressToolRefusal` for a pre-run (prefetch): refused or not, nothing audited (chat.cjs
+    /// `prefetchTool` returns null).
+    pub fn egress_refuses(&self, name: &str, raw_args: &str) -> bool {
+        self.egress
+            .is_some_and(|e| e.refusal(name, raw_args).is_some())
+    }
+
+    /// #844 chat.cjs `holdForCloud(name, text)`: true when this result is held now (the first flagged one on a
+    /// cloud route); its codes-only log entry and line go to the host.
+    pub fn hold<H: Host>(&mut self, host: &H, name: &str, text: &str) -> bool {
+        let Some(e) = self.egress else {
+            return false;
+        };
+        match e.turn.hold(&mut self.hold, name, text) {
+            Some(held) => {
+                host.routing_held(&held.log, &held.line);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// #844 chat.cjs `cloudHold`: the held result's flag, once one was held.
+    pub fn held(&self) -> Option<&'static str> {
+        self.hold.held
     }
 
     /// #3494: the client's copy of one tool result (`clientToolText`), charged to the reply's total.
@@ -586,7 +623,8 @@ impl<'a> Tools<'a> {
             applied: applied.then(|| (call.name.clone(), card_target.clone())),
             wrote,
             links,
-            read: ok.then_some(result),
+            read: ok.then(|| result.clone()),
+            result,
         }
     }
 
@@ -676,6 +714,12 @@ impl<'a> Tools<'a> {
                 "ERROR: {} was not run: its name, id or arguments were larger than about 8 million characters, which is not a real tool call. Nothing was changed.",
                 js::slice(name, 64)
             ));
+        }
+        // #844 chat.cjs `egressToolRefusal`: an external row's or a cloud route's Diary, storage and private-data
+        // rules, before the account's policy (audited with a code only).
+        if let Some((text, audit)) = self.egress.and_then(|e| e.refusal(name, &call.args)) {
+            audit_denied(host, name, audit);
+            return Gate::Result(text);
         }
         let permission = self.policy(host, name, write);
         if permission == "block" {

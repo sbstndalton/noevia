@@ -298,13 +298,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // own lines (chat_native.rs), so everything below (the wire, the lease) is the same for both.
     let relaying = async {
         if native {
-            let user_id = authn.user.id.clone();
-            crate::chat_native::serve(app, user_id, shadow, |handoff| async move {
+            crate::chat_native::serve(app, authn.clone(), shadow, |handoff| async move {
                 let mut extra = extra.to_vec();
                 extra.extend(crate::chat_native::handoff_headers(
                     handoff,
                     app.config.chat_routed_local,
                     app.config.chat_providers,
+                    app.config.chat_egress,
                 ));
                 app.proxy
                     .relay(conn.peer, req, target, &extra, RELAY_LIMIT)

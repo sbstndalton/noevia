@@ -1,7 +1,7 @@
 [package]
 name = "chat-egress"
 version = "0.1.0"
-description = "One pure per-call tool egress gate and cloud hold for a chat turn (#844): noevia-core chat.cjs's egressToolRefusal (the ungranted-cloud private-tool backstop, then provider-egress's Diary and storage rules) and holdForCloud (routing-modes pre-rules on a cloud route's tool results), replayed on recorded Node output. Fails closed; nothing calls it yet."
+description = "One pure per-call tool egress gate and cloud hold for a chat turn (#844): noevia-core chat.cjs's egressToolRefusal (the ungranted-cloud private-tool backstop, then provider-egress's Diary and storage rules) and holdForCloud (routing-modes pre-rules on a cloud route's tool results), replayed on recorded Node output. Fails closed; chat-turn's executor runs it for external-row and cloud-route turns (#844 PR-B)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

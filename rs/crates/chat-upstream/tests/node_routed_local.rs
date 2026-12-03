@@ -41,6 +41,7 @@ fn facts(provider: &JValue, target: &JValue) -> Facts {
     } else {
         target.get("value").clone()
     };
+    let route_cloud = refusal::route_cloud(&route_target);
     let (route_target, route_local) = refusal::route_facts(&route_target);
     Facts {
         provider_id: Some(
@@ -57,6 +58,7 @@ fn facts(provider: &JValue, target: &JValue) -> Facts {
         route_target,
         authorized: provider.get("authorized").truthy(),
         route_local,
+        route_cloud,
     }
 }
 

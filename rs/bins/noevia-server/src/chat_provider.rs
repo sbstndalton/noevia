@@ -32,6 +32,19 @@
 //! - [`provider_client`]: an engine client that follows no redirect (Node's fetch with
 //!   `redirect: 'error'`), so a 3xx reaches [`ProviderHost`] as an answer and is refused.
 //!
+//! #844 PR-B (`NOEVIA_RUST_CHAT_EGRESS`, [`crate::chat_native::ChatEgress`]; only with the providers switch): an
+//! external row's turn and a cloud route's turn are cut here too ([`Plan::Egress`]) and run with the egress gate
+//! (chat-turn `egress`):
+//! - (a) an external row: looked up as the signed-in account now, [`external_row`] (an unknown answer is external)
+//!   must agree with the frame's `egress` facts (an external row with none, or facts on a row that is not external
+//!   and no cloud route, are refused);
+//! - (b) a cloud route's row: the frame's provider must be the account's current routing cloud provider
+//!   (`routingModes.cloud.providerId`, server-routing-mode), and the row is forced external for every rule;
+//! - either way the key is read only through [`crate::provider_key::chat_row_key`] ([`FrontRows::key`]), the gate is
+//!   built from the runtime tool catalogue ([`chat_egress::TurnEgress::build`], #887 R1: no catalogue, no turn), the
+//!   row's projection and the account's storage projection (kind, corpus root, address; no credentials).
+//!   The sign-in row is not this front's (SIGNIN_EGRESS_AT_BRIDGE is a separate step).
+//!
 //! [`ProviderHost`]: chat_upstream::host::ProviderHost
 
 use std::path::{Path, PathBuf};
@@ -63,6 +76,16 @@ pub const NODE_REFUSES: &str = "Node refuses this row's turn (sign-in or member 
 pub const NODE_THROWS: &str = "the row has no text baseUrl";
 pub const EXTERNAL: &str =
     "an external row's turn stays in Node (its tool rules are core's, noevia#2731 item 5)";
+/// #844 PR-B: why an egress turn is refused at the cut.
+pub const EGRESS_OFF: &str =
+    "the frame carries egress facts but this front does not run the egress gate";
+pub const EGRESS_DEFAULT: &str = "the frame carries egress facts for the default row";
+pub const NO_EGRESS: &str = "an external row's frame carries no egress facts";
+pub const EGRESS_MISMATCH: &str =
+    "the frame's egress facts are for a row that is neither external nor a cloud route's";
+pub const CLOUD_ROW: &str = "the frame's cloud row is not the account's routing cloud provider";
+/// #844 PR-B: why an egress turn has no gate (the turn is refused, never run ungated).
+pub const NO_CATALOGUE: &str = "the runtime tool catalogue could not be read or offers no tool";
 pub const UNSUPPORTED: &str =
     "the row is not one the provider host takes (default, machine or sign-in transport)";
 /// Why a provider-row turn has no client (see [`provider_client`]).
@@ -85,6 +108,11 @@ pub struct Facts<'a> {
     pub row: Option<&'a JValue>,
     pub member_origins: &'a str,
     pub now_ms: f64,
+    /// #844 PR-B: whether this front named `egress-gate-v1` (the egress switch, as of the hand-off).
+    pub egress_offered: bool,
+    /// #844 PR-B: the account's routing cloud provider now (`routingModes.cloud.providerId`), read only for a cloud
+    /// route's frame (`None`: not read, unset or unreadable; such a frame is refused).
+    pub cloud_provider: Option<&'a str>,
 }
 
 /// How chat_native.rs runs a frame.
@@ -94,12 +122,24 @@ pub enum Plan {
     Plain,
     /// The provider host around the front's, bound by this cut (boxed: clippy large_enum_variant).
     Provider(Box<Cut>),
+    /// #844 PR-B: as [`Plan::Provider`], for an external row's or a cloud route's turn: run only with the egress
+    /// gate. `external`: the turn's row is external for the gate (a cloud route's always is).
+    Egress { cut: Box<Cut>, external: bool },
     /// Nothing is sent; the turn ends with the native failure text. The reason is for the log.
     Refuse(&'static str),
 }
 
 /// The plan for frame `p` (see the module docs).
 pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
+    // #844 PR-B: egress facts are only ever this front's when it named the gate, and never the default row's.
+    if p.egress.is_some() {
+        if !f.egress_offered {
+            return Plan::Refuse(EGRESS_OFF);
+        }
+        if p.provider.id == f.default_id {
+            return Plan::Refuse(EGRESS_DEFAULT);
+        }
+    }
     if !f.offered || p.provider.id == f.default_id {
         return Plan::Plain;
     }
@@ -138,12 +178,23 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
         Err(NotCut::NoUser) => return Plan::Refuse(NO_ACCOUNT),
         Err(NotCut::Unsupported(_)) => return Plan::Refuse(UNSUPPORTED),
     };
-    // Core keeps an external row's turn (`plainProviderRow`: `!t.external`), and so does this front:
-    // its tool calls run through core's bridges, where chat.cjs's external-provider rules
-    // (`egressToolRefusal`) are not yet shown to apply to a handed-off turn.
-    if external_row(row) {
-        return Plan::Refuse(EXTERNAL);
-    }
+    // Without the egress gate an external row's turn stays in Node (`plainProviderRow`: `!t.external`). With it
+    // (#844 PR-B) the frame's egress facts must agree with the row: (a) an external row carries them, (b) a cloud
+    // route's frame names the account's current routing cloud provider; facts for any other row are refused.
+    let external = external_row(row);
+    let gated = match &p.egress {
+        None if external && f.egress_offered => return Plan::Refuse(NO_EGRESS),
+        None if external => return Plan::Refuse(EXTERNAL),
+        None => None,
+        Some(e) if e.route_cloud => {
+            if f.cloud_provider != Some(p.provider.id.as_str()) {
+                return Plan::Refuse(CLOUD_ROW);
+            }
+            Some(true)
+        }
+        Some(_) if !external => return Plan::Refuse(EGRESS_MISMATCH),
+        Some(_) => Some(true),
+    };
     if c.target.url != p.upstream_url {
         return Plan::Refuse(ADDRESS);
     }
@@ -151,22 +202,89 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
     if p.runtime_limit.as_ref() != Some(&(tokens, source.to_string())) {
         return Plan::Refuse(LIMIT);
     }
-    Plan::Provider(Box::new(c))
+    match gated {
+        Some(external) => Plan::Egress {
+            cut: Box::new(c),
+            external,
+        },
+        None => Plan::Provider(Box::new(c)),
+    }
+}
+
+/// core provider-egress.cjs `withoutUserinfo(url)`: the address without its user information (unchanged when it
+/// has none or does not parse).
+fn without_userinfo(text: &str) -> String {
+    match url::Url::parse(text) {
+        Ok(mut u) if !u.username().is_empty() || u.password().is_some() => {
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.to_string()
+        }
+        _ => text.to_string(),
+    }
+}
+
+/// #844 PR-B: provider-egress.cjs `providerProjection` of a gated turn's row (the label as the refusal texts print
+/// it); a cloud route's row is sent as `{ ...row, external: true }` (chat.cjs `:1045`).
+pub fn egress_provider(row: &JValue, cloud: bool) -> chat_egress::Provider {
+    let base = js_json::to_js_string(row.get("baseUrl")).unwrap_or_default();
+    let label = row.get("label");
+    chat_egress::Provider {
+        kind: row.get("kind").as_str().map(|k| k.encode_utf16().collect()),
+        external: cloud || matches!(row.get("external"), JValue::Bool(true)),
+        base_url: without_userinfo(&base).encode_utf16().collect(),
+        label: if label.truthy() {
+            js_json::to_js_string(label)
+                .unwrap_or_default()
+                .encode_utf16()
+                .collect()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// #844 PR-B: provider-egress.cjs `storageProjection` of the account's connection (no credentials).
+pub fn egress_storage(
+    s: &server_storage_reads::owner_secret::EgressStorage,
+) -> chat_egress::Storage {
+    chat_egress::Storage {
+        kind: Some(s.kind.encode_utf16().collect()),
+        corpus_root: s.corpus_root.encode_utf16().collect(),
+        base_url: without_userinfo(&s.base_url).encode_utf16().collect(),
+    }
+}
+
+/// #844 PR-B: the gate of a cut egress turn: [`chat_egress::TurnEgress::build`] over the runtime catalogue (`None`
+/// when there is none: the turn is refused), the row's projection and the storage projection.
+pub fn egress_gate(
+    p: &Prepared,
+    row: &JValue,
+    external: bool,
+    catalogue: &[(String, Vec<String>)],
+    storage: Option<chat_egress::Storage>,
+) -> Option<chat_turn::egress::Egress> {
+    let frame = p.egress.as_ref()?;
+    let boxes: Vec<chat_egress::CatalogueBox<'_>> = catalogue
+        .iter()
+        .map(|(id, tools)| chat_egress::CatalogueBox {
+            id,
+            tools: tools.iter().map(String::as_str).collect(),
+        })
+        .collect();
+    let turn = chat_egress::TurnEgress::build(frame, external, &boxes).ok()?;
+    Some(chat_turn::egress::Egress {
+        turn,
+        provider: egress_provider(row, frame.route_cloud),
+        storage,
+    })
 }
 
 /// core provider-egress.cjs `isExternalProvider(row)`, an unknown answer counted as external: a row
 /// the server flagged external, a sign-in row, or a trial-terms host. The address is read without
 /// its user information, as provider-egress.cjs `providerProjection` reads it.
 pub fn external_row(row: &JValue) -> bool {
-    let text = js_json::to_js_string(row.get("baseUrl")).unwrap_or_default();
-    let text = match url::Url::parse(&text) {
-        Ok(mut u) if !u.username().is_empty() || u.password().is_some() => {
-            let _ = u.set_username("");
-            let _ = u.set_password(None);
-            u.to_string()
-        }
-        _ => text,
-    };
+    let text = without_userinfo(&js_json::to_js_string(row.get("baseUrl")).unwrap_or_default());
     let provider = provider_egress::Provider {
         kind: row.get("kind").as_str().map(|k| k.encode_utf16().collect()),
         external: matches!(row.get("external"), JValue::Bool(true)),
@@ -294,6 +412,8 @@ pub struct ProviderTurn {
     rows: FrontRows<AppAccounts>,
     client: reqwest::Client,
     default_id: String,
+    /// #844 PR-B: an external row's or a cloud route's egress gate.
+    egress: Option<chat_turn::egress::Egress>,
 }
 
 impl ProviderTurn {
@@ -315,6 +435,7 @@ impl ProviderTurn {
             cut,
             rows,
             default_id,
+            egress,
             ..
         } = self;
         let wrapped = chat_upstream::host::ProviderHost::new(
@@ -324,7 +445,7 @@ impl ProviderTurn {
             cut.binding,
             &default_id,
         )?;
-        Ok(chat_turn::native::run(&wrapped, process, helpers, p).await)
+        Ok(chat_turn::native::run_gated(&wrapped, process, helpers, p, egress.as_ref()).await)
     }
 }
 
@@ -334,11 +455,14 @@ impl ProviderTurn {
 pub async fn setup(
     app: &Arc<App>,
     offered: bool,
+    egress_offered: bool,
     data_dir: &Path,
-    user: &str,
+    identity: &server_auth::Identity,
     p: &Prepared,
 ) -> Setup {
+    let user = identity.user.id.as_str();
     if !offered {
+        // A frame with egress facts never runs ungated: chat-turn `run_gated` refuses it (fail closed).
         return Setup::Plain;
     }
     let default_id = crate::provider_test_routes::default_provider_id();
@@ -353,14 +477,17 @@ pub async fn setup(
         p.provider.id.clone(),
         default_id.clone(),
     );
+    let cloud = egress_offered && p.egress.as_ref().is_some_and(|e| e.route_cloud);
     let read = tokio::task::spawn_blocking(move || {
         let accounts = AppAccounts(app2);
         let (account, row) = read_facts(&accounts, &dir, &who, &id, &def, ai_providers);
         let keys = row.is_some().then(|| load_keys(&dir)).flatten();
-        (account, row, keys)
+        // #844 PR-B: the account's routing cloud provider, for a cloud route's frame only.
+        let cloud_provider = cloud.then(|| routing_cloud_provider(&dir, &who)).flatten();
+        (account, row, keys, cloud_provider)
     })
     .await;
-    let Ok((account, row, keys)) = read else {
+    let Ok((account, row, keys, cloud_provider)) = read else {
         eprintln!("chat native: provider turn not run: its facts could not be read");
         return Setup::Refused;
     };
@@ -374,34 +501,79 @@ pub async fn setup(
         row: row.as_ref(),
         member_origins: &origins,
         now_ms,
+        egress_offered,
+        cloud_provider: cloud_provider.as_deref(),
     };
-    match plan(p, &facts) {
-        Plan::Plain => Setup::Plain,
+    let (cut, gate) = match plan(p, &facts) {
+        Plan::Plain => return Setup::Plain,
         Plan::Refuse(why) => {
             eprintln!("chat native: provider turn not run: {why}");
-            Setup::Refused
+            return Setup::Refused;
         }
-        Plan::Provider(cut) => {
-            let Some(client) = provider_client() else {
-                eprintln!("chat native: provider turn not run: {NO_CLIENT}");
+        Plan::Provider(cut) => (cut, None),
+        Plan::Egress { cut, external } => {
+            let Some(row) = row.as_ref() else {
                 return Setup::Refused;
             };
-            let rows = FrontRows::new(
-                AppAccounts(Arc::clone(app)),
-                data_dir.to_path_buf(),
-                user.to_string(),
-                default_id.clone(),
-                keys,
-                ai_providers,
-            );
-            Setup::Provider(Box::new(ProviderTurn {
-                cut: *cut,
-                rows,
-                client,
-                default_id,
-            }))
+            let catalogue = crate::chat_prepare_native::egress_catalogue(app).await;
+            let storage = storage_projection(app, identity).await;
+            let gate = catalogue
+                .as_deref()
+                .and_then(|c| egress_gate(p, row, external, c, storage));
+            let Some(gate) = gate else {
+                eprintln!("chat native: provider turn not run: {NO_CATALOGUE}");
+                return Setup::Refused;
+            };
+            (cut, Some(gate))
         }
-    }
+    };
+    let Some(client) = provider_client() else {
+        eprintln!("chat native: provider turn not run: {NO_CLIENT}");
+        return Setup::Refused;
+    };
+    let rows = FrontRows::new(
+        AppAccounts(Arc::clone(app)),
+        data_dir.to_path_buf(),
+        user.to_string(),
+        default_id.clone(),
+        keys,
+        ai_providers,
+    );
+    Setup::Provider(Box::new(ProviderTurn {
+        cut: *cut,
+        rows,
+        client,
+        default_id,
+        egress: gate,
+    }))
+}
+
+/// #844 PR-B: the account's routing cloud provider (`routingModes.cloud.providerId` as the routing-mode store
+/// normalizes it); `None` when unset or unreadable.
+fn routing_cloud_provider(data_dir: &Path, user: &str) -> Option<String> {
+    let root = server_routing_mode::storage::Root::open(data_dir).ok()?;
+    let setting = root
+        .read(user, &std::sync::atomic::AtomicBool::new(false))
+        .ok()?;
+    Some(setting.provider).filter(|p| !p.is_empty())
+}
+
+/// #844 PR-B: the account's storage projection for the egress gate, read on a blocking thread without its
+/// credential; `None` when the account store or the row cannot be read (storage is then closed to the turn, E2).
+async fn storage_projection(
+    app: &Arc<App>,
+    identity: &server_auth::Identity,
+) -> Option<chat_egress::Storage> {
+    let (app, identity) = (Arc::clone(app), identity.clone());
+    tokio::task::spawn_blocking(move || {
+        let store = app.identity.store_blocking().ok()?;
+        server_storage_reads::owner_secret::egress_projection(&store, &identity)
+            .ok()
+            .map(|s| egress_storage(&s))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The account store as the re-check reads it.

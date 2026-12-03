@@ -27,12 +27,11 @@ use crate::toolboxes::Toolbox;
 pub const MAX_ADDED: usize = 3;
 /// `PUBLIC_BOXES`: boxes holding no user data; Automatic may add them for any provider.
 pub const PUBLIC_BOXES: [&str; 2] = ["web-search", "offline-wikipedia"];
-/// `CLOUD_SAFE_BOXES`: the allow-list a hybrid cloud route without a grant may be offered.
-pub const CLOUD_SAFE_BOXES: [&str; 4] = ["core", "web-search", "web-crawl", "offline-wikipedia"];
-/// `PRIVATE_CORE_TOOLS`: the project reader, taken out of `core` on such a route.
-pub const PRIVATE_CORE_TOOLS: [&str; 1] = ["read_project_file"];
-/// `HEALTH_PUBLIC_BOXES`.
-pub const HEALTH_PUBLIC_BOXES: [&str; 2] = ["web-search", "offline-wikipedia"];
+/// `CLOUD_SAFE_BOXES`, `PRIVATE_CORE_TOOLS`, `HEALTH_PUBLIC_BOXES` and `isPrivateDataBox`: one copy, in
+/// chat-egress (the executor's egress gate classifies the runtime catalogue with them, #887 R1).
+pub use chat_egress::{
+    is_private_data_box, CLOUD_SAFE_BOXES, HEALTH_PUBLIC_BOXES, PRIVATE_CORE_TOOLS,
+};
 /// `CARRY_USER_TURNS`.
 pub const CARRY_USER_TURNS: usize = 3;
 
@@ -200,11 +199,6 @@ pub fn automatic(project: &JValue) -> bool {
         Some("manual") => false,
         _ => !(project.truthy() && matches!(project.get("toolboxes"), JValue::Arr(_))),
     }
-}
-
-/// `isPrivateDataBox(id)`.
-pub fn is_private_data_box(id: &str) -> bool {
-    !CLOUD_SAFE_BOXES.contains(&id)
 }
 
 /// `isPublicToolName(name, boxes)`: offered by a search or Wikipedia box and by no private-data box.

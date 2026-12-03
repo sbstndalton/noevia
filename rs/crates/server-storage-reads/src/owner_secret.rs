@@ -207,6 +207,35 @@ pub fn load_existing_keys(
     })
 }
 
+/// #844 PR-B: what provider-egress reads of the owner's storage connection (core provider-egress.cjs
+/// `storageProjection(authService.getStorage(userId))`): its kind, corpus root and address, and nothing else. The
+/// stored credential is never opened (no keys are taken) and never returned. No row is core's local default
+/// (`local`, no root, no address). `identity` MUST come from the actual request gate.
+pub struct EgressStorage {
+    pub kind: String,
+    pub corpus_root: String,
+    pub base_url: String,
+}
+
+pub fn egress_projection(
+    store: &Store,
+    identity: &Identity,
+) -> Result<EgressStorage, ProjectionError> {
+    let bound = OwnerBoundSecretKeys::bind(identity, None)?;
+    Ok(match connection_row::snapshot(store, &bound.owner)? {
+        Some(row) => EgressStorage {
+            kind: row.kind,
+            corpus_root: row.corpus_root,
+            base_url: row.base_url,
+        },
+        None => EgressStorage {
+            kind: "local".into(),
+            corpus_root: String::new(),
+            base_url: String::new(),
+        },
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod metadata_key_tests {
