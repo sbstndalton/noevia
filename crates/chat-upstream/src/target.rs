@@ -35,12 +35,23 @@ pub fn upstream_url(base_url: &JValue) -> Option<String> {
 
 /// `providerHeaders`' bearer rule: a key that is not empty and not `local` is sent as
 /// `Bearer <key>`; anything else sends no `Authorization` header.
-pub fn authorization(api_key: Option<&str>) -> Option<String> {
+///
+/// The value holds the key, so it is built in one exact-size allocation (no regrowth leaves a
+/// partial copy behind) and handed out [`zeroize::Zeroizing`], wiped when dropped
+/// (sbstndalton/noevia-rs#843 R-c).
+pub fn authorization(api_key: Option<&str>) -> Option<zeroize::Zeroizing<String>> {
     match api_key {
-        Some(k) if !k.is_empty() && k != "local" => Some(format!("Bearer {k}")),
+        Some(k) if !k.is_empty() && k != "local" => {
+            let mut v = zeroize::Zeroizing::new(String::with_capacity(BEARER.len() + k.len()));
+            v.push_str(BEARER);
+            v.push_str(k);
+            Some(v)
+        }
         _ => None,
     }
 }
+
+const BEARER: &str = "Bearer ";
 
 /// `raw` for Debug output and logs: without user, password, query and fragment (a base address may
 /// carry a key in any of them). Anything but a parsed `http:`/`https:` address prints as a
@@ -319,7 +330,13 @@ mod tests {
 
     #[test]
     fn bearer_rule() {
-        assert_eq!(authorization(Some("k")).as_deref(), Some("Bearer k"));
+        // One exact-size allocation: nothing was regrown (and left behind unwiped).
+        assert_eq!(
+            authorization(Some("k"))
+                .as_ref()
+                .map(|k| (k.as_str(), k.capacity())),
+            Some(("Bearer k", 8))
+        );
         assert_eq!(authorization(Some("local")), None);
         assert_eq!(authorization(Some("")), None);
         assert_eq!(authorization(None), None);

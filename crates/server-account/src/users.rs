@@ -184,10 +184,11 @@ pub fn issue_session(
 ) -> Result<Issued, Fault> {
     let raw = util::random_token(32);
     let csrf = util::random_token(32);
+    let digest = util::digest(&raw);
     tx.execute(
         "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         (
-            util::digest(&raw),
+            &digest,
             user_id,
             util::digest(&csrf),
             now,
@@ -197,6 +198,7 @@ pub fn issue_session(
             req.client_ip.as_str(),
         ),
     )?;
+    trim_sessions(tx, user_id, &digest, now)?;
     // Host-scoped cookies: Secure when the request's own Origin (else the public address) is https.
     let request_origin = req.creds.origin.clone().unwrap_or_default();
     let base = if request_origin.is_empty() {
@@ -209,6 +211,24 @@ pub fn issue_session(
         csrf: csrf.clone(),
         cookies: util::session_cookies(&raw, &csrf, secure),
     })
+}
+
+/// noevia-web#231: when `user_id` opens the session `keep`, in the same transaction, (1) remove this
+/// account's sessions that can no longer sign in (past the absolute limit, or idle past the idle limit:
+/// the same conditions the authenticator and the profile list apply, so nobody who could still sign in
+/// is removed), then (2) keep at most [`util::MAX_SESSIONS_PER_ACCOUNT`] sessions for the account:
+/// `keep` plus the most recently used of the rest (last use, then creation, newest first), removing
+/// the least recently used. Only `user_id`'s rows are ever matched, and `keep` never is.
+fn trim_sessions(tx: &WriteTx<'_>, user_id: &str, keep: &str, now: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM sessions WHERE user_id=?1 AND id_hash<>?2 AND (expires_at<=?3 OR last_seen_at+?4<=?3)",
+        (user_id, keep, now, util::SESSION_IDLE_MS),
+    )?;
+    tx.execute(
+        "DELETE FROM sessions WHERE user_id=?1 AND id_hash<>?2 AND id_hash NOT IN (SELECT id_hash FROM sessions WHERE user_id=?1 AND id_hash<>?2 ORDER BY last_seen_at DESC, created_at DESC, id_hash LIMIT ?3)",
+        (user_id, keep, util::MAX_SESSIONS_PER_ACCOUNT - 1),
+    )?;
+    Ok(())
 }
 
 /// auth.cjs `issueSessionIfCurrent(req, res, userId, epoch)`: a session only while the account is

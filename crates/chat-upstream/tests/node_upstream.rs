@@ -150,7 +150,11 @@ fn every_recorded_bearer() {
     for h in headers {
         let key = h.get("apiKey");
         let got = target::authorization(key.as_str());
-        assert_eq!(got.as_deref(), h.get("authorization").as_str(), "{key:?}");
+        assert_eq!(
+            got.as_ref().map(|v| v.as_str()),
+            h.get("authorization").as_str(),
+            "{key:?}"
+        );
     }
 }
 

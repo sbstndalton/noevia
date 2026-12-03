@@ -354,7 +354,7 @@ pub(crate) async fn probe_with(
     };
     let mut request = client.get(url).header("Content-Type", "application/json");
     if !key.is_empty() {
-        request = request.header("Authorization", format!("Bearer {key}"));
+        request = crate::bearer::with_bearer(request, key);
     }
     let mut response = match tokio::time::timeout_at(deadline.into(), request.send()).await {
         Err(_) => return Probe::Thrown(ABORTED),
