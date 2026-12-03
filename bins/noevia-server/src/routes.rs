@@ -22,6 +22,8 @@ pub struct Route {
     /// Transitional: the front answers the route but a Node executor still does its work
     /// (routes.toml `executor = "node"`); not a completed port.
     pub node_executor: bool,
+    /// The route's GET changes state (routes.toml `get_has_effects`): HEAD is not served as GET.
+    pub get_has_effects: bool,
 }
 
 /// The deployment switches that are on in this process. Sign-in, the account, the front read
@@ -631,6 +633,12 @@ fn pattern_matches(pattern: &str, path: &str) -> Option<usize> {
 
 /// The route a request path belongs to: the most specific listed pattern, else (for non-/api
 /// paths) the catch-all. `None` is an unlisted /api path, which Node owns.
+/// Whether HEAD on `path` may be served as GET (sbstndalton/noevia#2398): every route but one
+/// whose GET changes state (noevia-rs#854), where HEAD would spend what GET spends.
+pub fn head_is_get(path: &str) -> bool {
+    !route_for(path).is_some_and(|r| r.get_has_effects)
+}
+
 pub fn route_for(path: &str) -> Option<&'static Route> {
     // The original feature suffix is a namespace, including empty/encoded or
     // slash-containing suffixes; only the public root rejects a trailing slash.
@@ -726,6 +734,21 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
 
 #[cfg(test)]
 mod tests {
+
+    /// noevia-rs#854: HEAD is GET (sbstndalton/noevia#2398) except where GET changes state.
+    #[test]
+    fn head_is_get_except_where_get_has_effects() {
+        let marked: Vec<&str> = ROUTES
+            .iter()
+            .filter(|r| r.get_has_effects)
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(marked, ["/api/mcp-oauth/callback"]);
+        assert!(!head_is_get("/api/mcp-oauth/callback"));
+        for path in ["/api/mcp-oauth/servers", "/api/auth/session", "/about", "/"] {
+            assert!(head_is_get(path), "{path}");
+        }
+    }
     use super::*;
 
     #[test]
