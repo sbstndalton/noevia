@@ -29,11 +29,15 @@ const STORE_TOKEN: &str = "qa-store-token-3332-0123456789ab";
 const START_ID: &str = "0123456789abcdef0123456789abcdef";
 const USER: &str = "qa-user-3332";
 
-async fn dead_authority() -> String {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let a = l.local_addr().unwrap().to_string();
-    drop(l);
-    a
+/// A loopback authority nothing listens on, held for the whole test (sbstndalton/noevia-rs#872): bound with
+/// `SO_REUSEADDR` but never listening, so connects are refused and no parallel test's listener can be handed
+/// the port (a port bound and closed again was free for anyone, and "refused" then accepted). Keep the socket.
+fn dead_authority() -> (tokio::net::TcpSocket, String) {
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.set_reuseaddr(true).unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let authority = held.local_addr().unwrap().to_string();
+    (held, authority)
 }
 
 fn build_app(authority: &str, extra: &[(&str, &str)], tag: &str) -> (Arc<App>, PathBuf) {
@@ -94,7 +98,7 @@ async fn store_revoke(app: Arc<App>, dir: &Path, chat: &str) -> axum::http::Resp
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn off_switch_stays_lazy_and_omits_retry_after() {
-    let authority = dead_authority().await;
+    let (_held_authority, authority) = dead_authority();
     let (app, dir) = build_app(&authority, &[], "off");
     assert!(!app.config.node_presence_eager);
     // Even if start_node_presence() is called, it is a no-op while the switch is OFF.
@@ -113,7 +117,7 @@ async fn off_switch_stays_lazy_and_omits_retry_after() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn on_switch_sends_retry_after_before_settle_and_succeeds_first_try_after_settle() {
     // Part 1: revoke immediately after boot (before SETTLE elapses) returns 503 WITH Retry-After: 3.
-    let authority_early = dead_authority().await;
+    let (_held_authority_early, authority_early) = dead_authority();
     let (app_early, dir_early) = build_app(
         &authority_early,
         &[(node_presence::EAGER_SWITCH, "1")],
@@ -133,7 +137,7 @@ async fn on_switch_sends_retry_after_before_settle_and_succeeds_first_try_after_
     let _ = std::fs::remove_dir_all(&dir_early);
 
     // Part 2: after boot + SETTLE, the VERY FIRST revoke returns 200 without any prior 503!
-    let authority_settled = dead_authority().await;
+    let (_held_authority_settled, authority_settled) = dead_authority();
     let (app_settled, dir_settled) = build_app(
         &authority_settled,
         &[(node_presence::EAGER_SWITCH, "1")],
@@ -186,7 +190,7 @@ async fn on_switch_never_treats_listening_node_as_absent() {
 /// #3346: the eager switch alone does not start the sampler when nothing reads its proof.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn eager_switch_without_a_reader_does_not_start_the_sampler() {
-    let authority = dead_authority().await;
+    let (_held_authority, authority) = dead_authority();
     let (app, dir) = build_app(
         &authority,
         &[
@@ -210,7 +214,7 @@ async fn eager_switch_without_a_reader_does_not_start_the_sampler() {
     let _ = std::fs::remove_dir_all(&dir);
 
     // The embedding owner alone is a reader: the sampler starts and proves absence.
-    let authority = dead_authority().await;
+    let (_held_authority, authority) = dead_authority();
     let (app, dir) = build_app(
         &authority,
         &[
