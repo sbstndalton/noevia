@@ -19,6 +19,8 @@ provider-error = { path = "../provider-error" }
 regex = "1"
 tool-exchange = { path = "../tool-exchange" }
 prompt-framing = { path = "../prompt-framing" }
+# #844 PR-B: the per-call egress gate and the cloud hold (workspace crate).
+chat-egress = { path = "../chat-egress" }
 
 [dev-dependencies]
 sha2 = "=0.10.9"

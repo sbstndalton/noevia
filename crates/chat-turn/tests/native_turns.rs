@@ -33,6 +33,7 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use chat_turn::after::{Keep, Saving};
+use chat_turn::egress::Egress;
 use chat_turn::host::{
     Answer, EditTarget, EngineRequest, GateRefusal, Host, Ran, Read, Scrub, Skill, Target, ToolRun,
 };
@@ -811,6 +812,17 @@ impl Host for Script {
         );
     }
 
+    /// #844: the hold's codes-only routing log entry, as Node logged it (`routingModes.log`, a stub after the cut).
+    fn routing_held(&self, entry: &JValue, line: &str) {
+        let answer = self.answer("routingLog", &[]);
+        assert_eq!(
+            js::stringify(entry),
+            js::stringify(&answer),
+            "the hold's log entry"
+        );
+        assert!(line.starts_with("[routing] tool result held from cloud flag="));
+    }
+
     fn audit(&self, event: &str, details: &JValue) {
         self.store(
             "audit",
@@ -1159,6 +1171,17 @@ fn replay_flag(
     down: &[&'static str],
     from_prefetch: bool,
 ) -> (Script, Ended) {
+    replay_gated(f, case, down, from_prefetch, None)
+}
+
+/// #844 PR-B: a replay through `native::run_gated` with the egress gate the front would build at the cut.
+fn replay_gated(
+    f: &JValue,
+    case: &JValue,
+    down: &[&'static str],
+    from_prefetch: bool,
+    egress: Option<&Egress>,
+) -> (Script, Ended) {
     let prepared =
         Prepared::read(case.get("handoff").get("prepared")).unwrap_or_else(|e| panic!("{e:?}"));
     let mut script = Script::new(case.clone());
@@ -1175,7 +1198,9 @@ fn replay_flag(
         final_answer_note: chat_turn::helpers::FINAL_ANSWER_NOTE,
         tool_result_cap: 8000,
     };
-    let ended = block_on(native::run(&script, &process, &helpers, &prepared));
+    let ended = block_on(native::run_gated(
+        &script, &process, &helpers, &prepared, egress,
+    ));
     // The executor's turn guard: the record of everything sent (the relayed events first), then the
     // interrupted reply and the partial.
     let mut saving = Saving::new(TurnRecord::at(FIXED_NOW as i64));
@@ -1288,161 +1313,168 @@ fn the_native_continuation_is_node_after_the_cut() {
             continue;
         }
         let (script, _ended) = replay(&f, c);
-        let JValue::Arr(events) = c.get("events") else {
-            panic!()
-        };
-        let before = c.get("handoff").get("before").as_num().unwrap() as usize;
-        // Named difference (noevia#3570): the thinking cap is one budget for the whole reply, so a later round's
-        // `meta` carries what the earlier rounds left; Node at the recorded pin gave every round the whole cap.
-        // The cap's own numbers are asserted in the #3570 tests below; the rest of the event is compared here.
-        let want: Vec<String> = events[before..]
-            .iter()
-            .map(|e| without_round_cap(&js::stringify(e)))
-            .collect();
-        let got: Vec<String> = script
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|e| without_round_cap(e))
-            .collect();
-        let kinds = |list: &[String]| {
-            list.iter()
-                .map(|e| {
-                    wtf16::parse(e)
-                        .unwrap()
-                        .get("type")
-                        .as_str()
-                        .unwrap_or("")
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        assert_eq!(
-            got,
-            want,
-            "{name}: events after the cut\n native: {}\n node:   {}",
-            kinds(&got),
-            kinds(&want)
-        );
-        let (skip, earlier) = before_cut(c);
-        let JValue::Arr(requests) = c.get("requests") else {
-            panic!()
-        };
-        let requests = &requests[skip..];
-        let sent = script.requests.lock().unwrap().clone();
-        assert_eq!(sent.len(), requests.len(), "{name}: engine requests");
-        for (i, (s, r)) in sent.iter().zip(requests).enumerate() {
-            assert_eq!(s.url, r.get("url").as_str().unwrap(), "{name} request {i}");
-            assert_eq!(
-                headers_json(&s.headers),
-                js::stringify(r.get("headers")),
-                "{name} request {i} headers"
-            );
-            let mut body = r.get("body").clone();
-            if let Some(key) = body.get("tools").get("$tools").as_str() {
-                let tools = f.get("tools").get(key).clone();
-                js::set(&mut body, "tools", tools);
-            }
-            narrow_recorded_forced_choice(&mut body);
-            assert_eq!(s.body, js::stringify(&body), "{name} request {i} body");
-            assert_eq!(
-                JValue::Bool(s.stream),
-                *r.get("stream"),
-                "{name} request {i} streamed"
-            );
-            // noevia#2982: the total deadline is Node's own; the native round's first-byte bound is extra.
-            assert_eq!(
-                s.timeout_ms.map_or(JValue::Null, |ms| js::n(ms as f64)),
-                r.get("timeoutMs").clone(),
-                "{name} request {i} deadline"
-            );
-            if matches!(r.get("timeoutMs"), JValue::Null) {
-                assert_eq!(s.first_byte_ms, Some(idle as u64 * 2), "{name} request {i}");
-            }
-        }
-        let JValue::Arr(approvals) = c.get("approvals") else {
-            panic!()
-        };
-        let want: Vec<String> = approvals.iter().map(js::stringify).collect();
-        assert_eq!(
-            *script.approvals.lock().unwrap(),
-            want,
-            "{name}: approval requests"
-        );
-        let JValue::Arr(executions) = c.get("executions") else {
-            panic!()
-        };
-        let want: Vec<String> = executions
-            .iter()
-            .map(|e| e.as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(
-            *script.executions.lock().unwrap(),
-            want,
-            "{name}: tools run"
-        );
-        assert!(
-            script.bridge.lock().unwrap().is_empty(),
-            "{name}: every bridge answer was asked for"
-        );
-        assert_eq!(
-            *script.stubs.lock().unwrap(),
-            Vec::<JValue>::new(),
-            "{name}: every stub answer was asked for"
-        );
-
-        {
-            let JValue::Arr(stores) = c.get("stores") else {
-                panic!()
-            };
-            let mut want: Vec<String> = stores[earlier..].iter().map(js::stringify).collect();
-            // Named difference (track R16, deleted_chat_read): Node removes a chat deleted while its turn ran in
-            // handleChatTurn's finally, which runs before the response's `finish` gives the model lease back; the
-            // native turn gives the lease back as it ends, and its turn end (after.rs) removes the chat after that.
-            // Nothing outside the process sees the order.
-            if let [.., delete, release] = want.as_mut_slice() {
-                if delete.starts_with(r#"{"op":"transcripts.deleteChat""#)
-                    && release.starts_with(r#"{"op":"lease.release""#)
-                {
-                    std::mem::swap(delete, release);
-                }
-            }
-            let got: Vec<String> = script
-                .stores
-                .lock()
-                .unwrap()
-                .iter()
-                .map(js::stringify)
-                .collect();
-            assert_eq!(got, want, "{name}: store calls");
-            let JValue::Obj(files) = c.get("files") else {
-                panic!()
-            };
-            // A Diary extras preparation's record (diary-conversations/) is core's own: the front feeds it through
-            // core's diary-journal op (track R16), whose events the front's end-to-end test compares.
-            let core_own = |k: &str| k.starts_with("diary-conversations/");
-            let mine: BTreeMap<String, String> = script
-                .files
-                .lock()
-                .unwrap()
-                .clone()
-                .into_iter()
-                .filter(|(k, _)| !core_own(k))
-                .collect();
-            let want: BTreeMap<String, String> = files
-                .iter()
-                .filter(|(k, _)| !core_own(k))
-                .map(|(k, v)| (k.clone(), js::stringify(v)))
-                .collect();
-            assert_eq!(mine, want, "{name}: workspace files");
-        }
+        assert_node_after_the_cut(&f, c, &script, &name, idle);
         ran.push(name);
     }
     eprintln!("native replay ran: {ran:?}");
     // R15's 156 (2 obsolete 4xx-tool_choice-fallback cases removed in #3567), and track R16's five.
     assert_eq!(ran.len(), 161, "{ran:?}");
+}
+
+/// What a replayed turn did after the cut, against what Node did: the events, the engine requests (url, headers,
+/// body, deadline), the approval requests, the tools run, every bridge and stub answer asked for, the store calls and
+/// the workspace files.
+fn assert_node_after_the_cut(f: &JValue, c: &JValue, script: &Script, name: &str, idle: f64) {
+    let JValue::Arr(events) = c.get("events") else {
+        panic!()
+    };
+    let before = c.get("handoff").get("before").as_num().unwrap() as usize;
+    // Named difference (noevia#3570): the thinking cap is one budget for the whole reply, so a later round's
+    // `meta` carries what the earlier rounds left; Node at the recorded pin gave every round the whole cap.
+    // The cap's own numbers are asserted in the #3570 tests below; the rest of the event is compared here.
+    let want: Vec<String> = events[before..]
+        .iter()
+        .map(|e| without_round_cap(&js::stringify(e)))
+        .collect();
+    let got: Vec<String> = script
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| without_round_cap(e))
+        .collect();
+    let kinds = |list: &[String]| {
+        list.iter()
+            .map(|e| {
+                wtf16::parse(e)
+                    .unwrap()
+                    .get("type")
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        got,
+        want,
+        "{name}: events after the cut\n native: {}\n node:   {}",
+        kinds(&got),
+        kinds(&want)
+    );
+    let (skip, earlier) = before_cut(c);
+    let JValue::Arr(requests) = c.get("requests") else {
+        panic!()
+    };
+    let requests = &requests[skip..];
+    let sent = script.requests.lock().unwrap().clone();
+    assert_eq!(sent.len(), requests.len(), "{name}: engine requests");
+    for (i, (s, r)) in sent.iter().zip(requests).enumerate() {
+        assert_eq!(s.url, r.get("url").as_str().unwrap(), "{name} request {i}");
+        assert_eq!(
+            headers_json(&s.headers),
+            js::stringify(r.get("headers")),
+            "{name} request {i} headers"
+        );
+        let mut body = r.get("body").clone();
+        if let Some(key) = body.get("tools").get("$tools").as_str() {
+            let tools = f.get("tools").get(key).clone();
+            js::set(&mut body, "tools", tools);
+        }
+        narrow_recorded_forced_choice(&mut body);
+        assert_eq!(s.body, js::stringify(&body), "{name} request {i} body");
+        assert_eq!(
+            JValue::Bool(s.stream),
+            *r.get("stream"),
+            "{name} request {i} streamed"
+        );
+        // noevia#2982: the total deadline is Node's own; the native round's first-byte bound is extra.
+        assert_eq!(
+            s.timeout_ms.map_or(JValue::Null, |ms| js::n(ms as f64)),
+            r.get("timeoutMs").clone(),
+            "{name} request {i} deadline"
+        );
+        if matches!(r.get("timeoutMs"), JValue::Null) {
+            assert_eq!(s.first_byte_ms, Some(idle as u64 * 2), "{name} request {i}");
+        }
+    }
+    let JValue::Arr(approvals) = c.get("approvals") else {
+        panic!()
+    };
+    let want: Vec<String> = approvals.iter().map(js::stringify).collect();
+    assert_eq!(
+        *script.approvals.lock().unwrap(),
+        want,
+        "{name}: approval requests"
+    );
+    let JValue::Arr(executions) = c.get("executions") else {
+        panic!()
+    };
+    let want: Vec<String> = executions
+        .iter()
+        .map(|e| e.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        *script.executions.lock().unwrap(),
+        want,
+        "{name}: tools run"
+    );
+    assert!(
+        script.bridge.lock().unwrap().is_empty(),
+        "{name}: every bridge answer was asked for"
+    );
+    assert_eq!(
+        *script.stubs.lock().unwrap(),
+        Vec::<JValue>::new(),
+        "{name}: every stub answer was asked for"
+    );
+
+    {
+        let JValue::Arr(stores) = c.get("stores") else {
+            panic!()
+        };
+        let mut want: Vec<String> = stores[earlier..].iter().map(js::stringify).collect();
+        // Named difference (track R16, deleted_chat_read): Node removes a chat deleted while its turn ran in
+        // handleChatTurn's finally, which runs before the response's `finish` gives the model lease back; the
+        // native turn gives the lease back as it ends, and its turn end (after.rs) removes the chat after that.
+        // Nothing outside the process sees the order.
+        if let [.., delete, release] = want.as_mut_slice() {
+            if delete.starts_with(r#"{"op":"transcripts.deleteChat""#)
+                && release.starts_with(r#"{"op":"lease.release""#)
+            {
+                std::mem::swap(delete, release);
+            }
+        }
+        let got: Vec<String> = script
+            .stores
+            .lock()
+            .unwrap()
+            .iter()
+            .map(js::stringify)
+            .collect();
+        assert_eq!(got, want, "{name}: store calls");
+        let JValue::Obj(files) = c.get("files") else {
+            panic!()
+        };
+        // A Diary extras preparation's record (diary-conversations/) is core's own: the front feeds it through
+        // core's diary-journal op (track R16), whose events the front's end-to-end test compares.
+        let core_own = |k: &str| k.starts_with("diary-conversations/");
+        let mine: BTreeMap<String, String> = script
+            .files
+            .lock()
+            .unwrap()
+            .clone()
+            .into_iter()
+            .filter(|(k, _)| !core_own(k))
+            .collect();
+        let want: BTreeMap<String, String> = files
+            .iter()
+            .filter(|(k, _)| !core_own(k))
+            .map(|(k, v)| (k.clone(), js::stringify(v)))
+            .collect();
+        assert_eq!(mine, want, "{name}: workspace files");
+    }
 }
 
 /// A tool the account blocks is not offered: no request lists it, and the model's call of it anyway is
@@ -3028,4 +3060,560 @@ fn proxied_gate_refusal_non_retryable_and_plain_error_shapes() {
         .unwrap();
     assert_eq!(plain_err.get("code"), &JValue::Undefined);
     assert_eq!(plain_err.get("retryable"), &JValue::Undefined);
+}
+
+// ---- #844 PR-B: external-row and cloud-route turns (fixtures/node-egress-turns.v1.json) ----------------------------
+
+/// The recorded external-row and cloud-route turns (`record_egress_turns.cjs`), parsed once.
+fn egress_fixture() -> &'static JValue {
+    static FIXTURE: std::sync::OnceLock<JValue> = std::sync::OnceLock::new();
+    FIXTURE
+        .get_or_init(|| wtf16::parse(include_str!("fixtures/node-egress-turns.v1.json")).unwrap())
+}
+
+fn egress_case(name: &str) -> JValue {
+    case_named(egress_fixture(), name)
+}
+
+fn units(v: &JValue) -> Vec<u16> {
+    v.as_str().unwrap_or("").encode_utf16().collect()
+}
+
+/// The catalogue a case recorded (`allToolboxes()`: ids and tool names).
+fn recorded_catalogue(case: &JValue) -> Vec<(String, Vec<String>)> {
+    let JValue::Arr(boxes) = case.get("egress").get("catalogue") else {
+        panic!("no recorded catalogue")
+    };
+    boxes
+        .iter()
+        .map(|b| {
+            let JValue::Arr(tools) = b.get("tools") else {
+                panic!()
+            };
+            (
+                b.get("id").as_str().unwrap().to_string(),
+                tools
+                    .iter()
+                    .map(|t| t.as_str().unwrap().to_string())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn catalogue_boxes(owned: &[(String, Vec<String>)]) -> Vec<chat_egress::CatalogueBox<'_>> {
+    owned
+        .iter()
+        .map(|(id, tools)| chat_egress::CatalogueBox {
+            id,
+            tools: tools.iter().map(String::as_str).collect(),
+        })
+        .collect()
+}
+
+/// The gate the front builds at the cut from what the recording says it reads there: the frame's egress facts, the
+/// runtime catalogue, provider-egress.cjs's projection of the row and of the account's storage.
+fn recorded_gate(case: &JValue) -> Option<Egress> {
+    let p = Prepared::read(case.get("handoff").get("prepared")).unwrap();
+    let frame = p.egress.as_ref()?;
+    let owned = recorded_catalogue(case);
+    let e = case.get("egress");
+    let (row, storage) = (e.get("provider"), e.get("storage"));
+    Some(Egress {
+        turn: chat_egress::TurnEgress::build(frame, true, &catalogue_boxes(&owned)).unwrap(),
+        provider: chat_egress::Provider {
+            kind: row.get("kind").as_str().map(|k| k.encode_utf16().collect()),
+            external: row.get("external") == &JValue::Bool(true),
+            base_url: units(row.get("baseUrl")),
+            label: units(row.get("label")),
+        },
+        storage: (!storage.is_nullish()).then(|| chat_egress::Storage {
+            kind: storage
+                .get("kind")
+                .as_str()
+                .map(|k| k.encode_utf16().collect()),
+            corpus_root: units(storage.get("corpusRoot")),
+            base_url: units(storage.get("baseUrl")),
+        }),
+    })
+}
+
+fn replay_egress(case: &JValue) -> (Script, Ended) {
+    let gate = recorded_gate(case);
+    replay_gated(egress_fixture(), case, &[], false, gate.as_ref())
+}
+
+fn executed(script: &Script) -> Vec<String> {
+    script.executions.lock().unwrap().clone()
+}
+
+fn audits(script: &Script) -> Vec<(String, String)> {
+    script
+        .stores
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| {
+            s.get("op").as_str() == Some("audit") && s.get("event").as_str() == Some("tool.denied")
+        })
+        .map(|s| {
+            (
+                s.get("details").get("tool").as_str().unwrap().to_string(),
+                s.get("details").get("reason").as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn results(script: &Script) -> Vec<(String, String)> {
+    sent(script)
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .map(|e| {
+            (
+                e.get("name").as_str().unwrap().to_string(),
+                e.get("text").as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn paused(script: &Script) -> Option<JValue> {
+    sent(script)
+        .into_iter()
+        .find(|e| e.get("type").as_str() == Some("paused"))
+}
+
+/// #844 must-fail-before 11: every recorded turn, handed off with its egress facts, is Node's after the cut.
+#[test]
+fn egress_turns_replay_node_after_the_cut() {
+    let f = egress_fixture();
+    let JValue::Arr(cases) = f.get("cases") else {
+        panic!()
+    };
+    let mut ran = Vec::new();
+    for c in cases {
+        let name = c.get("name").as_str().unwrap().to_string();
+        assert!(
+            c.get("handoff").get("prepared").is_object(),
+            "{name}: handed off ({:?})",
+            c.get("handoff").get("refused")
+        );
+        let gated = name != "egress_local_route_unchanged";
+        assert_eq!(c.get("egress").is_object(), gated, "{name}: egress facts");
+        let idle = c
+            .get("handoff")
+            .get("prepared")
+            .get("turn")
+            .get("streamIdleMs")
+            .as_num()
+            .unwrap_or(0.0);
+        let (script, _ended) = replay_egress(c);
+        // Named difference (#3570, noevia-web#245, not at the recorded pin): a search the gate prefetches is announced
+        // with a `Searching…` status before it starts.
+        script
+            .events
+            .lock()
+            .unwrap()
+            .retain(|e| e != r#"{"type":"status","text":"Searching…","id":"searching"}"#);
+        assert_node_after_the_cut(f, c, &script, &name, idle);
+        ran.push(name);
+    }
+    assert_eq!(ran.len(), 9, "{ran:?}");
+}
+
+/// #887 R1: the sets the executor builds from the runtime catalogue are chat.cjs's own classification
+/// (`isPrivateTool`, `isPublicTool` over `allToolboxes()`) of every name the catalogue offers, and the frame's lists
+/// agree with them.
+#[test]
+fn catalogue_classification_is_node_s() {
+    let JValue::Arr(cases) = egress_fixture().get("cases") else {
+        panic!()
+    };
+    let mut names = 0;
+    for c in cases.iter().filter(|c| c.get("egress").is_object()) {
+        let owned = recorded_catalogue(c);
+        let classified = chat_egress::classify(&catalogue_boxes(&owned));
+        let JValue::Obj(node) = c.get("egress").get("classified") else {
+            panic!()
+        };
+        assert!(node.len() >= 10, "the catalogue offers the QA boxes");
+        for (name, verdict) in node {
+            assert_eq!(
+                classified.private.contains(name),
+                verdict.get("private") == &JValue::Bool(true),
+                "isPrivateTool({name})"
+            );
+            assert_eq!(
+                classified.public.contains(name),
+                verdict.get("public") == &JValue::Bool(true),
+                "isPublicTool({name})"
+            );
+            assert!(classified.known.contains(name), "{name} known");
+            names += 1;
+        }
+        let gate = recorded_gate(c).unwrap();
+        let frame = Prepared::read(c.get("handoff").get("prepared"))
+            .unwrap()
+            .egress
+            .unwrap();
+        let set = |v: &[String]| v.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(gate.turn.private_tools, classified.private);
+        assert!(set(&frame.private_tools).is_subset(&classified.private));
+        assert_eq!(set(&frame.public_tools), classified.public);
+        assert_eq!(gate.turn.public_tools, classified.public);
+    }
+    assert!(names > 40, "{names}");
+}
+
+/// #887 R1: a gate is never built from an empty catalogue, and a turn handed a gate with no catalogue is not run.
+#[test]
+fn empty_known_tools_fails_closed() {
+    let frame = chat_egress::Frame {
+        route_cloud: true,
+        hybrid_ungranted: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        chat_egress::TurnEgress::build(&frame, true, &[]),
+        Err(chat_egress::BuildError::NoCatalogue)
+    );
+    let empty = [chat_egress::CatalogueBox {
+        id: "core",
+        tools: Vec::new(),
+    }];
+    assert_eq!(
+        chat_egress::TurnEgress::build(&frame, true, &empty),
+        Err(chat_egress::BuildError::NoCatalogue)
+    );
+    let c = egress_case("egress_cloud_ungranted_private_stripped");
+    let mut gate = recorded_gate(&c).unwrap();
+    gate.turn.known_tools.clear();
+    let (script, ended) = replay_gated(egress_fixture(), &c, &[], false, Some(&gate));
+    assert!(matches!(ended, Ended::Error));
+    assert!(script.requests.lock().unwrap().is_empty(), "nothing sent");
+    assert_eq!(
+        sent(&script),
+        vec![js::obj([
+            ("type", js::s("error")),
+            ("text", js::s(native::FAILED_TEXT))
+        ])]
+    );
+}
+
+/// #844 must-fail-before 1: an external row's `diary_search` is refused before it runs (no bridge call), audited with
+/// a code only, and the next request carries the refusal, not Diary text.
+#[test]
+fn diary_tool_never_reaches_external_provider() {
+    let c = egress_case("egress_external_diary_search");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(executed(&script), Vec::<String>::new(), "nothing ran");
+    assert_eq!(
+        audits(&script),
+        vec![("diary_search".into(), "external-provider-diary".into())]
+    );
+    let refusal = "ERROR: diary_search is not available with QA External: Diary content is never sent to an external provider.";
+    assert_eq!(
+        results(&script),
+        vec![("diary_search".into(), refusal.into())]
+    );
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2);
+    assert!(
+        reqs[1].body.contains(refusal),
+        "the next round carries the refusal"
+    );
+    assert!(!reqs[1].body.contains("result: done"), "no tool output");
+}
+
+/// #844 must-fail-before 2: on a cloud route a `diary_*` call is refused (the row is external) and held by name:
+/// one request, then `paused`.
+#[test]
+fn diary_result_never_sent_to_cloud() {
+    let c = egress_case("egress_cloud_granted_diary_held");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(executed(&script), Vec::<String>::new());
+    assert_eq!(
+        script.requests.lock().unwrap().len(),
+        1,
+        "the round that asked only"
+    );
+    let p = paused(&script).expect("paused");
+    assert_eq!(p.get("reason").as_str(), Some("sensitive-tool-result"));
+    assert_eq!(p.get("flag").as_str(), Some("diary"));
+}
+
+/// #844 must-fail-before 3: a tool result holding an IBAN on a cloud route is held: no further request.
+#[test]
+fn sensitive_result_held_no_further_request() {
+    let c = egress_case("egress_cloud_granted_iban_held_then_refused");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(script.requests.lock().unwrap().len(), 1);
+    let p = paused(&script).expect("paused");
+    assert_eq!(p.get("flag").as_str(), Some("iban"));
+    assert_eq!(p.get("text").as_str(), Some(chat_turn::egress::HELD_TEXT));
+    assert!(sent(&script)
+        .iter()
+        .all(|e| e.get("type").as_str() != Some("title")));
+}
+
+/// Overseer (REQUIRED): one round, tool 1's result is held (sensitive-tool-result) and tool 2 is `diary_search`: tool
+/// 2 still goes through chat-egress's per-call gate (refused, audited, never executed) and no request follows.
+#[test]
+fn multi_tool_round_hold_then_refused() {
+    let c = egress_case("egress_cloud_granted_iban_held_then_refused");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(
+        executed(&script),
+        vec!["qa_notes_search".to_string()],
+        "only tool 1 ran"
+    );
+    let r = results(&script);
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[0].0, "qa_notes_search");
+    assert_eq!(r[1].0, "diary_search");
+    assert!(
+        r[1].1.starts_with(
+            "ERROR: diary_search is not available with QA Cloud: Diary content is never sent"
+        ),
+        "{}",
+        r[1].1
+    );
+    assert_eq!(
+        audits(&script),
+        vec![("diary_search".into(), "external-provider-diary".into())]
+    );
+    assert_eq!(
+        script.requests.lock().unwrap().len(),
+        1,
+        "zero upstream requests after the round"
+    );
+    assert_eq!(paused(&script).unwrap().get("flag").as_str(), Some("iban"));
+}
+
+/// A tool-call round of several calls in one SSE stream.
+fn calls_round(calls: &[(&str, &str)]) -> JValue {
+    let mut out = Vec::new();
+    for (i, (name, args)) in calls.iter().enumerate() {
+        let frame = js::obj([(
+            "choices",
+            JValue::Arr(vec![js::obj([
+                ("index", js::n(0.0)),
+                (
+                    "delta",
+                    js::obj([(
+                        "tool_calls",
+                        JValue::Arr(vec![js::obj([
+                            ("index", js::n(i as f64)),
+                            ("id", js::s(format!("qa-call-{}", i + 1))),
+                            ("type", js::s("function")),
+                            (
+                                "function",
+                                js::obj([("name", js::s(*name)), ("arguments", js::s(*args))]),
+                            ),
+                        ])]),
+                    )]),
+                ),
+                ("finish_reason", JValue::Null),
+            ])]),
+        )]);
+        out.push(js::obj([(
+            "text",
+            js::s(format!("data: {}\n\n", js::stringify(&frame))),
+        )]));
+    }
+    out.push(js::obj([(
+        "text",
+        js::s("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"),
+    )]));
+    JValue::Arr(out)
+}
+
+fn answer_round(text: &str) -> JValue {
+    JValue::Arr(vec![js::obj([(
+        "text",
+        js::s(format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{text}\"}},\"finish_reason\":null}}]}}\n\ndata: [DONE]\n\n"
+        )),
+    )])])
+}
+
+fn offer(name: &str) -> JValue {
+    js::obj([
+        ("type", js::s("function")),
+        (
+            "function",
+            js::obj([
+                ("name", js::s(name)),
+                ("parameters", js::obj([("type", js::s("object"))])),
+            ]),
+        ),
+    ])
+}
+
+/// A recorded case scripted anew: its engine rounds replaced by `rounds`, its offered tools extended by `offered`.
+fn scripted(case: &JValue, rounds: Vec<JValue>, offered: &[&str]) -> JValue {
+    let mut c = case.clone();
+    let input = field_mut(&mut c, "input");
+    *field_mut(input, "rounds") = JValue::Arr(
+        rounds
+            .iter()
+            .map(|_| js::obj([("frames", JValue::Arr(Vec::new()))]))
+            .collect(),
+    );
+    *field_mut(input, "chunks") = JValue::Arr(rounds);
+    let prepared = field_mut(field_mut(&mut c, "handoff"), "prepared");
+    let JValue::Arr(tools) = field_mut(prepared, "tools") else {
+        panic!()
+    };
+    tools.extend(offered.iter().map(|n| offer(n)));
+    c
+}
+
+/// #844 must-fail-before 4: on an ungranted cloud route every private-data tool (the project reader, a private MCP
+/// box's, storage, a Drive tool the catalogue does not know) is refused P1 even when offered: not run, audited.
+#[test]
+fn private_tools_refused_on_unapproved_cloud_route() {
+    let base = egress_case("egress_cloud_ungranted_private_stripped");
+    let tools = [
+        ("read_project_file", r#"{"name":"qa-notes.txt"}"#),
+        ("qa_notes_search", r#"{"query":"QA"}"#),
+        ("nc_webdav_read_file", r#"{"path":"Documents/qa.txt"}"#),
+        ("qa_shared_lookup", r#"{"term":"QA"}"#),
+        ("drive_read_file", r#"{"fileId":"qa-file"}"#),
+    ];
+    let names: Vec<&str> = tools.iter().map(|(n, _)| *n).collect();
+    let c = scripted(
+        &base,
+        vec![calls_round(&tools), answer_round("Use a local model.")],
+        &names,
+    );
+    let (script, _) = replay_egress(&c);
+    assert_eq!(executed(&script), Vec::<String>::new(), "nothing ran");
+    let r = results(&script);
+    assert_eq!(r.len(), tools.len());
+    for ((name, text), want) in r.iter().zip(&names) {
+        assert_eq!(name, want);
+        assert_eq!(text, &format!("ERROR: {want} reads private data and is not available while this chat answers through a cloud model. It was not run. Do not retry it; tell the user they can switch this chat to a local model."));
+    }
+    assert_eq!(
+        audits(&script),
+        names
+            .iter()
+            .map(|n| (n.to_string(), "external-provider-diary".to_string()))
+            .collect::<Vec<_>>()
+    );
+    // A public tool still runs there.
+    assert!(recorded_gate(&base)
+        .unwrap()
+        .refusal("web_search", r#"{"query":"QA"}"#)
+        .is_none());
+}
+
+/// #844 must-fail-before 5a: a prefetch the egress gate refuses is never run: no chip, no bridge call; the gate logs
+/// `prefetch.failed` and the model's own call meets the same refusal.
+#[test]
+fn prefetch_never_runs_refused_tool() {
+    let mut c = egress_case("egress_external_diary_search");
+    // The account allows the read (chat.cjs asks its policy first, then the egress rules).
+    let JValue::Arr(stubs) = field_mut(&mut c, "stubs") else {
+        panic!()
+    };
+    stubs.insert(
+        0,
+        js::obj([
+            ("op", js::s("policy")),
+            ("name", js::s("diary_search")),
+            ("write", JValue::Bool(false)),
+            ("answer", js::s("allow")),
+        ]),
+    );
+    let prepared = field_mut(field_mut(&mut c, "handoff"), "prepared");
+    js::set(
+        prepared,
+        "gate",
+        js::obj([
+            ("tool", js::s("diary_search")),
+            ("prefetch", js::obj([("query", js::s("QA mood"))])),
+        ]),
+    );
+    let (script, _) = replay_egress(&c);
+    assert_eq!(executed(&script), Vec::<String>::new(), "nothing ran");
+    assert!(
+        gate_events(&script).contains(&("prefetch.failed".to_string(), "diary_search".to_string()))
+    );
+    let before_first_request = sent(&script)
+        .iter()
+        .take_while(|e| e.get("type").as_str() != Some("meta"))
+        .filter(|e| matches!(e.get("type").as_str(), Some("tool") | Some("tool_result")))
+        .count();
+    assert_eq!(before_first_request, 0, "no pre-run chip");
+}
+
+/// #844 must-fail-before 5b: a held pre-run result is not handed on: no model round at all, `paused`.
+#[test]
+fn prefetch_held_result_not_forwarded() {
+    let c = egress_case("egress_cloud_prefetch_held");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(executed(&script), vec!["qa_notes_search".to_string()]);
+    assert!(
+        script.requests.lock().unwrap().is_empty(),
+        "nothing went to the cloud model"
+    );
+    assert_eq!(paused(&script).unwrap().get("flag").as_str(), Some("iban"));
+}
+
+/// #844 must-fail-before 6: a frame with egress facts and no gate, a gate for a frame with none, and an unreadable
+/// `egress` object all end the turn before anything is sent (P02).
+#[test]
+fn missing_egress_frame_fails_closed() {
+    let failed = vec![js::obj([
+        ("type", js::s("error")),
+        ("text", js::s(native::FAILED_TEXT)),
+    ])];
+    let external = egress_case("egress_external_diary_search");
+    let (script, ended) = replay_gated(egress_fixture(), &external, &[], false, None);
+    assert!(matches!(ended, Ended::Error));
+    assert!(script.requests.lock().unwrap().is_empty());
+    assert_eq!(sent(&script), failed);
+    let local = egress_case("egress_local_route_unchanged");
+    let stray = recorded_gate(&external).unwrap();
+    let (script, ended) = replay_gated(egress_fixture(), &local, &[], false, Some(&stray));
+    assert!(matches!(ended, Ended::Error));
+    assert!(script.requests.lock().unwrap().is_empty());
+    assert_eq!(sent(&script), failed);
+    let frame = external.get("handoff").get("prepared").clone();
+    for bad in [
+        "null",
+        "true",
+        "[]",
+        r#"{}"#,
+        r#"{"routeCloud":false,"hybridUngranted":true,"privateStripped":false,"privateTools":[],"publicTools":[]}"#,
+        r#"{"routeCloud":"yes","hybridUngranted":false,"privateStripped":false,"privateTools":[],"publicTools":[]}"#,
+        r#"{"routeCloud":true,"hybridUngranted":false,"privateStripped":false,"privateTools":[1],"publicTools":[]}"#,
+        r#"{"routeCloud":true,"hybridUngranted":false,"privateStripped":false,"privateTools":[]}"#,
+    ] {
+        let f = with(&frame, "egress", wtf16::parse(bad).unwrap());
+        assert!(Prepared::read(&f).is_err(), "{bad}");
+    }
+}
+
+/// #844 must-fail-before 10: an off-box reply is never titled, even from a frame that says titles are on.
+#[test]
+fn no_title_off_box() {
+    let mut c = egress_case("egress_cloud_first_reply_no_title");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(script.requests.lock().unwrap().len(), 1, "no title request");
+    let title = field_mut(
+        field_mut(field_mut(field_mut(&mut c, "handoff"), "prepared"), "chat"),
+        "title",
+    );
+    js::set(title, "enabled", JValue::Bool(true));
+    js::set(title, "firstReply", JValue::Bool(true));
+    let (script, ended) = replay_egress(&c);
+    assert!(matches!(ended, Ended::Done));
+    assert_eq!(script.requests.lock().unwrap().len(), 1, "no title request");
+    assert!(sent(&script)
+        .iter()
+        .all(|e| e.get("type").as_str() != Some("title")));
 }

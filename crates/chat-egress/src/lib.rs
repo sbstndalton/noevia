@@ -1,7 +1,8 @@
 //! One pure per-call tool egress gate and cloud hold for a chat turn (#844 PR-A): what noevia-core
 //! `server/chat.cjs` decides for every tool call and every tool result of a turn that answers
 //! through an external provider or a cloud route, so the native executor can run those turns.
-//! Nothing calls it yet (PR-B wires it into `chat-turn`).
+//! chat-turn's executor runs it (PR-B: `chat_turn::egress`, behind noevia-server's `NOEVIA_RUST_CHAT_EGRESS`), with
+//! [`TurnEgress::build`] classifying the runtime tool catalogue (#887 R1).
 //!
 //! # The per-call gate ([`check_call`]), in Node's order
 //!
@@ -61,6 +62,17 @@ pub const AUDIT_REASON: &str = "external-provider-diary";
 
 /// tools-mode.cjs `PRIVATE_CORE_TOOLS`: private even though its box (`core`) is cloud-safe.
 pub const PRIVATE_CORE_TOOLS: [&str; 1] = ["read_project_file"];
+
+/// tools-mode.cjs `CLOUD_SAFE_BOXES`: the boxes that read no private data (every other box does).
+pub const CLOUD_SAFE_BOXES: [&str; 4] = ["core", "web-search", "web-crawl", "offline-wikipedia"];
+
+/// tools-mode.cjs `HEALTH_PUBLIC_BOXES`: the boxes whose tools are positively public for the hold's health rule.
+pub const HEALTH_PUBLIC_BOXES: [&str; 2] = ["web-search", "offline-wikipedia"];
+
+/// tools-mode.cjs `isPrivateDataBox(id)`.
+pub fn is_private_data_box(id: &str) -> bool {
+    !CLOUD_SAFE_BOXES.contains(&id)
+}
 
 /// The system note an ungranted cloud route gets when private tools were taken off it
 /// (`privateStripped`, chat.cjs `:2176`).
@@ -211,4 +223,131 @@ fn refuse(text: String) -> Verdict {
 /// route (a private or sensitive turn) or no routing verdict is never cloud (fail closed).
 pub fn cloud_allowed(egress: &TurnEgress) -> bool {
     egress.cloud_route()
+}
+
+/// The egress facts core (or native prepare) puts in the hand-off frame (`prepared.egress`, #844 PR-B):
+/// the routing verdict, whether private toolboxes were taken off an ungranted cloud route, and the tool
+/// names core classified over its own `allToolboxes()`. The executor never trusts these alone: see
+/// [`TurnEgress::build`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    /// `routeTarget.route === 'cloud'`.
+    pub route_cloud: bool,
+    /// `routeTarget.hybridUngranted === true` (only on a cloud route).
+    pub hybrid_ungranted: bool,
+    /// chat.cjs `privateStripped`.
+    pub private_stripped: bool,
+    /// chat.cjs `isPrivateTool` over `allToolboxes()`.
+    pub private_tools: Vec<String>,
+    /// chat.cjs `isPublicTool` over `allToolboxes()`.
+    pub public_tools: Vec<String>,
+}
+
+/// One box of the runtime tool catalogue (core `allToolboxes()`): its id and the names its tools carry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogueBox<'a> {
+    pub id: &'a str,
+    pub tools: Vec<&'a str>,
+}
+
+/// The catalogue's classification of every tool name it offers, as chat.cjs's classifiers answer it
+/// (#887 R1): `private` is `isPrivateTool` (a `PRIVATE_CORE_TOOLS` name or one any private-data box offers),
+/// `public` is `isPublicToolName` (offered by a `HEALTH_PUBLIC_BOXES` box and by no private-data box, never
+/// empty or a core private tool), `known` every name some box offers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Classified {
+    pub private: BTreeSet<String>,
+    pub public: BTreeSet<String>,
+    pub known: BTreeSet<String>,
+}
+
+/// Classifies the catalogue's tools (see [`Classified`]).
+pub fn classify(boxes: &[CatalogueBox<'_>]) -> Classified {
+    let mut out = Classified::default();
+    out.private
+        .extend(PRIVATE_CORE_TOOLS.iter().map(|n| (*n).to_string()));
+    let in_private_box = |name: &str| {
+        boxes
+            .iter()
+            .any(|b| is_private_data_box(b.id) && b.tools.contains(&name))
+    };
+    for b in boxes {
+        for name in &b.tools {
+            out.known.insert((*name).to_string());
+            if is_private_data_box(b.id) {
+                out.private.insert((*name).to_string());
+            }
+        }
+    }
+    for b in boxes.iter().filter(|b| HEALTH_PUBLIC_BOXES.contains(&b.id)) {
+        for name in &b.tools {
+            if !name.is_empty() && !PRIVATE_CORE_TOOLS.contains(name) && !in_private_box(name) {
+                out.public.insert((*name).to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Why no [`TurnEgress`] could be built: the turn is then not run (fail closed, never "refuse everything").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildError {
+    /// The runtime catalogue offers no tool at all (not read, or empty): `known_tools` would be empty.
+    NoCatalogue,
+    /// The frame says an ungranted hybrid route that is not a cloud route.
+    BadFrame,
+}
+
+impl TurnEgress {
+    /// The executor's egress for a turn (#844 PR-B, #887 R1): the classification comes from the runtime
+    /// catalogue `boxes` ([`classify`]); where the frame's own lists disagree, the stricter answer wins (a name
+    /// either side calls private is private; a name is public only when both call it public and it is not
+    /// private). `external`: the cut's verdict on the row ([`provider_egress::external_strict`]; a cloud route's
+    /// row is forced external by [`check_call`] anyway). An empty catalogue is [`BuildError::NoCatalogue`]: a
+    /// turn is never run with an empty `known_tools`, which would refuse every tool on an ungranted route.
+    pub fn build(
+        frame: &Frame,
+        external: bool,
+        boxes: &[CatalogueBox<'_>],
+    ) -> Result<TurnEgress, BuildError> {
+        if frame.hybrid_ungranted && !frame.route_cloud {
+            return Err(BuildError::BadFrame);
+        }
+        let c = classify(boxes);
+        if c.known.is_empty() {
+            return Err(BuildError::NoCatalogue);
+        }
+        let mut private_tools = c.private;
+        private_tools.extend(frame.private_tools.iter().cloned());
+        let public_tools = c
+            .public
+            .into_iter()
+            .filter(|n| frame.public_tools.contains(n) && !private_tools.contains(n))
+            .collect();
+        Ok(TurnEgress {
+            external,
+            route: if frame.route_cloud {
+                Route::Cloud {
+                    hybrid_ungranted: frame.hybrid_ungranted,
+                }
+            } else {
+                Route::None
+            },
+            private_stripped: frame.private_stripped,
+            private_tools,
+            public_tools,
+            known_tools: c.known,
+        })
+    }
+
+    /// A turn that answers off this box: an external provider or a cloud route (chat.cjs `offBoxTurn` for the
+    /// turns this gate runs): no auto-title.
+    pub fn off_box(&self) -> bool {
+        self.external || self.cloud_route()
+    }
+
+    /// Built from a catalogue (`known_tools` not empty): the executor re-checks it before the first round.
+    pub fn ready(&self) -> bool {
+        !self.known_tools.is_empty()
+    }
 }

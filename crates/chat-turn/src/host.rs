@@ -289,6 +289,13 @@ pub trait Host: Sync {
     fn revoke_grant(&self, chat_id: Option<&str>) -> impl Future<Output = ()> + Send;
     /// One audit line for the signed-in user (`authService.audit(event, user, user, details)`).
     fn audit(&self, event: &str, details: &JValue);
+    /// #844: a tool result held from the cloud (chat.cjs `holdForCloud`): routing-modes' codes-only log entry
+    /// (`{mode, route, reason, flag}`) and the console line, in that order. Codes only (P03); a failure is ignored.
+    /// The default writes the line to stderr with the server's other `[...]` lines.
+    fn routing_held(&self, entry: &JValue, line: &str) {
+        let _ = entry;
+        eprintln!("{line}");
+    }
     /// Runs one call (and redeems its grant first, when it carries one).
     fn execute_tool(&self, run: &ToolRun) -> impl Future<Output = Ran> + Send;
 

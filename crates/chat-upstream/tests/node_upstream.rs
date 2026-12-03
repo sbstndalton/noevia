@@ -173,6 +173,8 @@ fn every_recorded_refusal() {
             route_target: f.get("routeTarget").truthy(),
             authorized: f.get("authorized").truthy(),
             route_local: f.get("routeLocal").truthy(),
+            // Recorded before #844: no front named `egress-gate-v1`, so no cloud row was ever lifted.
+            route_cloud: false,
         };
         let want = r.get("node").as_str();
         assert_eq!(refusal::node_reason(&facts), want, "{f:?}");

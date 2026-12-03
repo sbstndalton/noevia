@@ -116,6 +116,11 @@ pub struct Prepared {
     /// Track R16: the handle core holds a Diary extras preparation's recovery journal under (rust-chat-journal.cjs);
     /// every event the turn sends goes to it, then the turn's end finishes it. `None` for every other turn.
     pub diary_journal: Option<String>,
+    /// #844 PR-B: an external row's or a cloud route's egress facts (`egress`, present only on such a turn, from a
+    /// core that hands one off to a front naming `egress-gate-v1`). A malformed object refuses the frame; a missing
+    /// one on an external or cloud-route turn is refused at the cut (noevia-server chat_provider.rs `plan`), and the
+    /// executor runs a turn only when the frame and the gate it is handed agree ([`crate::native::run_gated`]).
+    pub egress: Option<chat_egress::Frame>,
 }
 
 /// The project's whole tool selection, as chat.cjs resolves it when the model calls `more_tools`.
@@ -292,6 +297,34 @@ fn widen(v: &JValue) -> Result<Option<Widen>, Unreadable> {
     }
 }
 
+/// `egress`: absent, or `{routeCloud, hybridUngranted, privateStripped, privateTools, publicTools}` with booleans and
+/// name lists exactly; anything else refuses the frame (P02: never read as "no egress"). `hybridUngranted` only on a
+/// cloud route.
+fn egress(v: &JValue) -> Result<Option<chat_egress::Frame>, Unreadable> {
+    let bad = |what: &str| Unreadable(format!("prepared.egress.{what} is not readable"));
+    let boolean = |key: &str| match v.get(key) {
+        JValue::Bool(b) => Ok(*b),
+        _ => Err(bad(key)),
+    };
+    match v {
+        JValue::Undefined => Ok(None),
+        JValue::Obj(_) => {
+            let frame = chat_egress::Frame {
+                route_cloud: boolean("routeCloud")?,
+                hybrid_ungranted: boolean("hybridUngranted")?,
+                private_stripped: boolean("privateStripped")?,
+                private_tools: names(v, "privateTools").map_err(|_| bad("privateTools"))?,
+                public_tools: names(v, "publicTools").map_err(|_| bad("publicTools"))?,
+            };
+            if frame.hybrid_ungranted && !frame.route_cloud {
+                return Err(bad("hybridUngranted"));
+            }
+            Ok(Some(frame))
+        }
+        _ => Err(Unreadable("prepared.egress is not an object".into())),
+    }
+}
+
 impl Prepared {
     /// Reads a `prepared` frame (the parsed `data:` object).
     pub fn read(frame: &JValue) -> Result<Prepared, Unreadable> {
@@ -429,6 +462,7 @@ impl Prepared {
                     ))
                 }
             },
+            egress: egress(frame.get("egress"))?,
         };
         // chat.cjs never forces or prefetches a write (`forcedTool` is an offered read): a frame naming one, or the
         // once-only page save, is refused rather than run without its card (R15 review).
