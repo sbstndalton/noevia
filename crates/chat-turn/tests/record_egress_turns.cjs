@@ -7,28 +7,24 @@
 //     node crates/chat-turn/tests/record_egress_turns.cjs > crates/chat-turn/tests/fixtures/node-egress-turns.v1.json
 //   ... node crates/chat-turn/tests/record_egress_turns.cjs --check crates/chat-turn/tests/fixtures/node-egress-turns.v1.json
 //
-// The core pin: tests/oracle-core-egress.ref. Every turn runs one POST /api/chat through noevia-core's own server/chat.cjs exactly as record_turns.cjs runs it:
-// this script takes record_turns.cjs's harness (everything before its case list) as it is, with six edits, each
-// asserted to occur once:
+// The core pin: tests/oracle-core-egress.ref (noevia-core with #844 PR-C: rust-chat-native.cjs `egressRow` and the
+// frame's `egress` facts). Every turn runs one POST /api/chat through noevia-core's own server/chat.cjs exactly as
+// record_turns.cjs runs it: this script takes record_turns.cjs's harness (everything before its case list) as it is,
+// with seven edits, each asserted to occur once:
 //   getProvider     the case's provider rows (an external row, a cloud route's row, the default row);
 //   getStorage      the account's storage connection (synthetic, no secret), as authService answers it;
 //   routingModes    the routing-modes seams (enabled, settings, sensitivity, log ...), stubbed as record_modes.cjs does;
 //   mcpBoxes/Tools  the QA catalogue below (a private Diary-named box, a storage box, the public boxes);
-//   capabilities    the front's caps for the hand-off: `providers` and `egress-gate-v1` (and `routed-local`).
-// Only the edges are stubs; provider-egress.cjs, tools-mode.cjs and routing-modes.cjs run for real, with the pinned
-// dav-parse.wasm.
-//
-// The hand-off of these turns needs core's PR-C (rust-chat-native.cjs `egressRow`, and the `egress` frame fields),
-// which is not at the pin. Until it is, this script installs a stand-in for exactly that change, in memory and
-// recorded in the fixture (`standIn`): rust-chat-native.cjs lifts an external row or a cloud route's row for a front
-// naming both `providers` and `egress-gate-v1` (never a machine, never the sign-in row), and chat.cjs puts the
-// `egress` facts in the frame (routeCloud, hybridUngranted, privateStripped, and its own isPrivateTool/isPublicTool
-// over allToolboxes()). Node's own turn (`events`, `requests`, `bridge` ...) is recorded without a hand-off, so the
-// stand-in cannot change it. Re-record at PR-C's pin; never hand-edit the fixture.
+//   capabilities    the front's caps for the hand-off: `providers` and `egress-gate-v1` (and `routed-local`);
+//   toolbox         the hand-off run's toolboxes are kept, to read the runtime catalogue (allToolboxes()) after it.
+// Only the edges are stubs; core's hand-off (rust-chat-native.cjs, chat.cjs), provider-egress.cjs, tools-mode.cjs and
+// routing-modes.cjs run for real, with the pinned dav-parse.wasm. Nothing of core is patched. Never hand-edit the
+// fixture: record it again.
 //
 // Each case also records `egress`: what the front builds its gate from at the cut (the runtime catalogue
-// allToolboxes() as ids and tool names, provider-egress.cjs providerProjection of the row and storageProjection of the
-// account's connection) and chat.cjs's own classification of every catalogue name (#887 R1 replay).
+// allToolboxes() as ids and tool names, provider-egress.cjs providerProjection of the turn's row as chat.cjs holds it
+// and storageProjection of the account's connection) and chat.cjs's own classification of every catalogue name, as
+// core put it in the frame (isPrivateTool/isPublicTool over allToolboxes(); #887 R1 replay).
 // Everything is synthetic and QA-named; no host is real and nothing touches the network.
 
 const fs = require('node:fs');
@@ -53,9 +49,7 @@ const EDITS = [
   ['mcpBoxes: () => (c.docs ? [QA_DOCS_BOX]', 'mcpBoxes: () => (c.egress ? QA_EGRESS_BOXES : c.docs ? [QA_DOCS_BOX]'],
   ['mcpTools: () => (c.docs ? QA_DOCS_TOOLS', 'mcpTools: () => (c.egress ? QA_EGRESS_TOOLS : c.docs ? QA_DOCS_TOOLS'],
   ["'deleted', 'diary', 'diary-journal'])", "'deleted', 'diary', 'diary-journal', ...(c.caps || [])])"],
-  // The stand-in is installed before chat.cjs loads (it requires rust-chat-native.cjs).
-  ["const { createChatHandler } = require(path.join(server, 'chat.cjs'));",
-    "installStandIn(server);\nconst { createChatHandler } = require(path.join(server, 'chat.cjs'));"],
+  ['    const res = new EventEmitter();', '    if (handoff) qaSeenToolbox(toolbox);\n    const res = new EventEmitter();'],
 ];
 for (const [from, to] of EDITS) {
   const n = harness.split(from).length - 1;
@@ -64,45 +58,9 @@ for (const [from, to] of EDITS) {
 }
 
 const body = String.raw`
-// ── The PR-C stand-in (see the header) ──────────────────────────────────────────────────────
-// A function (hoisted): installStandIn runs from the harness, before this part of the module is evaluated.
-function standIn() { return {
-  'server/rust-chat-native.cjs': [
-    ['const frontRow = (t) => plainProviderRow(t) || signinRow(t);',
-      "function egressRow(t) {\n  return !!t && t.providers === true && t.egressGate === true && t.providerId !== t.defaultProviderId\n    && !t.machine && !t.chatgpt && (t.routeTarget ? t.routeCloud === true : t.external === true);\n}\nconst frontRow = (t) => plainProviderRow(t) || signinRow(t) || egressRow(t);"],
-    ["    routeNote: t.routeNote || '', templateGate: t.templateGate === true,",
-      "    ...(t.egress && typeof t.egress === 'object' ? { egress: t.egress } : {}),\n    routeNote: t.routeNote || '', templateGate: t.templateGate === true,"],
-    ['frontRow, SIGNIN_CAP,', 'frontRow, egressRow, SIGNIN_CAP,'],
-  ],
-  'server/chat.cjs': [
-    ["          providers: handoffCaps.has('providers'),\n",
-      "          providers: handoffCaps.has('providers'),\n          egressGate: handoffCaps.has('egress-gate-v1'), routeCloud: routeTarget?.route === 'cloud' && !!routeTarget.row,\n"],
-    ['        frame = native.preparedTurn({\n',
-      "        frame = native.preparedTurn({\n          egress: native.egressRow(refusalInput) ? (() => {\n            const names = [...new Set(allToolboxes().flatMap((b) => (b.tools || []).map((t) => t?.function?.name)).filter((n) => typeof n === 'string'))];\n            return { routeCloud: routeTarget?.route === 'cloud', hybridUngranted: cloudUngranted(), privateStripped: privateStripped === true,\n              privateTools: names.filter((n) => isPrivateTool(n)), publicTools: names.filter((n) => isPublicTool(n)) };\n          })() : undefined,\n"],
-    // What the front builds its gate from (recorded beside the frame; Node's own turn never reaches this line).
-    ['        frame = native.preparedTurn({\n',
-      "        if (globalThis.__qaEgressSeen) globalThis.__qaEgressSeen({ catalogue: allToolboxes().map((b) => ({ id: b.id, tools: (b.tools || []).map((t) => t?.function?.name).filter((n) => typeof n === 'string') })),\n          classified: Object.fromEntries([...new Set(allToolboxes().flatMap((b) => (b.tools || []).map((t) => t?.function?.name)).filter((n) => typeof n === 'string'))].map((n) => [n, { private: isPrivateTool(n), public: isPublicTool(n) }])),\n          provider: require('./provider-egress.cjs').providerProjection(provider), storage: require('./provider-egress.cjs').storageProjection(authService.getStorage(chatUser?.id)) });\n        frame = native.preparedTurn({\n"],
-  ],
-}; }
-function installStandIn(serverDir) {
-  const Module = require('node:module');
-  for (const [rel, edits] of Object.entries(standIn())) {
-    const file = path.join(serverDir, '..', rel);
-    if (require.cache[file]) throw new Error(rel + ' was loaded before the stand-in');
-    let src = fs.readFileSync(file, 'utf8');
-    for (const [from, to] of edits) {
-      const n = src.split(from).length - 1;
-      if (n !== 1) throw new Error(rel + ' holds ' + n + ' of ' + JSON.stringify(from));
-      src = src.replace(from, () => to);
-    }
-    const m = new Module(file, module);
-    m.filename = file;
-    m.paths = Module._nodeModulePaths(path.dirname(file));
-    m._compile(src, file);
-    m.loaded = true;
-    require.cache[file] = m;
-  }
-}
+// ── The hand-off run's toolboxes (the toolbox edit; a hoisted function, called from the harness) ─────────────────
+let seenToolbox = null;
+function qaSeenToolbox(toolbox) { seenToolbox = toolbox; }
 
 // ── The edges ───────────────────────────────────────────────────────────────────────────────
 const QA_ROWS = {
@@ -179,10 +137,30 @@ const CASES = [
   { name: 'egress_cloud_first_reply_no_title', about: '8. A granted cloud route, titles wired, the chat\'s first reply: no title is asked for (off-box).',
     egress: true, caps: EGRESS_CAPS, project: AUTO(), auto: 'fast', routing: { mode: 'cloud' }, titles: { autoNamed: true },
     rounds: [answer('A cloud answer.')] },
+  { name: 'egress_cloud_more_tools_widens', about: '10. A granted cloud route whose routed list kept the core tools: more_tools widens (its reply, a static tool list, is not held), and the next round runs the widened public read through the gate and the hold.',
+    egress: true, caps: EGRESS_CAPS, project: AUTO(), auto: 'fast', routing: { mode: 'cloud' }, narrow: ['core'],
+    rounds: [{ frames: [toolCall('more_tools', '{}'), finish('tool_calls')] }, { frames: [toolCall('web_search', '{"query":"QA weather"}'), finish('tool_calls')] },
+      answer('Widened and answered.')] },
   { name: 'egress_local_route_unchanged', about: '9. A hybrid route kept local (sensitive, whenSensitive local): a default-row turn with no egress facts, as before.',
     egress: true, caps: [...EGRESS_CAPS, 'routed-local'], project: AUTO(), auto: 'fast', routing: { mode: 'hybrid', whenSensitive: 'local', verdict: { flagged: true, flag: 'router' } },
     rounds: [{ frames: [toolCall('qa_notes_search', '{"query":"QA"}'), finish('tool_calls')] }, answer('Answered locally.')] },
 ];
+
+// What the front reads at the cut for a frame with egress facts: the runtime catalogue (allToolboxes(), as the hand-off
+// run's toolboxes answer it), the classification core put in the frame, the row as chat.cjs holds it (a cloud route's
+// row is marked external, chat.cjs { ...routeTarget.row, external: true }) and the account's storage connection.
+function egressSeen(c, frame) {
+  if (!seenToolbox) throw new Error(c.name + ': the hand-off run kept no toolboxes');
+  const egress = require(path.join(server, 'provider-egress.cjs'));
+  const boxes = seenToolbox.allToolboxes();
+  const catalogue = boxes.map((b) => ({ id: b.id, tools: (b.tools || []).map((t) => t?.function?.name).filter((n) => typeof n === 'string') }));
+  const names = [...new Set(catalogue.flatMap((b) => b.tools))];
+  const { privateTools, publicTools } = frame.egress;
+  const row = qaProvider(c, frame.provider.id);
+  if (row.id !== frame.provider.id) throw new Error(c.name + ': the frame names no QA row');
+  return { catalogue, classified: Object.fromEntries(names.map((n) => [n, { private: privateTools.includes(n), public: publicTools.includes(n) }])),
+    provider: egress.providerProjection(frame.egress.routeCloud ? { ...row, external: true } : row), storage: egress.storageProjection(qaStorage(c)) };
+}
 
 const EXTRA_SOURCES = ['server/provider-egress.cjs', 'server/tools-mode.cjs', 'server/routing-modes.cjs'];
 (async () => {
@@ -190,11 +168,9 @@ const EXTRA_SOURCES = ['server/provider-egress.cjs', 'server/tools-mode.cjs', 's
   const cases = [];
   for (const c of CASES.filter((x) => !process.env.RECORD_ONLY || x.name === process.env.RECORD_ONLY)) {
     const turn = await runTurn(c);
-    let seen = null;
-    globalThis.__qaEgressSeen = (e) => { seen = e; };
+    seenToolbox = null;
     turn.handoff = await runTurn(c, { handoff: true });
-    globalThis.__qaEgressSeen = null;
-    turn.egress = turn.handoff.prepared?.egress ? seen : null;
+    turn.egress = turn.handoff.prepared?.egress ? egressSeen(c, turn.handoff.prepared) : null;
     process.stderr.write(c.name + ': ' + (turn.handoff.refused || (turn.handoff.prepared ? 'prepared' : 'no frame')) + (turn.egress ? ' (egress)' : '') + '\n');
     turn.input.egressCase = { caps: c.caps, routing: c.routing || null, storage: qaStorage(c), toolResults: c.toolResults || null };
     cases.push(turn);
@@ -212,7 +188,6 @@ const EXTRA_SOURCES = ['server/provider-egress.cjs', 'server/tools-mode.cjs', 's
     fixedNow: new RealDate(FIXED_NOW).toISOString(),
     sources: SOURCES,
     harness: HARNESS_SHA256,
-    standIn: standIn(),
     tools,
     cases,
   };

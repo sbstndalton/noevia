@@ -2591,6 +2591,14 @@ impl Host for FrontHost {
         }
     }
 
+    /// #844 R1 (noevia-rs#901): chat.cjs `holdForCloud`: `routingModes.log(entry)`, which core's index.cjs writes as
+    /// `recordDecision('routing', entry)` (decision-log.cjs: the `[system-one] routing` line and the data dir's
+    /// decision file), then the console line. Codes only (P03); a failed write never fails the turn.
+    fn routing_held(&self, entry: &JValue, line: &str) {
+        crate::chat_framing_native::decision_log(&self.data_dir, "routing", entry);
+        eprintln!("{line}");
+    }
+
     fn audit(&self, event: &str, details: &JValue) {
         let app = Arc::clone(&self.app);
         let (user, event, detail) = (self.user.clone(), event.to_string(), js::stringify(details));
@@ -3661,6 +3669,82 @@ mod tests {
         );
         assert_eq!(*renewed_for.lock().unwrap(), ["T1", "T2"]);
         assert_eq!(current.lock().unwrap().as_deref(), Some("T3"));
+    }
+
+    /// #844 R1 (noevia-rs#901): a result the cloud hold keeps back is logged through the production host as Node
+    /// logs it: routing-modes' codes-only entry in the decision log (core `recordDecision('routing', entry)`), not
+    /// only the stderr line.
+    #[tokio::test]
+    async fn a_held_result_writes_the_routing_entry_through_the_front_host() {
+        let d = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "UI_DATA_DIR" => Some(d.path().display().to_string()),
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let host = FrontHost {
+            approvals: approvals(&app),
+            app,
+            user: "qa-user".into(),
+            user_dir: d.path().join("qa-user"),
+            data_dir: d.path().to_path_buf(),
+            tx,
+            queued: Arc::new(Queued::default()),
+            saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
+            partial: PartialGate::default(),
+            journal: OnceLock::new(),
+            lease: Mutex::new(None),
+            lease_token: Mutex::new(None),
+            lease_model: Mutex::new(None),
+            client: reqwest::Client::new(),
+            #[cfg(feature = "rust-storage-reads")]
+            default_key: None,
+            hold: tokio::sync::watch::Sender::new(false),
+            answers: None,
+            turn_fence: None,
+            approved_at: AtomicI64::new(0),
+        };
+        // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
+        let frame = chat_egress::Frame {
+            route_cloud: true,
+            ..Default::default()
+        };
+        let boxes = [chat_egress::CatalogueBox {
+            id: "qa-notes",
+            tools: vec!["qa_notes_search"],
+        }];
+        let turn = chat_egress::TurnEgress::build(&frame, true, &boxes).unwrap();
+        let mut hold = chat_egress::CloudHold::default();
+        let held = turn
+            .hold(
+                &mut hold,
+                "qa_notes_search",
+                "QA: DE89 3704 0044 0532 0130 00",
+            )
+            .expect("held");
+        Host::routing_held(&host, &held.log, &held.line);
+        let text =
+            std::fs::read_to_string(d.path().join(crate::chat_framing_native::DECISION_FILE))
+                .expect("the routing entry is in the decision log");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        let v = wtf16::parse(lines[0]).unwrap();
+        let JValue::Obj(fields) = &v else { panic!() };
+        let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["at", "kind", "mode", "route", "reason", "flag"],
+            "codes only"
+        );
+        assert_eq!(v.get("kind").as_str(), Some("routing"));
+        assert_eq!(v.get("mode").as_str(), Some("tool-result"));
+        assert_eq!(v.get("route").as_str(), Some("held"));
+        assert_eq!(v.get("reason").as_str(), Some("sensitive-rule"));
+        assert_eq!(v.get("flag").as_str(), Some("iban"));
+        assert!(!text.contains("DE89"), "no result text");
     }
 
     #[test]
