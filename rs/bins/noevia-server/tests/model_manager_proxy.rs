@@ -981,7 +981,7 @@ async fn path_spellings_through_the_whole_front() {
     assert_eq!(
         targets(&r.loader),
         [
-            "HEAD /api/v1/status",
+            "GET /api/v1/status",
             "GET /api/v1/status/",
             "GET /api/v1/m%6Fdels"
         ]

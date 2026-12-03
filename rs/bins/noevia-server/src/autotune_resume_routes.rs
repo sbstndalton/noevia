@@ -216,14 +216,14 @@ pub async fn serve(
     // folder scan (not for OPTIONS). Best effort: the next read refreshes either way. An applied
     // commit clears the scan once more (Core's resume bridge, or `autotune_runner::call` for the
     // native runner), as it does under Core's bridge today.
-    let write = parts.method != Method::GET && parts.method != Method::HEAD;
+    let write = parts.method != Method::GET;
     if write {
         crate::auto_roles_routes::invalidate_model_reads(app).await;
     }
     if id.user.role != server_auth::Role::Admin {
         return error(
             403,
-            if parts.method == Method::GET || parts.method == Method::HEAD {
+            if parts.method == Method::GET {
                 "Administrator required for shared model profiles"
             } else {
                 "administrator required"

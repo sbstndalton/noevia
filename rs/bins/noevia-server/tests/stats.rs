@@ -288,7 +288,6 @@ async fn signed_in_members_and_admins_get_nodes_bytes_signed_out_get_401() {
     // Every other method, and the trailing-slash path Node does not match, get Node's recorded
     // 405 / 404 from the front's residual (never the dead upstream, 502 here).
     for (m, p, want) in [
-        ("HEAD", "/api/stats", 405),
         ("POST", "/api/stats", 405),
         ("PUT", "/api/stats", 405),
         ("DELETE", "/api/stats", 405),

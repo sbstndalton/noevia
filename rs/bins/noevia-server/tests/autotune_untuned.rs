@@ -86,7 +86,7 @@ async fn auth_role_csrf_before_facts_and_non_get_methods_only_check_availability
     assert_eq!(write(f.addr, "POST", PATH, MEMBER, "").await.0, 403);
     assert_eq!(raw(f.addr, "POST", PATH, ADMIN, "", b"").await.0, 403);
     assert!(up.seen().is_empty());
-    for m in ["HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
+    for m in ["POST", "PUT", "DELETE", "OPTIONS"] {
         assert_eq!(write(f.addr, m, PATH, ADMIN, "{malformed").await.0, 405);
     }
     assert!(up

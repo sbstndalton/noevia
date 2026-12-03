@@ -127,7 +127,7 @@ async fn sampling_identity_admin_methods_audit_caps_and_omission() {
         call(addr, "PUT", p, member, &trusted, "null").await,
         (403, serde_json::json!({"error":"Administrator required"}))
     );
-    assert_eq!(call(addr, "HEAD", p, admin, "", "").await.0, 405);
+    assert_eq!(call(addr, "HEAD", p, admin, "", "").await.0, 200); // #2398: HEAD is GET's (tests/head_mirrors_get.rs)
     for raw in ["null", "[]", "0", "false", r#"{"enabled":"false"}"#] {
         assert_eq!(
             call(addr, "PUT", p, admin, &trusted, raw).await,
@@ -392,6 +392,10 @@ async fn actual_node_matrix_through_native_http_with_dead_legacy() {
             "cowork_session=member-token; cowork_csrf=csrf"
         };
         let method = c["method"].as_str().unwrap();
+        if method == "HEAD" {
+            // #2398: HEAD is GET's (tests/head_mirrors_get.rs), not Node's recorded 405.
+            continue;
+        }
         let (status, body) = call_bytes(
             addr,
             method,
@@ -407,9 +411,7 @@ async fn actual_node_matrix_through_native_http_with_dead_legacy() {
             "{}",
             c["name"]
         );
-        if method != "HEAD" {
-            assert_eq!(body, c["expected"]["body"], "{}", c["name"]);
-        }
+        assert_eq!(body, c["expected"]["body"], "{}", c["name"]);
         let setting: Option<(String, SqlValue)> = db
             .query_row(
                 "SELECT typeof(value),value FROM settings WHERE key=?1",
@@ -457,7 +459,8 @@ async fn actual_node_matrix_through_native_http_with_dead_legacy() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 74);
+    // 74 recorded cases, less Node's two HEAD answers (#2398: HEAD is GET's).
+    assert_eq!(checked, 72);
     tx.send(()).unwrap();
     task.await.unwrap();
 }

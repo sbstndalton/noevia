@@ -239,7 +239,7 @@ pub mod write_fence;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{Request, Response, StatusCode};
+use axum::http::{Method, Request, Response, StatusCode};
 use axum::Router;
 use std::sync::Arc;
 
@@ -1078,11 +1078,22 @@ fn hidden_project_path(path: &str) -> bool {
         .is_some_and(|id| id.starts_with(server_projects::store::SPECIALIST_PREFIX))
 }
 
+/// sbstndalton/noevia#2398: HEAD is GET without the body (RFC 9110 9.3.2) on every route, the
+/// front's or Node's, so no handler answers HEAD on its own: the request is served as GET. hyper's
+/// connection still knows the request was HEAD, so it sends no body and states `content-length`
+/// only when the GET body's length is known (never a made-up `0` for a stream).
 async fn handle(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
-    req: Request<Body>,
+    mut req: Request<Body>,
 ) -> Response<Body> {
+    if req.method() == Method::HEAD {
+        *req.method_mut() = Method::GET;
+    }
+    answer(app, conn, req).await
+}
+
+async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Response<Body> {
     // Before any dispatch (static, ready, proxy): a request that arrived on web's own
     // code-network address gets 403 and nothing else (#1246). No local address: refuse.
     if app.code_net.enabled() {

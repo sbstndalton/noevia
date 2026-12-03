@@ -11,7 +11,8 @@
 //!
 //! The revision rule is the one Diary files and chat history use. A page's `version` is the sha256
 //! hex of its content; a write carries the version it was based on (`None` creates); a mismatch is
-//! [`Error::Stale`] carrying the current version, and the caller keeps its draft. Writing the
+//! [`Error::Stale`] carrying the current version, and the caller keeps its draft; so is a write
+//! based on a version of a page deleted since, with no current version (#2454). Writing the
 //! content a page already has is a no-op that returns the current version. The two lists carry an
 //! integer `revision` (0 for a file that does not exist yet, +1 per write) checked the same way
 //! on update and delete.
@@ -53,7 +54,7 @@ pub const MAX_QUERY_CHARS: usize = 200;
 pub const MAX_LIMIT: usize = 100;
 pub const DEFAULT_LIMIT: usize = 100;
 /// Page content a search may read in one request; a search that would read more stops and reports
-/// `truncated`.
+/// `truncated` with a cursor to go on from.
 pub const SEARCH_BYTE_BUDGET: u64 = 32 * 1024 * 1024;
 /// `savedBy` for a page a person saved.
 pub const SAVED_BY_YOU: &str = "you";
@@ -71,7 +72,8 @@ pub enum Error {
     },
     /// Page content over [`MAX_PAGE_BYTES`].
     PageTooLarge,
-    /// The write was based on an old revision (lists) or version (pages). Exactly one is set.
+    /// The write was based on an old revision (lists) or version (pages): the current one is set,
+    /// neither for a page deleted since the write's version was read.
     Stale {
         revision: Option<u64>,
         version: Option<String>,

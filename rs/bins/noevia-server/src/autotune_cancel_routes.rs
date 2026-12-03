@@ -148,7 +148,7 @@ pub async fn serve(
     // routes/models.cjs (#1461, #2618): Core ran these for every request it served here but a GET
     // or HEAD: the shared model reads dropped first (whoever asked), then, past its 403, the cached
     // folder scan (not for OPTIONS). Best effort: the next read refreshes either way.
-    let write = parts.method != Method::GET && parts.method != Method::HEAD;
+    let write = parts.method != Method::GET;
     if write {
         crate::auto_roles_routes::invalidate_model_reads(app).await;
     }
@@ -156,7 +156,7 @@ pub async fn serve(
     if id.user.role != server_auth::Role::Admin {
         return error(
             403,
-            if parts.method == Method::GET || parts.method == Method::HEAD {
+            if parts.method == Method::GET {
                 "Administrator required for shared model profiles"
             } else {
                 "administrator required"

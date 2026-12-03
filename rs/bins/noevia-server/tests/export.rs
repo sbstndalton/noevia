@@ -288,7 +288,6 @@ async fn other_methods_and_paths_stay_nodes() {
     // Node is down in this harness: a forwarded request is the proxy's 502, never an export.
     for (m, p) in [
         ("POST", "/api/export/conversations"),
-        ("HEAD", "/api/export/conversations"),
         ("GET", "/api/export/conversations/"),
     ] {
         let (status, head, _) = call(f.addr, m, p, Some(&f.jar)).await;

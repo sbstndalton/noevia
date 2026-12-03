@@ -351,6 +351,12 @@ fn remove_address(
 }
 
 pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
+    // sbstndalton/noevia#2411, #2412: the shared matcher hands these routes a trailing slash too;
+    // each answers it as its canonical path (`/api/admin/web-address/` signed out is 401, not 503).
+    let path = match path.strip_suffix('/') {
+        Some(canonical) if !canonical.is_empty() => canonical.to_owned(),
+        _ => path,
+    };
     let (parts, body) = req.into_parts();
     let creds = identity::creds_of(&parts);
     let layer = Arc::clone(&app.identity);
@@ -374,14 +380,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             let Ok(store) = layer.store_blocking() else {
                 return unavailable(api);
             };
-            // sbstndalton/noevia#2411: like the other native routes the shared matcher hands a
-            // trailing slash to, /api/instance/ answers as the canonical /api/instance.
-            let route = if path == "/api/instance/" {
-                "/api/instance"
-            } else {
-                path.as_str()
-            };
-            match route {
+            match path.as_str() {
                 "/api/instance" => {
                     let Ok(Some(id)) = store.read(|reader| setting(reader, "instance_id")) else {
                         return unavailable(api);
