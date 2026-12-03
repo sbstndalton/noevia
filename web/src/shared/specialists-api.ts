@@ -12,6 +12,14 @@ export interface Specialist {
   toolboxes?: string[];
   createdAt: number; updatedAt: number;
 }
+/** The server's id prefix for an assistant's backing project (noevia-rs `server_projects::store::SPECIALIST_PREFIX`). */
+const BACKING_PROJECT_PREFIX = 'specialist-';
+/**
+ * Whether `projectId` names an assistant's hidden backing project. The server owns it (sbstndalton/noevia#2446): every
+ * `/api/projects/<id>...` route answers 404 `{"error":"no such project"}` for it, so the client must not list, read or save
+ * chats there (noevia-rs#896). The record carries no flag for this; the server decides by the same prefix.
+ */
+export const isHiddenBackingProject = (projectId: string | null | undefined): boolean => !!projectId && projectId.startsWith(BACKING_PROJECT_PREFIX);
 export interface SpecialistList { revision: number; specialists: Specialist[] }
 export interface SpecialistRecord { revision: number; specialist: Specialist }
 /** The fields a person edits; `toolboxes` only travels when the server has it. */

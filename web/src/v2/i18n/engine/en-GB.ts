@@ -662,6 +662,8 @@ export const EN_GB_ENGINE = {
   "ai.slots.problem.provider_disabled": "The chosen provider is turned off.",
   "ai.slots.problem.model_missing": "The chosen model is no longer on that provider.",
   "ai.slots.problem.device_unavailable": "The engine does not offer that placement right now, so chat skips this slot and uses the hand-over list instead.",
+  "ai.slots.problem.device_conflict": "Another slot already uses that placement, so chat skips this slot and uses the hand-over list instead.",
+  "ai.slots.problem.unknown": "Something about this slot needs a look, so chat skips it for now.",
   "ai.slots.problem.cloud_hold": "Cloud is not allowed on this server, so this is skipped.",
   "ai.slots.error.unknown_provider": "That provider is not available.",
   "ai.slots.error.provider_disabled": "That provider is turned off. Turn it on under Providers first.",

@@ -110,6 +110,23 @@ test('stub serves the slots routes like the real server (noevia-rs#882): generat
   assert.equal(all.body.generation, 0);
   assert.ok(all.body.slots.every((s) => s.source !== 'stored'));
 
+  // device_conflict (noevia-rs#890): a clash that appears without a slot write is reported on read, on both rows, like the server's R1 case; nothing
+  // else comes with it, the generation does not move, and both slots read unavailable (routing skips them). Members see the state, not the code.
+  assert.deepEqual(all.body.slots.find((s) => s.slot === 'code_rag').problems, [], 'no clash before');
+  assert.equal((await call(port, 'POST', '/api/qa-slots-conflict', {}, admin)).status, 200);
+  const clash = await call(port, 'GET', '/api/providers/slots', undefined, admin);
+  assert.equal(clash.body.generation, 0, 'a read-side clash is not a write');
+  assert.deepEqual(clash.body.slots.filter((s) => s.problems.includes('device_conflict')).map((s) => s.slot), ['fast_worker', 'code_rag']);
+  assert.deepEqual(clash.body.slots.find((s) => s.slot === 'code_rag').problems, ['device_conflict']);
+  assert.deepEqual(Object.keys(clash.body.slots.find((s) => s.slot === 'code_rag')).sort(), Object.keys(all.body.slots[0]).sort(), 'the row shape is unchanged');
+  const clashStatus = await call(port, 'GET', '/api/providers/slots/status', undefined, admin);
+  assert.equal(clashStatus.body.slots.find((s) => s.slot === 'code_rag').state, 'unavailable');
+  assert.equal(clashStatus.body.slots.find((s) => s.slot === 'fast_worker').state, 'unavailable');
+  const clashMember = await login('qa-member');
+  assert.equal((await call(port, 'GET', '/api/providers/slots/status', undefined, clashMember)).body.slots.find((s) => s.slot === 'code_rag').state, 'unavailable');
+  assert.equal((await call(port, 'GET', '/api/providers/slots', undefined, clashMember)).body.slots.find((s) => s.slot === 'code_rag').problems, undefined, 'members get no problem codes');
+  await login('qa-v2');
+
   // A damaged file: every read and write answers 500 slots_damaged, except a confirmed reset of everything (any generation).
   await call(port, 'POST', '/api/qa-slots-damage', {}, admin);
   const damaged = { error: 'provider-slots.json is damaged; nothing was changed.', code: 'slots_damaged' };

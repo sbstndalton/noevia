@@ -22,7 +22,7 @@
 //   one signed out with a CLI login) and GET/PUT /api/code/policy (the §3.3 profile; Always for a write answers 400). A chat message containing 'cloud-answer' streams
 //   `answered_by` (kind cloud) and one containing 'busy-lane' streams an `overflow` event, so the chip and the notice can be seen.
 //   It also adds the free chat 'qa-disclosure' whose saved replies carry `answeredBy` and `overflow` (#291), so both show after a reload.
-//   QA_SLOTS=1|routing serves "Who answers what" (/api/providers/slots, /slots/{slot}, /slots/status; aiPane + aiProviders on, routing = aiSlots on); POST /api/qa-slots-bump is an edit made elsewhere (the next save answers 409); POST /api/qa-slots-damage makes the stored slots unreadable (500 slots_damaged until Reset all).
+//   QA_SLOTS=1|routing serves "Who answers what" (/api/providers/slots, /slots/{slot}, /slots/status; aiPane + aiProviders on, routing = aiSlots on); POST /api/qa-slots-bump is an edit made elsewhere (the next save answers 409); POST /api/qa-slots-damage makes the stored slots unreadable (500 slots_damaged until Reset all); POST /api/qa-slots-conflict puts two always-loaded slots on one card without a write (both read device_conflict).
 'use strict';
 const http = require('node:http');
 const fs = require('node:fs');
@@ -133,7 +133,9 @@ function slotModelKnown(r) {
   const prov = r.providerId ? slotProvider(r.providerId) : null;
   return r.modelId && prov && prov.catalogue ? prov.catalogue.some((m) => m.id === r.modelId) : null;
 }
-function slotProblems(r) {
+// Like the server's view::problems (noevia-rs#890): device_conflict is recomputed on every read from the whole set, so a clash that appears without a
+// slot write (POST /api/qa-slots-conflict, the server's "a seeded slot's role appears in the defaults" case) is reported on both rows.
+function slotProblems(r, slot, eff) {
   if (!r.providerId) return [];
   const prov = slotProvider(r.providerId);
   const out = [];
@@ -141,6 +143,7 @@ function slotProblems(r) {
   else if (!prov.enabled) out.push('provider_disabled');
   else if (slotModelKnown(r) === false) out.push('model_missing');
   if (!slotLaneAdvertised(r.policy.devicePin)) out.push('device_unavailable');
+  if (slotOccupiesLane(r) && SLOT_ORDER.some((o) => o !== slot && slotOccupiesLane(eff[o]) && eff[o].policy.devicePin === r.policy.devicePin)) out.push('device_conflict');
   return out;
 }
 function slotRows() {
@@ -148,7 +151,7 @@ function slotRows() {
   return SLOT_ORDER.map((slot) => {
     const r = eff[slot];
     const prov = r.providerId ? slotProvider(r.providerId) : null;
-    return { slot, source: state.slots.stored[slot] ? 'stored' : SLOT_SEED[slot].providerId ? 'seeded' : 'unset', enabled: r.enabled, providerId: r.providerId, driver: prov ? state.providers.find((x) => x.id === r.providerId).driver || null : null, modelId: r.modelId, modelKnown: slotModelKnown(r), policy: r.policy, problems: slotProblems(r) };
+    return { slot, source: state.slots.stored[slot] ? 'stored' : SLOT_SEED[slot].providerId ? 'seeded' : 'unset', enabled: r.enabled, providerId: r.providerId, driver: prov ? state.providers.find((x) => x.id === r.providerId).driver || null : null, modelId: r.modelId, modelKnown: slotModelKnown(r), policy: r.policy, problems: slotProblems(r, slot, eff) };
   });
 }
 const HARNESSES_ON = process.env.QA_HARNESSES === '1';
@@ -464,7 +467,7 @@ const state = {
   },
   specialists: {
     revision: 1,
-    list: [{ id: 'asst-writer', name: 'Writer', glyph: '✎', tint: 'primary', brief: 'You help me draft and tidy notes. Keep a calm, plain tone.', projectId: 'proj-asst-writer', chatId: 'qa-asst-chat', spaces: ['sp-notes'], defaultSpace: 'sp-notes', toolboxes: ['web-search'], createdAt: now - 3 * 86400000, updatedAt: now - 3 * 86400000 }],
+    list: [{ id: 'asst-writer', name: 'Writer', glyph: '✎', tint: 'primary', brief: 'You help me draft and tidy notes. Keep a calm, plain tone.', projectId: 'specialist-asst-writer', chatId: 'specialist-chat-asst-writer', spaces: ['sp-notes'], defaultSpace: 'sp-notes', toolboxes: ['web-search'], createdAt: now - 3 * 86400000, updatedAt: now - 3 * 86400000 }],
   },
   diaryConnectors: [{ id: 'dc-phone', name: 'Diary on my phone', createdAt: now - 12 * 86400000 }], diaryConnectorSeq: 1,
   diaryExtras: null,
@@ -478,9 +481,9 @@ const state = {
     ...Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`Archive/note-${String(i + 1).padStart(3, '0')}.md`, { content: `# Archive note ${i + 1}\n\nSynthetic.\n`, version: 'v1' }])),
     'Entries/2026-11-20.md': { content: '# 2026-11-20\n\nSynthetic entry about a walk by the river.\n', version: 'v1' }, 'Entries/2026-10-31.md': { content: '# 2026-10-31\n\nSynthetic entry from the end of October.\n', version: 'v1' } }, counter: 1, failNext: null },
 };
-// The assistant's backing project (the server makes one per assistant); added last so the projects the other QA scripts count come first.
-state.projects.push({ id: 'proj-asst-writer', name: 'Writer (assistant)', goal: '', instructions: 'You help me draft and tidy notes.', memories: [], files: [], routing: 'auto', chats: [{ id: 'qa-asst-chat', title: 'Notes tidy-up', preview: 'notes', updatedAt: now - 7200000 }] });
-state.history['qa-asst-chat'] = [{ role: 'user', content: 'QA: please tidy my notes.' }, { role: 'assistant', content: 'Synthetic answer: done, the notes are tidier now.', model: 'Synthetic-27B' }];
+// The assistant's ongoing conversation. Like noevia-rs (sbstndalton/noevia#2446), its backing project `specialist-<id>` is hidden: it is in no project list
+// and every /api/projects/specialist-* route answers 404 (see the check before the project routes), so the stub keeps no project for it.
+state.history['specialist-chat-asst-writer'] = [{ role: 'user', content: 'QA: please tidy my notes.' }, { role: 'assistant', content: 'Synthetic answer: done, the notes are tidier now.', model: 'Synthetic-27B' }];
 
 // QA_HARNESSES=1 (#291): a saved chat whose replies keep who answered and the busy notice, as Backend PR2 saves them.
 if (HARNESSES_ON) {
@@ -678,6 +681,8 @@ http.createServer(async (req, res) => {
   if (p === '/api/auth/devices' && req.method === 'GET') return process.env.QA_NATIVE === '1' ? json({ devices: state.nativeDevices }) : json({ error: 'Not found.' }, 404);
   { const m = /^\/api\/auth\/devices\/([^/]+)$/.exec(p); if (m && req.method === 'DELETE') { if (process.env.QA_FAIL_DEVICES === '1') return json({ error: 'boom' }, 500); state.nativeDevices = state.nativeDevices.filter((x) => x.id !== m[1]); return json({ ok: true }); } }
   if (p === '/api/profile/features') { USER.diaryEnabled = !!b.diaryEnabled; return json({ diaryEnabled: USER.diaryEnabled }); }
+  // noevia-rs lib.rs `hidden_project_path` (sbstndalton/noevia#2446, noevia-rs#896): no /api/projects/<id> route may name an assistant's backing project.
+  if (/^\/api\/projects\/specialist-/.test((() => { try { return decodeURIComponent(p); } catch { return p; } })())) return json({ error: 'no such project' }, 404);
   if (p === '/api/workspace') return json({ projects: state.projects, freeChats: state.freeChats });
   if (p === '/api/projects' && req.method === 'POST') { const pr = { id: `proj-${Date.now()}`, name: b.name, goal: b.goal || '', instructions: '', memories: [], files: [], routing: 'auto', chats: [] }; state.projects.push(pr); return json(pr); }
   const delProject = /^\/api\/projects\/([^/]+)$/.exec(p);
@@ -1215,6 +1220,13 @@ http.createServer(async (req, res) => {
   // POST /api/qa-slots-bump makes an edit "elsewhere" (generation + 1) so the 409 can be seen; POST /api/qa-slots-damage makes the stored file unreadable.
   if (SLOTS && p === '/api/qa-slots-bump' && req.method === 'POST') { state.slots.generation += 1; return json({ generation: state.slots.generation }); }
   if (SLOTS && p === '/api/qa-slots-damage' && req.method === 'POST') { state.slots.damaged = true; return json({ ok: true }); }
+  // POST /api/qa-slots-conflict: Code and documents sits on Everyday answers' card without a slot write (no checks, no generation bump), so both rows read
+  // device_conflict, like the server's clash that comes from the defaults (noevia-rs#890 R1).
+  if (SLOTS && p === '/api/qa-slots-conflict' && req.method === 'POST') {
+    const r = state.slots.stored.code_rag || slotSeed('code_rag');
+    state.slots.stored = { ...state.slots.stored, code_rag: { ...r, policy: { ...r.policy, devicePin: 'gpu1' } } };
+    return json({ ok: true });
+  }
   if (SLOTS && p === '/api/providers/drivers') return json({ drivers: [{ id: 'noevia-engine', label: 'Noevia engine', icon: 'cpu', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: false }, { id: 'openai', label: 'OpenAI-compatible cloud', icon: 'cloud', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: true }] });
   if (SLOTS && p === '/api/providers/status') return json({ providers: [{ id: 'qa-prov-default', status: 'ready', checkedAt: now, models: SLOT_MODELS }, { id: 'qa-prov', status: 'ready', checkedAt: now, models: SLOT_CLOUD_MODELS }] });
   if (SLOTS && (p === '/api/providers/slots' || p.startsWith('/api/providers/slots/'))) {
@@ -1338,9 +1350,9 @@ http.createServer(async (req, res) => {
       const name = String(b.name || '').trim();
       if (!name) return json({ error: 'bad name', code: 'bad_name' }, 400);
       CW.revision += 1; SP.counter += 1;
-      const id = `asst-${SP.counter}`, projectId = `proj-${id}`;
-      state.projects.push({ id: projectId, name: `${name} (assistant)`, goal: '', instructions: String(b.brief || ''), memories: [], files: [], routing: 'auto', chats: [] });
-      const specialist = { id, name, glyph: String(b.glyph || ''), tint: String(b.tint || ''), brief: String(b.brief || ''), projectId, chatId: null, spaces: b.spaces || [], defaultSpace: b.defaultSpace || null, toolboxes: [], createdAt: Date.now(), updatedAt: Date.now() };
+      // Like noevia-rs: the server makes the hidden backing project and the conversation with the record, and names them after its id.
+      const id = `asst-${SP.counter}`, projectId = `specialist-${id}`, chatId = `specialist-chat-${id}`;
+      const specialist = { id, name, glyph: String(b.glyph || ''), tint: String(b.tint || ''), brief: String(b.brief || ''), projectId, chatId, spaces: b.spaces || [], defaultSpace: b.defaultSpace || null, toolboxes: [], createdAt: Date.now(), updatedAt: Date.now() };
       CW.list.push(specialist); return json({ revision: CW.revision, specialist }, 201);
     }
     const cm = /^\/api\/specialists\/([^/]+)$/.exec(p);

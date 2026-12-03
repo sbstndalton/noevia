@@ -663,6 +663,8 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "ai.slots.problem.provider_disabled": "De gekozen provider staat uit.",
   "ai.slots.problem.model_missing": "Het gekozen model staat niet meer bij die provider.",
   "ai.slots.problem.device_unavailable": "De engine biedt die plaatsing nu niet aan, dus de chat slaat dit slot over en gebruikt de overdrachtslijst.",
+  "ai.slots.problem.device_conflict": "Een ander slot gebruikt die plaatsing al, dus de chat slaat dit slot over en gebruikt de overdrachtslijst.",
+  "ai.slots.problem.unknown": "Er moet iets aan dit slot worden bekeken, dus de chat slaat het voorlopig over.",
   "ai.slots.problem.cloud_hold": "Cloud is niet toegestaan op deze server, dus dit wordt overgeslagen.",
   "ai.slots.error.unknown_provider": "Die provider is niet beschikbaar.",
   "ai.slots.error.provider_disabled": "Die provider staat uit. Zet hem eerst aan bij Providers.",

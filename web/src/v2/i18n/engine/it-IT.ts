@@ -663,6 +663,8 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "ai.slots.problem.provider_disabled": "Il fornitore scelto è disattivato.",
   "ai.slots.problem.model_missing": "Il modello scelto non è più su quel fornitore.",
   "ai.slots.problem.device_unavailable": "Il motore non offre quella posizione in questo momento, quindi la chat salta questo slot e usa l’elenco dei passaggi.",
+  "ai.slots.problem.device_conflict": "Un altro slot usa già quella posizione, quindi la chat salta questo slot e usa l’elenco dei passaggi.",
+  "ai.slots.problem.unknown": "Qualcosa in questo slot va controllato, quindi la chat lo salta per ora.",
   "ai.slots.problem.cloud_hold": "Il cloud non è consentito su questo server, quindi viene saltato.",
   "ai.slots.error.unknown_provider": "Quel fornitore non è disponibile.",
   "ai.slots.error.provider_disabled": "Quel fornitore è disattivato. Attivalo prima in Fornitori.",

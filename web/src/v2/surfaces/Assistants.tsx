@@ -7,14 +7,11 @@ import { ThinkingPanel, ToolCalls } from './Chat';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, goPath, useHashParts } from '../shell/routes';
 import { useSpaceList } from '../data/spaces-data';
-import { shortAge } from '../data/workspace';
 import { queueProjectChat } from '../data/new-chat';
-import { fetchProjectChats } from '../../shared/api';
-import type { ChatMeta } from '../../shared/types';
 import { uid } from '../data/use-chat';
 import { useFeature } from '../data/features';
 import { useSpecialistRun } from '../data/use-specialist-run';
-import { listSpecialists, readSpecialist, type Specialist, type SpecialistList } from '../../shared/specialists-api';
+import { isHiddenBackingProject, listSpecialists, readSpecialist, type Specialist, type SpecialistList } from '../../shared/specialists-api';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { statusOf, validId } from '../lib/spaces-model';
 import { assistantLoadFailed, statusLine } from '../lib/assistants-model';
@@ -27,8 +24,9 @@ import { AssistantForm, type AssistantRecord } from './AssistantForm';
 import { AssistantMark } from './AssistantMark';
 
 // Assistants (H2): named assistants with their own instructions, tools and default Space, each with a conversation. Routes: #/assistants (the list) and
-// #/assistants/<id> (one assistant: its settings, a box to message it, its chats and the Spaces it may write to). The server keeps the assistant's own
-// conversation and a backing project; a chat started here is filed in that project, so it opens as an ordinary chat that carries the assistant's instructions.
+// #/assistants/<id> (one assistant: its settings, a box to message it, its ongoing conversation and the Spaces it may write to). The server keeps the
+// assistant's own conversation (`chatId`) in a hidden backing project (`projectId`, sbstndalton/noevia#2446) that no `/api/projects/...` route may name,
+// so this page never lists or saves chats in it: a message goes to the assistant's runs (POST /api/specialists/<id>/runs), which continue `chatId`.
 
 export function AssistantsSurface() {
   const t = useT();
@@ -250,9 +248,6 @@ function AssistantPage({ id }: { id: string }) {
   const [record, setRecord] = useState<AssistantRecord | null>(null);
   const [problem, setProblem] = useState<'missing' | 'failed' | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [chatsAttempt, setChatsAttempt] = useState(0);
-  const [projectChats, setProjectChats] = useState<ChatMeta[]>([]);
-  const [chatsFailed, setChatsFailed] = useState(false);
   const [editing, setEditing] = useState(false);
   const spaces = useSpaceList();
   useEffect(() => {
@@ -264,17 +259,9 @@ function AssistantPage({ id }: { id: string }) {
 
   const c = record?.specialist ?? null;
   const projectId = c?.projectId ?? null;
-  useEffect(() => {
-    if (!projectId) { setProjectChats([]); setChatsFailed(false); return; }
-    const ac = new AbortController();
-    setChatsFailed(false);
-    fetchProjectChats(projectId, ac.signal)
-      .then((list) => { if (!ac.signal.aborted) setProjectChats(list); })
-      .catch(() => { if (!ac.signal.aborted) { setProjectChats([]); setChatsFailed(true); } });
-    return () => ac.abort();
-  }, [projectId, chatsAttempt]);
-
-  const chats = useMemo(() => [...projectChats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 12), [projectChats]);
+  // noevia-rs#896: a new chat cannot be filed in a hidden backing project (its list save would 404), so a message to such an assistant always goes to
+  // its runs, which continue its ongoing conversation. The old path (a new chat in the project) is kept only for a project that is not hidden.
+  const live = specialistRuns || isHiddenBackingProject(projectId);
   const grants = useMemo(() => (c ? c.spaces.map((sid) => ({ id: sid, name: spaces.list?.spaces.find((s) => s.id === sid)?.name })) : []), [c, spaces.list]);
 
   if (problem === 'missing') return <Missing />;
@@ -300,10 +287,10 @@ function AssistantPage({ id }: { id: string }) {
           <>
             <Composer
               placeholder={t('spaces.asst.ask', { name: c.name })}
-              streaming={specialistRuns ? run.isActive : false}
-              onStop={specialistRuns ? () => { void run.stop(); } : undefined}
+              streaming={live ? run.isActive : false}
+              onStop={live ? () => { void run.stop(); } : undefined}
               onSend={(text) => {
-                if (specialistRuns) {
+                if (live) {
                   void run.start(text, { chatId: c.chatId });
                 } else {
                   const chatId = uid();
@@ -312,30 +299,11 @@ function AssistantPage({ id }: { id: string }) {
                 }
               }}
             />
-            {specialistRuns && <SpecialistRunView run={run} />}
+            {live && <SpecialistRunView run={run} />}
             {c.chatId && <div><Button variant="outline" size="sm" onClick={() => go('chat', c.chatId!)}><MessageCircle /> {t('spaces.asst.openOngoing')}</Button></div>}
           </>
         ) : <Notice title={t('spaces.asst.notReadyTitle')}>{t('spaces.asst.notReadyBody')}</Notice>}
       </section>
-
-      {chatsFailed && (
-        <Notice alert title={t('spaces.asst.chatsFailedTitle')} action={<Button variant="outline" onClick={() => setChatsAttempt((n) => n + 1)}>{t('common.tryAgain')}</Button>}>{t('spaces.asst.chatsFailedBody')}</Notice>
-      )}
-      {chats.length > 0 && (
-        <section aria-label={t('spaces.asst.chatsWith', { name: c.name })} className="flex min-w-0 flex-col gap-2">
-          <h2 className="text-sm font-medium text-fg">{t('spaces.asst.chatsWith', { name: c.name })}</h2>
-          <ul className="flex min-w-0 flex-col gap-1">
-            {chats.map((chat) => (
-              <li key={chat.id} className="min-w-0">
-                <button type="button" onClick={() => go('chat', chat.id)} className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
-                  <span className="min-w-0 flex-1 truncate">{chat.title || t('spaces.asst.untitledChat')}</span>
-                  <span className="shrink-0 text-xs text-fg-subtle">{shortAge(chat.updatedAt)}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
 
       {grants.length > 0 && (
         <section aria-label={t('spaces.asst.mayWrite')} className="flex min-w-0 flex-col gap-2">

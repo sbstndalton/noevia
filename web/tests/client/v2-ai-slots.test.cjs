@@ -275,6 +275,79 @@ test('a stored device_unavailable problem with no refused save: one notice, "Cho
   });
 });
 
+const CONFLICT_SENTENCE = 'Another slot already uses that placement, so chat skips this slot and uses the hand-over list instead.';
+
+test('device_conflict (noevia-rs#890) on both clashing rows: one notice each with the warning icon and "Choose where it runs", never "Save anyway"', async () => {
+  const body = adminBody();
+  for (const slot of ['fast_worker', 'code_rag']) body.slots.find((r) => r.slot === slot).problems = ['device_conflict'];
+  body.slots.find((r) => r.slot === 'code_rag').policy.devicePin = 'gpu1';
+  await withDom(server, { role: 'admin', hash: '#/ai/who', handler: makeHandler({ slots: () => body }) }, async (d) => {
+    await openAiWho(d);
+    await d.waitFor(() => d.qa('[data-slot-row]').length === 9, { what: 'nine slot rows' });
+    for (const slot of ['fast_worker', 'code_rag']) {
+      const row = d.q(`[data-slot-row="${slot}"]`);
+      const notices = placementNotices(d, slot);
+      assert.equal(notices.length, 1, `${slot}: one notice, not ${notices.length}`);
+      const notice = notices[0];
+      assert.equal(notice, d.q(`[data-slot-conflict="${slot}"]`), `${slot}: the notice is the conflict notice`);
+      assert.equal(notice.getAttribute('role'), 'status');
+      assert.ok(notice.querySelector('svg'), `${slot}: the warning icon`);
+      assert.equal(notice.querySelectorAll('[data-slot-problem="device_conflict"]').length, 1);
+      assert.equal(row.textContent.split(CONFLICT_SENTENCE).length - 1, 1, `${slot}: the sentence appears once`);
+      assert.ok(notice.querySelector(`[data-slot-choose-lane="${slot}"]`), `${slot}: "Choose where it runs" is inside the notice`);
+      assert.equal(row.querySelector('[data-slot-force]'), null, `${slot}: no Save anyway`);
+      assert.ok(!/Save anyway/.test(row.textContent), `${slot}: no Save anyway text`);
+      assert.equal(row.querySelector('[data-slot-problems]'), null, `${slot}: no separate problem box`);
+      assert.equal(row.querySelector('[data-slot-unavailable]'), null, `${slot}: not the unavailable notice`);
+      assert.equal(row.querySelector('[data-slot-error]'), null, `${slot}: no red error line`);
+    }
+    assert.ok(!/device_conflict/.test(d.text()), 'problem codes are never shown raw');
+    // device_unavailable elsewhere is unchanged (#295): its own notice, no conflict sentence.
+    const sota = d.q('[data-slot-unavailable="sota_local"]');
+    assert.ok(sota && !sota.hasAttribute('data-slot-conflict'));
+    assert.match(sota.textContent, /does not offer that placement right now/);
+    assert.ok(!sota.textContent.includes(CONFLICT_SENTENCE));
+    // The action opens the placement choice and puts focus on it.
+    await d.click(d.q('[data-slot-choose-lane="code_rag"]'));
+    assert.equal(d.q('[data-slot-row="code_rag"] [data-slot-advanced]').open, true);
+    assert.equal(d.w.document.activeElement, d.q('[data-slot-pin="code_rag"]'));
+  });
+});
+
+test('device_conflict with another problem: the conflict is the one placement notice, the other problem keeps its own box', async () => {
+  const body = adminBody();
+  body.slots.find((r) => r.slot === 'code_rag').problems = ['model_missing', 'device_conflict'];
+  await withDom(server, { role: 'admin', hash: '#/ai/who', handler: makeHandler({ slots: () => body }) }, async (d) => {
+    await openAiWho(d);
+    await d.waitFor(() => d.q('[data-slot-row="code_rag"]'), { what: 'the code row' });
+    assert.equal(placementNotices(d, 'code_rag').length, 1, 'one placement notice');
+    assert.ok(d.q('[data-slot-conflict="code_rag"] [data-slot-problem="device_conflict"]'), 'the conflict notice');
+    const box = d.q('[data-slot-row="code_rag"] [data-slot-problems]');
+    assert.ok(box && box.querySelector('[data-slot-problem="model_missing"]'), 'the other problem keeps its box');
+    assert.equal(box.querySelector('[data-slot-problem="device_conflict"]'), null, 'the conflict is not repeated in the box');
+    assert.equal(d.q('[data-slot-force="code_rag"]'), null);
+  });
+});
+
+test('a problem code this screen does not know (or a non-text entry) reads as a general line, never a raw code or an empty line, and nothing breaks', async () => {
+  const body = adminBody();
+  body.slots.find((r) => r.slot === 'creative').problems = ['brand_new_problem', 42, ''];
+  const errors = [];
+  await withDom(server, { role: 'admin', hash: '#/ai/who', handler: makeHandler({ slots: () => body }) }, async (d) => {
+    d.w.addEventListener('error', (e) => errors.push(e.message));
+    await openAiWho(d);
+    await d.waitFor(() => d.qa('[data-slot-row]').length === 9, { what: 'nine slot rows' });
+    const box = d.q('[data-slot-row="creative"] [data-slot-problems]');
+    assert.ok(box, 'the problem box');
+    const lines = [...box.querySelectorAll('[data-slot-problem]')];
+    assert.deepEqual(lines.map((l) => l.getAttribute('data-slot-problem')), ['brand_new_problem'], 'only the text code is kept');
+    assert.match(lines[0].textContent, /Something about this slot needs a look/);
+    assert.ok(!/brand_new_problem/.test(d.text()), 'the raw code is never shown');
+    assert.equal(d.q('[data-slot-row="creative"] [data-slot-unavailable], [data-slot-row="creative"] [data-slot-conflict]'), null, 'no placement notice');
+    assert.deepEqual(errors, []);
+  });
+});
+
 test('another refused save (400 kind_mismatch) still shows its own error line and no placement notice', async () => {
   await withDom(server, { role: 'admin', hash: '#/ai/who', handler: makeHandler({ put: () => json({ error: 'x', code: 'kind_mismatch', slot: 'code_rag', field: 'modelId' }, 400) }) }, async (d) => {
     await openAiWho(d);

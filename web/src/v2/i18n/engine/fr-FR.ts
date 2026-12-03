@@ -663,6 +663,8 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "ai.slots.problem.provider_disabled": "Le fournisseur choisi est désactivé.",
   "ai.slots.problem.model_missing": "Le modèle choisi n’est plus chez ce fournisseur.",
   "ai.slots.problem.device_unavailable": "Le moteur ne propose pas cet emplacement pour le moment, donc le chat l’ignore et utilise la liste de relais.",
+  "ai.slots.problem.device_conflict": "Un autre emplacement utilise déjà cette position, donc le chat ignore cet emplacement et utilise la liste de relais.",
+  "ai.slots.problem.unknown": "Quelque chose dans cet emplacement demande une vérification, donc le chat l’ignore pour l’instant.",
   "ai.slots.problem.cloud_hold": "Le cloud n’est pas autorisé sur ce serveur, donc ceci est ignoré.",
   "ai.slots.error.unknown_provider": "Ce fournisseur n’est pas disponible.",
   "ai.slots.error.provider_disabled": "Ce fournisseur est désactivé. Activez-le d’abord dans Fournisseurs.",

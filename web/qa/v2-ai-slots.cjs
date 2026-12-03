@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Playwright verification + screenshots for the "Who answers what" slot editor (plan 2026-12-03-9slot-autorouter) at 1280x800 and 390x844 (touch), light
 // and dark: edit, save, conflict (an edit "elsewhere" via POST /api/qa-slots-bump), reset, device_unavailable with Save anyway (?force=1), a damaged
-// slots file (POST /api/qa-slots-damage, then Reset all), and the member's read-only list with a row whose answeredBy is null. Runs the stub with
+// slots file (POST /api/qa-slots-damage, then Reset all), device_conflict (POST /api/qa-slots-conflict: two always-loaded slots on one card, noevia-rs#890)
+// as one notice per row with no Save anyway, and the member's read-only list with a row whose answeredBy is null and the clashing rows unavailable. Runs the stub with
 // QA_SLOTS=1, which follows the real routes (noevia-rs#882).
 //   npm run build && QA_SHOTS=<dir> node qa/v2-ai-slots.cjs
 'use strict';
@@ -167,6 +168,25 @@ async function runViewport(browser, opts) {
     await p.locator('[data-slot-row]').nth(8).waitFor({ state: 'attached', timeout: 15000 });
     check(await p.locator('[data-slots-damaged]').count() === 0, `${tag}: Reset all clears the damaged notice`);
     check(await p.locator('[data-slot-reset]').count() === 0, `${tag}: every slot is back to its default`);
+
+    // device_conflict (noevia-rs#890): Code and documents lands on Everyday answers' card without a slot write, so both rows read the problem on the
+    // next read. Wait on the conflict notice, which only exists after the change (nothing on the page has it before).
+    check(await p.locator('[data-slot-conflict]').count() === 0, `${tag}: no conflict before`);
+    await api('/api/qa-slots-conflict');
+    await p.reload();
+    await p.locator('[data-slot-conflict="code_rag"]').waitFor({ state: 'visible', timeout: 15000 });
+    for (const slot of ['fast_worker', 'code_rag']) {
+      const row = p.locator(`[data-slot-row="${slot}"]`);
+      const conflict = row.locator(`[data-slot-conflict="${slot}"]`);
+      check(await conflict.count() === 1 && (await conflict.textContent()).includes('Another slot already uses that placement, so chat skips this slot'), `${tag}: ${slot}: device_conflict in plain words`);
+      check(await conflict.locator(`[data-slot-choose-lane="${slot}"]`).count() === 1 && await row.locator('[data-slot-force]').count() === 0, `${tag}: ${slot}: "Choose where it runs", no Save anyway`);
+      check(await row.locator('[data-slot-problems], [data-slot-error], [data-slot-unavailable]').count() === 0, `${tag}: ${slot}: one notice, no second message`);
+    }
+    await p.locator('[data-slot-row="code_rag"]').scrollIntoViewIfNeeded();
+    await shot(p, `device-conflict-${tag}`);
+    await touchTargets(p, 'device_conflict');
+    await tap(p.locator('[data-slot-choose-lane="code_rag"]'));
+    check(await p.locator('[data-slot-pin="code_rag"]').isVisible() && await p.locator('[data-slot-pin="code_rag"]').evaluate((e) => e === document.activeElement), `${tag}: "Choose where it runs" opens and focuses the Runs on choice`);
     await ctx.close();
   }
 
@@ -184,6 +204,24 @@ async function runViewport(browser, opts) {
     check((await gone.locator('[data-slot-answer="unavailable"]').textContent()) === 'Not available to you', `${tag}: answeredBy null reads "Not available to you"`);
     await gone.scrollIntoViewIfNeeded();
     await shot(p, `member-null-${tag}`);
+    // The clashing rows: members get no problem codes, only the state, which reads Unavailable (routing skips them).
+    const clash = p.locator('[data-slot-member-row="code_rag"] [data-slot-state="unavailable"]');
+    await clash.waitFor({ state: 'visible', timeout: 15000 });
+    check((await clash.textContent()).includes('Unavailable') && await p.locator('[data-slot-member-row="fast_worker"] [data-slot-state="unavailable"]').count() === 1, `${tag}: member sees the clashing rows as Unavailable`);
+    check(!/device_conflict/.test(await p.locator('[data-slots-member]').textContent()), `${tag}: member list shows no raw code`);
+    await p.locator('[data-slot-member-row="code_rag"]').scrollIntoViewIfNeeded();
+    await shot(p, `member-conflict-${tag}`);
+    await ctx.close();
+  }
+
+  // ── Administrator: put the conflict right (Reset Code and documents), so the next viewport starts from the defaults ──
+  {
+    const { ctx, p } = await newPage(browser, opts, 'qa-v2');
+    await p.goto(`${BASE}/ui-v2.html#/ai/who`);
+    await p.locator('[data-slot-reset="code_rag"]').waitFor({ state: 'visible', timeout: 15000 });
+    await tap(p.locator('[data-slot-reset="code_rag"]'));
+    await p.locator('[data-slot-conflict="code_rag"]').waitFor({ state: 'detached', timeout: 10000 });
+    check(await p.locator('[data-slot-conflict]').count() === 0, `${tag}: moving one slot clears the conflict on both rows`);
     await ctx.close();
   }
 }

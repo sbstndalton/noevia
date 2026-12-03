@@ -214,13 +214,12 @@ test('an assistant deleted somewhere else: saving returns to the list instead of
   });
 });
 
-test('a message to an assistant starts a chat in its project; its chats and its Spaces are listed and open', async () => {
+test('a message to an assistant whose project is not hidden starts a chat in its project; its ongoing conversation and its Spaces open', async () => {
   const world = makeWorld();
   await withDom(server, opts(world, { hash: '#/assistants/cw1' }), async (d) => {
     await mountShell(d);
-    assert.match(d.text(), /Chats with Writer/);
-    assert.match(d.text(), /Tidy the notes/);
-    assert.match(d.text(), /Plan the week/);
+    // noevia-rs#896: the page lists no project chats (an assistant's real project is hidden and server-owned); its one conversation opens from here.
+    assert.doesNotMatch(d.text(), /Chats with Writer/);
     const box = d.q('textarea[aria-label="Message"]');
     assert.ok(box, 'the message box is there');
     await d.setValue(box, 'Please tidy my notes.');
@@ -234,8 +233,8 @@ test('a message to an assistant starts a chat in its project; its chats and its 
   });
   await withDom(server, opts(world, { hash: '#/assistants/cw1' }), async (d) => {
     await mountShell(d);
-    await d.click(d.byText('main button', 'Plan the week'));
-    assert.equal(d.w.location.hash, '#/chat/ch2');
+    await d.click(d.byText('main button', 'Open the ongoing conversation'));
+    assert.equal(d.w.location.hash, '#/chat/ch1');
   });
   await withDom(server, opts(world, { hash: '#/assistants/cw1' }), async (d) => {
     await mountShell(d);

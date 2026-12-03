@@ -21,6 +21,8 @@ function makeWorld({ spaces = true, assistants = true, workspace } = {}) {
   w.handler = (rel, method, body) => {
     const u = new URL(rel, 'http://x'); const p = u.pathname;
     if (p === '/api/workspace') return w.workspace;
+    // Like noevia-rs (sbstndalton/noevia#2446): an assistant's hidden backing project is named by no /api/projects route.
+    if (/^\/api\/projects\/specialist-/.test(p)) { w.calls.push({ method, url: rel, body }); return json({ error: 'no such project' }, 404); }
     const pc = /^\/api\/projects\/([^/]+)\/chats$/.exec(p);
     if (pc && method === 'GET') {
       const proj = (w.workspace.projects || []).find((x) => x.id === decodeURIComponent(pc[1]));

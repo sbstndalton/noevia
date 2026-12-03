@@ -663,6 +663,8 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "ai.slots.problem.provider_disabled": "Den valda leverantören är avstängd.",
   "ai.slots.problem.model_missing": "Den valda modellen finns inte längre hos leverantören.",
   "ai.slots.problem.device_unavailable": "Motorn erbjuder inte den placeringen just nu, så chatten hoppar över den här platsen och använder överlämningslistan.",
+  "ai.slots.problem.device_conflict": "En annan plats använder redan den placeringen, så chatten hoppar över den här platsen och använder överlämningslistan.",
+  "ai.slots.problem.unknown": "Något med den här platsen behöver ses över, så chatten hoppar över den tills vidare.",
   "ai.slots.problem.cloud_hold": "Moln är inte tillåtet på den här servern, så detta hoppas över.",
   "ai.slots.error.unknown_provider": "Den leverantören är inte tillgänglig.",
   "ai.slots.error.provider_disabled": "Den leverantören är avstängd. Slå på den under Leverantörer först.",

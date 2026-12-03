@@ -7,12 +7,14 @@ import {
   fetchSlots,
   fetchSlotsStatus,
   isAdminSlotsView,
+  isKnownSlotProblem,
   isSlotsDamaged,
   isSlotsMissing,
   isStaleGeneration,
   resetAllSlots,
   resetSlot,
   saveSlot,
+  slotProblemsOf,
   SlotsRequestError,
   type AdminSlotRow,
   type AdminSlotsView,
@@ -22,7 +24,6 @@ import {
   type SlotLane,
   type SlotPatch,
   type SlotPolicy,
-  type SlotProblem,
   type SlotResidency,
   type SlotState,
   type SlotStatusRow,
@@ -360,9 +361,14 @@ function AdminRow({ row, rows, draft, dirty, providers, statusById, state, devic
   };
   const num = (v: string): number => (v.trim() === '' ? 0 : Number(v));
   const disabled = busy || locked;
-  // device_unavailable, from the stored row or from a refused save, is one notice with its ways out; other problems keep their own box.
-  const unavailable = canForce || row.problems.includes('device_unavailable');
-  const otherProblems = row.problems.filter((p) => p !== 'device_unavailable');
+  // A placement problem (device_unavailable, from the stored row or from a refused save; device_conflict, another resident slot on the same card)
+  // is one notice with its ways out. Only an unavailable placement can be saved anyway: a conflict has to be moved. Other problems keep their own
+  // box, and a code this screen has no words for reads as a general line (never the raw code).
+  const problems = slotProblemsOf(row);
+  const unavailable = canForce || problems.includes('device_unavailable');
+  const conflict = problems.includes('device_conflict');
+  const placement = [...(unavailable ? ['device_unavailable' as const] : []), ...(conflict ? ['device_conflict' as const] : [])];
+  const otherProblems = problems.filter((p) => p !== 'device_unavailable' && p !== 'device_conflict');
 
   return (
     <li data-slot-row={slot} className="flex min-w-0 flex-col gap-3 rounded-lg bg-surface p-4">
@@ -405,12 +411,15 @@ function AdminRow({ row, rows, draft, dirty, providers, statusById, state, devic
         </div>
       </div>
 
-      {unavailable && (
-        <div data-slot-unavailable={slot} role={canForce ? 'alert' : 'status'} className="flex min-w-0 flex-col gap-2 rounded-md bg-warning/10 p-2.5 text-sm text-fg">
-          <p data-slot-problem="device_unavailable" className="flex min-w-0 items-start gap-2">
-            <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" strokeWidth={2} />
-            <span className="min-w-0 break-words">{t('ai.slots.problem.device_unavailable')}</span>
-          </p>
+      {placement.length > 0 && (
+        <div data-slot-unavailable={unavailable ? slot : undefined} data-slot-conflict={conflict ? slot : undefined} role={canForce ? 'alert' : 'status'}
+          className="flex min-w-0 flex-col gap-2 rounded-md bg-warning/10 p-2.5 text-sm text-fg">
+          {placement.map((p) => (
+            <p key={p} data-slot-problem={p} className="flex min-w-0 items-start gap-2">
+              <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" strokeWidth={2} />
+              <span className="min-w-0 break-words">{t(`ai.slots.problem.${p}` as const)}</span>
+            </p>
+          ))}
           <div className="flex flex-wrap items-center gap-2 pl-6">
             <Button type="button" size="sm" variant="secondary" data-slot-choose-lane={slot} disabled={disabled}
               onClick={() => {
@@ -433,7 +442,7 @@ function AdminRow({ row, rows, draft, dirty, providers, statusById, state, devic
           {otherProblems.map((p) => (
             <p key={p} data-slot-problem={p} className="flex min-w-0 items-start gap-2">
               <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" strokeWidth={2} />
-              <span className="min-w-0 break-words">{t(`ai.slots.problem.${p as SlotProblem}` as const)}</span>
+              <span className="min-w-0 break-words">{isKnownSlotProblem(p) ? t(`ai.slots.problem.${p}` as const) : t('ai.slots.problem.unknown')}</span>
             </p>
           ))}
           <p className="text-xs text-fg-muted">{t('ai.slots.problemsNote')}</p>

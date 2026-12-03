@@ -663,6 +663,8 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "ai.slots.problem.provider_disabled": "Der gewählte Anbieter ist ausgeschaltet.",
   "ai.slots.problem.model_missing": "Das gewählte Modell ist bei diesem Anbieter nicht mehr vorhanden.",
   "ai.slots.problem.device_unavailable": "Die Engine bietet diese Platzierung gerade nicht an, daher überspringt der Chat diesen Platz und nutzt stattdessen die Übergabeliste.",
+  "ai.slots.problem.device_conflict": "Ein anderer Platz nutzt diese Platzierung bereits, daher überspringt der Chat diesen Platz und nutzt stattdessen die Übergabeliste.",
+  "ai.slots.problem.unknown": "Mit diesem Platz stimmt etwas nicht, daher überspringt der Chat ihn vorerst.",
   "ai.slots.problem.cloud_hold": "Cloud ist auf diesem Server nicht erlaubt, daher wird dies übersprungen.",
   "ai.slots.error.unknown_provider": "Dieser Anbieter ist nicht verfügbar.",
   "ai.slots.error.provider_disabled": "Dieser Anbieter ist ausgeschaltet. Schalte ihn zuerst unter Anbieter ein.",

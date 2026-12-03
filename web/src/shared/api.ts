@@ -588,14 +588,6 @@ export async function setAutoRoles(roles: AutoRoles): Promise<{ configured: bool
 /** A whole-list chat save; `skipped` lists ids another list holds, which were not saved (#765). */
 export type ListSaveResult = { ok: true; skipped?: string[] };
 
-export async function fetchProjectChats(projectId: string, signal?: AbortSignal): Promise<ChatMeta[]> {
-  const url = `/api/projects/${encodeURIComponent(projectId)}/chats`;
-  const res = await apiFetch(url, { signal });
-  if (!res.ok) throw await failureFromResponse(res, `GET ${url} failed`);
-  const data = await res.json() as { chats?: ChatMeta[] };
-  return Array.isArray(data?.chats) ? data.chats : [];
-}
-
 export function saveProjectChats(projectId: string, chats: ChatMeta[]): Promise<ListSaveResult> {
   return postJson(`/api/projects/${encodeURIComponent(projectId)}/chats`, { chats });
 }
