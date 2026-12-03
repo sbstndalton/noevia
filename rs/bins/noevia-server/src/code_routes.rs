@@ -118,7 +118,7 @@ const ON_A_MACHINE: &str = "The Code role runs on an inference machine, which th
 const BODY_LIMIT: usize = 1024 * 1024;
 
 /// The deployment's Code configuration, as core index.cjs and code-acp.cjs read it.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Settings {
     pub repos: String,
     pub harness_name: Option<String>,
@@ -134,6 +134,28 @@ pub struct Settings {
     pub verify_endpoint: Option<String>,
     /// Track R11: what the front's own engine facts read of the environment (code_facts.rs).
     pub facts: crate::code_facts::Settings,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A `http://user:pass@host` sandbox or verifier address must not reach a log through Debug (#838,
+        // the class of noevia#2796).
+        let shown = |e: &Option<String>| e.clone().map(engine_facts::provider::without_userinfo);
+        f.debug_struct("Settings")
+            .field("repos", &self.repos)
+            .field("harness_name", &self.harness_name)
+            .field("harness_version", &self.harness_version)
+            .field("endpoint", &shown(&self.endpoint))
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("tree_root", &self.tree_root)
+            .field("harness_user", &self.harness_user)
+            .field("path", &self.path)
+            .field("lang", &self.lang)
+            .field("verify_endpoint", &shown(&self.verify_endpoint))
+            .field("facts", &self.facts)
+            .finish()
+    }
 }
 
 impl Settings {
@@ -1284,6 +1306,42 @@ mod tests {
     use super::*;
 
     const T: &str = "0123abcd-0123-4abc-8def-0123456789ab";
+
+    /// #838: the Debug of the Code settings never prints credentials in the sandbox or verifier address
+    /// (the class of noevia#2796).
+    #[test]
+    fn debug_strips_the_userinfo_of_the_endpoints() {
+        let env = std::collections::HashMap::from([
+            (
+                "CODE_HARNESS_ENDPOINT",
+                "http://qa-user:qa-secret@sandbox.test:7070/acp",
+            ),
+            (
+                "CODE_VERIFY_ENDPOINT",
+                "https://qa-verifier:qa-verify-secret@verify.test/v1",
+            ),
+        ]);
+        let settings = Settings::from_lookup(&|k: &str| env.get(k).map(|v| (*v).to_owned()));
+        let shown = format!("{settings:?}");
+        for secret in ["qa-user", "qa-secret", "qa-verifier", "qa-verify-secret"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        assert!(shown.contains("sandbox.test:7070/acp"), "{shown}");
+        assert!(shown.contains("verify.test/v1"), "{shown}");
+        // The settings themselves keep the address as given: only Debug strips it.
+        assert_eq!(
+            settings.endpoint.as_deref(),
+            Some("http://qa-user:qa-secret@sandbox.test:7070/acp")
+        );
+        // A socket path or an address with no userinfo prints as it is.
+        let plain = Settings {
+            endpoint: Some("/run/qa-sandbox.sock".to_owned()),
+            verify_endpoint: Some("http://verify.test/v1".to_owned()),
+            ..Settings::default()
+        };
+        let shown = format!("{plain:?}");
+        assert!(shown.contains("/run/qa-sandbox.sock") && shown.contains("http://verify.test/v1"));
+    }
 
     #[test]
     fn the_actions_are_cores_pattern_less_the_reads() {
