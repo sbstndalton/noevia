@@ -120,6 +120,7 @@ const NEXTCLOUD_APPS: [(&str, &str); 5] = [
 ];
 const FILES_WORDS: &str = r"files?|folders?|director(?:y|ies)|documents?|docs";
 const WIKIPEDIA: &str = r"\bwikipedia\b";
+const DIARY: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|diary|journal|yesterday\s+i|last\s+(?:week|month)\s+i)\b";
 
 /// The JS sources as written here, by the name of the constant in tools-mode.cjs (`WEB_RE` joined
 /// as `new RegExp` joins it), for the recording's check against the pinned module;
@@ -160,6 +161,7 @@ struct Patterns {
     files_bare: Regex,
     files_possessive: Regex,
     wikipedia: Regex,
+    diary: Regex,
 }
 
 /// A JS source compiled as [`js_regex`] translates it.
@@ -183,6 +185,7 @@ fn patterns() -> Option<&'static Patterns> {
             files_bare: compile(&bare(FILES_WORDS))?,
             files_possessive: compile(&possessive(FILES_WORDS))?,
             wikipedia: compile(WIKIPEDIA)?,
+            diary: compile(DIARY)?,
         })
     })
     .as_ref()
@@ -270,7 +273,12 @@ pub fn automatic_boxes_for(message: &str) -> Vec<&'static str> {
     if p.wikipedia.is_match(&lower) {
         out.push("offline-wikipedia");
     }
-    let private = out.iter().any(|id| id.starts_with("nextcloud-"));
+    if p.diary.is_match(&lower) {
+        out.push("diary");
+    }
+    let private = out
+        .iter()
+        .any(|id| id.starts_with("nextcloud-") || *id == "diary");
     let web = if private {
         p.explicit_web.is_match(&lower)
     } else {
@@ -313,15 +321,24 @@ pub fn automatic_eligible(b: &Toolbox, a: &Additions<'_>) -> bool {
 /// carried })` with `max` = [`MAX_ADDED`].
 pub fn automatic_additions(message: &str, a: &Additions<'_>) -> Vec<String> {
     let own = automatic_boxes_for(message);
-    let private_turn = own.iter().any(|id| id.starts_with("nextcloud-"))
-        || a.base.iter().any(|id| id.starts_with("nextcloud-"));
+    let private_turn = own
+        .iter()
+        .any(|id| id.starts_with("nextcloud-") || *id == "diary")
+        || a.base
+            .iter()
+            .any(|id| id.starts_with("nextcloud-") || id == "diary");
+    let carry_diary = a.private_data && a.carried.iter().any(|id| id == "diary");
     let keep: Vec<&str> = if private_turn {
-        Vec::new()
+        if carry_diary {
+            vec!["diary"]
+        } else {
+            Vec::new()
+        }
     } else {
         a.carried
             .iter()
             .map(String::as_str)
-            .filter(|id| PUBLIC_BOXES.contains(id))
+            .filter(|id| PUBLIC_BOXES.contains(id) || (a.private_data && *id == "diary"))
             .collect()
     };
     let mut out: Vec<String> = Vec::new();
@@ -378,6 +395,30 @@ pub fn carried_public_boxes(history: &[Entry], boxes: &[Toolbox]) -> Vec<String>
     out
 }
 
+/// Local-only follow-up carry: `true` if the last `CARRY_USER_TURNS` user turns used `diary_*`
+/// tools or matched `diary`.
+pub fn carried_local_diary(history: &[Entry], boxes: &[Toolbox]) -> bool {
+    let mut users = 0;
+    for h in history.iter().rev() {
+        if users >= CARRY_USER_TURNS {
+            break;
+        }
+        if h.role == "user" {
+            users += 1;
+            if automatic_boxes_for(&h.content).contains(&"diary") {
+                return true;
+            }
+        } else if h.role == "tool" || h.role == "function" {
+            let name = h.name.as_deref().unwrap_or_default();
+            if name.starts_with("diary_") || boxes.iter().any(|b| b.id == "diary" && b.offers(name))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// `orderWithAdditions(ids, added, head)`: the head boxes, then the additions, then the rest.
 pub fn order_with_additions(ids: &[String], added: &[String], head: &[&str]) -> Vec<String> {
     let is_added = |id: &String| added.contains(id);
@@ -418,5 +459,87 @@ mod tests {
         assert!(automatic_boxes_for("LOOK UP qa").contains(&"web-search"));
         assert!(automatic_boxes_for("my\u{feff}notes").contains(&"nextcloud-notes"));
         assert!(!automatic_boxes_for("my\u{85}notes").contains(&"nextcloud-notes"));
+    }
+
+    #[test]
+    fn diary_automatic_boxes_and_private_guard() {
+        assert!(automatic_boxes_for("What happened in my diary in September?").contains(&"diary"));
+        assert!(automatic_boxes_for("check my dairy from last month").contains(&"diary"));
+        assert!(automatic_boxes_for("read my journal").contains(&"diary"));
+        assert!(automatic_boxes_for("what did yesterday I do?").contains(&"diary"));
+        assert!(automatic_boxes_for("what did last week I write?").contains(&"diary"));
+        assert!(automatic_boxes_for("what did last month I note?").contains(&"diary"));
+
+        let latest_diary = automatic_boxes_for("What is the latest in my diary?");
+        assert!(latest_diary.contains(&"diary"));
+        assert!(!latest_diary.contains(&"web-search"));
+    }
+
+    #[test]
+    fn diary_local_carry_respects_turns_and_privacy() {
+        let mk_entry = |role: &str, content: &str, name: Option<&str>| Entry {
+            role: role.to_string(),
+            content: content.to_string(),
+            name: name.map(str::to_string),
+            applied: false,
+            declined: false,
+            target: None,
+            args: None,
+        };
+        let boxes = vec![Toolbox {
+            id: "diary".to_string(),
+            label: "diary".to_string(),
+            source: "builtin".to_string(),
+            in_app: true,
+            server: None,
+            tools: vec![JValue::obj([(
+                "function",
+                JValue::obj([("name", JValue::Str("diary_read_month".to_string()))]),
+            )])],
+            reads: vec!["diary_read_month".to_string()],
+        }];
+        let mut history = vec![
+            mk_entry("user", "check entries", None),
+            mk_entry("tool", "ok", Some("diary_read_month")),
+            mk_entry("user", "summarize", None),
+            mk_entry("user", "list all the people mentioned", None),
+        ];
+        // 2 turns after the diary tool call (3 user turns in history total) -> carried.
+        assert!(carried_local_diary(&history, &boxes));
+
+        // 4 turns after (add 2 more user turns so the diary call is 4+ turns ago) -> drops.
+        history.push(mk_entry("user", "another question", None));
+        history.push(mk_entry("user", "yet another question", None));
+        assert!(!carried_local_diary(&history, &boxes));
+
+        // Non-private chat never carries or adds diary.
+        let is_write = |_: &str| false;
+        let ready = |_: &Toolbox| true;
+        let carried = vec!["diary".to_string()];
+        let cloud_added = automatic_additions(
+            "list all the people mentioned",
+            &Additions {
+                base: &[],
+                boxes: &boxes,
+                is_write: &is_write,
+                ready: &ready,
+                private_data: false,
+                carried: &carried,
+            },
+        );
+        assert!(!cloud_added.iter().any(|id| id == "diary"));
+
+        let local_added = automatic_additions(
+            "list all the people mentioned",
+            &Additions {
+                base: &[],
+                boxes: &boxes,
+                is_write: &is_write,
+                ready: &ready,
+                private_data: true,
+                carried: &carried,
+            },
+        );
+        assert!(local_added.iter().any(|id| id == "diary"));
     }
 }

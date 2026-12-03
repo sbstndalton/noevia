@@ -96,6 +96,16 @@ async fn goldens(policy: docling_service::Policy) {
         } else {
             serde_json::Value::String(String::from_utf8(response[split + 4..].to_vec()).unwrap())
         };
+        let mut body = body;
+        if let Some(worker) = body.as_object_mut().and_then(|o| o.remove("worker")) {
+            // noevia#2244: the worker heartbeat is the native service's own addition to /health (the
+            // recorded Python service has none); between requests it says no conversion is active.
+            assert_eq!(
+                worker,
+                serde_json::json!({"active": false, "idleMs": null}),
+                "case {count}"
+            );
+        }
         let mut expected = case["expected"].clone();
         if policy == docling_service::Policy::Rust {
             // The recorded stand-in echoes any asked range, even pages past the document's own count;

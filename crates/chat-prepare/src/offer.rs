@@ -221,7 +221,10 @@ pub fn select(t: &ToolTurn<'_>) -> Selection {
     let is_write = |n: &str| t.writes.is_write(n);
     let mut added = Vec::new();
     if automatic_tools && !t.compact_only {
-        let carried = tools_mode::carried_public_boxes(t.history, t.boxes);
+        let mut carried = tools_mode::carried_public_boxes(t.history, t.boxes);
+        if t.local && tools_mode::carried_local_diary(t.history, t.boxes) {
+            carried.push("diary".to_string());
+        }
         let base = request_toolboxes(t, &[]);
         added = tools_mode::automatic_additions(
             t.message,
@@ -378,15 +381,25 @@ impl From<NameNotText> for Refused {
 /// Step 3: the routed selection resolved for the answering model.
 pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Offer, Refused> {
     let mut routing = routing(t, sel, o.ranked.as_deref());
-    if routing.routed && !sel.added.is_empty() {
+    let mut pinned = sel.added.clone();
+    if sel.automatic_tools
+        && !t.compact_only
+        && sel.selected.iter().any(|id| id == "diary")
+        && (tools_mode::automatic_boxes_for(t.message).contains(&"diary")
+            || (t.local && tools_mode::carried_local_diary(t.history, t.boxes)))
+        && !pinned.iter().any(|id| id == "diary")
+    {
+        pinned.push("diary".to_string());
+    }
+    if routing.routed && !pinned.is_empty() {
         let mut all = routing.ids.clone();
         all.extend(
-            sel.added
+            pinned
                 .iter()
                 .filter(|id| !routing.ids.contains(id))
                 .cloned(),
         );
-        let ids = tools_mode::order_with_additions(&all, &sel.added, &HEAD);
+        let ids = tools_mode::order_with_additions(&all, &pinned, &HEAD);
         routing.narrowed = ids.len() < sel.selected.len();
         routing.ids = ids;
     }
@@ -438,7 +451,7 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
             active_tools.push(more);
         }
     }
-    let scope_ids = if routing.narrowed || (!sel.added.is_empty() && routing.routed) {
+    let scope_ids = if routing.narrowed || (!pinned.is_empty() && routing.routed) {
         Some(&routing.ids)
     } else if !sel.added.is_empty() {
         Some(&sel.selected)
