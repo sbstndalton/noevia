@@ -579,3 +579,103 @@ fn put_stop(rec: &mut Map<String, Value>, prefix: &str, report: &StopReport) {
         rec.insert(format!("{prefix}_{k}"), v);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    /// A synthetic process in its own group (`sleep`), killed and reaped on drop.
+    struct Stranger(std::process::Child);
+
+    impl Stranger {
+        fn spawn() -> Stranger {
+            Stranger(
+                std::process::Command::new("sleep")
+                    .arg("30")
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+        fn pgid(&self) -> i32 {
+            i32::try_from(self.0.id()).unwrap()
+        }
+    }
+
+    impl Drop for Stranger {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn router(dir: &std::path::Path) -> Router {
+        let cfg = Config::parse(
+            &format!(
+                "[router]\nlogdir = \"{}\"\n[[models]]\nname = \"idle\"\ncmd = \"exec sleep 30\"\nproxy = \"http://127.0.0.1:9\"\nhealth = \"none\"\nstop_timeout = 2\n",
+                dir.display()
+            ),
+            dir,
+        )
+        .unwrap();
+        Router::new(cfg).unwrap()
+    }
+
+    /// A stuck group recorded for `pgid` whose processes have all died since; the number now
+    /// belongs to someone else.
+    fn dead_group_with_pgid(pgid: i32) -> i32 {
+        pgid
+    }
+
+    /// The live group `pgid`, as a stop that saw it outlive SIGKILL records it.
+    fn live_group(pgid: i32) -> i32 {
+        pgid
+    }
+
+    /// noevia#2447: a stuck group's pgid, reused by an unrelated process group, must not refuse
+    /// starts.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reused_pgid_does_not_block_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = router(dir.path());
+        let stranger = Stranger::spawn();
+        r.inner
+            .state()
+            .stuck_groups
+            .push(dead_group_with_pgid(stranger.pgid()));
+        let lease = r.acquire(0).await;
+        let ok = lease.is_ok();
+        drop(lease);
+        r.shutdown().await;
+        assert!(
+            ok,
+            "a reused pgid refused the start: {:?}",
+            r.status()["history"]
+        );
+        assert!(r.status()["stuck_process_groups"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    /// A group that really outlived SIGKILL still refuses starts until it is gone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_stuck_group_still_blocks_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = router(dir.path());
+        let stuck = Stranger::spawn();
+        r.inner
+            .state()
+            .stuck_groups
+            .push(live_group(stuck.pgid()));
+        let err = match r.acquire(0).await {
+            Ok(_) => panic!("started beside a live stuck group"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("outlived SIGKILL"), "{err}");
+        drop(stuck);
+        r.shutdown().await;
+    }
+}
