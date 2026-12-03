@@ -236,6 +236,16 @@ impl Store {
         })
     }
 
+    /// STUB (before-state of noevia-rs#862): replaced by the fix.
+    pub fn raise_write_fence(&self) -> bool {
+        false
+    }
+
+    /// STUB (before-state of noevia-rs#862): replaced by the fix.
+    pub async fn send_write_fence(&self) -> bool {
+        true
+    }
+
     /// `commit(candidate, { backup })`.
     pub async fn commit(&self, c: &Candidate, backup: bool) -> Result<(), IniError> {
         self.commit_if(c, backup, std::sync::Arc::new(|| true))
@@ -896,5 +906,111 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A synthetic model-loader with the fence protocol: a fence raises the floor of its epoch, a
+    /// write fenced below the floor of its epoch is refused. Each write waits for `go` once it
+    /// has arrived, so a test can land a preemption while the write is on its way.
+    #[derive(Default)]
+    struct FencedLoader {
+        floor: std::sync::Mutex<Option<(String, u64)>>,
+        arrived: tokio::sync::Notify,
+        go: tokio::sync::Notify,
+    }
+
+    async fn fenced_loader(file: PathBuf) -> (String, std::sync::Arc<FencedLoader>) {
+        use axum::{body::Bytes, http::StatusCode, routing::post, routing::put, Router};
+        let loader = std::sync::Arc::new(FencedLoader::default());
+        let app = Router::new()
+            .route(
+                "/api/v1/models-ini/fence",
+                post({
+                    let loader = std::sync::Arc::clone(&loader);
+                    move |body: Bytes| async move {
+                        let b: Value = serde_json::from_slice(&body).unwrap();
+                        let epoch = b["epoch"].as_str().unwrap().to_owned();
+                        let generation = b["generation"].as_u64().unwrap();
+                        let mut floor = loader.floor.lock().unwrap();
+                        let raised = match floor.take() {
+                            Some((e, g)) if e == epoch => (e, g.max(generation)),
+                            _ => (epoch, generation),
+                        };
+                        *floor = Some(raised);
+                        (StatusCode::OK, r#"{"ok":true}"#)
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/models-ini",
+                put({
+                    let loader = std::sync::Arc::clone(&loader);
+                    move |body: Bytes| async move {
+                        loader.arrived.notify_one();
+                        loader.go.notified().await;
+                        let b: Value = serde_json::from_slice(&body).unwrap();
+                        let stale = match (&b["fence"], &*loader.floor.lock().unwrap()) {
+                            (Value::Object(f), Some((epoch, floor))) => {
+                                f["epoch"].as_str() == Some(epoch.as_str())
+                                    && f["generation"].as_u64().unwrap() < *floor
+                            }
+                            _ => false,
+                        };
+                        if stale {
+                            return (StatusCode::CONFLICT, r#"{"detail":"fenced"}"#);
+                        }
+                        std::fs::write(&file, b["text"].as_str().unwrap()).unwrap();
+                        (StatusCode::OK, r#"{"ok":true}"#)
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (url, loader)
+    }
+
+    /// noevia-rs#862: a preemption that lands after a fenced model-loader write passed its check,
+    /// while the write is on its way, writes nothing: the write carries the fence generation read
+    /// before the check, and the model-loader, told the raised fence before the watchdog unloads,
+    /// refuses it. A write checked after the preemption carries the raised generation and lands.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_preemption_after_the_check_writes_nothing_through_the_model_loader() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("models.ini");
+        let before = "[a]\nmodel = /models/a.gguf\n";
+        std::fs::write(&file, before).unwrap();
+        let (url, loader) = fenced_loader(file.clone()).await;
+        let s = Store::new(file.clone(), Some(LoaderWriter::new(&url, None).unwrap()));
+        let snap = s.snapshot().unwrap();
+        let c = Candidate {
+            base_revision: snap.revision.clone(),
+            text: "[a]\nmodel = /models/a.gguf\nctx-size = 4096\n".into(),
+            before: snap.text.clone(),
+        };
+        let write = |s: &Store| {
+            let (s, c) = (s.clone(), c.clone());
+            tokio::spawn(async move { s.commit_if(&c, true, std::sync::Arc::new(|| true)).await })
+        };
+        let first = write(&s);
+        loader.arrived.notified().await;
+        // The memory watchdog preempts the hold now, then tells the model-loader before it unloads.
+        let raised = s.raise_write_fence();
+        let sent = s.send_write_fence().await;
+        loader.go.notify_one();
+        let result = first.await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            before,
+            "the preempted write landed"
+        );
+        assert_eq!(result.unwrap_err().status, 409);
+        assert!(raised && sent, "raised={raised} sent={sent}");
+        let second = write(&s);
+        loader.arrived.notified().await;
+        loader.go.notify_one();
+        second.await.unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), c.text);
     }
 }

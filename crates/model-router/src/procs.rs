@@ -71,9 +71,17 @@ pub struct StuckGroup {
 
 impl StuckGroup {
     pub fn snapshot(pgid: i32) -> StuckGroup {
+        match members(pgid) {
+            Some(ms) => StuckGroup::with_members(pgid, ms),
+            None => StuckGroup::unreadable(pgid),
+        }
+    }
+
+    /// A group whose members could not be listed (`/proc` unreadable).
+    pub fn unreadable(pgid: i32) -> StuckGroup {
         StuckGroup {
             pgid,
-            members: members(pgid),
+            members: None,
         }
     }
 

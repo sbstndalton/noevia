@@ -1051,3 +1051,54 @@ async fn sigkilled_routers_backend_is_reaped_on_restart() {
     assert_eq!(h.chat("dense-a", "y", false).await.0, 200);
     h.finish();
 }
+
+/// noevia-rs#859 R3: a second router started on a live router's logdir refuses to start, and so
+/// cannot reap the first router's live backend.
+#[tokio::test(flavor = "multi_thread")]
+async fn second_router_on_a_live_logdir_refuses_and_reaps_nothing() {
+    let h = Harness::start("", "").await;
+    assert_eq!(h.chat("dense-a", "x", false).await.0, 200);
+    let mut second = Command::new(BIN)
+        .arg("--config")
+        .arg(h.config_path())
+        .arg("--logdir")
+        .arg(h.logdir())
+        .args(["--port", &free_port().to_string()])
+        .env("FAKE_DOCKER_DIR", h.docker_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let t0 = Instant::now();
+    let status = loop {
+        if let Some(s) = second.try_wait().unwrap() {
+            break Some(s);
+        }
+        if t0.elapsed() > Duration::from_secs(10) {
+            break None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let backend_alive = port_open(h.pa);
+    if status.is_none() {
+        let _ = kill(
+            Pid::from_raw(i32::try_from(second.id()).unwrap()),
+            Signal::SIGTERM,
+        );
+    }
+    let _ = second.wait();
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut second.stderr.take().unwrap(), &mut err).unwrap();
+    assert!(
+        status.is_some_and(|s| !s.success()),
+        "the second router kept running: {err}"
+    );
+    assert!(err.contains("another noevia-router"), "{err}");
+    assert!(
+        backend_alive,
+        "the second router stopped the first one's backend"
+    );
+    assert_eq!(h.chat("dense-a", "y", false).await.0, 200);
+    h.finish();
+}

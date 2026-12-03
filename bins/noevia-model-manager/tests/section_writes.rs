@@ -285,3 +285,91 @@ async fn native_safe_defaults_never_asks_child_for_a_plan() {
     let again = send(state, &step, "").await;
     assert_eq!(again.status, 409);
 }
+
+/// noevia-rs#862: the web front's write fence. Once `POST /api/v1/models-ini/fence` has raised it,
+/// a `PUT /api/v1/models-ini` fenced below it (a preempted maintenance write) writes nothing; one
+/// at the fence, an unfenced one (Node's writers) and one of another epoch (a restarted front)
+/// still write.
+#[tokio::test]
+async fn a_models_ini_write_fenced_below_the_raised_fence_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ini = dir.path().join("models.ini");
+    let before = "[synthetic]\nmodel = /models/synthetic.gguf\n";
+    std::fs::write(&ini, before).unwrap();
+    let s = state(SectionWrites::new(&ini, (1024, 2048)), "http://127.0.0.1:9");
+    let call = |method: &'static str, path: &'static str, body: Value| {
+        let s = s.clone();
+        async move {
+            let response = noevia_model_manager::router(s)
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("x-model-loader-token", TOKEN)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+    };
+    let rev = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+    let put = |base: &str, text: &str, fence: Value| {
+        let mut body = serde_json::json!({"baseRevision": rev(base), "text": text});
+        if !fence.is_null() {
+            body["fence"] = fence;
+        }
+        call("PUT", "/api/v1/models-ini", body)
+    };
+    let fence = call(
+        "POST",
+        "/api/v1/models-ini/fence",
+        serde_json::json!({"epoch": "synthetic-epoch", "generation": 2}),
+    )
+    .await;
+    let first = format!("{before}ctx-size = 4096\n");
+    let stale = put(
+        before,
+        &first,
+        serde_json::json!({"epoch": "synthetic-epoch", "generation": 1}),
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(&ini).unwrap(),
+        before,
+        "a write fenced below the raised fence landed: {stale:?}"
+    );
+    assert_eq!(stale.0, 409, "{}", stale.1);
+    assert_eq!(fence.0, 200, "{}", fence.1);
+    let current = put(
+        before,
+        &first,
+        serde_json::json!({"epoch": "synthetic-epoch", "generation": 2}),
+    )
+    .await;
+    assert_eq!(current.0, 200, "{}", current.1);
+    assert_eq!(std::fs::read_to_string(&ini).unwrap(), first);
+    let second = format!("{first}threads = 4\n");
+    let unfenced = put(&first, &second, Value::Null).await;
+    assert_eq!(unfenced.0, 200, "{}", unfenced.1);
+    let third = format!("{second}batch-size = 512\n");
+    let restarted = put(
+        &second,
+        &third,
+        serde_json::json!({"epoch": "another-epoch", "generation": 0}),
+    )
+    .await;
+    assert_eq!(restarted.0, 200, "{}", restarted.1);
+    assert_eq!(std::fs::read_to_string(&ini).unwrap(), third);
+    let malformed = call(
+        "POST",
+        "/api/v1/models-ini/fence",
+        serde_json::json!({"epoch": "synthetic-epoch", "generation": -1}),
+    )
+    .await;
+    assert_eq!(malformed.0, 400, "{}", malformed.1);
+}
