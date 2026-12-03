@@ -451,10 +451,16 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
             active_tools.push(more);
         }
     }
-    let scope_ids = if routing.narrowed || (!pinned.is_empty() && routing.routed) {
+    // chat.cjs `scopeIds`: a turn whose boxes Automatic or the composer's chips added names them
+    // (the routed ids when routing ran, else the selection); otherwise only a narrowed route does.
+    let scope_ids = if routing.narrowed {
         Some(&routing.ids)
-    } else if !sel.added.is_empty() {
-        Some(&sel.selected)
+    } else if !sel.added.is_empty() || chip_added(t, sel) {
+        Some(if routing.routed {
+            &routing.ids
+        } else {
+            &sel.selected
+        })
     } else {
         None
     };
@@ -507,6 +513,20 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
         edit_tools,
         template_gate: o.template_gate,
         offered,
+    })
+}
+
+/// Whether `body.turnToolboxes` added a box [`request_toolboxes`] kept: one of the turn's boxes
+/// that neither the project's list nor Automatic's additions already carried (noevia-web#284).
+fn chip_added(t: &ToolTurn<'_>, sel: &Selection) -> bool {
+    let JValue::Arr(chips) = t.turn_toolboxes else {
+        return false;
+    };
+    let base = selected_toolbox_ids(t.project, t.connected);
+    sel.selected.iter().any(|id| {
+        !base.contains(id)
+            && !sel.added.contains(id)
+            && chips.iter().any(|c| c.as_str() == Some(id.as_str()))
     })
 }
 
