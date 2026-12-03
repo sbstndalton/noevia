@@ -964,6 +964,13 @@ async fn body_object(body: Body, strict: bool) -> Result<JValue, Box<Response<Bo
     }
 }
 
+/// A new provider row id, `prov-<ms>-<rand6>`: unique per row, never fixed or shared. The #892 R2
+/// legacy-owner claim of `provider_slots` relies on it (noevia-rs#903,
+/// `provider_slots::generated_provider_id`).
+fn new_provider_id() -> String {
+    format!("prov-{}-{}", identity::now_ms(), base36(6))
+}
+
 fn base36(n: usize) -> String {
     let mut out = String::new();
     for _ in 0..n {
@@ -1057,7 +1064,7 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
     } else {
         (None, None, true)
     };
-    let id = format!("prov-{}-{}", identity::now_ms(), base36(6));
+    let id = new_provider_id();
     let masked = mask_key(&api_key);
     let reply_body = {
         let mut items = vec![
@@ -1810,5 +1817,29 @@ mod tests {
             store_failure(&StoreError::Unsupported),
             (500, "providers.json is damaged; nothing was changed.")
         );
+    }
+}
+
+#[cfg(test)]
+mod provider_id_tests {
+    use super::new_provider_id;
+    use std::collections::HashSet;
+
+    /// noevia-rs#903: every generated id has the generator shape, and no two rows share an id or
+    /// even a random part.
+    #[test]
+    fn generated_provider_ids_are_unique_and_well_formed() {
+        let ids: Vec<String> = (0..1000).map(|_| new_provider_id()).collect();
+        let unique: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), ids.len(), "a provider id repeated");
+        let suffixes: HashSet<&str> = ids.iter().filter_map(|id| id.rsplit('-').next()).collect();
+        assert_eq!(suffixes.len(), ids.len(), "a random part repeated");
+        for id in &ids {
+            assert!(provider_slots::generated_provider_id(id), "{id}");
+            assert!(
+                !provider_slots::RESERVED_PROVIDER_IDS.contains(&id.as_str()),
+                "{id}"
+            );
+        }
     }
 }

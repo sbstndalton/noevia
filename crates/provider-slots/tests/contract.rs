@@ -54,7 +54,7 @@ fn facts() -> Facts {
     let cloud = fact("prov-cloud", "openai", true);
     let mut gpt = fact("shared-gpt", "chatgpt", true);
     gpt.selectable = false;
-    let mut private = fact("prov-private", "openai-compatible", false);
+    let mut private = fact("prov-1764720000000-pr1v8t", "openai-compatible", false);
     private.private = true;
     private.catalogue = models(&[("model-p", "chat")]);
     let gpus = [
@@ -738,7 +738,7 @@ fn the_file_round_trips_and_a_damaged_one_is_refused() {
 fn member_redaction_snapshot() {
     let mut stored = Stored::default();
     let mut private = Record::unset(Slot::Creative);
-    private.provider_id = Some("prov-private".into());
+    private.provider_id = Some("prov-1764720000000-pr1v8t".into());
     private.model_id = Some("model-p".into());
     private.provider_owner = Some(ADMIN_A.into());
     private.enabled = true;
@@ -1053,7 +1053,7 @@ fn r4_a_private_provider_serves_only_its_owner() {
     // admin-a binds creative to their private row: the record names them.
     let w = parse_collection(&one(
         "creative",
-        json!({"providerId": "prov-private", "modelId": "model-p"}),
+        json!({"providerId": "prov-1764720000000-pr1v8t", "modelId": "model-p"}),
     ))
     .unwrap();
     let next = apply(&Stored::default(), &s, &w.patches, &facts());
@@ -1072,7 +1072,7 @@ fn r4_a_private_provider_serves_only_its_owner() {
     // The owner: served by the row.
     assert!(matches!(
         effective_slot_for(creative, &facts()),
-        SlotView::Serves(p) if p.id == "prov-private"
+        SlotView::Serves(p) if p.id == "prov-1764720000000-pr1v8t"
     ));
     // Anyone else: unavailable, whatever their own rows are called.
     for viewer in ["member-b", "admin-c"] {
@@ -1082,7 +1082,7 @@ fn r4_a_private_provider_serves_only_its_owner() {
         );
         let mut colliding = facts_of(viewer);
         let mut theirs = colliding.providers[0].clone();
-        theirs.id = "prov-private".into();
+        theirs.id = "prov-1764720000000-pr1v8t".into();
         theirs.private = true;
         colliding.providers.push(theirs);
         assert_eq!(
@@ -1109,7 +1109,7 @@ fn r4_a_private_provider_serves_only_its_owner() {
 fn r4_another_accounts_private_row_looks_missing() {
     let mut stored = Stored::default();
     let mut creative = record(Slot::Creative, Lane::Gpu1, &["fast_worker"]);
-    creative.provider_id = Some("prov-private".into());
+    creative.provider_id = Some("prov-1764720000000-pr1v8t".into());
     creative.model_id = Some("model-p".into());
     creative.provider_owner = Some(ADMIN_A.into());
     creative.policy.residency = Residency::OnDemand;
@@ -1174,7 +1174,7 @@ fn r4_another_accounts_private_row_looks_missing() {
 fn r4_the_owner_round_trips_and_is_never_a_body_field() {
     let mut stored = Stored::default();
     let mut creative = Record::unset(Slot::Creative);
-    creative.provider_id = Some("prov-private".into());
+    creative.provider_id = Some("prov-1764720000000-pr1v8t".into());
     creative.model_id = Some("model-p".into());
     creative.enabled = true;
     creative.provider_owner = Some(ADMIN_A.into());
@@ -1261,11 +1261,11 @@ fn the_image_and_3d_slots_take_only_their_own_kind() {
 // ---------------------------------------------------------------------------------------------
 // noevia-rs#892.
 
-/// A slot bound to `prov-private` before the owner was recorded (#890).
+/// A slot bound to the private row before the owner was recorded (#890).
 fn legacy_private() -> Stored {
     let mut stored = Stored::default();
     let mut creative = record(Slot::Creative, Lane::Gpu1, &["fast_worker"]);
-    creative.provider_id = Some("prov-private".into());
+    creative.provider_id = Some("prov-1764720000000-pr1v8t".into());
     creative.model_id = Some("model-p".into());
     creative.provider_owner = None;
     creative.policy.residency = Residency::OnDemand;
@@ -1283,12 +1283,12 @@ fn r2_a_legacy_private_binding_belongs_to_the_rows_owner() {
     let row = &all[4];
     assert!(matches!(
         effective_slot_for(&row.record, &facts()),
-        SlotView::Serves(p) if p.id == "prov-private"
+        SlotView::Serves(p) if p.id == "prov-1764720000000-pr1v8t"
     ));
     assert_eq!(problems(row, &all, &facts()), Vec::<&str>::new());
     assert_eq!(model_known(row, &facts()), Some(true));
     let mine = admin_view(0, false, &all, &facts());
-    assert_eq!(mine["slots"][4]["providerId"], "prov-private");
+    assert_eq!(mine["slots"][4]["providerId"], "prov-1764720000000-pr1v8t");
     assert_eq!(mine["slots"][4]["driver"], "openai-compatible");
     for viewer in ["admin-c", "member-b"] {
         let other = facts_of(viewer);
@@ -1350,7 +1350,7 @@ fn r3_a_private_binding_is_redacted_for_everyone_else() {
     for stored in [&owned, &legacy_private()] {
         let all = rows(&stored.slots, &seeds());
         let mine = admin_view(0, false, &all, &facts());
-        assert_eq!(mine["slots"][4]["providerId"], "prov-private");
+        assert_eq!(mine["slots"][4]["providerId"], "prov-1764720000000-pr1v8t");
         assert_eq!(mine["slots"][4]["modelId"], "model-p");
         for viewer in ["admin-c", "member-b"] {
             let other = facts_of(viewer);
@@ -1359,10 +1359,79 @@ fn r3_a_private_binding_is_redacted_for_everyone_else() {
             assert_eq!(v["slots"][4]["modelId"], Value::Null, "{viewer}");
             let g = admin_view(0, false, &rows(&gone.slots, &seeds()), &other);
             assert_eq!(v["slots"][4], g["slots"][4], "{viewer}");
-            assert!(!v.to_string().contains("prov-private"));
+            assert!(!v.to_string().contains("prov-1764720000000-pr1v8t"));
             assert!(!v.to_string().contains("model-p"));
             let m = member_view(&all, &other);
             assert_eq!(m["slots"][4]["modelId"], Value::Null);
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// noevia-rs#903.
+
+/// The #892 R2 claim rests on private ids being generated per row (`prov-<ms>-<rand6>`): a legacy
+/// binding to a fixed or foreign-format private id is never claimed, by the account whose view
+/// holds such a row or by anyone else; it stays the missing view and no write backfills an owner.
+#[test]
+fn r2_never_claims_a_legacy_binding_to_a_fixed_private_id() {
+    for fixed in [
+        "prov-private",
+        "prov-s",
+        "prov-1",
+        "private",
+        "prov-12-ABCDEF",
+        "prov-12-abcdef-x",
+    ] {
+        let mut stored = legacy_private();
+        stored.slots.get_mut(&Slot::Creative).unwrap().provider_id = Some(fixed.into());
+        // Two accounts whose private lists both hold a row of that id.
+        let holder = |viewer: &str| {
+            let mut f = facts();
+            f.viewer = viewer.into();
+            for p in &mut f.providers {
+                if p.private {
+                    p.id = fixed.into();
+                }
+            }
+            f
+        };
+        let all = rows(&stored.slots, &seeds());
+        let row = &all[4];
+        for viewer in [ADMIN_A, "admin-c", "member-b"] {
+            for f in [holder(viewer), facts_of(viewer)] {
+                assert_eq!(
+                    effective_slot_for(&row.record, &f),
+                    SlotView::Unavailable,
+                    "{fixed} for {viewer}"
+                );
+                assert_eq!(problems(row, &all, &f), vec!["provider_missing"], "{fixed}");
+            }
+        }
+        let w = parse_collection(&one(
+            "sota_local",
+            json!({"policy": {"minComplexityThreshold": 5}}),
+        ))
+        .unwrap();
+        for viewer in [ADMIN_A, "admin-c"] {
+            let next = apply(&stored, &seeds(), &w.patches, &holder(viewer));
+            assert_eq!(
+                next[&Slot::Creative].provider_owner,
+                None,
+                "{fixed}: {viewer} claimed it"
+            );
+        }
+    }
+    // The generated-id row is still claimed by its owner (R2 unchanged).
+    let stored = legacy_private();
+    let w = parse_collection(&one(
+        "sota_local",
+        json!({"policy": {"minComplexityThreshold": 5}}),
+    ))
+    .unwrap();
+    let next = apply(&stored, &seeds(), &w.patches, &facts());
+    assert_eq!(
+        next[&Slot::Creative].provider_owner.as_deref(),
+        Some(ADMIN_A)
+    );
 }
