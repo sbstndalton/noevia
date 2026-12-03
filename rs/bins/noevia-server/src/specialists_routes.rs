@@ -1179,12 +1179,89 @@ enum ApprovalResolveError {
     Unavailable,
 }
 
+/// Test hooks compiled in debug builds only (`cargo test` and CI replays); release builds have
+/// neither the module nor the call sites.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod hooks {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    type DecideHook = Arc<dyn Fn() -> bool + Send + Sync>;
+    type FinishHook = Arc<dyn Fn(bool) + Send + Sync>;
+
+    static ON_DECIDE: Mutex<Option<HashMap<PathBuf, DecideHook>>> = Mutex::new(None);
+    static ON_FINISH_RESUME: Mutex<Option<HashMap<PathBuf, FinishHook>>> = Mutex::new(None);
+
+    /// Registers a hook called inside `resolve_approval_sync` for `data_dir`.
+    /// Returning `false` aborts resolution with `ApprovalResolveError::Unavailable`.
+    pub fn on_decide(data_dir: &Path, hook: impl Fn() -> bool + Send + Sync + 'static) {
+        if let Ok(mut map) = ON_DECIDE.lock() {
+            map.get_or_insert_with(HashMap::new)
+                .insert(data_dir.to_path_buf(), Arc::new(hook));
+        }
+    }
+
+    pub fn clear_decide(data_dir: &Path) {
+        if let Ok(mut map) = ON_DECIDE.lock() {
+            if let Some(m) = map.as_mut() {
+                m.remove(data_dir);
+            }
+        }
+    }
+
+    pub(super) fn decide(data_dir: Option<&Path>) -> bool {
+        let Some(dir) = data_dir else {
+            return true;
+        };
+        let hook = ON_DECIDE
+            .lock()
+            .ok()
+            .and_then(|map| map.as_ref().and_then(|m| m.get(dir).cloned()));
+        hook.is_none_or(|h| h())
+    }
+
+    /// Registers a hook called after `finish_resume` completes for `data_dir`.
+    pub fn on_finish_resume(data_dir: &Path, hook: impl Fn(bool) + Send + Sync + 'static) {
+        if let Ok(mut map) = ON_FINISH_RESUME.lock() {
+            map.get_or_insert_with(HashMap::new)
+                .insert(data_dir.to_path_buf(), Arc::new(hook));
+        }
+    }
+
+    pub fn clear_finish_resume(data_dir: &Path) {
+        if let Ok(mut map) = ON_FINISH_RESUME.lock() {
+            if let Some(m) = map.as_mut() {
+                m.remove(data_dir);
+            }
+        }
+    }
+
+    pub(super) fn finish_resume(data_dir: Option<&Path>, resolved: bool) {
+        let Some(dir) = data_dir else {
+            return;
+        };
+        let hook = ON_FINISH_RESUME
+            .lock()
+            .ok()
+            .and_then(|map| map.as_ref().and_then(|m| m.get(dir).cloned()));
+        if let Some(hook) = hook {
+            hook(resolved);
+        }
+    }
+}
+
 fn resolve_approval_sync(
     app: &App,
     user_id: &str,
     approval_id: &str,
     approved: bool,
 ) -> Result<(), ApprovalResolveError> {
+    #[cfg(debug_assertions)]
+    if !hooks::decide(app.config.data_dir.as_deref()) {
+        return Err(ApprovalResolveError::Unavailable);
+    }
     use crate::approval_registry::DecideError;
     let decision = if approved { "approve" } else { "deny" };
     let writer = app
@@ -1216,8 +1293,30 @@ fn resolve_approval_sync(
         .map_err(|_| ApprovalResolveError::Unavailable)?
 }
 
+fn finish_resume_with_hook(
+    app: &App,
+    user_id: &str,
+    spec_id: &str,
+    run_id: &str,
+    interrupt_id: &str,
+    tool_call_id: &str,
+    resolved: bool,
+) -> Option<crate::specialist_runs::RunStatus> {
+    let status = app.specialist_runs.finish_resume(
+        user_id,
+        spec_id,
+        run_id,
+        interrupt_id,
+        tool_call_id,
+        resolved,
+    );
+    #[cfg(debug_assertions)]
+    hooks::finish_resume(app.config.data_dir.as_deref(), resolved);
+    status
+}
+
 struct ResumeInFlightGuard<'a> {
-    runs: &'a crate::specialist_runs::RunRegistry,
+    app: &'a App,
     user_id: &'a str,
     spec_id: &'a str,
     run_id: &'a str,
@@ -1229,7 +1328,8 @@ struct ResumeInFlightGuard<'a> {
 impl Drop for ResumeInFlightGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
-            self.runs.finish_resume(
+            finish_resume_with_hook(
+                self.app,
                 self.user_id,
                 self.spec_id,
                 self.run_id,
@@ -1266,7 +1366,7 @@ async fn resolve_and_finish_resume(
     // (dropping the handler future) cannot leave PendingState::InFlight wedged.
     match tokio::task::spawn_blocking(move || {
         let mut guard = ResumeInFlightGuard {
-            runs: &app_task.specialist_runs,
+            app: &app_task,
             user_id: &user,
             spec_id: &spec,
             run_id: &run,
@@ -1277,23 +1377,25 @@ async fn resolve_and_finish_resume(
         let res = resolve_approval_sync(&app_task, &user, &app_id, approved);
         let resolved = matches!(res, Ok(()) | Err(ApprovalResolveError::Missing));
         guard.armed = false;
-        let status = app_task
-            .specialist_runs
-            .finish_resume(&user, &spec, &run, &int_id, &call_id, resolved);
+        let status =
+            finish_resume_with_hook(&app_task, &user, &spec, &run, &int_id, &call_id, resolved);
         (res, status)
     })
     .await
     {
         Ok(out) => out,
-        Err(_) => {
-            app.specialist_runs.finish_resume(
-                user_id,
-                spec_id,
-                run_id,
-                interrupt_id,
-                tool_call_id,
-                false,
-            );
+        Err(err) => {
+            if err.is_cancelled() {
+                finish_resume_with_hook(
+                    app,
+                    user_id,
+                    spec_id,
+                    run_id,
+                    interrupt_id,
+                    tool_call_id,
+                    false,
+                );
+            }
             (Err(ApprovalResolveError::Unavailable), None)
         }
     }
@@ -1486,5 +1588,49 @@ mod tests {
         assert!(ids_ok(&Target::Space(
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()
         )));
+    }
+
+    #[tokio::test]
+    async fn panicking_decide_rolls_back_exactly_once() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir()?;
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            _ => None,
+        })?;
+        let app = App::new(config);
+
+        let rollbacks = Arc::new(AtomicUsize::new(0));
+        let rollbacks_hook = Arc::clone(&rollbacks);
+        hooks::on_finish_resume(dir.path(), move |resolved| {
+            if !resolved {
+                rollbacks_hook.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        hooks::on_decide(dir.path(), || {
+            std::panic::resume_unwind(Box::new("synthetic decide panic"))
+        });
+
+        let (res, status) = resolve_and_finish_resume(
+            &app,
+            "user-1",
+            "spec-1",
+            "run-1",
+            "int-1",
+            "call-1",
+            "approval-1",
+            true,
+        )
+        .await;
+
+        hooks::clear_decide(dir.path());
+        hooks::clear_finish_resume(dir.path());
+
+        assert!(matches!(res, Err(ApprovalResolveError::Unavailable)));
+        assert!(status.is_none());
+        assert_eq!(rollbacks.load(Ordering::SeqCst), 1);
+        Ok(())
     }
 }
