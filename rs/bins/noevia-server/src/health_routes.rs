@@ -104,8 +104,8 @@ async fn provider_up(url: String, bearer: Option<String>) -> bool {
         return false;
     };
     let mut request = client.get(url).header("Content-Type", "application/json");
-    if let Some(key) = bearer {
-        request = request.header("Authorization", format!("Bearer {key}"));
+    if let Some(key) = bearer.map(zeroize::Zeroizing::new) {
+        request = crate::bearer::with_bearer(request, &key);
     }
     let probe = async {
         let mut response = request.send().await.ok()?;

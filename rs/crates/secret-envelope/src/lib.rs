@@ -172,7 +172,11 @@ fn cipher(key: &[u8]) -> Result<Aes256Gcm, Error> {
 
 /// JS `decryptWith`: open the decoded envelope `raw` (`iv | tag | body`) under `key`. `user` is
 /// the AAD's user id, used only for version 2.
-pub fn decrypt_with(
+///
+/// Private (sbstndalton/noevia-rs#843 R-a): it has no `bind1|` refusal, so the only ways in are
+/// [`open`] (which refuses a binding context first) and [`open_bound`] (whose context is a
+/// [`Binding`]).
+fn decrypt_with(
     key: &[u8],
     raw: &[u8],
     version: u8,
@@ -226,6 +230,13 @@ impl KeyUsed {
 /// is read (noevia#2996): a binding context names a row's provider key, and a bound value opens
 /// only through [`open_bound`], so no caller can open another row's key by passing its context
 /// as an account id.
+///
+/// There is no public decrypt that skips this check (sbstndalton/noevia-rs#843 R-a): the raw
+/// primitive under `open` is private, so this does not compile.
+///
+/// ```compile_fail
+/// let _ = secret_envelope::decrypt_with(&[0; 32], &[0; 28], 2, Some(b"bind1|x"));
+/// ```
 pub fn open(
     current: &[u8],
     previous: Option<&[u8]>,

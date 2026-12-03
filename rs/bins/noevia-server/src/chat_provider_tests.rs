@@ -578,6 +578,20 @@ fn the_default_row_key_is_served_only_with_the_switch_for_its_own_local_engine()
     ));
 }
 
+/// sbstndalton/noevia-rs#843 N2: DefaultKey's Debug prints its address without credentials.
+#[test]
+fn the_default_key_debug_strips_url_credentials() {
+    let k = DefaultKey {
+        url: "http://qa-user:qa-pass@10.0.0.7:8080/v1/chat/completions?key=qa-q".into(),
+        key: zeroize::Zeroizing::new("sk-qa-deploy".into()),
+    };
+    let d = format!("{k:?}");
+    for secret in ["qa-user", "qa-pass", "qa-q", "sk-qa"] {
+        assert!(!d.contains(secret), "{d}");
+    }
+    assert!(d.contains("10.0.0.7:8080"), "{d}");
+}
+
 #[test]
 fn the_default_key_goes_only_to_the_turn_s_own_upstream_url() {
     let local = "http://10.0.0.7:8080";

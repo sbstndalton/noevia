@@ -1373,6 +1373,36 @@ pub(crate) struct EngineBody {
     pending: VecDeque<Bytes>,
 }
 
+/// An engine request's headers on `r`: the turn's current lease in place of the one the request was
+/// built with, every `Authorization` value marked sensitive (a provider row's bearer holds its key;
+/// sbstndalton/noevia-rs#843 R-c), and the default row's `bearer` last, in place of any
+/// `Authorization` the request carries (#843 N1: never two). Answers the lease value sent.
+fn engine_headers(
+    mut r: reqwest::RequestBuilder,
+    headers: &[(String, String)],
+    current: Option<String>,
+    bearer: Option<HeaderValue>,
+) -> (reqwest::RequestBuilder, Option<String>) {
+    let mut sent = None;
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case(LEASE_HEADER) {
+            let value = current.clone().unwrap_or_else(|| v.clone());
+            r = r.header(k, &value);
+            sent = Some(value);
+        } else if k.eq_ignore_ascii_case(header::AUTHORIZATION.as_str()) {
+            if bearer.is_none() {
+                r = crate::bearer::with_authorization(r, v);
+            }
+        } else {
+            r = r.header(k, v);
+        }
+    }
+    if let Some(b) = bearer {
+        r = r.header(header::AUTHORIZATION, b);
+    }
+    (r, sent)
+}
+
 impl FrontHost {
     /// One engine request; its `x-noevia-lease` is the turn's current lease (a renewed one replaces
     /// the value the turn put in). Also answers the lease value this request actually carried, which is
@@ -1383,25 +1413,15 @@ impl FrontHost {
         request: &EngineRequest,
     ) -> Result<(reqwest::Response, Option<String>), String> {
         let current = self.lease_token.lock().ok().and_then(|t| t.clone());
-        let mut r = self.client.post(&request.url).body(request.body.clone());
+        let r = self.client.post(&request.url).body(request.body.clone());
         #[cfg(feature = "rust-storage-reads")]
-        if let Some(bearer) = self
+        let bearer = self
             .default_key
             .as_ref()
-            .and_then(|k| k.header(&request.url))
-        {
-            r = r.header(header::AUTHORIZATION, bearer);
-        }
-        let mut sent = None;
-        for (k, v) in &request.headers {
-            if k.eq_ignore_ascii_case(LEASE_HEADER) {
-                let value = current.clone().unwrap_or_else(|| v.clone());
-                r = r.header(k, &value);
-                sent = Some(value);
-            } else {
-                r = r.header(k, v);
-            }
-        }
+            .and_then(|k| k.header(&request.url));
+        #[cfg(not(feature = "rust-storage-reads"))]
+        let bearer = None;
+        let (mut r, sent) = engine_headers(r, &request.headers, current, bearer);
         if let Some(ms) = request.timeout_ms {
             r = r.timeout(Duration::from_millis(ms));
         }
@@ -2980,6 +3000,59 @@ fn uuid_v4() -> String {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// sbstndalton/noevia-rs#843 R-c and N1: a provider row's `Authorization` goes out sensitive; with
+    /// the default row's bearer it is sent once, that bearer, last; the lease is the current one.
+    #[test]
+    fn engine_headers_send_the_bearer_sensitive_and_once() {
+        let c = reqwest::Client::new();
+        let hs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        let row = hs(&[
+            ("Content-Type", "application/json"),
+            ("Authorization", "Bearer sk-qa-row"),
+        ]);
+        let (r, sent) = engine_headers(c.post("http://127.0.0.1:9/x"), &row, None, None);
+        let req = r.build().unwrap();
+        let auth: Vec<_> = req
+            .headers()
+            .get_all(header::AUTHORIZATION)
+            .iter()
+            .collect();
+        assert_eq!(auth.len(), 1);
+        let a = auth.first().unwrap();
+        assert!(a.is_sensitive());
+        assert_eq!(a.to_str().unwrap(), "Bearer sk-qa-row");
+        assert_eq!(sent, None);
+
+        let with_lease = hs(&[
+            (LEASE_HEADER, "T1"),
+            ("authorization", "Bearer sk-qa-forged"),
+        ]);
+        let deploy = crate::bearer::bearer("sk-qa-deploy");
+        let (r, sent) = engine_headers(
+            c.post("http://127.0.0.1:9/x"),
+            &with_lease,
+            Some("T2".into()),
+            deploy,
+        );
+        let req = r.build().unwrap();
+        let auth: Vec<_> = req
+            .headers()
+            .get_all(header::AUTHORIZATION)
+            .iter()
+            .collect();
+        assert_eq!(auth.len(), 1, "never two Authorization headers");
+        let a = auth.first().unwrap();
+        assert!(a.is_sensitive());
+        assert_eq!(a.to_str().unwrap(), "Bearer sk-qa-deploy");
+        assert_eq!(req.headers()[LEASE_HEADER], "T2");
+        assert_eq!(sent.as_deref(), Some("T2"));
+    }
 
     /// A one-connection engine on loopback: `script` writes what it likes after the request is read.
     async fn engine<F, Fut>(script: F) -> String

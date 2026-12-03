@@ -92,9 +92,16 @@ impl std::fmt::Debug for RowsNow {
 
 /// One request as it goes out: chat-turn's [`EngineRequest`] with the row's key in its headers. Debug
 /// prints header names only and the address through [`crate::target::printable_url`] (the request type's
-/// own derived Debug would print the bearer).
+/// own derived Debug would print the bearer). The header values are wiped when it drops
+/// (sbstndalton/noevia-rs#843 R-c).
 #[derive(Clone, PartialEq)]
 pub struct Outgoing(EngineRequest);
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        plan::wipe_values(&mut self.0.headers);
+    }
+}
 
 impl Outgoing {
     /// The request, to send. Do not log it: its headers hold the key.
@@ -205,14 +212,15 @@ impl<'a, H: Host, R: Rows> ProviderHost<'a, H, R> {
         let key = self.rows.key(&self.target.provider_id);
         // Only the address and the headers are taken from the plan: the deadline is the executor's own for
         // this call site (`timeout_ms` below), so the plan's call kind does not matter here.
-        let planned = plan::request(
+        let mut planned = plan::request(
             &self.target,
             Call::Round,
             key.as_deref().map(String::as_str),
         );
         Ok(Outgoing(EngineRequest {
-            url: planned.url,
-            headers: planned.headers,
+            url: std::mem::take(&mut planned.url),
+            // Moved, not copied: the bearer's one buffer is now this request's, wiped on its drop.
+            headers: std::mem::take(&mut planned.headers),
             body: request.body.clone(),
             stream: request.stream,
             // The executor's own deadline for this call site (the title's 8 s included); the plan's is the
