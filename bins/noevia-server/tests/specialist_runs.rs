@@ -1959,11 +1959,24 @@ async fn resume_client_disconnect_mid_decide_rolls_back_and_allows_retry() {
     });
     let body_text = body.to_string();
 
-    // Hold SQLite write lock so resolve_approval blocks on BUSY_TIMEOUT (5s).
-    let locker = Connection::open(server_store::db_path(r._dir.path())).unwrap();
-    locker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let settled = Arc::new(tokio::sync::Notify::new());
+    let entered_hook = Arc::clone(&entered);
+    let release_hook = Arc::clone(&release);
+    let settled_hook = Arc::clone(&settled);
+    let data_dir = r._dir.path().to_path_buf();
 
-    // Drive the router in-process and drop the handler future mid-await via timeout.
+    noevia_server::specialists_routes::hooks::on_decide(&data_dir, move || {
+        entered_hook.notify_one();
+        tokio::runtime::Handle::current().block_on(release_hook.notified());
+        false
+    });
+    noevia_server::specialists_routes::hooks::on_finish_resume(&data_dir, move |_resolved| {
+        settled_hook.notify_one();
+    });
+
+    // Drive the router in-process, wait until decide is entered, then drop the handler future.
     use tower::ServiceExt as _;
     let req = axum::http::Request::builder()
         .method("POST")
@@ -1981,19 +1994,20 @@ async fn resume_client_disconnect_mid_decide_rolls_back_and_allows_retry() {
         }))
         .body(axum::body::Body::from(body_text))
         .unwrap();
-    let fut = noevia_server::router(Arc::clone(&r.app)).oneshot(req);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(7000), fut)
-            .await
-            .is_err(),
-        "expected handler future to be dropped while resolve_approval blocks on SQLite"
-    );
+    {
+        let mut fut = std::pin::pin!(noevia_server::router(Arc::clone(&r.app)).oneshot(req));
+        tokio::select! {
+            res = &mut fut => panic!("expected request to pause inside decide hook, got {res:?}"),
+            _ = entered.notified() => {}
+        }
+    }
 
-    // Wait for spawn_blocking to hit BUSY_TIMEOUT and roll back InFlight -> Pending,
-    // then release the SQLite lock and verify retry succeeds (200, not 409).
-    tokio::time::sleep(Duration::from_millis(4000)).await;
-    locker.execute_batch("ROLLBACK").unwrap();
-    drop(locker);
+    // Clear the decide hook so the retry proceeds normally, then release the blocked task
+    // with a failure and wait for finish_resume rollback before retrying.
+    noevia_server::specialists_routes::hooks::clear_decide(&data_dir);
+    release.notify_one();
+    let _ = tokio::time::timeout(Duration::from_millis(500), settled.notified()).await;
+    noevia_server::specialists_routes::hooks::clear_finish_resume(&data_dir);
 
     let retry = send(
         r.addr,
