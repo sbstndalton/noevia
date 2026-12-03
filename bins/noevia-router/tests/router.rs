@@ -972,3 +972,82 @@ async fn sigterm_during_stop_never_starts_the_next_backend() {
     assert!(!port_open(pw));
     h.finish();
 }
+
+/// The pids whose command line has `flag` followed by `value` (a synthetic backend's `--port N`).
+fn pids_with_args(flag: &str, value: &str) -> Vec<i32> {
+    let mut pids = Vec::new();
+    for e in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
+        if args
+            .windows(2)
+            .any(|w| w[0] == flag.as_bytes() && w[1] == value.as_bytes())
+        {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+/// Whether `pid` still runs (a zombie waiting for its new parent to reap it does not).
+fn pid_running(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rfind(')')
+            .and_then(|i| s.get(i + 1..))
+            .and_then(|rest| rest.split_whitespace().next())
+            .is_some_and(|state| state != "Z" && state != "X")
+    })
+}
+
+/// Kills the listed synthetic backends on drop, so a failing test leaves no orphan behind.
+struct Orphans(Vec<i32>);
+
+impl Orphans {
+    fn all_gone(&self) -> bool {
+        self.0.iter().all(|p| !pid_running(*p))
+    }
+}
+
+impl Drop for Orphans {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            if pid_running(*p) {
+                let _ = kill(Pid::from_raw(*p), Signal::SIGKILL);
+            }
+        }
+    }
+}
+
+/// noevia#2444: a SIGKILLed router leaves its backend running in its own process group; the
+/// restarted router finds it in its state file and stops it before it starts anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn sigkilled_routers_backend_is_reaped_on_restart() {
+    let mut h = Harness::start("", "").await;
+    assert_eq!(h.chat("dense-a", "x", false).await.0, 200);
+    let orphans = Orphans(pids_with_args("--port", &h.pa.to_string()));
+    assert!(!orphans.0.is_empty(), "backend A's pid not found");
+    let mut router = h.child.take().unwrap();
+    router.kill().unwrap(); // SIGKILL: no stop sequence runs
+    router.wait().unwrap();
+    assert!(port_open(h.pa), "the backend outlives a SIGKILLed router");
+    h.spawn_router();
+    eventually(
+        "the orphaned backend stopped",
+        Duration::from_secs(30),
+        || orphans.all_gone() && !port_open(h.pa),
+    )
+    .await;
+    eventually("the reaped event", Duration::from_secs(5), || {
+        h.events()
+            .iter()
+            .any(|e| e["kind"] == "reaped" && e["backends"][0]["outcome"] == "stopped")
+    })
+    .await;
+    assert_eq!(h.chat("dense-a", "y", false).await.0, 200);
+    h.finish();
+}
