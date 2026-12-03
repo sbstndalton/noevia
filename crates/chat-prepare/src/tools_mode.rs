@@ -125,6 +125,8 @@ const DIARY: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|diary|jo
 /// The JS sources as written here, by the name of the constant in tools-mode.cjs (`WEB_RE` joined
 /// as `new RegExp` joins it), for the recording's check against the pinned module;
 /// `NEXTCLOUD_APPS` as `box:words` lines.
+// `DIARY` is intentionally omitted from `sources()`: Rust narrows bare `dairy` to `my dairy`
+// (unlike Node's `DIARY_RE`), so the recording check against the pinned JS module would fail.
 pub fn sources() -> [(&'static str, String); 7] {
     let apps: Vec<String> = NEXTCLOUD_APPS
         .iter()
@@ -270,11 +272,11 @@ pub fn automatic_boxes_for(message: &str) -> Vec<&'static str> {
     if (named && (!app || p.files_bare.is_match(&lower))) || p.files_possessive.is_match(&lower) {
         out.push("nextcloud-files");
     }
-    if p.wikipedia.is_match(&lower) {
-        out.push("offline-wikipedia");
-    }
     if p.diary.is_match(&lower) {
         out.push("diary");
+    }
+    if p.wikipedia.is_match(&lower) {
+        out.push("offline-wikipedia");
     }
     let private = out
         .iter()
@@ -376,7 +378,10 @@ pub fn carried_public_boxes(history: &[Entry], boxes: &[Toolbox]) -> Vec<String>
         if h.role == "user" {
             users += 1;
             let ids = automatic_boxes_for(&h.content);
-            if ids.iter().any(|id| id.starts_with("nextcloud-")) {
+            if ids
+                .iter()
+                .any(|id| id.starts_with("nextcloud-") || *id == "diary")
+            {
                 return Vec::new();
             }
             for id in ids {
@@ -395,8 +400,8 @@ pub fn carried_public_boxes(history: &[Entry], boxes: &[Toolbox]) -> Vec<String>
     out
 }
 
-/// Local-only follow-up carry: `true` if the last `CARRY_USER_TURNS` user turns used `diary_*`
-/// tools or matched `diary`.
+/// Local-only follow-up carry: `true` if the last `CARRY_USER_TURNS` user turns have a
+/// `diary_*` tool result not followed by a newer non-diary private tool result.
 pub fn carried_local_diary(history: &[Entry], boxes: &[Toolbox]) -> bool {
     let mut users = 0;
     for h in history.iter().rev() {
@@ -405,14 +410,13 @@ pub fn carried_local_diary(history: &[Entry], boxes: &[Toolbox]) -> bool {
         }
         if h.role == "user" {
             users += 1;
-            if automatic_boxes_for(&h.content).contains(&"diary") {
-                return true;
-            }
         } else if h.role == "tool" || h.role == "function" {
             let name = h.name.as_deref().unwrap_or_default();
-            if name.starts_with("diary_") || boxes.iter().any(|b| b.id == "diary" && b.offers(name))
-            {
+            if name.starts_with("diary_") {
                 return true;
+            }
+            if !is_public_tool_name(h.name.as_deref(), boxes) {
+                return false;
             }
         }
     }
@@ -541,5 +545,149 @@ mod tests {
             },
         );
         assert!(local_added.iter().any(|id| id == "diary"));
+    }
+
+    #[test]
+    fn carried_public_boxes_stops_on_diary_user_turn() {
+        let mk_entry = |role: &str, content: &str, name: Option<&str>| Entry {
+            role: role.to_string(),
+            content: content.to_string(),
+            name: name.map(str::to_string),
+            applied: false,
+            declined: false,
+            target: None,
+            args: None,
+        };
+        let boxes = vec![Toolbox {
+            id: "web-search".to_string(),
+            label: "Web search".to_string(),
+            source: "builtin".to_string(),
+            in_app: true,
+            server: None,
+            tools: vec![JValue::obj([(
+                "function",
+                JValue::obj([("name", JValue::Str("web_search".to_string()))]),
+            )])],
+            reads: vec!["web_search".to_string()],
+        }];
+        let history = vec![
+            mk_entry("user", "search the web for X", None),
+            mk_entry("tool", "results", Some("web_search")),
+            mk_entry("user", "what's in my diary?", None),
+        ];
+        assert!(carried_public_boxes(&history, &boxes).is_empty());
+    }
+
+    #[test]
+    fn carried_local_diary_requires_diary_tool_and_drops_after_private_tool() {
+        let mk_entry = |role: &str, content: &str, name: Option<&str>| Entry {
+            role: role.to_string(),
+            content: content.to_string(),
+            name: name.map(str::to_string),
+            applied: false,
+            declined: false,
+            target: None,
+            args: None,
+        };
+        let mk_box = |id: &str, tool_name: &str| Toolbox {
+            id: id.to_string(),
+            label: id.to_string(),
+            source: "builtin".to_string(),
+            in_app: true,
+            server: None,
+            tools: vec![JValue::obj([(
+                "function",
+                JValue::obj([("name", JValue::Str(tool_name.to_string()))]),
+            )])],
+            reads: vec![tool_name.to_string()],
+        };
+        let boxes = vec![
+            mk_box("diary", "diary_read_month"),
+            mk_box("diary", "read_diary_extra"),
+            mk_box("nextcloud-files", "nextcloud_list"),
+            mk_box("web-search", "web_search"),
+        ];
+
+        // Mere mention of diary without a diary_* tool result -> no carry.
+        let mention_only = vec![mk_entry("user", "what's in my diary?", None)];
+        assert!(!carried_local_diary(&mention_only, &boxes));
+
+        // A non-diary_* tool offered by the diary box -> no carry.
+        let non_prefix_tool = vec![
+            mk_entry("user", "check", None),
+            mk_entry("tool", "ok", Some("read_diary_extra")),
+        ];
+        assert!(!carried_local_diary(&non_prefix_tool, &boxes));
+
+        // A newer non-diary private tool result after diary_* -> no carry.
+        let newer_private = vec![
+            mk_entry("user", "check diary", None),
+            mk_entry("tool", "ok", Some("diary_read_month")),
+            mk_entry("user", "check files", None),
+            mk_entry("tool", "ok", Some("nextcloud_list")),
+        ];
+        assert!(!carried_local_diary(&newer_private, &boxes));
+
+        // A newer public tool result after diary_* -> still carries.
+        let newer_public = vec![
+            mk_entry("user", "check diary", None),
+            mk_entry("tool", "ok", Some("diary_read_month")),
+            mk_entry("user", "search web", None),
+            mk_entry("tool", "ok", Some("web_search")),
+        ];
+        assert!(carried_local_diary(&newer_public, &boxes));
+    }
+
+    #[test]
+    fn automatic_boxes_for_diary_before_wikipedia_at_max_added() {
+        let msg = "check my notes, my calendar, my diary, and wikipedia";
+        let boxes_order = automatic_boxes_for(msg);
+        let diary_idx = boxes_order.iter().position(|&b| b == "diary").unwrap();
+        let wiki_idx = boxes_order
+            .iter()
+            .position(|&b| b == "offline-wikipedia")
+            .unwrap();
+        assert!(
+            diary_idx < wiki_idx,
+            "expected diary before offline-wikipedia: {boxes_order:?}"
+        );
+
+        let mk_box = |id: &str, tool_name: &str| Toolbox {
+            id: id.to_string(),
+            label: id.to_string(),
+            source: "builtin".to_string(),
+            in_app: true,
+            server: None,
+            tools: vec![JValue::obj([(
+                "function",
+                JValue::obj([("name", JValue::Str(tool_name.to_string()))]),
+            )])],
+            reads: vec![tool_name.to_string()],
+        };
+        let boxes = vec![
+            mk_box("nextcloud-notes", "nc_notes"),
+            mk_box("nextcloud-calendar", "nc_cal"),
+            mk_box("diary", "diary_read_month"),
+            mk_box("offline-wikipedia", "wiki_search"),
+        ];
+        let is_write = |_: &str| false;
+        let ready = |_: &Toolbox| true;
+        let added = automatic_additions(
+            msg,
+            &Additions {
+                base: &[],
+                boxes: &boxes,
+                is_write: &is_write,
+                ready: &ready,
+                private_data: true,
+                carried: &[],
+            },
+        );
+        assert_eq!(added.len(), MAX_ADDED);
+        assert!(added.iter().any(|b| b == "diary"), "got {added:?}");
+        assert!(
+            !added.iter().any(|b| b == "offline-wikipedia"),
+            "got {added:?}"
+        );
     }
 }
