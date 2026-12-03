@@ -225,7 +225,7 @@ async fn missed_ownership_proof_on_last_attempt_defers_instead_of_failing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stub_survives_a_stray_non_http_connection() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let stub = server(default_reply).await;
+    let stub = server(|path, _| default_reply(path)).await;
     let address = stub.base.trim_start_matches("http://").to_owned();
     let mut stray = tokio::net::TcpStream::connect(&address).await.unwrap();
     stray
