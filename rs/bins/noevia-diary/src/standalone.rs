@@ -33,7 +33,15 @@ pub const INVALID_SWITCH_MSG: &str =
 
 const DEFAULT_HOST: &str = "0.0.0.0";
 const DEFAULT_PORT: u16 = 8010;
-const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long `--healthcheck` waits for `/api/health` (sbstndalton/noevia#3579). It was 3s, the
+/// same as one model listing, so a diary whose model engine was slow or loading answered just after
+/// the probe gave up and was reported unhealthy on every attempt. It now outlasts the health
+/// check's whole model budget, and stays under the 5s Docker `timeout` of the deploy examples.
+pub const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(4);
+const _: () = assert!(
+    HEALTHCHECK_TIMEOUT.as_millis() >= crate::health::MODEL_CHECK_BUDGET.as_millis() + 750
+        && HEALTHCHECK_TIMEOUT.as_millis() < 5000
+);
 const BODY_DEADLINE: Duration = Duration::from_secs(30);
 const TOO_LARGE: &[u8] = br#"{"detail":"request body too large"}"#;
 const BODY_TIMEOUT: &[u8] = br#"{"detail":"The request body did not arrive in time."}"#;
@@ -144,8 +152,8 @@ pub fn healthcheck_target(
     Ok((port, token))
 }
 
-/// Run `noevia-diary --healthcheck`: connect to `http://127.0.0.1:<port>/api/health` with a 3s
-/// timeout (port and token as `--standalone` resolves them: env, then YAML `ui.port` /
+/// Run `noevia-diary --healthcheck`: connect to `http://127.0.0.1:<port>/api/health` with a
+/// [`HEALTHCHECK_TIMEOUT`] (port and token as `--standalone` resolves them: env, then YAML `ui.port` /
 /// `ui.auth_token`), attaching `Authorization: Bearer <token>` when set (never printing or
 /// echoing the token). Returns exit code 0 on HTTP 200, 1 otherwise.
 pub async fn healthcheck() -> u8 {

@@ -32,6 +32,141 @@ fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_noevia-diary"))
 }
 
+// ------------------------------------------------------------------ child processes (#3579)
+
+/// Closes every descriptor but stdio, then `exec`s the arguments (same pid). The test process
+/// can hold the build host's cargo slot lock on an inherited descriptor without CLOEXEC, and a
+/// `noevia-diary` server that outlived a killed test kept that slot for days
+/// (sbstndalton/noevia#3579). `unsafe` (a `pre_exec` hook) is forbidden in this workspace.
+const CLOSE_FDS_THEN_EXEC: &str = r#"for fd in /proc/$$/fd/*; do fd=${fd##*/}; case $fd in 0|1|2) ;; *) eval "exec $fd>&-" ;; esac; done; exec "$@""#;
+/// The longest a `--healthcheck` run may take before the test gives up on it (its own timeout is
+/// `standalone::HEALTHCHECK_TIMEOUT`).
+const PROBE_LIMIT: Duration = Duration::from_secs(10);
+/// The longest a server may take to exit (a refusal, or a SIGTERM).
+const EXIT_LIMIT: Duration = Duration::from_secs(60);
+
+/// `program` with no inherited descriptor beyond stdio.
+fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new("bash");
+    c.args(["-c", CLOSE_FDS_THEN_EXEC, "noevia-diary"])
+        .arg(program);
+    c
+}
+
+/// `noevia-diary` with no inherited descriptor beyond stdio.
+fn diary() -> Command {
+    isolated(bin())
+}
+
+/// The descriptors `ls /proc/self/fd` sees when started with fd 9 open without CLOEXEC (as the
+/// build host's cargo slot lock is), through `isolated` or directly.
+fn descriptors_with_fd9_open(through_isolated: bool, lock: &Path) -> Vec<String> {
+    let mut c = Command::new("bash");
+    c.args(["-c", r#"exec 9>"$1"; shift; exec "$@""#, "bash"])
+        .arg(lock);
+    if through_isolated {
+        c.args(["bash", "-c", CLOSE_FDS_THEN_EXEC, "noevia-diary"]);
+    }
+    let out = c.args(["ls", "/proc/self/fd"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// sbstndalton/noevia#3579: a server child started by these tests no longer inherits the build
+/// host's cargo slot lock (fd 9, no CLOEXEC); without `isolated` it would.
+#[test]
+fn spawned_children_inherit_no_descriptor_beyond_stdio() {
+    let tmp = TempDir::new().unwrap();
+    let lock = tmp.path().join("slot.lock");
+    assert!(
+        descriptors_with_fd9_open(false, &lock).contains(&"9".to_string()),
+        "control: fd 9 is inherited without isolated"
+    );
+    let fds = descriptors_with_fd9_open(true, &lock);
+    // 0-2 and the directory `ls` itself opens.
+    assert!(
+        fds.iter()
+            .all(|fd| ["0", "1", "2", "3"].contains(&fd.as_str())),
+        "{fds:?}"
+    );
+}
+
+/// A spawned `noevia-diary` server: killed and reaped when dropped (a failed assertion never leaves
+/// it running), and every wait on it bounded.
+struct Server(std::process::Child);
+
+impl Server {
+    fn spawn(cmd: &mut Command) -> Self {
+        Server(cmd.spawn().unwrap())
+    }
+
+    /// Its exit status within `limit`, polled without blocking the test's runtime (a
+    /// current-thread test serves its mock model engine there); None while it still runs.
+    async fn exit_within(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return Some(status);
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// SIGTERM, then its exit code within [`EXIT_LIMIT`] (None: still running, or killed).
+    async fn terminate(&mut self) -> Option<i32> {
+        let pid = nix::unistd::Pid::from_raw(self.0.id() as i32);
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+        self.exit_within(EXIT_LIMIT).await.and_then(|s| s.code())
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// One `noevia-diary --healthcheck` run against `port`, awaited rather than blocking the runtime
+/// (the mock engine keeps answering meanwhile) and killed past [`PROBE_LIMIT`]: its exit code.
+async fn healthcheck_probe(port: u16) -> Option<i32> {
+    let mut cmd = diary();
+    cmd.arg("--healthcheck")
+        .env("DIARY_PORT", port.to_string())
+        .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut cmd = tokio::process::Command::from(cmd);
+    cmd.kill_on_drop(true);
+    let child = cmd.spawn().unwrap();
+    match tokio::time::timeout(PROBE_LIMIT, child.wait_with_output()).await {
+        Ok(Ok(out)) => out.status.code(),
+        _ => None,
+    }
+}
+
+/// Probes until `--healthcheck` passes or `limit` runs out.
+async fn healthy_within(port: u16, limit: Duration) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < deadline {
+        if healthcheck_probe(port).await == Some(0) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -1150,49 +1285,125 @@ async fn standalone_binary_starts_passes_healthcheck_and_exits_cleanly_on_sigter
     let port = probe.local_addr().unwrap().port();
     drop(probe);
 
-    let mut child = Command::new(bin())
-        .args([
-            "--standalone",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port.to_string(),
-        ])
-        .current_dir(tmp.path())
-        .env("DIARY_RUST_STANDALONE", "1")
-        .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
-        .env("DIARY_DATA_ROOT", &data_root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    // Poll healthcheck up to 5s (should be <200ms)
-    let mut ready = false;
-    for _ in 0..50 {
-        let hc = Command::new(bin())
-            .arg("--healthcheck")
-            .env("DIARY_PORT", port.to_string())
+    let mut child = Server::spawn(
+        diary()
+            .args([
+                "--standalone",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ])
+            .current_dir(tmp.path())
+            .env("DIARY_RUST_STANDALONE", "1")
             .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
-            .output()
-            .unwrap();
-        if hc.status.code() == Some(0) {
-            ready = true;
+            .env("DIARY_DATA_ROOT", &data_root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    // Should pass in well under a second; bounded so a failure fails fast.
+    assert!(
+        healthy_within(port, Duration::from_secs(30)).await,
+        "standalone binary did not pass --healthcheck within 30s"
+    );
+
+    // Send SIGTERM and verify clean exit 0
+    assert_eq!(
+        child.terminate().await,
+        Some(0),
+        "expected clean SIGTERM exit 0"
+    );
+}
+
+/// sbstndalton/noevia#3579: a model engine that accepts connections and never answers (loading,
+/// wedged) must not make the diary fail its own health check. The chat and aux clients sit on
+/// two such engines; `/api/health` used to wait a listing timeout for each, past the
+/// `--healthcheck` probe's timeout, so the probe failed on every attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_healthcheck_passes_while_the_model_engines_do_not_answer() {
+    let tmp = TempDir::new().unwrap();
+    let data_root = tmp.path().join("data");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&data_root).unwrap();
+    let llm_url = start_mock_llm().await;
+    write_test_config_dir(&config_dir, &llm_url, &data_root);
+    // Bound and never accepted: the kernel completes the connection, nothing ever answers.
+    let chat_engine = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let aux_engine = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let cfg_path = config_dir.join("config.yaml");
+    let cfg = std::fs::read_to_string(&cfg_path).unwrap();
+    let cfg = cfg
+        .replacen(
+            &format!("llm:\n  base_url: {llm_url}\n"),
+            &format!(
+                "llm:\n  base_url: http://{}/v1\n",
+                chat_engine.local_addr().unwrap()
+            ),
+            1,
+        )
+        .replacen(
+            &format!("aux:\n    base_url: {llm_url}\n"),
+            &format!(
+                "aux:\n    base_url: http://{}/v1\n",
+                aux_engine.local_addr().unwrap()
+            ),
+            1,
+        );
+    assert_eq!(
+        cfg.matches(&llm_url).count(),
+        1,
+        "only the embedder stays: {cfg}"
+    );
+    std::fs::write(&cfg_path, cfg).unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let log = tmp.path().join("stalled.log");
+    let mut child = Server::spawn(
+        diary()
+            .args([
+                "--standalone",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ])
+            .current_dir(tmp.path())
+            .env("DIARY_RUST_STANDALONE", "1")
+            .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
+            .env("DIARY_DATA_ROOT", &data_root)
+            .env_remove("DIARY_LEGACY_USER_ID")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap()),
+    );
+    let mut listening = false;
+    for _ in 0..600 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            listening = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let text = || std::fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        ready,
-        "standalone binary did not pass --healthcheck within 2.5s"
+        listening,
+        "standalone binary did not listen; log: {}",
+        text()
     );
-
-    // Send SIGTERM and verify clean exit 0
-    let pid = nix::unistd::Pid::from_raw(child.id() as i32);
-    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
-    let status = child.wait().unwrap();
-    assert_eq!(status.code(), Some(0), "expected clean SIGTERM exit 0");
+    // Listening: the first probe already has to pass, and so does a second one.
+    for attempt in 1..=2 {
+        assert_eq!(
+            healthcheck_probe(port).await,
+            Some(0),
+            "--healthcheck attempt {attempt} failed while the engines stall; log: {}",
+            text()
+        );
+    }
+    assert_eq!(child.terminate().await, Some(0), "log: {}", text());
+    drop((chat_engine, aux_engine));
 }
 
 // ------------------------------------------------------------------ #3378 pre-flip-ON residuals
@@ -1941,24 +2152,24 @@ async fn standalone_binary_logs_the_legacy_owner_at_startup_and_its_first_503() 
     let port = probe.local_addr().unwrap().port();
     drop(probe);
     let log = tmp.path().join("stderr.log");
-    let mut child = Command::new(bin())
-        .args([
-            "--standalone",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port.to_string(),
-        ])
-        .current_dir(tmp.path())
-        .env("DIARY_RUST_STANDALONE", "1")
-        .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
-        .env("DIARY_DATA_ROOT", &data_root)
-        .env_remove("DIARY_LEGACY_USER_ID")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(&log).unwrap())
-        .spawn()
-        .unwrap();
+    let mut child = Server::spawn(
+        diary()
+            .args([
+                "--standalone",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ])
+            .current_dir(tmp.path())
+            .env("DIARY_RUST_STANDALONE", "1")
+            .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
+            .env("DIARY_DATA_ROOT", &data_root)
+            .env_remove("DIARY_LEGACY_USER_ID")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap()),
+    );
     let get = |path: &str| -> u16 {
         let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -1983,9 +2194,7 @@ async fn standalone_binary_logs_the_legacy_owner_at_startup_and_its_first_503() 
     for path in ["/api/months", "/api/storage-status", "/api/months"] {
         assert_eq!(get(path), 503, "{path}");
     }
-    let pid = nix::unistd::Pid::from_raw(child.id() as i32);
-    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert_eq!(child.terminate().await, Some(0));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
         text.contains("legacy Diary owners (WebDAV storage, no app-managed marker) are not served"),
@@ -2017,24 +2226,24 @@ async fn standalone_binary_refuses_to_start_while_the_legacy_owner_is_not_app_ma
     let llm_url = start_mock_llm().await;
     write_test_config_dir(&config_dir, &llm_url, &data_root);
     let start = |port: u16, log: &std::path::Path, legacy: &str| {
-        Command::new(bin())
-            .args([
-                "--standalone",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-            ])
-            .current_dir(tmp.path())
-            .env("DIARY_RUST_STANDALONE", "1")
-            .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
-            .env("DIARY_DATA_ROOT", &data_root)
-            .env("DIARY_LEGACY_USER_ID", legacy)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(log).unwrap())
-            .spawn()
-            .unwrap()
+        Server::spawn(
+            diary()
+                .args([
+                    "--standalone",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    &port.to_string(),
+                ])
+                .current_dir(tmp.path())
+                .env("DIARY_RUST_STANDALONE", "1")
+                .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
+                .env("DIARY_DATA_ROOT", &data_root)
+                .env("DIARY_LEGACY_USER_ID", legacy)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(std::fs::File::create(log).unwrap()),
+        )
     };
     let free_port = || {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2053,18 +2262,10 @@ async fn standalone_binary_refuses_to_start_while_the_legacy_owner_is_not_app_ma
         let log = tmp.path().join(format!("refused-{i}.log"));
         let mut child = start(port, &log, &UID_OWNER_LEGACY.to_ascii_uppercase());
         // Generous: under a loaded parallel test run the binary can take seconds to load its config.
-        let mut code = None;
-        for _ in 0..1200 {
-            if let Some(st) = child.try_wait().unwrap() {
-                code = Some(st.code());
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        let code = child.exit_within(EXIT_LIMIT).await.map(|st| st.code());
         if code.is_none() {
             let listening = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child);
             let text = std::fs::read_to_string(&log).unwrap_or_default();
             assert!(
                 code.is_some(),
@@ -2101,25 +2302,13 @@ async fn standalone_binary_refuses_to_start_while_the_legacy_owner_is_not_app_ma
     let port = free_port();
     let log = tmp.path().join("managed.log");
     let mut child = start(port, &log, UID_OWNER_LEGACY);
-    let mut ready = false;
-    for _ in 0..1200 {
-        let hc = Command::new(bin())
-            .arg("--healthcheck")
-            .env("DIARY_PORT", port.to_string())
-            .env("DIARY_AUTH_TOKEN", AUTH_TOKEN)
-            .output()
-            .unwrap();
-        if hc.status.code() == Some(0) {
-            ready = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let pid = nix::unistd::Pid::from_raw(child.id() as i32);
-    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
-    let status = child.wait().unwrap();
+    // Probes are awaited, not run blocking: this current-thread test serves the mock engine the
+    // diary's /api/health lists, and a blocked runtime stalled it past the probe's timeout on
+    // every attempt (sbstndalton/noevia#3579). Bounded, so a failure fails fast.
+    let ready = healthy_within(port, Duration::from_secs(60)).await;
+    let code = child.terminate().await;
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(ready, "managed legacy owner: did not start; log: {text}");
-    assert_eq!(status.code(), Some(0));
+    assert_eq!(code, Some(0));
     assert!(!text.contains("refusing to start"), "{text}");
 }
