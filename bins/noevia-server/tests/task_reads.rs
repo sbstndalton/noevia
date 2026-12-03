@@ -349,17 +349,15 @@ async fn the_flag_comes_first_then_the_role_and_a_signed_out_read_never_reaches_
         401
     );
     assert_eq!(f.node.seen.lock().unwrap().len(), before);
-    // A member: 403. Code's flag is the front's own (Node not asked); Browser's is Node's answer, and
-    // the question says it is not an administrator.
+    // A member: 403 for the account-wide list. Code's flag is the front's own (Node not asked); Browser's
+    // is Node's answer, and the question says it is not an administrator. (A member's project Code reads
+    // are theirs: a_member_reads_their_own_code_panel_and_tasks_but_never_acts.)
     f.set_role("member");
-    for path in ["/api/code/active", "/api/projects/p1/code"] {
-        let (s, v) = f.call("GET", path).await;
-        assert_eq!(
-            (s, v["error"].as_str()),
-            (403, Some("Administrator required")),
-            "{path}"
-        );
-    }
+    let (s, v) = f.call("GET", "/api/code/active").await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (403, Some("Administrator required"))
+    );
     assert_eq!(
         f.node.seen.lock().unwrap().len(),
         before,
@@ -433,5 +431,73 @@ async fn the_browser_writes_stay_with_node_and_the_code_actions_are_the_front_s(
         ("GET", format!("/api/projects/p1/code/{TASK}/approve")),
     ] {
         assert_ne!(f.call(m, &p).await.0, 502, "{m} {p}: the front's");
+    }
+}
+
+/// noevia-rs#865 (the server half of noevia-web#218): every role against the Code view. Signed out is the
+/// gate's 401; a member reads their own project's panel and tasks (200) and is refused every start,
+/// approval and cancel (403) and the account-wide list; an administrator reads and acts.
+#[tokio::test]
+async fn a_member_reads_their_own_code_panel_and_tasks_but_never_acts() {
+    let f = front(false).await;
+    let panel = "/api/projects/p1/code".to_owned();
+    let task = format!("/api/projects/p1/code/{TASK}");
+    let writes = [
+        ("POST", panel.clone()),
+        ("POST", format!("{task}/approve")),
+        ("POST", format!("{task}/cancel")),
+    ];
+    // Signed out: 401 on every read and write.
+    for (m, p) in [("GET", &panel), ("GET", &task)]
+        .into_iter()
+        .chain(writes.iter().map(|(m, p)| (*m, p)))
+    {
+        assert_eq!(call(f.addr, m, p, "x=y", "t").await.0, 401, "{m} {p}");
+    }
+    // The administrator's answers, then the same reads as a member.
+    let (s, admin_panel) = f.call("GET", &panel).await;
+    assert_eq!(s, 200, "{admin_panel}");
+    let (s, admin_task) = f.call("GET", &task).await;
+    assert_eq!(s, 200, "{admin_task}");
+    for (m, p) in &writes {
+        let (s, v) = f.call(m, p).await;
+        assert_ne!(s, 403, "{m} {p}: an administrator acts: {v}");
+    }
+    f.set_role("member");
+    let (s, v) = f.call("GET", &panel).await;
+    assert_eq!((s, &v), (200, &admin_panel), "the member's panel");
+    assert_eq!(v["tasks"][0]["task"], "Synthetic task");
+    assert!(v.get("approvals").is_none(), "{v}");
+    let (s, v) = f.call("GET", &task).await;
+    assert_eq!((s, &v), (200, &admin_task), "the member's task");
+    // Still their own projects only: another's task, a missing project, a malformed id.
+    let (s, v) = f
+        .call("GET", &format!("/api/projects/p2/code/{TASK}"))
+        .await;
+    assert_eq!((s, v["error"].as_str()), (404, Some("Task not found")));
+    let (s, v) = f.call("GET", "/api/projects/nope/code").await;
+    assert_eq!((s, v["error"].as_str()), (404, Some("project not found")));
+    // Every write: 403, before the body or the task is looked at.
+    for (m, p) in &writes {
+        let (s, v) = f.call(m, p).await;
+        assert_eq!(
+            (s, v["error"].as_str()),
+            (403, Some("Administrator required")),
+            "{m} {p}"
+        );
+    }
+    // Neither the account-wide list nor any other method on a read path is a member's.
+    for (m, p) in [
+        ("GET", "/api/code/active".to_owned()),
+        ("POST", "/api/code/active".to_owned()),
+        ("PUT", panel.clone()),
+        ("DELETE", task.clone()),
+    ] {
+        let (s, v) = f.call(m, &p).await;
+        assert_eq!(
+            (s, v["error"].as_str()),
+            (403, Some("Administrator required")),
+            "{m} {p}"
+        );
     }
 }
