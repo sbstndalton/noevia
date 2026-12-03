@@ -397,7 +397,7 @@ pub async fn serve(
             }
             DISCONNECT => {
                 let slot = drive.slot_for(&user, admin)?;
-                drive.disconnect(slot).await?;
+                drive.disconnect(slot, Some(&user)).await?;
             }
             POLICY => {
                 let body = read_object(body).await.map_err(Stop::Reply)?;
@@ -410,7 +410,9 @@ pub async fn serve(
                     .map_err(|_| Fail::new(POLICY_UNSAVED, 502))??;
             }
             _ => {
-                if drive.slot_for(&user, admin)? != Slot::Backup {
+                // A pending sign-in gives its administrator the slot, not the saved connection's settings (#804).
+                if drive.slot_for(&user, admin)? != Slot::Backup || !drive.may_manage_backup(&user)
+                {
                     return Err(Fail::new(
                         "Only the administrator whose Drive holds the backups can change this.",
                         403,
@@ -658,7 +660,7 @@ pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Respons
             internal(200, &JValue::obj([("dropped", JValue::Bool(dropped))]))
         }
         "disconnect" => match drive.slot_for(&user, admin) {
-            Ok(slot) => match drive.disconnect(slot).await {
+            Ok(slot) => match drive.disconnect(slot, Some(&user)).await {
                 Ok(st) => internal(
                     200,
                     &JValue::obj([("ok", JValue::Bool(true)), ("state", s(st.state))]),
