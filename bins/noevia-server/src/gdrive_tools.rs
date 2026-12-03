@@ -258,32 +258,11 @@ fn is_textual_extension(name: &str) -> bool {
         .map(|(_, e)| e.to_ascii_lowercase());
     matches!(
         ext.as_deref(),
-        Some(
-            "txt"
-                | "md"
-                | "markdown"
-                | "json"
-                | "csv"
-                | "yml"
-                | "yaml"
-                | "html"
-                | "htm"
-                | "css"
-                | "js"
-                | "jsx"
-                | "ts"
-                | "tsx"
-                | "py"
-                | "sh"
-                | "xml"
-                | "sql"
-                | "toml"
-                | "log"
-        )
+        Some("md" | "markdown" | "txt" | "csv" | "json" | "yml" | "yaml" | "log" | "html" | "htm")
     )
 }
 
-/// Shared helper: `true` if `mime` is textual, or `mime` is `application/octet-stream`
+/// Shared helper: `true` if `mime` is textual, or `mime` is empty/`application/octet-stream`
 /// and `name` has a textual extension.
 fn is_textual_file(mime: &JValue, name: &str) -> Result<bool, Fail> {
     if textual(mime)? {
@@ -294,7 +273,7 @@ fn is_textual_file(mime: &JValue, name: &str) -> Result<bool, Fail> {
     } else {
         String::new()
     };
-    Ok(t == "application/octet-stream" && is_textual_extension(name))
+    Ok((t.is_empty() || t == "application/octet-stream") && is_textual_extension(name))
 }
 
 /// `` `${f[k]}` `` when `f[k]` is truthy (an array may be truthy and still write as `""`).
@@ -625,18 +604,16 @@ async fn run<B: Backend>(
             let text = if octet_stream_text {
                 if r.capped || r.body.len() > MAX_READ {
                     return Err(fail(format!(
-                        "{name} is application/octet-stream and exceeds the {MAX_READ} byte limit for text reads."
+                        "{name} exceeds the {MAX_READ}-byte text verification cap."
                     )));
                 }
                 if r.body.contains(&0) {
                     return Err(fail(format!(
-                        "{name} is application/octet-stream (binary); only text files and Google Docs, Sheets and Slides can be read."
+                        "{name} is binary data and cannot be read as text."
                     )));
                 }
                 let valid = std::str::from_utf8(&r.body).map_err(|_| {
-                    fail(format!(
-                        "{name} is application/octet-stream (binary); only text files and Google Docs, Sheets and Slides can be read."
-                    ))
+                    fail(format!("{name} is binary data and cannot be read as text."))
                 })?;
                 std::borrow::Cow::Borrowed(valid)
             } else {
@@ -735,7 +712,17 @@ async fn run<B: Backend>(
                 enc(&s(meta.get("id"))?)?,
                 enc(FIELDS)?
             );
-            let content_type = format!("{}; charset=UTF-8", s(mime)?);
+            let mime_str = if mime.truthy() {
+                s(mime)?
+            } else {
+                String::new()
+            };
+            // Intentionally differs from Node (which relabels non-textual MIME to text/plain): keep application/octet-stream.
+            let content_type = if mime_str.is_empty() {
+                "text/plain; charset=UTF-8".to_string()
+            } else {
+                format!("{mime_str}; charset=UTF-8")
+            };
             let f = call(b, user, "PATCH", url, Some(&content_type), Some(content)).await?;
             if f.is_nullish() {
                 return Err(THROWN);

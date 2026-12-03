@@ -1,6 +1,6 @@
 {"version":1,"generator":"crates/chat-prepare/tests/record_prerules.cjs",
 "node":"v22.23.3",
-"sources":{"server/chat.cjs":"bd04e7e38d172245ed7fdf46684ea662c673c15386fb61b5153184f5ce04dd96","server/decision-qualification.cjs":"31cd6ecc8dc0a38ed519d5d7f16c3d1790b5ca9637c112a85f7affd79869134e","server/routing-modes.cjs":"bab6473a7ec82d2bc37dfbc1f5d128723d7212fd22111196affe08e70983a8a5","server/tools-mode.cjs":"8374113b31413ed8f6aeab4d2ff388d24370858a9c5cff125f7728e2c33cdb50"},
+"sources":{"server/chat.cjs":"43d79e07c295be185dd2e96a9bd4a4473defbc46a857319839217e789de7e2ce","server/decision-qualification.cjs":"31cd6ecc8dc0a38ed519d5d7f16c3d1790b5ca9637c112a85f7affd79869134e","server/routing-modes.cjs":"bab6473a7ec82d2bc37dfbc1f5d128723d7212fd22111196affe08e70983a8a5","server/tools-mode.cjs":"e1eb97544b947c0a310a7674486970b8e85c9343dedf9a5c7c7a41f4091504fb"},
 "block":{"lines":[1032,1044],"sha256":"53575326bf4232c7af5f762ed788586933cb99a02a75a5b75e480a2ccd71c66b"},
 "scanLimit":400000,
 "preRule":[

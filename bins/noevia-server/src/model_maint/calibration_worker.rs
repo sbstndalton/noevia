@@ -33,6 +33,9 @@ pub(super) fn test_changed() {
 
 const PAD: &str = "This is synthetic padding for a context allocation validation.\n";
 /// What a run that lost its exclusion records (the lease ended or Node stopped confirming it).
+/// What a run the memory watchdog preempted records (sbstndalton/noevia#2356): its lease was lost before
+/// the watchdog's forced unload, so nothing it measured after that is kept.
+pub const PREEMPTED_RUN: &str = "Calibration stopped because the memory watchdog had to unload models to free memory; nothing more was written.";
 pub const LEASE_LOST: &str = "Calibration stopped because its maintenance hold ended; other clients may have used the engine.";
 /// Added to a run's worst case before asking Node for a lease that long.
 const RUN_MARGIN: Duration = Duration::from_secs(15 * 60);
@@ -2527,9 +2530,13 @@ impl Worker {
         let permit = Arc::new(AtomicBool::new(true));
         let inner = Arc::clone(&self.inner);
         let live = Arc::clone(&permit);
+        // #2356: results (evidence, history, the profile) are written only while the run's own hold
+        // still fences them, so a preemption during the outcome writes nothing more.
+        let fence = hold.write_fence();
         let allowed: super::ini::WriteAllowed = Arc::new(move || {
             live.load(Ordering::Acquire)
                 && Instant::now() < until
+                && fence()
                 && inner
                     .lock()
                     .is_ok_and(|i| i.active && i.job_object == object)
@@ -2569,7 +2576,11 @@ impl Worker {
         let budget = self.job_get("promptBudgetSeconds");
         if let Err(e) = outcome {
             let lost = self.lease_lost();
-            let e = if lost {
+            // #2356: a hold the memory watchdog preempted ends the run as preempted, and says so.
+            let preempted = lost && hold.preempted();
+            let e = if preempted {
+                Thrown::Fatal(PREEMPTED_RUN.into())
+            } else if lost {
                 Thrown::Fatal(LEASE_LOST.into())
             } else {
                 e
@@ -2591,7 +2602,9 @@ impl Worker {
             self.job_set(
                 "phase",
                 JValue::Str(
-                    if lost {
+                    if preempted {
+                        "Preempted"
+                    } else if lost {
                         "Interrupted"
                     } else if cancelled {
                         "Cancelled"
@@ -6413,6 +6426,68 @@ mod tests {
         );
         assert_eq!(evidence_count(&w).await, 0);
         assert_eq!(std::fs::read_to_string(&ini).unwrap(), INI);
+    }
+
+    /// sbstndalton/noevia#2356 lease loss, calibration: the memory watchdog preempts the running
+    /// calibration before its forced unload (it never waits for the hold). The run sees its exclusion
+    /// lost at once and ends as preempted: no history, no evidence, and its profile write is put back
+    /// by the recovery under a fresh hold. `gated`: the inference gate's hold; otherwise Node's lease.
+    async fn preempted_mid_run(gated: bool) {
+        let d = tempfile::tempdir().unwrap();
+        let ini = d.path().join("models.ini");
+        std::fs::write(&ini, INI).unwrap();
+        std::fs::write(d.path().join("synthetic.gguf"), b"GGUF synthetic").unwrap();
+        let props = Arc::new(TestGate::default());
+        let (port, _) = synthetic_engine_with(
+            ini.clone(),
+            Synth {
+                props: Some(Arc::clone(&props)),
+                ..Synth::default()
+            },
+        )
+        .await;
+        let w = if gated {
+            worker(d.path(), port)
+        } else {
+            let (lease, _) = lease_stub(None, Arc::new(AtomicBool::new(false))).await;
+            worker_with(d.path(), port, Some(lease))
+        };
+        w.launch("synthetic", plan(16_384.0, 120.0)).await.unwrap();
+        delta_wait(|| props.entered.load(Ordering::Acquire)).await;
+        assert!(
+            w.maint.preempt_maintenance(),
+            "the running calibration held the engine"
+        );
+        delta_wait(|| w.lease_lost()).await;
+        props.release.notify_one();
+        let job = settled(&w).await;
+        assert_eq!(job.get("status").as_str(), Some("interrupted"), "{job:?}");
+        assert_eq!(job.get("phase").as_str(), Some("Preempted"), "{job:?}");
+        assert!(
+            job.get("error")
+                .as_str()
+                .is_some_and(|e| e.starts_with(PREEMPTED_RUN)),
+            "{job:?}"
+        );
+        readmitted(&w).await;
+        assert_eq!(w.job().get("restored"), &JValue::Bool(true));
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), INI);
+        assert!(
+            !matches!(w.history("synthetic"), JValue::Arr(h) if !h.is_empty()),
+            "{:?}",
+            w.history("synthetic")
+        );
+        assert_eq!(evidence_count(&w).await, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_calibration_on_nodes_lease_preempted_by_the_memory_watchdog_ends_as_preempted() {
+        preempted_mid_run(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_calibration_on_the_gates_hold_preempted_by_the_memory_watchdog_ends_as_preempted() {
+        preempted_mid_run(true).await;
     }
 
     /// P3-4: with nothing to recover, the file is not read back over what memory holds.
