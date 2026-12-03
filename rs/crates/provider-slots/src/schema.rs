@@ -15,6 +15,15 @@ pub const BODY_LIMIT: usize = 64 * 1024;
 pub const CLOUD_PREFIX: &str = "cloud:";
 /// Provider and model ids are opaque strings of at most this many characters.
 pub const ID_MAX: usize = 200;
+/// Provider ids no slot may bind to (noevia-rs#884 R8): `/api/providers/slots` is this module's
+/// route, so a registry row called `slots` could never be edited or removed over HTTP. Generated
+/// ids are `prov-...`; only a hand-edited row could carry one of these.
+pub const RESERVED_PROVIDER_IDS: [&str; 1] = ["slots"];
+
+/// Whether `id` is a reserved provider id.
+pub fn reserved_provider(id: &str) -> bool {
+    RESERVED_PROVIDER_IDS.contains(&id)
+}
 
 pub(crate) const DEFAULT_TTL: i64 = 600;
 pub(crate) const DEFAULT_SWAP_WAIT_MS: i64 = 20_000;
@@ -55,8 +64,10 @@ pub enum Need {
     Decision,
     /// `embedding` or `reranker`.
     Retrieval,
-    /// An image- or 3D-capable kind (`image`, `3d`).
-    ToolWorker,
+    /// An image model (`image`).
+    Image,
+    /// A 3D model (`3d`).
+    ThreeD,
 }
 
 impl Need {
@@ -66,7 +77,8 @@ impl Need {
             Need::Chat => matches!(kind, "chat" | "vision"),
             Need::Decision => matches!(kind, "chat" | "vision" | "decision"),
             Need::Retrieval => matches!(kind, "embedding" | "reranker"),
-            Need::ToolWorker => matches!(kind, "image" | "3d"),
+            Need::Image => kind == "image",
+            Need::ThreeD => kind == "3d",
         }
     }
 }
@@ -124,7 +136,8 @@ impl Slot {
         match self {
             Slot::SystemOne => Need::Decision,
             Slot::Retrieval => Need::Retrieval,
-            Slot::ImageGen | Slot::Design3d => Need::ToolWorker,
+            Slot::ImageGen => Need::Image,
+            Slot::Design3d => Need::ThreeD,
             _ => Need::Chat,
         }
     }
@@ -280,6 +293,10 @@ pub struct Record {
     pub enabled: bool,
     pub provider_id: Option<String>,
     pub model_id: Option<String>,
+    /// The account a private provider row belongs to (noevia-rs#884 R4): set by the write that
+    /// binds the slot to a row private to the writing administrator, `None` for the default or a
+    /// shared row. Never taken from a request body.
+    pub provider_owner: Option<String>,
     pub policy: Policy,
 }
 
@@ -290,6 +307,7 @@ impl Record {
             enabled: false,
             provider_id: None,
             model_id: None,
+            provider_owner: None,
             policy: slot.default_policy(),
         }
     }
@@ -309,10 +327,16 @@ impl Record {
             "modelId".into(),
             self.model_id.as_deref().map_or(Value::Null, Value::from),
         );
+        if let Some(owner) = &self.provider_owner {
+            m.insert(OWNER_KEY.into(), owner.as_str().into());
+        }
         m.insert("policy".into(), self.policy.to_json());
         Value::Object(m)
     }
 }
+
+/// The stored record's private-provider owner (file only; a request body never carries it).
+const OWNER_KEY: &str = "providerOwner";
 
 /// A stored file that is not the format this writes (never overwritten except by a confirmed reset).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,9 +381,17 @@ impl Stored {
                     let Some(slot) = Slot::parse(key) else {
                         continue;
                     };
-                    let patch = Patch::parse(slot, value, false).map_err(|_| Damaged)?;
+                    let mut value = value.as_object().ok_or(Damaged)?.clone();
+                    let owner = match value.remove(OWNER_KEY) {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) => Some(s),
+                        Some(_) => return Err(Damaged),
+                    };
+                    let patch =
+                        Patch::parse(slot, &Value::Object(value), false).map_err(|_| Damaged)?;
                     let mut record = Record::unset(slot);
                     patch.apply_to(&mut record);
+                    record.provider_owner = owner.filter(|_| !record.is_unset());
                     slots.insert(slot, record);
                 }
             }
@@ -557,9 +589,13 @@ impl Patch {
     }
 
     /// Applies the patch. Clearing either id unsets the slot (both ids cleared, disabled); giving
-    /// an unset slot a provider without saying `enabled` enables it.
+    /// an unset slot a provider without saying `enabled` enables it. Naming a provider drops the
+    /// record's private-provider owner: [`crate::apply`] binds it again from the writer's facts.
     pub fn apply_to(&self, record: &mut Record) {
         let was_unset = record.is_unset();
+        if self.provider_id.is_some() || self.model_id == Some(None) {
+            record.provider_owner = None;
+        }
         let clears = matches!(self.provider_id, Some(None)) || matches!(self.model_id, Some(None));
         if clears {
             record.provider_id = None;
