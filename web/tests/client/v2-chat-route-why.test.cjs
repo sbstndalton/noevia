@@ -15,14 +15,14 @@ const FALLBACK = { ...ACCEPTED, status: 'fallback', selectedRole: 'code', effect
 test('the facts are said in plain words: an accepted decision, a fallback with its reason and cause, a leaning that was not followed, scores rounded', async () => {
   const m = await server.ssrLoadModule('/src/v2/lib/route-why.ts');
   const a = m.routeFacts(ACCEPTED);
-  assert.equal(a.label, 'Why Smart?');
+  assert.equal(a.label, 'Why this model?');
   assert.match(a.summary, /judged it a Smart question, so Smart handled it/);
   assert.equal(a.lean, null);
   assert.deepEqual(a.options.map((o) => [o.name, o.score, o.chosen]), [['Fast', '0.12', false], ['Smart', '0.73', true], ['Code', '0.05', false]]);
   assert.equal(a.took, '42 ms');
   assert.match(a.note, /not a promise/);
   const f = m.routeFacts(FALLBACK);
-  assert.equal(f.label, 'Why Fast?');
+  assert.equal(f.label, 'Why this model?');
   assert.match(f.summary, /could not decide, because the check took too long \(the service was busy or restarting\), so it used Fast/);
   assert.match(f.lean, /leaned towards Code but used Fast/);
   assert.deepEqual(f.options.map((o) => o.score), ['—', '—', '—'], 'no score is invented');
@@ -61,7 +61,7 @@ test('a routed reply carries a "Why Smart?" line that opens to the explanation a
     await screen(d);
     const triggers = d.qa('button').filter((b) => /^Why /.test(b.textContent.trim()));
     assert.equal(triggers.length, 1, 'only the routed reply has one');
-    assert.equal(triggers[0].textContent.trim(), 'Why Smart?');
+    assert.equal(triggers[0].textContent.trim(), 'Why this model?');
     assert.equal(triggers[0].getAttribute('aria-expanded'), 'false');
     assert.doesNotMatch(d.text(), /judged it a Smart question/, 'folded until asked');
     await d.click(triggers[0]);

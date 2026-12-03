@@ -363,3 +363,110 @@ test('R4d: refreshing drivers list while AddProviderDialog is open does not wipe
     assert.equal(q('[data-wizard-field="apiKey"]').value, 'sk-in-progress', 'apiKey preserved across drivers refresh');
   });
 });
+
+test('#281 residual 1: ChatGptCard onChanged handles onCreated rejection inline without unhandledRejection', async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const handler = (rel, method) => {
+      if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true, chatgptOAuth: true } };
+      if (rel === '/api/providers/chatgpt' && method === 'GET') return { state: 'connected', account: { email: 'qa@example.test', plan: 'plus' } };
+      if (rel === '/api/providers/chatgpt' && method === 'DELETE') return { ok: true };
+      if (rel === '/api/providers/chatgpt/models') return { models: ['gpt-5'] };
+      return undefined;
+    };
+
+    await withDom(server, { role: 'admin', hash: '#/ai', handler }, async ({ React, ssr, mount, waitFor, click, q, settle }) => {
+      (await ssr('/src/shared/request-cache.ts')).clearRequestCache();
+      const { TooltipProvider } = await ssr('/src/v2/components/ui/tooltip.tsx');
+      const { AddProviderDialog } = await ssr('/src/v2/surfaces/AddProviderDialog.tsx');
+
+      await mount(React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(AddProviderDialog, {
+          open: true,
+          onOpenChange: () => {},
+          drivers: DRIVERS_WITH_CHATGPT.drivers,
+          machines: MACHINES_PAYLOAD,
+          prefill: null,
+          onCreated: async () => { throw new Error('reload boom'); },
+          renderDriverIcon: () => null,
+        }),
+      ));
+
+      await waitFor(() => q('[data-driver-option="chatgpt"]'));
+      await click(q('[data-driver-option="chatgpt"]'));
+      await waitFor(() => q('[data-wizard-chatgpt]'));
+      await waitFor(() => Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Disconnect'));
+      await click(Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Disconnect'));
+      await waitFor(() => q('[role="alertdialog"]'));
+      const confirmBtn = Array.from(document.querySelectorAll('[role="alertdialog"] button')).find((b) => b.textContent.trim() === 'Disconnect');
+      await click(confirmBtn);
+      await waitFor(() => q('[data-wizard-error]'), { what: 'inline error from onCreated rejection' });
+      await settle(100);
+
+      assert.equal(unhandled.length, 0, 'no unhandled promise rejection');
+      assert.equal(q('[data-wizard-error]').textContent, 'Could not add provider.');
+    });
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('#281 residual 2: machine Select is disabled while submitting or pendingCreated', async () => {
+  let resolvePost;
+  const handler = (rel, method, body) => {
+    if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true } };
+    if (rel === '/api/providers' && method === 'POST') {
+      return new Promise((resolve) => {
+        resolvePost = () => resolve(json({ id: 'p-mach-1', label: body.label, baseUrl: body.baseUrl, driver: body.driver, machineId: body.machineId ?? 'ms02', enabled: true }));
+      });
+    }
+    return undefined;
+  };
+
+  await withDom(server, { role: 'admin', hash: '#/ai', handler }, async ({ React, ssr, mount, waitFor, click, setValue, q, settle }) => {
+    (await ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { TooltipProvider } = await ssr('/src/v2/components/ui/tooltip.tsx');
+    const { AddProviderDialog } = await ssr('/src/v2/surfaces/AddProviderDialog.tsx');
+
+    await mount(React.createElement(
+      TooltipProvider,
+      null,
+      React.createElement(AddProviderDialog, {
+        open: true,
+        onOpenChange: () => {},
+        drivers: DRIVERS_WITH_CHATGPT.drivers,
+        machines: MACHINES_PAYLOAD,
+        prefill: null,
+        onCreated: async () => { throw new Error('reload failed'); },
+        renderDriverIcon: () => null,
+      }),
+    ));
+
+    await waitFor(() => q('[data-wizard-show-more]'));
+    await click(q('[data-wizard-show-more]'));
+    await waitFor(() => q('[data-driver-option="local-runner"]'));
+    await click(q('[data-driver-option="local-runner"]'));
+    await waitFor(() => q('[data-wizard-field="machineId"]'));
+
+    await setValue(q('[data-wizard-field="label"]'), 'My Runner');
+    await setValue(q('[data-wizard-field="baseUrl"]'), 'http://10.69.0.133:11434/v1');
+
+    const machineTrigger = () => q('[data-wizard-field="machineId"]');
+    assert.equal(machineTrigger().disabled, false, 'machine Select enabled before submit');
+
+    // Submit while POST is in flight (submitting === true)
+    await click(q('[data-wizard-submit]'));
+    await waitFor(() => typeof resolvePost === 'function', { what: 'POST in flight' });
+    assert.equal(machineTrigger().disabled, true, 'machine Select disabled while submitting');
+
+    // Resolve POST; onCreated throws leaving pendingCreated !== null and submitting === false
+    resolvePost();
+    await waitFor(() => q('[data-wizard-error]'), { what: 'onCreated failure' });
+    await settle(50);
+    assert.equal(machineTrigger().disabled, true, 'machine Select stays disabled while pendingCreated is set');
+  });
+});

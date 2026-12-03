@@ -1,4 +1,5 @@
 import type { WireCodeTaskMode } from './legacy-wire-names';
+import type { AnsweredBy, OverflowNotice } from './answered-by';
 export type Role = 'user' | 'assistant';
 
 export interface RoutingDecision {
@@ -44,6 +45,10 @@ export interface Message {
   routeFallbacks?: RouteFallback[];
   /** #778: the local/cloud badge. */
   routeTarget?: RouteTarget;
+  /** Plan 2026-12-03 §2.3 step 4: who answered when the turn overflowed; `kind: 'cloud'` shows the "Answered by cloud" chip. */
+  answeredBy?: AnsweredBy;
+  /** §2.3 step 5: the usual slot was busy, so another answered; shown as a "busy, using …" notice. */
+  overflow?: OverflowNotice;
   /** #778: a sensitive-looking turn waiting for Send to cloud / Keep local. Never persisted. */
   routePending?: { id: string; flag: RouteFlag; busy?: boolean };
   /** #1551: on the reply of the current turn: the context meter the server measured for it, and how many
@@ -385,6 +390,10 @@ export interface HistoryEntry {
   /** #3505: assistant turns: what fell back (see Message.routeFallbacks). Read back with parseFallbacks. */
   routeFallbacks?: unknown;
   routeTarget?: RouteTarget;
+  /** #291, assistant turns: who answered and the busy notice (Message.answeredBy / overflow), as saved. Untrusted: read back with
+   *  parseAnsweredBy / parseOverflow. */
+  answeredBy?: unknown;
+  overflow?: unknown;
   // Persisted so a reloaded chat still shows its thinking, tool activity and
   // cost. The server stores these opaquely and strips everything but
   // role/content before the history is replayed to a model.

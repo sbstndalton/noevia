@@ -17,6 +17,7 @@ export function ChatLinks({ chat, chats, onOpen }: { chat: ChatRow; chats: reado
   const linkedFrom = useMemo(() => backlinks(chat.id, chats), [chat.id, chats]);
   const linksTo = useMemo(() => outgoingLinks(chat, chats), [chat, chats]);
   const tags = chat.frame?.tags ?? [];
+  const linksLabel = linkedFrom.length ? t.plural('chat.links.ariaCount', linkedFrom.length) : t('chat.links.ariaNone');
   const list = (items: ChatRow[]) => (
     <ul className="flex flex-col gap-0.5">
       {items.map((c) => (
@@ -32,7 +33,7 @@ export function ChatLinks({ chat, chats, onOpen }: { chat: ChatRow; chats: reado
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="sm" aria-label={linkedFrom.length ? t.plural('chat.links.ariaCount', linkedFrom.length) : t('chat.links.ariaNone')}>
+        <Button variant="ghost" size="sm" aria-label={linksLabel} title={linksLabel}>
           <Link2 />
           <span className="hidden sm:inline">{t('chat.links.button')}</span>
           {linkedFrom.length > 0 && <span className="tabular-nums text-xs text-fg-subtle">{linkedFrom.length}</span>}

@@ -1,5 +1,6 @@
 import { decideToolApproval, fetchPermittedTools, saveChatHistory, startCodeTask, streamChat } from '../../shared/api';
 import { turnBoxesFor } from '../../shared/tool-catalogue';
+import { parseAnsweredBy, parseOverflow } from '../../shared/answered-by';
 import { turnImageIdsToSend } from '../../shared/turn-images';
 import { storablePin } from '../../shared/skill-pin-store';
 import type { SkillPin } from '../../shared/api-contract';
@@ -382,6 +383,8 @@ export async function startChatStream(opts: {
       if (ev.type === 'meta' && isRouteTarget(ev.routing)) {
         patchEntryReply(entry, replyId, { routeTarget: { route: ev.routing.route, reason: ev.routing.reason, ...(typeof ev.routing.detail === 'string' ? { detail: ev.routing.detail } : {}) }, routePending: undefined });
       }
+      // Plan 2026-12-03 §2.3: the reply's own `answeredBy` may also ride on its meta event.
+      if (ev.type === 'meta' && ev.answeredBy !== undefined) { const by = parseAnsweredBy(ev.answeredBy); if (by) patchEntryReply(entry, replyId, { answeredBy: by }); }
       if (ev.type === 'status' && ev.text) patchEntryReply(entry, replyId, { processingStatus: ev.text });
       else if (ev.type === 'meta' && ev.model) {
         // #3505: roles whose saved model is gone answered with another model; read defensively (an older server sends none).
@@ -427,6 +430,8 @@ export async function startChatStream(opts: {
         }
       } else if (ev.type === 'tools_scope') patchEntryReply(entry, replyId, { toolScope: ev.text || undefined, toolScopeBoxes: ev.boxes });
       else if (ev.type === 'skills_scope') patchEntryReply(entry, replyId, { skillScope: ev.text || undefined });
+      else if (ev.type === 'answered_by') { const by = parseAnsweredBy(ev.answeredBy); if (by) patchEntryReply(entry, replyId, { answeredBy: by }); }
+      else if (ev.type === 'overflow') { const notice = parseOverflow(ev); if (notice) patchEntryReply(entry, replyId, { overflow: notice }); }
       else if (ev.type === 'telemetry') {
         // The first word's wait arrives before the usage totals do; the speed line shows it as soon as it is known.
         const first = typeof ev.timeToFirstToken === 'number' && Number.isFinite(ev.timeToFirstToken) && ev.timeToFirstToken >= 0 ? ev.timeToFirstToken : null;

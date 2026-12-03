@@ -18,6 +18,7 @@ import {
   connectDriveAccount, disconnectDriveAccount, fetchConnections, setDriveBackupCopy, setDrivePolicy,
   type ConnTool, type DriveInfo, type ToolMode,
 } from '../data/connections-api';
+import { connectDrive, type GoogleState } from '../data/backup-api';
 import { connectorFailure, driveBadge, modeWords, driveDisconnectBody, groupTools, modesFor, sharedMode, toolCounts } from '../lib/connections-model';
 import { Row, Section } from './settings-ui';
 import { useVisibleInterval } from '../lib/poll';
@@ -25,7 +26,8 @@ import { useVisibleInterval } from '../lib/poll';
 // G10 Google Drive, for every account: connect or disconnect Drive through Google's own sign-in (the code is shown on this
 // page and held in this page's memory only), and choose what the assistant may do with each tool (Allow, Ask me first, Block).
 // A tool that changes things can never be allowed outright; it always asks first.
-// The server-wide backup copy to Drive is the administrator's own switch and appears only for them.
+// The server-wide backup copy to Drive is the administrator's own switch and appears only for them. Another administrator sees
+// only whether the backup Drive has no owner or cannot be read, and can claim it in one step (#189).
 
 const note = 'text-xs text-fg-subtle';
 const when = (ms: number | null) => (ms ? formatDateTime(ms) : tNow('common.never').toLowerCase());
@@ -95,12 +97,20 @@ function DriveCard({ drive, isAdmin, onChange, reload, pollMs }: { drive: DriveI
   const [problem, setProblem] = useState('');
   const [confirmOff, setConfirmOff] = useState(false);
   const [open, setOpen] = useState(false);
-  const act = async (label: string, work: () => Promise<DriveInfo>, failure: string) => {
+  const [claim, setClaim] = useState<GoogleState | null>(null);
+  const run = async (label: string, work: () => Promise<void>, failure: string) => {
     setBusy(label); setProblem('');
-    try { onChange(await work()); return true; } catch (e) { setProblem(plainError(e, failure)); return false; } finally { setBusy(''); }
+    try { await work(); return true; } catch (e) { setProblem(plainError(e, failure)); return false; } finally { setBusy(''); }
   };
-  // Waiting on Google: ask again every few seconds, so this turns to Connected by itself once it is approved.
-  useVisibleInterval(drive.state === 'pending' && !busy, reload, pollMs);
+  const act = (label: string, work: () => Promise<DriveInfo>, failure: string) => run(label, async () => onChange(await work()), failure);
+  // The owner's block carries the copy switch; flags are another administrator's view of a slot with no owner or no access.
+  const owner = isAdmin && drive.backup?.kind === 'owner' ? drive.backup : null;
+  const flags = isAdmin && drive.backup?.kind === 'flags' ? drive.backup : null;
+  const claimBackup = () => void run('claim', async () => { setClaim(await connectDrive()); void reload(); }, connectorFailure('claim'));
+  // A started claim keeps its Google code on screen (the server may stop flagging the slot at once) until this account owns the slot.
+  const claiming = isAdmin && claim?.state === 'pending' && claim.userCode && drive.backup?.kind !== 'owner' ? claim : null;
+  // Waiting on Google: ask again every few seconds, so this turns to Connected (or claimed) by itself once it is approved.
+  useVisibleInterval((drive.state === 'pending' || !!claiming) && !busy, reload, pollMs);
   const connected = drive.state === 'connected';
   const badge = connected && drive.email ? t('account.conn.connectedAs', { who: drive.email.replace(/@gmail\.com$/, '') }) : driveBadge(drive.state);
   return (
@@ -112,11 +122,27 @@ function DriveCard({ drive, isAdmin, onChange, reload, pollMs }: { drive: DriveI
         </span>
         <Badge state={drive.state} text={badge} />
       </div>
+      {(flags || claiming) && (
+        <div data-backup-slot={claiming ? 'claiming' : flags?.unreadable ? 'unreadable' : 'unclaimed'} className="flex flex-col gap-2 rounded-md bg-field p-3">
+          {flags?.unclaimed && !claiming && <p className="text-sm text-fg">{t('account.conn.backupUnclaimed')}</p>}
+          {flags?.unreadable && !claiming && <p role="alert" className="text-sm text-danger">{t('account.conn.backupUnreadable')}</p>}
+          {claiming ? (
+            <div aria-live="polite" className="flex flex-col gap-2">
+              <p className="text-sm text-fg">{t('account.conn.openGoogleThen')}</p>
+              <output aria-label={t('account.backups.googleCode')} className="font-mono text-lg tracking-widest text-fg">{claiming.userCode}</output>
+              <p className={note}>{t('account.conn.waitingAllow')}</p>
+              {claiming.verificationUrl && <a href={claiming.verificationUrl} target="_blank" rel="noreferrer" className={cn(buttonVariants({ variant: 'brand' }), 'self-start')}>{t('account.backups.openGoogle')} <ExternalLink aria-hidden /></a>}
+            </div>
+          ) : (
+            <Button variant="brand" className="self-start" disabled={!!busy} onClick={claimBackup}>{busy === 'claim' ? t('account.backups.starting') : t('account.conn.claimBackup')}</Button>
+          )}
+        </div>
+      )}
       {drive.state === 'not-configured' && <p className={note}>{isAdmin ? t('account.conn.driveNotSetUpAdmin') : t('account.conn.driveNotSetUp')}</p>}
       {(drive.state === 'disconnected' || drive.state === 'error') && (
         <div className="flex flex-wrap items-center gap-2">
           {drive.state === 'error' && <span className={cn(note, 'text-warning')}>{t('account.conn.googleReauth')}</span>}
-          <Button variant="brand" disabled={!!busy} onClick={() => void act('connect', connectDriveAccount, connectorFailure('connect'))}>{busy === 'connect' ? t('account.backups.starting') : drive.state === 'error' ? t('account.storage.signInAgain') : t('account.backups.connectDrive')}</Button>
+          <Button variant={flags ? 'outline' : 'brand'} disabled={!!busy} onClick={() => void act('connect', connectDriveAccount, connectorFailure('connect'))}>{busy === 'connect' ? t('account.backups.starting') : drive.state === 'error' ? t('account.storage.signInAgain') : t('account.backups.connectDrive')}</Button>
         </div>
       )}
       {drive.state === 'pending' && (
@@ -131,9 +157,9 @@ function DriveCard({ drive, isAdmin, onChange, reload, pollMs }: { drive: DriveI
         </div>
       )}
       {connected && <Button variant="outline" size="sm" className="self-start" disabled={!!busy} onClick={() => setConfirmOff(true)}>{t('account.backups.disconnect')}</Button>}
-      {connected && isAdmin && drive.backup && (
-        <Row label={t('account.conn.copyBackups')} hint={drive.backup.copyEnabled ? `${t('account.conn.on')} ${drive.backup.copy?.state === 'ok' ? t('account.conn.lastCopy', { when: when(drive.backup.copy.at) }) : t('account.conn.firstCopy')}` : t('account.conn.off')}>
-          <Switch aria-label={t('account.conn.copyBackups')} checked={drive.backup.copyEnabled} disabled={!!busy} onCheckedChange={(on) => void act('backup', () => setDriveBackupCopy(on), connectorFailure('backup'))} />
+      {connected && owner && (
+        <Row label={t('account.conn.copyBackups')} hint={owner.copyEnabled ? `${t('account.conn.on')} ${owner.copy?.state === 'ok' ? t('account.conn.lastCopy', { when: when(owner.copy.at) }) : t('account.conn.firstCopy')}` : t('account.conn.off')}>
+          <Switch aria-label={t('account.conn.copyBackups')} checked={owner.copyEnabled} disabled={!!busy} onCheckedChange={(on) => void act('backup', () => setDriveBackupCopy(on), connectorFailure('backup'))} />
         </Row>
       )}
       {drive.state !== 'not-configured' && (
@@ -148,7 +174,7 @@ function DriveCard({ drive, isAdmin, onChange, reload, pollMs }: { drive: DriveI
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('account.backups.disconnectTitle')}</AlertDialogTitle>
-            <AlertDialogDescription>{driveDisconnectBody(isAdmin && !!drive.backup)}</AlertDialogDescription>
+            <AlertDialogDescription>{driveDisconnectBody(!!owner)}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('account.conn.keepConnected')}</AlertDialogCancel>

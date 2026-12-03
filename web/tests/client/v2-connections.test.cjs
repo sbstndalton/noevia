@@ -45,6 +45,7 @@ function world(over = {}) {
       return st.drive;
     }
     if (rel === '/api/connectors/gdrive/backup-copy' && method === 'PUT') { st.drive = { ...st.drive, backup: { ...st.drive.backup, copyEnabled: body.enabled } }; return st.drive; }
+    if (rel === '/api/admin/offsite-backup/google/connect' && method === 'POST') { st.claims = (st.claims || 0) + 1; st.drive = { ...st.drive, backup: null }; return { configured: true, state: 'pending', userCode: 'CLAIM-7731', verificationUrl: 'https://www.google.com/device' }; }
     if (rel === '/api/connectors/nextcloud/policy' && method === 'PUT') { st.nc = { ...st.nc, tools: st.nc.tools.map((t) => (body.tools.includes(t.name) ? { ...t, mode: body.mode } : t)) }; return st.nc; }
     if (rel === '/api/integrations/storage' && method === 'GET') return st.storage;
     if (rel === '/api/integrations/storage' && method === 'PUT') {
@@ -270,6 +271,118 @@ test('Google Drive that the server has not set up says who to ask, and an unread
     await d.settle();
     assert.match(d.text(), /Google Drive/);
   });
+});
+
+// #189: the backup slot is the owner's full block, or flags only for another administrator, or null. A flags object is never a dead "Off" switch.
+const OWNER = { copyEnabled: false, copy: null, lastBackup: null };
+const UNCLAIMED = { unclaimed: true, unreadable: false };
+const UNREADABLE = { unclaimed: false, unreadable: true };
+const PERSONAL = (backup) => ({ id: 'gdrive', state: 'connected', email: 'sam@gmail.com', tools: TOOLS, backup });
+const SWITCH = 'button[role="switch"][aria-label="Copy this server\'s backups to Drive"]';
+const CLAIM_NOTICE = /backup Drive has no owner/;
+const UNREADABLE_LINE = /backup Drive cannot be reached/;
+const claimCalls = (d) => d.requests.filter((r) => r.url === '/api/admin/offsite-backup/google/connect' && r.method === 'POST');
+
+test('the backup slot parser keeps the owner block and the flags-only answer apart (#189)', async () => {
+  const m = await server.ssrLoadModule('/src/v2/data/connections-api.ts');
+  assert.deepEqual(m.driveBackup({ copyEnabled: true, copy: { state: 'ok', at: 5 }, lastBackup: { at: 9, uploadedBytes: 12 } }),
+    { kind: 'owner', copyEnabled: true, copy: { state: 'ok', at: 5 }, lastBackup: { at: 9, uploadedBytes: 12 } });
+  assert.deepEqual(m.driveBackup({ copyEnabled: false }), { kind: 'owner', copyEnabled: false, copy: null, lastBackup: null });
+  assert.deepEqual(m.driveBackup(UNCLAIMED), { kind: 'flags', unclaimed: true, unreadable: false }, 'flags are not read as a switch that is off');
+  assert.deepEqual(m.driveBackup(UNREADABLE), { kind: 'flags', unclaimed: false, unreadable: true });
+  assert.equal(m.driveBackup({ unclaimed: false, unreadable: false }), null, 'nothing to report is nothing shown');
+  assert.equal(m.driveBackup(null), null);
+  assert.equal(m.driveBackup('x'), null);
+});
+
+test('an administrator with a personal Drive and an ownerless backup slot sees no copy switch, the plain disconnect wording, and Claim backup (#189)', async () => {
+  const { handler } = world({ drive: PERSONAL(UNCLAIMED) });
+  await withDom(server, { handler }, async (d) => {
+    fakeTab(d);
+    await openConnectors(d);
+    assert.match(d.text(), /Connected as sam/);
+    assert.equal(!!d.q(SWITCH), false, 'no dead copy switch');
+    assert.ok(!/Off\. Backups stay where they are/.test(d.text()));
+    assert.match(d.text(), CLAIM_NOTICE);
+    assert.equal(!!button(d, 'Claim backup'), true, 'claim is offered beside a personal Drive');
+    await d.click(button(d, 'Disconnect'));
+    const body = d.q('[role="alertdialog"]').textContent;
+    assert.match(body, /Files already in Drive are not touched/);
+    assert.ok(!/backup copy to Drive also stops/.test(body), 'the backup-owner wording is not shown');
+  });
+});
+
+test('Drive not connected with an ownerless backup slot: Claim backup posts the admin connect route and shows the Google code (#189)', async () => {
+  const { st, handler } = world({ drive: { id: 'gdrive', state: 'disconnected', email: null, tools: TOOLS, backup: UNCLAIMED } });
+  await withDom(server, { handler }, async (d) => {
+    const { tab, opened } = fakeTab(d);
+    await openConnectors(d, { pollMs: 60000 });
+    assert.match(d.text(), CLAIM_NOTICE);
+    assert.equal(d.q('[data-backup-slot]').getAttribute('data-backup-slot'), 'unclaimed');
+    await d.click(button(d, 'Claim backup'));
+    await d.settle(10);
+    assert.equal(claimCalls(d).length, 1, 'one POST to the admin claim route');
+    assert.equal(st.claims, 1);
+    assert.equal(d.requests.filter((r) => r.url === '/api/connectors/gdrive/connect').length, 0, 'claiming does not start a personal Drive');
+    assert.equal(opened.length, 1, 'Google opens inside the click');
+    assert.equal(tab.location.href, 'https://www.google.com/device');
+    assert.match(d.text(), /CLAIM-7731/, 'the code stays on screen even after the server stops flagging the slot');
+    assert.ok(!stored(d).includes('CLAIM-7731'), 'the code is never written to browser storage');
+  });
+  const f = world({ drive: { id: 'gdrive', state: 'disconnected', email: null, tools: TOOLS, backup: UNCLAIMED } });
+  const failing = (rel, method, body) => (rel === '/api/admin/offsite-backup/google/connect' ? json({ error: 'boom /api/admin' }, 500) : f.handler(rel, method, body));
+  await withDom(server, { handler: failing }, async (d) => {
+    const { tab } = fakeTab(d);
+    await openConnectors(d, { pollMs: 60000 });
+    await d.click(button(d, 'Claim backup'));
+    await d.settle();
+    assert.equal(tab.closed, true);
+    const alerts = d.qa('[role="alert"]').map((n) => n.textContent).join('\n');
+    assert.match(alerts, /backup Drive could not be claimed/);
+    assert.ok(!d.text().includes('boom') && !d.text().includes('/api/'), 'no server text');
+  });
+});
+
+test('an unreadable backup slot shows an error line and the same claim action (#189)', async () => {
+  for (const drive of [{ id: 'gdrive', state: 'disconnected', email: null, tools: TOOLS, backup: UNREADABLE }, PERSONAL(UNREADABLE)]) {
+    const { handler } = world({ drive });
+    await withDom(server, { handler }, async (d) => {
+      fakeTab(d);
+      await openConnectors(d, { pollMs: 60000 });
+      const alert = d.qa('[role="alert"]').find((n) => UNREADABLE_LINE.test(n.textContent));
+      assert.equal(!!alert, true, `${drive.state}: error line`);
+      assert.equal(!!d.q(SWITCH), false);
+      await d.click(button(d, 'Claim backup'));
+      await d.settle(10);
+      assert.equal(claimCalls(d).length, 1);
+    });
+  }
+});
+
+test('the owner block still shows the copy switch and the backup disconnect wording; members and null see no slot at all (#189)', async () => {
+  const own = world({ drive: PERSONAL(OWNER) });
+  await withDom(server, { handler: own.handler }, async (d) => {
+    await openConnectors(d);
+    assert.equal(!!d.q(SWITCH), true, 'owner sees the switch');
+    assert.equal(!!d.q('[data-backup-slot]'), false);
+    assert.ok(!button(d, 'Claim backup'));
+    await d.click(button(d, 'Disconnect'));
+    assert.match(d.q('[role="alertdialog"]').textContent, /backup copy to Drive also stops/);
+  });
+  for (const [role, backup] of [['member', UNCLAIMED], ['member', null], ['admin', null]]) {
+    for (const state of ['connected', 'disconnected']) {
+      const { handler } = world({ drive: { ...PERSONAL(backup), state, email: state === 'connected' ? 'sam@gmail.com' : null } });
+      await withDom(server, { role, handler }, async (d) => {
+        await openConnectors(d);
+        const where = `${role}/${state}/${JSON.stringify(backup)}`;
+        assert.equal(!!d.q(SWITCH), false, where);
+        assert.equal(!!d.q('[data-backup-slot]'), false, where);
+        assert.ok(!CLAIM_NOTICE.test(d.text()) && !UNREADABLE_LINE.test(d.text()), where);
+        assert.ok(!button(d, 'Claim backup'), where);
+        assert.equal(adminCalls(d).length, 0, where);
+      });
+    }
+  }
 });
 
 // ── 3. Storage sign-in ───────────────────────────────────────────────────────────────────────

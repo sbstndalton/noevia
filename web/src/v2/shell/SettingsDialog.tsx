@@ -577,7 +577,7 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
             ))}
           </nav>
           <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
-            <DialogTitle className={noMatch ? 'sr-only' : undefined}>{settingsPageLabel(t, cat)}</DialogTitle>
+            <DialogTitle asChild className={noMatch ? 'sr-only' : undefined}><h1>{settingsPageLabel(t, cat)}</h1></DialogTitle>
             <DialogDescription className="sr-only">{t('settings.pageDescription', { page: settingsPageLabel(t, cat) })}</DialogDescription>
             {/* A search that finds nothing hides the page behind it, so what is on screen always matches the list. */}
             {noMatch ? (

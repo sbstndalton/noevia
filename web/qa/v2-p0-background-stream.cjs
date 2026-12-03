@@ -106,7 +106,7 @@ async function signIn(p) {
     const chatHash2 = await p.evaluate(() => window.location.hash);
 
     // Switch to existing chat qa-c1 mid-stream.
-    await p.getByRole('button', { name: /QA V2 KV offload notes/ }).first().click();
+    await p.getByRole('link', { name: /QA V2 KV offload notes/ }).first().click();
     await p.waitForFunction(() => document.body.innerText.includes('how should I offload KV'), null, { timeout: 5000 });
     const stopOnOtherChat = await p.locator('button[aria-label="Stop generating"]').count();
     check(stopOnOtherChat === 0, 'other chat shows its own history and is not marked streaming');

@@ -821,6 +821,11 @@ export async function* streamChat(
   sources?: import('./types').SourceRef[];
   /** 'tools_scope' (#624): the same toolboxes as `text`, by stable id. */
   boxes?: { id: string; label: string; inApp?: boolean }[];
+  /** 'answered_by' (plan 2026-12-03 §2.3 step 4): who answered this reply, `{ kind, label }`. Untrusted: read with parseAnsweredBy. */
+  answeredBy?: unknown;
+  /** 'overflow' (§2.3 step 5): the slot or job that held the usual lane, and the label of what answered instead. Read with parseOverflow. */
+  busyWith?: unknown;
+  label?: unknown;
   phase?: 'waiting' | 'streaming' | 'complete';
   /** 'ui' (render_ui): the id of the UI and its untrusted spec. */
   uiId?: string;

@@ -198,7 +198,7 @@ function ChatRowMenu({
           type="button"
           aria-label={t('rail.chatActions', { title: chat.title })}
           title={t('rail.moreActions')}
-          className="flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100"
+          className="flex size-6 phone:min-h-touch phone:min-w-touch shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100"
         >
           <MoreHorizontal className="size-3.5" strokeWidth={1.75} />
         </button>
@@ -332,7 +332,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const openDestination = (d: (typeof destinations)[number]) => { if (d.kind === 'place') go(d.id); else window.location.hash = `/settings/${d.slug}`; };
 
   const row = (c: ChatRow) => (
-    <div key={c.id} className={cn(LIST_ROW, 'pr-1 text-fg-muted')}>
+    <div key={c.id} className={cn(LIST_ROW, 'phone:min-h-touch pr-1 text-fg-muted')}>
       {renaming === c.id ? (
         <input
           autoFocus
@@ -346,12 +346,21 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           }}
         />
       ) : (
-        <button type="button" onClick={() => onOpen(c.id)} aria-current={surface === 'chat' && openId === c.id ? 'page' : undefined} className="flex h-full min-w-0 flex-1 items-center gap-2 text-left">
+        <a
+          href={`#/chat/${encodeURIComponent(c.id)}`}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            onOpen(c.id);
+          }}
+          aria-current={surface === 'chat' && openId === c.id ? 'page' : undefined}
+          className={cn('flex h-full min-w-0 flex-1 items-center gap-2 text-left text-fg-muted no-underline hover:text-fg', surface === 'chat' && openId === c.id && 'text-fg')}
+        >
           {c.pinned && <Pin className="size-3 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-label={t('rail.pinned')} />}
           {c.mode === WIRE_CODE_TASK_MODE && <Code2 className="size-3 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-label={t('rail.task')} />}
           <span className={cn('flex-1 truncate', surface === 'chat' && openId === c.id && 'font-medium text-fg')}>{c.title || t('rail.untitledChat')}</span>
-          <span className="shrink-0 text-xs text-fg-subtle group-hover:hidden">{shortAge(c.updatedAt)}</span>
-        </button>
+          <span className="shrink-0 text-xs text-fg-subtle group-hover:hidden group-focus-within:hidden">{shortAge(c.updatedAt)}</span>
+        </a>
       )}
       <ChatRowMenu
         chat={c}
@@ -556,7 +565,10 @@ export function Rail({
       <ScrollArea className="flex-1 px-2">
         <RailSections surface={surface} collapsed={collapsed} rail={rail} />
       </ScrollArea>
-      <div className="border-t border-border p-2"><AccountRow collapsed={collapsed} onSettings={onSettings} /></div>
+      <div className="flex flex-col gap-1 border-t border-border p-2">
+        <RailRow icon={Settings} label={t('common.settings')} collapsed={collapsed} onClick={onSettings} />
+        <AccountRow collapsed={collapsed} onSettings={onSettings} />
+      </div>
     </nav>
   );
 }

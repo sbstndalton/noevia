@@ -138,16 +138,14 @@ test('agents token usage: one translated sentence, numbers formatted in the inte
   assert.equal(EN_GB['agents.ctl.tokens'], '{used} of {cap} tokens today');
 });
 
-// --- 7. The run chooser's buttons and visible copy are translated.
+// --- 7. The run chooser's buttons and visible copy are translated (the chooser lives in AgentHarnesses.tsx since UI PR4).
 test('agents run chooser: buttons and visible copy come from keys', () => {
-  const start = agents.indexOf('function HarnessChooser');
-  const end = agents.indexOf('function TreeNode');
-  const chooser = agents.slice(start, end);
-  assert.ok(start > 0 && end > start, 'HarnessChooser found');
-  for (const literal of ['Run this with…', 'remember for this project', '>Local<', 'Your subscriptions', '>Model<', 'uses your plan', '>Cancel<', 'Start ↵', "'connected' : 'connect…'"]) {
+  const chooser = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'surfaces', 'AgentHarnesses.tsx'), 'utf8');
+  assert.ok(chooser.includes('export function HarnessChooser'), 'HarnessChooser found');
+  for (const literal of ['Run this with…', '>Cancel<', 'Start ↵', 'Sign in in terminal', 'Writes always ask']) {
     assert.ok(!chooser.includes(literal), `English copy still in HarnessChooser: ${literal}`);
   }
-  for (const key of ['agents.harness.runWith', 'agents.harness.remember', 'agents.harness.local', 'agents.harness.subscriptions', 'agents.harness.model', 'agents.harness.localModel', 'agents.harness.planOnly', 'agents.harness.connected', 'agents.harness.connect', 'agents.harness.start', 'common.cancel']) {
+  for (const key of ['agents.harness.runWith', 'agents.harness.start', 'agents.harness.missing', 'agents.harness.signInTerminal', 'agents.policy.writesAsk', 'agents.policy.commandsAsk', 'common.cancel']) {
     assert.ok(chooser.includes(`t('${key}')`), `chooser uses ${key}`);
     assert.ok(EN_GB[key], `en-GB has ${key}`);
   }

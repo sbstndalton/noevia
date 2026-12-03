@@ -46,7 +46,7 @@ test('phone: on #/projects More is the current page and Chat is not', async () =
   });
 });
 
-test('phone: More lists Projects and Engine under Workspace and Settings under App', async () => {
+test('phone: More lists Projects under Workspace and Models and Settings under System', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
     await d.click(barButton(d, 'More'));
@@ -54,20 +54,20 @@ test('phone: More lists Projects and Engine under Workspace and Settings under A
     assert.ok(dlg, 'More opens a drawer');
     const items = [...dlg.querySelectorAll('div, button')].filter((n) => n.children.length === 0 || n.tagName === 'BUTTON').map((n) => n.textContent.trim());
     const at = (s) => items.indexOf(s);
-    assert.ok(at('Workspace') >= 0 && at('App') > at('Workspace'), `group headings in order: ${items.join('|')}`);
-    const workspace = items.slice(at('Workspace') + 1, at('App'));
-    const app = items.slice(at('App') + 1);
+    assert.ok(at('Workspace') >= 0 && at('System') > at('Workspace'), `group headings in order: ${items.join('|')}`);
+    const workspace = items.slice(at('Workspace') + 1, at('System'));
+    const system = items.slice(at('System') + 1);
     // The Engine page is called Models (Models & connections) in the navigation since 2026-12-01.
-    assert.ok(workspace.includes('Projects') && workspace.includes('Models'), `Workspace holds Projects and Models: ${workspace.join('|')}`);
-    assert.ok(app.includes('Settings'), `App holds Settings: ${app.join('|')}`);
-    assert.ok(!app.includes('Projects') && !app.includes('Models'));
+    assert.ok(workspace.includes('Projects'), `Workspace holds Projects: ${workspace.join('|')}`);
+    assert.ok(system.includes('Models') && system.includes('Settings'), `System holds Models and Settings: ${system.join('|')}`);
+    assert.ok(!workspace.includes('Models') && !system.includes('Projects'));
   });
 });
 
 test('phone: the sidebar (hamburger) has no Chat, Agents, Diary or Engine entries', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
-    await d.click(d.q('button[aria-label="Open history"]'));
+    await d.click(d.q('button[aria-label="Chats and projects"]'));
     const dlg = d.q('[role="dialog"]');
     assert.ok(dlg, 'the sidebar sheet is open');
     assert.match(dlg.textContent, /Live chat/, 'it still lists chats');

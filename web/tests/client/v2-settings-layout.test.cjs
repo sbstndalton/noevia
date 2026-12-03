@@ -70,7 +70,7 @@ test('the Settings dialog offers every page in a labelled list for phones, match
       select.dispatchEvent(new d.w.Event('change', { bubbles: true }));
     });
     await d.settle();
-    assert.equal(d.q('[role="dialog"] h2').textContent, 'Features');
+    assert.equal(d.q('[role="dialog"] h1').textContent, 'Features');
     assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim(), 'Features');
   });
 });

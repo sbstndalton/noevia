@@ -104,7 +104,7 @@ export const driveBadge = (state: string): string => {
 };
 
 /** Short, plain failure sentences for the connectors page; the server's own wording is not shown. */
-export const connectorFailure = (kind: 'load' | 'connect' | 'disconnect' | 'policy' | 'backup'): string => t(`account.conn.failure.${kind}` as const);
+export const connectorFailure = (kind: 'load' | 'connect' | 'disconnect' | 'policy' | 'backup' | 'claim'): string => t(`account.conn.failure.${kind}` as const);
 
 export const driveDisconnectBody = (hasBackup: boolean) => t(hasBackup ? 'account.conn.driveOffBodyBackup' : 'account.conn.driveOffBody');
 

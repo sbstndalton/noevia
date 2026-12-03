@@ -8,7 +8,7 @@ import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchRe
 import { fetchMachines } from '../../shared/machines-api';
 import { invalidateReasoningSettings } from '../../shared/model-reads';
 import { isChatModelRow } from '../../shared/model-kind';
-import { modelDisplayName } from '../../shared/model-display-name';
+import { displayNamer, modelDisplayName } from '../../shared/model-display-name';
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
@@ -63,6 +63,7 @@ function modelFacts(m: InstalledModel, t: ReturnType<typeof useT>): string {
  *  nothing, because what answers is its project's setting, and offers `onClear` to go back to it. Rows are at least 44 px tall. */
 function ChatModelRows({ models, choice, inherits = false, projectName, onChoose, onClear }: { models: InstalledModel[] | null; choice: ChatModelChoice | null; inherits?: boolean; projectName?: string; onChoose: (choice: ChatModelChoice) => void; onClear?: () => void }) {
   const t = useT();
+  const labelFor = displayNamer(models?.map((m) => m.name) ?? []);
   const chosen = choice?.routing === 'manual' ? choice.model : null;
   const checkedAuto = choice ? chosen === null : !inherits;
   // Tab stops at one row: the checked one, or Auto when the chat names a model that is not in the list (nothing is checked then).
@@ -90,7 +91,7 @@ function ChatModelRows({ models, choice, inherits = false, projectName, onChoose
       {models?.map((m) => (
         <button key={m.name} type="button" role="menuitemradio" aria-checked={chosen === m.name} tabIndex={stop === m.name ? 0 : -1} onClick={() => onChoose(modelChoice(m.name))} className={row}>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm text-fg">{modelDisplayName(m.name)}</span>
+            <span className="block truncate text-sm text-fg">{labelFor(m.name)}</span>
             <span className="block text-xs text-fg-muted">{modelFacts(m, t)}</span>
           </span>
           {chosen === m.name && <Check aria-hidden className="mt-0.5 size-4 text-brand" />}
@@ -171,7 +172,8 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
     } catch (e) { setError(e instanceof Error ? e.message : t('chat.model.effortFailed')); }
   };
   const canEffort = !!project || !!effort?.admin;
-  const projectName = project && project.routing === 'manual' && project.model ? modelDisplayName(project.model) : t('chat.model.auto');
+  const labelFor = displayNamer(models?.map((m) => m.name) ?? []);
+  const projectName = project && project.routing === 'manual' && project.model ? labelFor(project.model) : t('chat.model.auto');
 
   // The project's own controls: what is saved to the project. In a project chat with its own choice they sit under "Project default".
   const controls = (
@@ -195,7 +197,7 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
       {!perChat && source === 'local' && models?.map((m) => (
         <button key={m.name} type="button" disabled={!project || busy} onClick={() => void pickModel(m.name)} className="flex items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover disabled:hover:bg-transparent">
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm text-fg">{modelDisplayName(m.name)}</span>
+            <span className="block truncate text-sm text-fg">{labelFor(m.name)}</span>
             <span className="block text-xs text-fg-subtle">{modelFacts(m, t)}</span>
           </span>
           {!auto && project?.model === m.name && <Check className="mt-0.5 size-4 text-brand" />}
@@ -271,6 +273,7 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
     <button
       type="button"
       aria-label={label}
+      onMouseDown={(e) => e.preventDefault()}
       className={cn('inline-flex h-8 min-w-0 max-w-36 @lg:max-w-48 items-center gap-1 rounded-md px-1.5 @lg:px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg', className)}
     >
       <span className="truncate">{name}</span>

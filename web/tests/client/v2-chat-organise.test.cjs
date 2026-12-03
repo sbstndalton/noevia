@@ -60,7 +60,7 @@ test('with chatFraming off nothing is shown and no framing request is made', asy
   await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
     await screen(d);
     assert.equal(d.q('[role="group"][aria-label="Tags"]'), null, 'no tag tree');
-    assert.equal(d.q('button[aria-label^="Links for this chat"]'), null, 'no Links button');
+    assert.equal(d.q('button[aria-label^="Links in this chat"]'), null, 'no Links button');
     assert.equal(d.q('input[aria-label^="Search chats"]'), null);
     assert.equal(d.requests.filter((r) => r.url === '/api/features').length >= 1, true, 'only the switch itself is read');
     await hashTo(d, '#/chat');
@@ -111,7 +111,7 @@ test('Links panel: "Linked from" lists the chats that link here, a tag chip filt
   const w = world();
   await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
     await screen(d);
-    const btn = d.q('button[aria-label^="Links for this chat"]');
+    const btn = d.q('button[aria-label^="Links in this chat"]');
     assert.ok(btn, 'the Links button shows');
     assert.match(btn.getAttribute('aria-label'), /1 chat links here/);
     await d.click(btn);
@@ -126,7 +126,7 @@ test('Links panel: "Linked from" lists the chats that link here, a tag chip filt
   // a chat that nothing links to says so plainly
   await withDom(server, { hash: '#/chat/c2', handler: w.handler }, async (d) => {
     await screen(d);
-    await d.click(d.q('button[aria-label^="Links for this chat"]'));
+    await d.click(d.q('button[aria-label^="Links in this chat"]'));
     await d.settle(60);
     assert.match(d.q('section[aria-label="Linked from"]').textContent, /No other chat links to this one yet/);
   });
@@ -173,7 +173,7 @@ test('Edit then Accept sends the edited tags; removing the project keeps the cha
     await firstMessage(d);
     await d.click(d.q('button[aria-label="Remove project Kitchen"]'));
     await d.click(d.q('button[aria-label="Remove tag food"]'));
-    await d.click(d.byText('button', 'Edit'));
+    await d.click(d.qa('section[aria-label="Suggested project and tags"] button').find((b) => b.textContent.trim() === 'Edit'));
     const tags = d.q('input[placeholder^="#tag"]');
     assert.equal(tags.value, '#weekly');
     await d.setValue(tags, '#weekly #dinner');

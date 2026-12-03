@@ -244,12 +244,13 @@ export function AppShell() {
           <>
             <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
               <SheetContent side="left">
-                <SheetTitle>Noevia</SheetTitle>
+                <SheetTitle>{t('shell.openHistory')}</SheetTitle>
                 <SheetDescription>{t('shell.sheetDescription')}</SheetDescription>
                 <ScrollArea className="flex-1 px-2">
                   {/* Chat, Agents, Diary and More live in the bottom bar, so the sidebar keeps only chats and projects. */}
                   <RailSections surface={surface} collapsed={false} rail={layout.rail.filter((e) => e.id !== 'surfaces')} onNavigate={() => setHistoryOpen(false)} />
                 </ScrollArea>
+                <div className="border-t border-border p-3"><AccountRow collapsed={false} onSettings={() => { setHistoryOpen(false); setSettingsOpen(true); }} /></div>
               </SheetContent>
             </Sheet>
             <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
@@ -273,6 +274,7 @@ export function AppShell() {
                       <Users className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'assistants')}
                     </button>
                   )}
+                  <div className="px-3 pb-1 pt-3 text-xs font-medium text-fg-subtle">{t('shell.more.app')}</div>
                   {surfaceVisible('ai', facts) && (
                     <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('ai'); setMoreOpen(false); }}>
                       <SlidersHorizontal className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'ai')}
@@ -281,7 +283,6 @@ export function AppShell() {
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('engine'); setMoreOpen(false); }}>
                     <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
                   </button>
-                  <div className="px-3 pb-1 pt-3 text-xs font-medium text-fg-subtle">{t('shell.more.app')}</div>
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setMoreOpen(false); setSettingsOpen(true); }}>
                     <Settings className="size-5 text-fg-muted" strokeWidth={1.75} /> {t('common.settings')}
                   </button>

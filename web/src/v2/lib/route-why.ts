@@ -68,7 +68,7 @@ export function routeFacts(decision: unknown): RouteFacts | null {
     chosen: o.id === d.effectiveRole,
   }));
   return {
-    label: t('chat.why.label', { role: used }),
+    label: t('chat.why.label'),
     summary,
     lean: leaned ? t('chat.why.leaned', { first: roleName(leaned), role: used }) : null,
     fallbacks: fallbackNotes({ routingDecision: d }),

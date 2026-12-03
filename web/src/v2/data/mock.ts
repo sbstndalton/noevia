@@ -3,19 +3,6 @@
 
 export type Effort = 'Low' | 'Medium' | 'High' | 'Max';
 
-export interface ModelOption {
-  id: string;
-  name: string;
-  description: string;
-  where: 'local' | 'subscription';
-}
-
-export const MODELS: ModelOption[] = [
-  { id: 'chat-27b', name: 'Chat 27B', description: 'Local flagship on MS02, both B50s', where: 'local' },
-  { id: 'fast-9b', name: 'Fast 9B', description: 'Fast local model for everyday chat', where: 'local' },
-  { id: 'flint', name: 'Flint', description: 'Small local model, quickest replies', where: 'local' },
-];
-
 export const EFFORTS: { id: Effort; hint: string }[] = [
   { id: 'Low', hint: 'Quick answers' },
   { id: 'Medium', hint: 'Balanced' },
@@ -88,15 +75,6 @@ export const PROVIDERS: { id: string; name: string; state: ProviderState; note: 
   { id: 'openai', name: 'OpenAI Codex', state: 'connected', note: 'uses your plan' },
   { id: 'freebuff', name: 'Freebuff', state: 'disconnected', note: 'sign in to connect' },
   { id: 'local-b50', name: 'Local B50', state: 'busy', note: 'MS02 · 2× Arc Pro B50' },
-];
-
-export const HARNESSES = [
-  { id: 'noevia', name: 'Noevia agent', group: 'local' as const, hint: 'Default tools and approvals' },
-  { id: 'toolcall', name: 'Tool-call harness', group: 'local' as const, hint: 'Native tool-call format' },
-  { id: 'reasoner', name: 'Reasoning harness', group: 'local' as const, hint: 'Long reasoning, fewer tools' },
-  { id: 'opencode', name: 'OpenCode', group: 'local' as const, hint: 'Coding agent on a local model' },
-  { id: 'hermes', name: 'Hermes', group: 'local' as const, hint: 'Autonomous, skills and memory' },
-  { id: 'claude-code', name: 'Claude Code', group: 'subscription' as const, hint: 'Your Claude plan' },
 ];
 
 export const PROJECTS = [

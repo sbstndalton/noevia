@@ -141,8 +141,8 @@ test('the same list inside routingDecision shows the note and the route "why" pa
   await withDom(server, { hash: '#/chat/c1', handler: world({ events }) }, async (d) => {
     await open(d, { send: 'hi' });
     assert.match(note(d).textContent, SENTENCE);
-    const why = d.qa('button').find((b) => /^Why Smart\?$/.test(b.textContent.trim()));
-    assert.ok(why, 'the reply also has its "Why Smart?" line');
+    const why = d.qa('button').find((b) => /^Why this model\?$/.test(b.textContent.trim()));
+    assert.ok(why, 'the reply also has its "Why this model?" line');
     await d.click(why);
     assert.equal(d.qa('li').filter((li) => SENTENCE.test(li.textContent)).length, 1, 'the sentence is on screen once, under the reply, not again in the panel');
     assert.equal(d.qa('[aria-label="Replaced models"]').length, 1, 'only the note under the reply carries the Replaced models label');
@@ -155,7 +155,7 @@ test('a "Why" panel shown without the note under its reply still says the replac
     await withDom(server, { hash: '#/chat/c1', handler: world({ events: [] }) }, async (d) => {
       const { RouteWhy } = await d.ssr('/src/v2/components/RouteWhy.tsx');
       await d.mount(d.React.createElement(RouteWhy, { decision, ...props }));
-      await d.click(d.qa('button').find((b) => /^Why Smart\?$/.test(b.textContent.trim())));
+      await d.click(d.qa('button').find((b) => /^Why this model\?$/.test(b.textContent.trim())));
       assert.ok(d.qa('p').some((p) => /scored|chose|picked|Smart/i.test(p.textContent)), 'the panel is open');
       assert.equal(d.qa('li').filter((li) => SENTENCE.test(li.textContent)).length, want, why);
     });

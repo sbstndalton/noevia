@@ -18,6 +18,7 @@ import type { AutoRoles } from '../../shared/api';
 import { ACCOUNT_PRESETS, accountProvider, canEditProvider, otherProviders, rolesServedBy, type AccountPreset } from '../lib/provider-accounts';
 import { parseContextInput, providerFailure, providerProblem } from '../lib/connections-model';
 import { ProvidersSection } from '../shell/ProvidersSection';
+import { SlotEditor } from './SlotEditor';
 import { ChatGptCard } from '../shell/ChatGptSection';
 import { useFeature } from '../data/features';
 import { useChatGptAccountModels } from '../data/chatgpt-models';
@@ -425,6 +426,8 @@ export function Connections({ isAdmin, models, roles }: { isAdmin: boolean; mode
       />
       {isAdmin && <MachinesPanel onChanged={setMachines} />}
       {isAdmin && <WhoAnswers machines={machines} roles={roles} models={models} routing={routing} providers={providers} />}
+      {/* Members see who answers each kind of work (slots, read only); administrators edit it on the AI page. Nothing when the server has no slots. */}
+      {!isAdmin && <SlotEditor admin={false} />}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowUpRight, CalendarDays, Check, ChevronLeft, ChevronRight, Copy, Lightbulb, Pencil, PenLine, Play, RotateCcw, Server, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
+  ArrowDown, ArrowUpRight, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Server, Square, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Composer } from '../components/Composer';
@@ -37,6 +37,7 @@ import { useChatAttachments, useFileDrop } from '../data/chat-attachments';
 import { pastedName } from '../lib/chat-attach';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Button } from '../components/ui/button';
+import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
@@ -278,16 +279,35 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
-      {cutOff && (
-        <div className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
-          <span className="flex-1">{m.stopped ? t('chat.stoppedByYou') : t('chat.interrupted.note')}</span>
+      {cutOff ? (
+        <div data-stopped={m.stopped ? 'true' : undefined} className="flex flex-wrap items-center gap-2 rounded-md bg-field px-3 py-2 text-sm text-fg-muted">
+          <span className="flex flex-1 items-center gap-1.5">
+            {m.stopped && <Square aria-hidden className="size-3 shrink-0 fill-current text-fg-subtle" />}
+            {m.stopped ? t('chat.stoppedByYou') : t('chat.interrupted.note')}
+          </span>
           <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.interrupted.retry')}</Button>
           {m.content && <Button size="sm" variant="secondary" onClick={chat.continueReply}><Play /> {t('chat.interrupted.continue')}</Button>}
         </div>
+      ) : !live && m.stopped && (
+        <p data-stopped="true" className="flex items-center gap-1.5 text-xs text-fg-muted">
+          <Square aria-hidden className="size-3 shrink-0 fill-current text-fg-subtle" />
+          <span>{t('chat.stoppedByYou')}</span>
+        </p>
       )}
       {!live && !m.error && <RouteFallbackNote reply={m} />}
       {m.routingDecision && !live && !m.error && <RouteWhy decision={m.routingDecision} noteShownBelow />}
       {m.routeTarget && !m.error && <RouteBadge target={m.routeTarget} />}
+      {/* Plan 2026-12-03 §2.3: a cloud answer and a busy-lane overflow are always visible, never silent. */}
+      {m.answeredBy?.kind === 'cloud' && !m.error && (
+        <small data-testid="answered-by-cloud" title={t('chat.answeredBy.cloudTitle', { label: m.answeredBy.label })}
+          className="flex w-fit max-w-full items-center gap-1 rounded-full bg-field px-2 py-0.5 text-xs text-fg-muted">
+          <Cloud aria-hidden className="size-3 shrink-0" />
+          <span className="truncate">{t('chat.answeredBy.cloud')} · {m.answeredBy.label}</span>
+        </small>
+      )}
+      {m.overflow && !m.error && (
+        <small data-testid="overflow-notice" className="text-xs text-fg-muted">{t('chat.overflow.busyUsing', { label: m.overflow.label })}</small>
+      )}
       {(m.toolScope || m.skillScope) && !m.error && (
         <small data-testid="tool-scope" title={t('chat.scope.title')} className="text-xs text-fg-subtle">
           {m.toolScope && t('chat.scope.using', { tools: m.toolScope === 'all tools' ? t('chat.scope.allTools') : m.toolScopeBoxes?.length ? toolScopeText(sharedT, m.toolScopeBoxes) : m.toolScope })}
@@ -295,14 +315,29 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
           {m.skillScope && t('chat.scope.skill', { name: m.skillScope })}
         </small>
       )}
-      {!live && (
-        <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
-          {m.content && <CopyButton text={m.content} />}
-          {last && !m.error && !m.coworkTask && <Button variant="ghost" size="icon-sm" aria-label={t('chat.regenerate')} onClick={() => chat.regenerate(m.id)}><RotateCcw /></Button>}
-          {prev && <Stepper kind="answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
-          <span className="ml-1 truncate text-xs text-fg-subtle">{[m.senderLabel ? senderLabelText(t, m.senderLabel) : '', statsLine(m)].filter(Boolean).join(' · ')}</span>
-        </div>
-      )}
+      {!live && (() => {
+        const replyInfo = [m.senderLabel ? senderLabelText(t, m.senderLabel) : '', statsLine(m)].filter(Boolean).join(' · ');
+        return (
+          <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
+            {m.content && <CopyButton text={m.content} />}
+            {last && !m.error && !m.coworkTask && <Button variant="ghost" size="icon-sm" aria-label={t('chat.regenerate')} onClick={() => chat.regenerate(m.id)}><RotateCcw /></Button>}
+            {prev && <Stepper kind="answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
+            {replyInfo && (
+              <>
+                <span className="ml-1 truncate text-xs text-fg-subtle max-md:hidden">{replyInfo}</span>
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button variant="ghost" size="icon-sm" className="md:hidden" aria-label={t('chat.replyInfo')}>
+                      <Info />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-auto max-w-xs px-3 py-2 text-xs text-fg-muted">{replyInfo}</PopoverContent>
+                </Popover>
+              </>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -331,7 +366,10 @@ function UserMessage({ m, chat }: { m: Message; chat: ChatApi }) {
       <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
         <Stepper kind="version" index={m.branch ?? 0} count={versions} onPick={(n) => chat.chooseVersion(m.id, n)} disabled={chat.streaming} />
         <CopyButton text={m.content} />
-        <Button variant="ghost" size="icon-sm" aria-label={t('chat.editRerun')} disabled={chat.streaming} onClick={() => { setDraft(m.content); setEditing(true); }}><Pencil /></Button>
+        <Button variant="ghost" size="sm" aria-label={t('chat.editRerun')} title={t('chat.editRerun')} disabled={chat.streaming} onClick={() => { setDraft(m.content); setEditing(true); }}>
+          <Pencil />
+          <span className="hidden @md:inline">{t('chat.editRerun')}</span>
+        </Button>
       </div>
     </div>
   );
@@ -515,11 +553,11 @@ export function ChatSurface() {
         </div>
       ) : empty ? (
         <ScrollArea className="flex-1">
-          <div className="group/home relative flex flex-col items-center px-4 pt-greeting pb-8 max-md:focus-within:pt-3">
+          <div className="group/home relative flex flex-col items-center px-4 pt-greeting pb-8 max-md:has-[textarea:focus]:pt-3">
             <div aria-hidden className="pointer-events-none absolute inset-0 bg-ambient" />
             <Column width="composer" className="relative flex flex-col items-center gap-5 px-0">
-              <NoeviaMark className="size-9 text-fg max-md:group-focus-within/home:hidden" />
-              <h1 className="-mt-2 text-center max-md:group-focus-within/home:hidden text-balance font-display font-display-greeting text-display text-fg">{greeting(t, user.displayName || user.username)}</h1>
+              <NoeviaMark className="size-9 text-fg max-md:group-has-[textarea:focus]/home:hidden" />
+              <h1 className="-mt-2 text-center max-md:group-has-[textarea:focus]/home:hidden text-balance font-display font-display-greeting text-display text-fg">{greeting(t, user.displayName || user.username)}</h1>
               {noModel && (
                 <p role="status" className="-mt-2 text-center text-sm text-fg-muted">
                   {t('chat.noModel')}{' '}
@@ -560,17 +598,21 @@ export function ChatSurface() {
             <ScrollArea className="flex-1" viewportRef={viewport} onViewportScroll={onScroll} onViewportWheel={onWheel} onViewportKeyDown={onKeyDown} onViewportTouchStart={onTouchStart} onViewportTouchMove={onTouchMove} onViewportTouchEnd={onTouchEnd}>
               <Column className="flex flex-col gap-6 py-8">
                 {chat.loading && <p className="text-sm text-fg-subtle">{t('chat.loadingChat')}</p>}
-                {messages.map((m, i) => m.role === 'user' ? (
-                  <div key={m.id} className="flex flex-col gap-3">
-                    <UserMessage m={m} chat={chat} />
-                    {i === 0 && framing && frame.drafts[chatId] && (
-                      <FrameChips draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
-                        onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
-                    )}
-                  </div>
-                ) : (
-                  <AssistantMessage key={m.id} m={m} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} />
-                ))}
+                {(() => {
+                  let lastUserIndex = -1;
+                  for (let k = messages.length - 1; k >= 0; k--) if (messages[k].role === 'user') { lastUserIndex = k; break; }
+                  return messages.map((m, i) => m.role === 'user' ? (
+                    <div key={m.id} className="@container flex flex-col gap-3">
+                      <UserMessage m={m} chat={chat} />
+                      {i === lastUserIndex && framing && frame.drafts[chatId] && (
+                        <FrameChips draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
+                          onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
+                      )}
+                    </div>
+                  ) : (
+                    <AssistantMessage key={m.id} m={m} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} />
+                  ));
+                })()}
                 <WaitingApproval chat={chat} />
               </Column>
             </ScrollArea>

@@ -12,10 +12,18 @@ import { httpsUrl } from '../lib/safe-url';
 export type ToolMode = 'allow' | 'ask' | 'block';
 export interface ConnTool { name: string; label: string; write: boolean; mode: ToolMode }
 export type ConnState = 'not-configured' | 'disconnected' | 'pending' | 'connected' | 'error';
+/**
+ * The server's backup slot, as this account may see it (noevia-rs#879):
+ * - `owner`: this administrator's Drive is the backup slot, with the copy switch and the last backup.
+ * - `flags`: another administrator's view of a slot that has no owner (`unclaimed`) or cannot be read (`unreadable`).
+ * Members, device tokens and administrators with nothing to report get null.
+ */
+export type DriveBackup =
+  | { kind: 'owner'; copyEnabled: boolean; copy: { state: string; at: number | null } | null; lastBackup: { at: number; uploadedBytes: number } | null }
+  | { kind: 'flags'; unclaimed: boolean; unreadable: boolean };
 export interface DriveInfo {
   state: ConnState; email: string | null; userCode?: string; verificationUrl?: string;
-  /** Only for the administrator whose Drive also holds this server's backups. */
-  backup: { copyEnabled: boolean; copy: { state: string; at: number | null } | null; lastBackup: { at: number; uploadedBytes: number } | null } | null;
+  backup: DriveBackup | null;
   tools: ConnTool[];
 }
 
@@ -30,14 +38,24 @@ function tools(v: unknown): ConnTool[] {
   });
 }
 
+/** Owner block or flags, told apart by `copyEnabled` (only the owner's block has it). A flags object is never read as a switch that is off. */
+export function driveBackup(v: unknown): DriveBackup | null {
+  if (!v || typeof v !== 'object') return null;
+  const b = v as Record<string, unknown>;
+  if (typeof b.copyEnabled === 'boolean') {
+    const copy = b.copy && typeof b.copy === 'object' ? (b.copy as Record<string, unknown>) : null;
+    const last = b.lastBackup && typeof b.lastBackup === 'object' ? (b.lastBackup as Record<string, unknown>) : null;
+    return { kind: 'owner', copyEnabled: b.copyEnabled, copy: copy ? { state: str(copy.state), at: typeof copy.at === 'number' ? copy.at : null } : null, lastBackup: last && typeof last.at === 'number' ? { at: last.at, uploadedBytes: Number(last.uploadedBytes) || 0 } : null };
+  }
+  const unclaimed = b.unclaimed === true, unreadable = b.unreadable === true;
+  return unclaimed || unreadable ? { kind: 'flags', unclaimed, unreadable } : null;
+}
+
 function drive(o: Record<string, unknown>): DriveInfo {
-  const b = o.backup && typeof o.backup === 'object' ? (o.backup as Record<string, unknown>) : null;
-  const copy = b?.copy && typeof b.copy === 'object' ? (b.copy as Record<string, unknown>) : null;
-  const last = b?.lastBackup && typeof b.lastBackup === 'object' ? (b.lastBackup as Record<string, unknown>) : null;
   return {
     state: (str(o.state) || 'disconnected') as ConnState, email: str(o.email) || null,
     userCode: str(o.userCode) || undefined, verificationUrl: httpsUrl(o.verificationUrl),
-    backup: b ? { copyEnabled: b.copyEnabled === true, copy: copy ? { state: str(copy.state), at: typeof copy.at === 'number' ? copy.at : null } : null, lastBackup: last && typeof last.at === 'number' ? { at: last.at, uploadedBytes: Number(last.uploadedBytes) || 0 } : null } : null,
+    backup: driveBackup(o.backup),
     tools: tools(o.tools),
   };
 }

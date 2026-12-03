@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArrowLeft, ArrowUpRight, BarChart3, Braces, Columns3, Coffee, LayoutList, Minus, ScrollText, Waves, Calendar, Camera, Check, ChevronRight, Copy, Download, FileText, FolderOpen, Globe, Hand,
   KeyRound, Lock, Mail, Monitor, MoreHorizontal, Palette, Plug, Plus, RotateCw, Search, Server, Shield, ShieldCheck, ShieldOff,
@@ -15,7 +15,6 @@ import { plainError } from '../lib/errors';
 import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { Switch } from '../components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
-import { RadioGroup, RadioGroupItem } from '../components/ui/radio-group';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from '../components/ui/drawer';
@@ -24,6 +23,7 @@ import { Input } from '../components/ui/input';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
+import { HarnessChooser } from './AgentHarnesses';
 import { go, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
 import { AGENT_MODES, type AgentMode } from '../shell/layout-model';
@@ -51,7 +51,7 @@ import { shortAge } from '../data/workspace';
 import { fetchPermittedTools, ToolsPreparingError } from '../../shared/api';
 import type { PermittedBox } from '../../shared/tool-catalogue';
 import {
-  ACCESS, AGENTS, AWAY, CHANNELS, FEED, RUN_FLOW, TOOL_LOG, WORKSPACE, HARNESSES, MODELS, OUTPUTS, PROJECTS, PROVIDERS, ROUTINES, RUN_TREE, SUGGESTED_CONNECTORS, TASKS,
+  ACCESS, AGENTS, AWAY, CHANNELS, FEED, RUN_FLOW, TOOL_LOG, WORKSPACE, OUTPUTS, PROJECTS, PROVIDERS, ROUTINES, RUN_TREE, SUGGESTED_CONNECTORS, TASKS,
   type AccessGroup, type AgentOutput, type FlowStepState, type WorkspaceFile, type AgentTask, type FeedItem, type OutputKind, type RunNode, type TaskLink, type TaskState,
 } from '../data/mock';
 
@@ -104,69 +104,6 @@ function ApprovalChip({ value, onChange }: { value: Approval; onChange: (a: Appr
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent align="start" className="w-80">{list}</PopoverContent>
     </Popover>
-  );
-}
-
-/** §4.2: inline first-message multi-harness chooser, inside the composer area (not a modal). */
-function HarnessChooser({
-  task, value, onChange, onStart, onCancel,
-}: { task: string; value: string; onChange: (v: string) => void; onStart: () => void; onCancel: () => void }) {
-  const [localModel, setLocalModel] = useState(MODELS[0].id);
-  const local = HARNESSES.filter((h) => h.group === 'local');
-  const subs = PROVIDERS.filter((p) => p.id !== 'local-b50');
-  const t = useT();
-  // The chooser grows the composer upward; on small screens that pushes it above the fold, so
-  // bring it into view when it first appears.
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { ref.current?.scrollIntoView({ block: 'nearest' }); }, []);
-  return (
-    <div ref={ref} className="flex scroll-my-4 flex-col gap-3 rounded-md p-3 bg-field" role="group" aria-label={t('agents.harness.runWith')}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <span className="block text-sm font-medium">{t('agents.harness.runWith')}</span>
-          <span className="block truncate text-xs text-fg-subtle">“{task}”</span>
-        </div>
-        <label className="flex min-h-touch shrink-0 cursor-pointer items-center gap-2 text-xs text-fg-muted">
-          <Switch aria-label={t('agents.harness.remember')} /> {t('agents.harness.remember')}
-        </label>
-      </div>
-      <RadioGroup value={value} onValueChange={onChange} className="grid gap-3 md:grid-cols-2">
-        <div className="flex flex-col gap-1 rounded-md bg-surface p-2">
-          <span className="px-1.5 text-xs text-fg-subtle">{t('agents.harness.local')}</span>
-          {local.map((h) => (
-            <label key={h.id} className={cn('flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors duration-instant hover:bg-hover', value === h.id && 'bg-selected')}>
-              <RadioGroupItem value={h.id} aria-label={h.name} />
-              <span className="min-w-0 flex-1 text-sm">{h.name} <span className="text-xs text-fg-subtle">· {h.hint}</span></span>
-            </label>
-          ))}
-          <div className="mt-1 flex items-center gap-2 border-t border-border px-1.5 pt-2 text-xs text-fg-muted">
-            <span>{t('agents.harness.model')}</span>
-            <Select value={localModel} onValueChange={setLocalModel}>
-              <SelectTrigger aria-label={t('agents.harness.localModel')} className="h-6 px-1.5 text-xs"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {MODELS.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <div className="flex flex-col gap-1 rounded-md bg-surface p-2">
-          <span className="px-1.5 text-xs text-fg-subtle">{t('agents.harness.subscriptions')}</span>
-          {subs.map((p) => (
-            <label key={p.id} className={cn('flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors duration-instant', p.state === 'connected' ? 'cursor-pointer hover:bg-hover' : 'opacity-70', value === p.id && 'bg-selected')}>
-              <RadioGroupItem value={p.id} aria-label={p.name} disabled={p.state !== 'connected'} />
-              <span className="min-w-0 flex-1 truncate text-sm">{p.name}</span>
-              <StatusDot state={p.state} />
-              <span className="shrink-0 text-xs text-fg-subtle">{p.state === 'connected' ? t('agents.harness.connected') : t('agents.harness.connect')}</span>
-            </label>
-          ))}
-          <span className="mt-auto border-t border-border px-1.5 pt-2 text-xs text-fg-subtle">{t('agents.harness.planOnly')}</span>
-        </div>
-      </RadioGroup>
-      <div className="flex justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={onCancel}>{t('common.cancel')}</Button>
-        <Button size="sm" onClick={onStart}>{t('agents.harness.start')}</Button>
-      </div>
-    </div>
   );
 }
 
@@ -268,9 +205,8 @@ function formatInlineCode(text: string) {
   );
 }
 
-function RunView({ harness, task }: { harness: string; task: string }) {
+function RunView({ label, task }: { label: string; task: string }) {
   const [started, setStarted] = useState(false);
-  const label = HARNESSES.find((h) => h.id === harness)?.name ?? PROVIDERS.find((p) => p.id === harness)?.name ?? harness;
   return (
     <div className="flex flex-col gap-4">
       <div className="ml-auto max-w-4/5 animate-message-in rounded-lg bg-elevated px-4 py-2">{task}</div>
@@ -701,8 +637,9 @@ function FeedTab({
   const [approval, setApproval] = useState<Approval>('manual');
   const [project, setProject] = useState(PROJECTS[0].name);
   const [pending, setPending] = useState<string | null>(null);
-  const [harness, setHarness] = useState('noevia');
-  const [run, setRun] = useState<{ harness: string; task: string } | null>(null);
+  const [harness, setHarness] = useState({ id: '', label: '' });
+  const pickHarness = useCallback((id: string, label: string) => setHarness({ id, label }), []);
+  const [run, setRun] = useState<{ harness: string; label: string; task: string } | null>(null);
   const [away, setAway] = useState(true);
   const needsRef = useRef<HTMLDivElement>(null);
   const sourceFeed: LiveFeedItem[] = live ? (feedItems ?? []).filter((f) => !f.dismissedAt) : FEED;
@@ -804,10 +741,10 @@ function FeedTab({
         inline={pending !== null && !run ? (
           <HarnessChooser
             task={pending}
-            value={harness}
-            onChange={setHarness}
+            value={harness.id}
+            onChange={pickHarness}
             onCancel={() => setPending(null)}
-            onStart={() => { setRun({ harness, task: pending }); setPending(null); }}
+            onStart={() => { setRun({ harness: harness.id, label: harness.label, task: pending }); setPending(null); }}
           />
         ) : undefined}
         onSend={(t) => (run ? undefined : setPending(t))}
@@ -1606,8 +1543,9 @@ function StreamView({
   onDecideApproval?: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
 }) {
   const [pending, setPending] = useState<string | null>(null);
-  const [harness, setHarness] = useState('noevia');
-  const [run, setRun] = useState<{ harness: string; task: string } | null>(null);
+  const [harness, setHarness] = useState({ id: '', label: '' });
+  const pickHarness = useCallback((id: string, label: string) => setHarness({ id, label }), []);
+  const [run, setRun] = useState<{ harness: string; label: string; task: string } | null>(null);
   const items: LiveFeedItem[] = live ? (feedItems ?? []).filter((f) => !f.dismissedAt) : FEED;
   return (
     <div className="flex flex-col gap-6">
@@ -1619,7 +1557,7 @@ function StreamView({
         placeholder="Message the always-on agent…"
         showModel={false}
         inline={pending !== null && !run ? (
-          <HarnessChooser task={pending} value={harness} onChange={setHarness} onCancel={() => setPending(null)} onStart={() => { setRun({ harness, task: pending }); setPending(null); }} />
+          <HarnessChooser task={pending} value={harness.id} onChange={pickHarness} onCancel={() => setPending(null)} onStart={() => { setRun({ harness: harness.id, label: harness.label, task: pending }); setPending(null); }} />
         ) : undefined}
         onSend={(t) => (run ? undefined : setPending(t))}
       />

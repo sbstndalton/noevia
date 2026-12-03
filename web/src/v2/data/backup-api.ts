@@ -48,15 +48,17 @@ export const disconnectDrive = () => call(`${BASE}/google/disconnect`, 'POST');
 /**
  * Opens Google's sign-in page in a new tab as part of the click (a tab opened after the server answers is blocked as a
  * pop-up), then points it at Google once the server returns the address. If it was blocked anyway, the page's own
- * "Open Google" link still works. Same as classic's connectAndOpen.
+ * "Open Google" link still works. Same as classic's connectAndOpen. Returns the
+ * server's answer, so a screen can show the Google code.
  */
-export async function connectDrive(): Promise<void> {
+export async function connectDrive(): Promise<GoogleState> {
   const tab = window.open('about:blank', '_blank');
   try {
     const started = await call<GoogleState>(`${BASE}/google/connect`, 'POST');
     if (started.verificationUrl && !httpsUrl(started.verificationUrl)) throw new Error(t('account.link.refused'));
     if (tab && started.verificationUrl) { tab.opener = null; tab.location.href = started.verificationUrl; }
     else tab?.close();
+    return started;
   } catch (e) { tab?.close(); throw e; }
 }
 

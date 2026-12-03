@@ -111,7 +111,7 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
           aria-label={t('chat.composer.message')}
           title={sendHint(t, sendKey, typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent))}
           rows={1}
-          className="max-h-96 px-0.5"
+          className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
         />
         <div className="flex items-center gap-0.5 @lg:gap-1.5">
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5">
@@ -160,11 +160,12 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
               type="button"
               aria-pressed={web}
               aria-label={web ? t('chat.composer.webOn') : t('chat.composer.webOff')}
+              title={web ? t('chat.composer.webOn') : t('chat.composer.webOff')}
               onClick={() => setWeb(!web)}
               className={cn('inline-flex h-8 phone:min-h-touch phone:min-w-touch items-center justify-center gap-1 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg', web && 'bg-selected text-fg')}
             >
               <Globe className="size-4" strokeWidth={1.75} />
-              <span className="hidden sm:inline">{t('chat.composer.web')}</span>
+              <span className="hidden @xs:inline">{t('chat.composer.web')}</span>
             </button>
           )}
           {skillPin && <SkillPinSelect options={skillPin.options} value={skillPin.value} onChange={skillPin.onChange} disabled={streaming || busy} />}

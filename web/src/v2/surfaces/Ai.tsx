@@ -53,8 +53,9 @@ import {
 } from '../lib/provider-status';
 import { cn } from '../lib/utils';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
-import { go } from '../shell/routes';
+import { go, useSubroute } from '../shell/routes';
 import { AddProviderDialog, type AddProviderPrefill } from './AddProviderDialog';
+import { SlotEditor, useSlotsAvailable } from './SlotEditor';
 
 const DRIVER_ICONS: Record<string, LucideIcon> = {
   cpu: Cpu,
@@ -71,6 +72,10 @@ const DRIVER_ICONS: Record<string, LucideIcon> = {
   openai: Cloud,
   openrouter: Cloud,
 };
+
+const TAB = 'inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const TAB_ON = 'bg-selected font-medium text-fg';
+const TAB_OFF = 'text-fg-muted transition-colors duration-fast hover:text-fg';
 
 function DriverIcon({ icon, className }: { icon: string; className?: string }) {
   const Icon = DRIVER_ICONS[icon.toLowerCase()] ?? Plug;
@@ -120,6 +125,11 @@ export function AiSurface() {
   const [discoverError, setDiscoverError] = useState<string | null>(null);
 
   const enabled = isAdmin && aiPane.on && aiProviders.on;
+  // "Who answers what" opens the slot editor here when the server has the slots routes; otherwise the tab keeps its old link.
+  const slotsOn = useSlotsAvailable(enabled);
+  const sub = useSubroute();
+  // While the first read is out, #/ai/who shows neither tab's content, so a direct link does not flash the providers list.
+  const showWho = slotsOn !== false && sub === 'who';
 
   useEffect(() => {
     if (!enabled) return;
@@ -309,8 +319,9 @@ export function AiSurface() {
             <button
               type="button"
               data-ai-tab="providers"
-              aria-current="page"
-              className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full bg-selected px-3 text-sm font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-current={showWho ? undefined : 'page'}
+              onClick={() => go('ai')}
+              className={cn(TAB, showWho ? TAB_OFF : TAB_ON)}
             >
               {t('ai.tab.providers')}
             </button>
@@ -318,15 +329,16 @@ export function AiSurface() {
               type="button"
               data-ai-tab="models"
               onClick={() => go('engine')}
-              className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm text-fg-muted outline-none transition-colors duration-fast hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(TAB, TAB_OFF)}
             >
               {t('ai.tab.models')}
             </button>
             <button
               type="button"
               data-ai-tab="who"
-              onClick={() => go('engine', 'connections')}
-              className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm text-fg-muted outline-none transition-colors duration-fast hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+              aria-current={showWho ? 'page' : undefined}
+              onClick={() => (slotsOn ? go('ai', 'who') : go('engine', 'connections'))}
+              className={cn(TAB, showWho ? TAB_ON : TAB_OFF)}
             >
               {t('ai.tab.whoAnswers')}
             </button>
@@ -335,7 +347,7 @@ export function AiSurface() {
                 type="button"
                 data-ai-tab="live"
                 onClick={() => go('engine', 'live')}
-                className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm text-fg-muted outline-none transition-colors duration-fast hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+                className={cn(TAB, TAB_OFF)}
               >
                 {t('ai.tab.live')}
               </button>
@@ -343,6 +355,7 @@ export function AiSurface() {
           </span>
         </nav>
 
+        {showWho ? slotsOn && <SlotEditor admin /> : (
         <section aria-labelledby="ai-providers-heading" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="ai-providers-heading" className="text-sm font-medium text-fg">
@@ -648,6 +661,7 @@ export function AiSurface() {
             </div>
           </div>
         </section>
+        )}
       </Column>
       <AddProviderDialog
         open={wizardOpen}

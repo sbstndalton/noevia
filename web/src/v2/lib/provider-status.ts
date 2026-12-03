@@ -31,6 +31,11 @@ const NOT_FOUND_RE = /\bnot found\b|enoent|unreachable|econnrefused|\b404\b/i;
 const NOT_AUTH_RE = /\b401\b|\b403\b|unauthenticated|unauthorized|invalid.*key|api key/i;
 const CLOUD_DRIVERS = new Set(['chatgpt', 'anthropic', 'openai', 'gemini', 'openrouter']);
 
+/** True for a cloud driver id (the drivers a `cloud` device pin requires, plan 2026-12-03 §1.5). */
+export function isCloudDriverId(id: string | undefined | null): boolean {
+  return !!id && CLOUD_DRIVERS.has(id);
+}
+
 /**
  * Derive provider status headline & dot using T3 Code's precedence:
  * Checking -> Disabled -> Not found -> Not authenticated -> Needs attention -> Unavailable -> Authenticated -> Available.

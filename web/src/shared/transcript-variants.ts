@@ -16,10 +16,14 @@ import { settleToolCalls } from './tool-call-state';
 import { isRouteTarget } from './route-target';
 import { capVariants } from './variant-cap';
 import { parseFallbacks } from './route-fallbacks';
+import { parseAnsweredBy, parseOverflow } from './answered-by';
 
 /** One saved history entry as a message. Used when the transcript loads, when another device's copy
  *  is merged in, and when a stored version of a turn is shown again. */
 export function messageFromEntry(h: HistoryEntry, id: string): Message {
+  // #291: the answered-by chip and the busy notice come back with a reloaded reply; anything malformed shows nothing.
+  const answeredBy = h.role === 'assistant' ? parseAnsweredBy(h.answeredBy) : null;
+  const overflow = h.role === 'assistant' ? parseOverflow(h.overflow) : null;
   return {
     id,
     role: h.role,
@@ -28,6 +32,8 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     routingDecision: h.routingDecision,
     ...(h.role === 'assistant' && parseFallbacks(h.routeFallbacks).length ? { routeFallbacks: parseFallbacks(h.routeFallbacks) } : {}),
     ...(isRouteTarget(h.routeTarget) ? { routeTarget: h.routeTarget } : {}),
+    ...(answeredBy ? { answeredBy } : {}),
+    ...(overflow ? { overflow } : {}),
     reasoning: h.reasoning,
     reasoningMs: h.reasoningMs,
     toolCalls: settleToolCalls(h.toolCalls),
@@ -53,6 +59,9 @@ function entryOf(m: Message): HistoryEntry {
     routingDecision: m.routingDecision,
     ...(m.role === 'assistant' && m.routeFallbacks?.length ? { routeFallbacks: m.routeFallbacks } : {}),
     ...(m.routeTarget ? { routeTarget: m.routeTarget } : {}),
+    // #291: kept on the client's save too, so its own save never drops what the server stored on the reply.
+    ...(m.role === 'assistant' && m.answeredBy ? { answeredBy: m.answeredBy } : {}),
+    ...(m.role === 'assistant' && m.overflow ? { overflow: m.overflow } : {}),
     reasoning: m.reasoning || undefined,
     reasoningMs: m.reasoningMs,
     toolCalls: m.toolCalls && m.toolCalls.length ? m.toolCalls : undefined,
@@ -118,6 +127,8 @@ export function answerFields(v: ReplyVariant): Partial<Message> {
     interrupted: undefined,
     stopped: v.stopped === true ? true : undefined,
     routeTarget: undefined,
+    answeredBy: undefined,
+    overflow: undefined,
     coworkTask: undefined,
   };
 }

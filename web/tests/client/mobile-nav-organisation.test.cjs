@@ -22,16 +22,16 @@ test('the mobile sidebar drops the surface links it duplicates from the bottom b
   assert.match(appShell, /rail=\{layout\.rail\.filter\(\(e\) => e\.id !== 'surfaces'\)\}/);
 });
 
-test('More groups Projects and Engine under Workspace, and Settings under App', () => {
+test('More groups Projects under Workspace, and Models and Settings under System', () => {
   const workspace = appShell.indexOf("{t('shell.more.workspace')}</div>");
   const projects = appShell.indexOf("go('projects'); setMoreOpen(false);");
-  const engine = appShell.indexOf("go('engine'); setMoreOpen(false);");
   const app = appShell.indexOf("{t('shell.more.app')}</div>");
+  const engine = appShell.indexOf("go('engine'); setMoreOpen(false);");
   const settingsButton = appShell.indexOf('setMoreOpen(false); setSettingsOpen(true);');
   assert.ok(workspace > 0 && app > 0, 'both group headings are there');
-  assert.ok(workspace < projects && projects < engine && engine < app && app < settingsButton, 'Workspace: Projects … Engine, then App: Settings');
+  assert.ok(workspace < projects && projects < app && app < engine && engine < settingsButton, 'Workspace: Projects …, then System: … Models, Settings');
   assert.match(shellEn, /"shell\.more\.workspace": "Workspace"/);
-  assert.match(shellEn, /"shell\.more\.app": "App"/);
+  assert.match(shellEn, /"shell\.more\.app": "System"/);
 });
 
 test('the Settings dialog has a search field, and the phone layout leaves room for the close button', () => {

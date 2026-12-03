@@ -92,10 +92,10 @@ for (const [locale, label] of Object.entries(LABELS)) {
     await withDom(server, { role: 'member', language: locale, handler }, async (d) => {
       await openSettings(d, 'Assistant');
       // Wait for the words to appear instead of a fixed pause: on a busy machine the language file and the lazy page arrive late (#160).
-      await d.waitFor(() => d.qa('button').some((b) => b.textContent.trim() === label) && d.q('[role=dialog] h2')?.textContent.trim() === label, { what: `the "${label}" list entry and heading` });
+      await d.waitFor(() => d.qa('button').some((b) => b.textContent.trim() === label) && d.q('[role=dialog] h1')?.textContent.trim() === label, { what: `the "${label}" list entry and heading` });
       const buttons = d.qa('button').map((b) => b.textContent.trim());
       assert.ok(buttons.includes(label), `${locale}: the list has a "${label}" entry (${buttons.slice(0, 12).join(' | ')})`);
-      assert.equal(d.q('[role=dialog] h2')?.textContent.trim(), label, `${locale}: the heading`);
+      assert.equal(d.q('[role=dialog] h1')?.textContent.trim(), label, `${locale}: the heading`);
       assert.equal(buttons.includes(locale === 'en-GB' ? 'Assistant' : shell(locale)['shell.nav.assistants']), false, 'the old word is not a Settings entry');
     });
   });

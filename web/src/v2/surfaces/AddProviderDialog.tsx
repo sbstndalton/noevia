@@ -336,7 +336,21 @@ export function AddProviderDialog({
               </DialogTitle>
               <DialogDescription>{t('account.gpt.hint')}</DialogDescription>
             </DialogHeader>
-            <ChatGptCard onChanged={() => { void onCreated(); }} />
+            <ChatGptCard
+              onChanged={() => {
+                setError(null);
+                void Promise.resolve()
+                  .then(() => onCreated())
+                  .catch((err: unknown) => {
+                    setError(plainError(err, t('ai.providers.wizard.createFailed')));
+                  });
+              }}
+            />
+            {error && (
+              <p role="alert" data-wizard-error className="text-sm text-danger">
+                {error}
+              </p>
+            )}
             <DialogFooter>
               {!prefill && (
                 <Button
@@ -374,7 +388,7 @@ export function AddProviderDialog({
                       <label htmlFor={inputId} className="text-xs font-medium text-fg-subtle">
                         {field.label}
                       </label>
-                      <Select value={val || NONE_MACHINE} onValueChange={handleMachineChange}>
+                      <Select value={val || NONE_MACHINE} disabled={submitting || Boolean(pendingCreated)} onValueChange={handleMachineChange}>
                         <SelectTrigger id={inputId} data-wizard-field={field.key} className="w-full justify-between bg-field px-3">
                           <SelectValue />
                         </SelectTrigger>
