@@ -113,11 +113,11 @@ pub fn tool_route_notes(input: &RouteInput<'_>) -> String {
             notes.push(format!("The user named {label}. Answer that request with the {label} tools ({}*), and do not search another storage in its place.", c.prefix));
         } else {
             let how = if !input.automatic {
-                "turn it on under + > Tools, or connect it under Settings > Connectors if it is not connected yet"
+                "turn it on under + > Tools, or connect it under Settings > Integrations if it is not connected yet"
             } else if !input.local_model && c.box_id != "gdrive" {
                 "your own files are only offered to a local model; choose a local model to use it"
             } else {
-                "connect it under Settings > Connectors, or ask the administrator to offer it on this server"
+                "connect it under Settings > Integrations, or ask the administrator to offer it on this server"
             };
             notes.push(format!("The user named {label}, but {label} is not available in this chat ({how}). Do not use another storage's tools in its place: say that {label} is not available in this chat."));
         }

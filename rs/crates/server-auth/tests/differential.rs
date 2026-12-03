@@ -14,7 +14,7 @@ mod common;
 
 use common::*;
 use serde_json::Value;
-use server_auth::identity::{browser_only_path, Refusal};
+use server_auth::identity::{browser_only_path, Credential, Refusal};
 use server_auth::request::{bearer_token, has_session_cookie, parse_cookies};
 use server_auth::{Authenticator, Creds};
 
@@ -33,6 +33,7 @@ fn request_verdicts_agree_with_node() {
     let mut mismatches = Vec::new();
     let mut unsafe_accepts = Vec::new();
     let (mut total, mut accepted, mut ambiguous_refusals) = (0usize, 0usize, 0usize);
+    let mut fetch_site_checks = 0usize;
     for sc in f["scenarios"].as_array().unwrap() {
         let built = build(sc);
         let auth = Authenticator::new(config(sc));
@@ -101,6 +102,33 @@ fn request_verdicts_agree_with_node() {
                 }
                 mismatches.push(format!("{name} / {case}: origin Rust {origin}"));
             }
+            // noevia-rs#679: the same session write from a browser that sent no Origin but says it came from
+            // elsewhere is never allowed; one that says same-origin is judged as before.
+            let session = got
+                .as_ref()
+                .is_some_and(|id| matches!(id.credential, Credential::Session { .. }));
+            for (method, path) in GATE_TARGETS
+                .iter()
+                .filter(|(m, _)| !matches!(*m, "GET" | "HEAD" | "OPTIONS"))
+            {
+                for site in ["cross-site", "same-site", "none"] {
+                    let c = Creds {
+                        method: (*method).to_string(),
+                        origin: None,
+                        sec_fetch_site: Some(site.to_string()),
+                        ..creds.clone()
+                    };
+                    let g = refusal_name(auth.gate(&built.store, &c, path, now).unwrap());
+                    if session {
+                        fetch_site_checks += 1;
+                        if g == "allow" {
+                            unsafe_accepts.push(format!(
+                                "{name} / {case}: Sec-Fetch-Site {site} without Origin {method} {path}"
+                            ));
+                        }
+                    }
+                }
+            }
             for (i, (method, path)) in GATE_TARGETS.iter().enumerate() {
                 let c = Creds {
                     method: (*method).to_string(),
@@ -123,6 +151,10 @@ fn request_verdicts_agree_with_node() {
         }
     }
     assert!(total >= 7000, "fixture shrank to {total} cases");
+    assert!(
+        fetch_site_checks > 0,
+        "no session write exercises the Sec-Fetch-Site refusal (#679)"
+    );
     assert!(
         ambiguous_refusals > 0,
         "no case exercises the ambiguous-origin refusal"

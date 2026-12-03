@@ -456,7 +456,7 @@ async fn the_approval_card_names_the_file_and_no_account_is_told_to_sign_in() {
     // B has no connection.
     let other = format!(r#"{{"user":"{B}","name":"drive_list_recent","arguments":{{}}}}"#);
     let (_, body) = store(f.store, "gdrive/tool", STORE_TOKEN, &other).await;
-    assert_eq!(body["text"], "ERROR: Google Drive is not connected for this account. Connect it in Settings → Connectors.");
+    assert_eq!(body["text"], "ERROR: Google Drive is not connected for this account. Connect it in Settings → Integrations.");
     let (st, _) = store(
         f.store,
         "gdrive/tool",

@@ -138,7 +138,7 @@ fn nextcloud_view(
                     "disconnected",
                     None,
                     None,
-                    "Connect Nextcloud under Settings → Diary & storage; its tools then use that same connection.".into(),
+                    "Connect your storage in Settings → Integrations → Storage; these tools then use that same connection.".into(),
                 ),
                 Storage::Connected { username, base_url } => {
                     if origin_allowed(&cat.nextcloud_origins, &base_url) {
@@ -149,7 +149,7 @@ fn nextcloud_view(
                             "error",
                             Some(username),
                             Some(base_url),
-                            "Your Nextcloud address is not on this server's allowed list (MCP_NEXTCLOUD_ORIGINS), so noevia will not send your credential to it.".into(),
+                            "Your storage address is not on this server's allowed list for these tools, so noevia will not send your credential to it. Ask your administrator to allow it.".into(),
                         )
                     }
                 }

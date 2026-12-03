@@ -15,6 +15,9 @@ pub struct Creds {
     pub origin: Option<String>,
     /// `req.headers['x-csrf-token']`: joined with `", "`.
     pub csrf: Option<String>,
+    /// `Sec-Fetch-Site`, joined with `", "`: where a browser says a request came from
+    /// (noevia-rs#679, [`crate::identity::fetch_site_valid`]).
+    pub sec_fetch_site: Option<String>,
     /// The method, upper case as it arrived (Node compares it case-sensitively).
     pub method: String,
 }
@@ -54,6 +57,8 @@ impl Creds {
                 join(&mut c.origin, value, ", ");
             } else if name.eq_ignore_ascii_case("x-csrf-token") {
                 join(&mut c.csrf, value, ", ");
+            } else if name.eq_ignore_ascii_case("sec-fetch-site") {
+                join(&mut c.sec_fetch_site, value, ", ");
             }
         }
         c

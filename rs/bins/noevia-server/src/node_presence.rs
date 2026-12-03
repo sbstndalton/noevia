@@ -3,6 +3,10 @@
 //!
 //! Node answers on one loopback address (`config.upstream`). "Absent" is a claim that nothing can still act
 //! for Node, so it is deliberately hard to reach:
+//! - a Node PROCESS anywhere in this pid namespace (the web container: the supervisor starts Node beside this
+//!   front) means Node is there, whatever address it listens on and whether it listens yet: never absent
+//!   (sbstndalton/noevia#3274). A process table that cannot be read proves nothing. Only with no Node process
+//!   does the address count;
 //! - a connection that is ACCEPTED means Node (or something) is there: never absent;
 //! - a connection that is REFUSED means no listener. The first refusal only starts a clock: a Node that is
 //!   shutting down closes its listener first and may still finish a write it already had in flight (a grant
@@ -22,6 +26,7 @@
 //! user's retry succeeds (the first call only starts the sampler); [`NodePresence::confirm_absent`] waits for
 //! a caller that can (a worker's start).
 use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -45,6 +50,59 @@ pub fn parse_strict(name: &str, raw: Option<&str>) -> Result<bool, String> {
         Some("1") => Ok(true),
         Some(_) => Err(format!("{name} must be unset, 0 or 1")),
     }
+}
+
+/// Where the process table is read (Linux `/proc`, this pid namespace).
+pub const PROC: &str = "/proc";
+
+/// The executable names a Node process runs under.
+const NODE_NAMES: [&str; 2] = ["node", "nodejs"];
+
+fn is_node_name(path_or_name: &str) -> bool {
+    let base = path_or_name.rsplit('/').next().unwrap_or(path_or_name);
+    NODE_NAMES.contains(&base)
+}
+
+/// Whether the process table under `root` lists a Node process: by its name (`comm`), the program it was
+/// started as (`cmdline`'s first word) or its executable (`exe`, where it may be read). `None` when the table
+/// cannot be read, or one entry fails for any reason but the process having ended: nothing is proven then.
+fn node_process(root: &Path) -> Option<bool> {
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        if !name
+            .to_str()
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
+        let dir = entry.path();
+        let comm = match std::fs::read_to_string(dir.join("comm")) {
+            Ok(c) => c,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        if is_node_name(comm.trim_end_matches('\n')) {
+            return Some(true);
+        }
+        let cmdline = match std::fs::read(dir.join("cmdline")) {
+            Ok(c) => c,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        let argv0 = cmdline.split(|b| *b == 0).next().unwrap_or_default();
+        if is_node_name(&String::from_utf8_lossy(argv0)) {
+            return Some(true);
+        }
+        // Another user's executable link is not readable; the name and the command line already spoke.
+        if let Ok(exe) = std::fs::read_link(dir.join("exe")) {
+            if exe.to_str().is_some_and(is_node_name) {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
 }
 
 /// How long refusals must have lasted before Node counts as absent: past the 2 s grant dispatch window
@@ -83,15 +141,35 @@ struct Clock {
 #[derive(Debug)]
 struct Shared {
     addr: String,
+    /// The process table (`/proc`; a fake one in tests).
+    procs: PathBuf,
     settle: Duration,
     clock: Mutex<Clock>,
 }
 
 impl Shared {
-    /// One connect attempt, recorded in the clock.
+    /// One look at the process table and, when it lists no Node, one connect attempt; recorded in the clock.
     async fn look(&self) {
-        let seen = tokio::time::timeout(CONNECT, TcpStream::connect(&self.addr)).await;
+        let process = node_process(&self.procs);
+        let seen = match process {
+            Some(false) => {
+                Some(tokio::time::timeout(CONNECT, TcpStream::connect(&self.addr)).await)
+            }
+            _ => None,
+        };
         let Ok(mut clock) = self.clock.lock() else {
+            return;
+        };
+        let Some(seen) = seen else {
+            // A Node process (present), or a table that could not be read (proves nothing).
+            *clock = Clock {
+                last_look: Some(if process == Some(true) {
+                    Look::Present
+                } else {
+                    Look::Unknown
+                }),
+                ..Clock::default()
+            };
             return;
         };
         match seen {
@@ -165,26 +243,30 @@ pub struct NodePresence {
 }
 
 impl NodePresence {
-    /// `authority`: `host:port` of Node's listener (`config.upstream.authority()`).
+    /// `authority`: `host:port` of Node's listener (`config.upstream.authority()`). The process table is
+    /// [`PROC`].
     pub fn new(authority: &str) -> Self {
-        Self::with_settle(authority, SETTLE)
+        Self::with_settle(authority, SETTLE, Path::new(PROC))
     }
 
+    /// `procs`: the process table to read (tests give an empty or fake one, so that the build host's own
+    /// processes do not count).
     #[doc(hidden)]
-    pub fn with_settle(authority: &str, settle: Duration) -> Self {
-        Self::build(authority, settle, true)
+    pub fn with_settle(authority: &str, settle: Duration, procs: &Path) -> Self {
+        Self::build(authority, settle, procs, true)
     }
 
     /// No sampler: the caller drives looks with [`NodePresence::sample_once`] (tests of the clock).
     #[doc(hidden)]
-    pub fn manual(authority: &str, settle: Duration) -> Self {
-        Self::build(authority, settle, false)
+    pub fn manual(authority: &str, settle: Duration, procs: &Path) -> Self {
+        Self::build(authority, settle, procs, false)
     }
 
-    fn build(authority: &str, settle: Duration, auto: bool) -> Self {
+    fn build(authority: &str, settle: Duration, procs: &Path, auto: bool) -> Self {
         Self {
             shared: std::sync::Arc::new(Shared {
                 addr: authority.to_owned(),
+                procs: procs.to_owned(),
                 settle,
                 clock: Mutex::new(Clock::default()),
             }),
@@ -294,6 +376,24 @@ mod tests {
     /// handshake is polled.
     const FAST: Duration = Duration::from_millis(300);
 
+    /// An empty process table: no Node process, so only the address speaks (the clock tests).
+    fn no_procs() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("qa-node-presence-procs-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A fake process table with one process: its `comm` and `cmdline`.
+    fn procs_with(tag: &str, comm: &str, cmdline: &[u8]) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("qa-node-presence-{tag}-{}", std::process::id()));
+        let p = d.join("4242");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("comm"), comm).unwrap();
+        std::fs::write(p.join("cmdline"), cmdline).unwrap();
+        std::fs::create_dir_all(d.join("self")).unwrap();
+        d
+    }
+
     /// A port nothing listens on (bound, then closed).
     async fn dead_port() -> String {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -316,7 +416,7 @@ mod tests {
 
     /// A manual clock: looks are taken by hand, so "consecutive" is exact.
     async fn manual(settle: Duration) -> NodePresence {
-        NodePresence::manual(&dead_port().await, settle)
+        NodePresence::manual(&dead_port().await, settle, &no_procs())
     }
 
     #[tokio::test]
@@ -370,7 +470,7 @@ mod tests {
     async fn a_node_restart_does_not_carry_the_absence_clock_over() {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
-        let p = NodePresence::manual(&addr, FAST);
+        let p = NodePresence::manual(&addr, FAST, &no_procs());
         drop(l);
         p.sample_once().await; // first outage: clock starts
                                // Node is back on the same port for a while (nobody looks), then goes away again.
@@ -401,7 +501,7 @@ mod tests {
     /// is never absent.
     #[tokio::test]
     async fn the_sampler_proves_absence_without_a_caller_waiting() {
-        let p = NodePresence::with_settle(&dead_port().await, FAST);
+        let p = NodePresence::with_settle(&dead_port().await, FAST, &no_procs());
         // The first ask only starts the sampler: nothing proven, and it does not wait.
         let began = std::time::Instant::now();
         assert!(!p.proven_absent().await);
@@ -417,7 +517,7 @@ mod tests {
     async fn an_accepted_connection_is_never_absent_and_resets_the_clock() {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
-        let p = NodePresence::with_settle(&addr, FAST);
+        let p = NodePresence::with_settle(&addr, FAST, &no_procs());
         assert!(!p.proven_absent().await);
         assert!(!p.confirm_absent(Duration::from_secs(2)).await);
         drop(l);
@@ -446,7 +546,7 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
         drop(l);
-        let p = NodePresence::with_settle(&addr, Duration::from_millis(1_200));
+        let p = NodePresence::with_settle(&addr, Duration::from_millis(1_200), &no_procs());
         let back = addr.clone();
         let node = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -463,7 +563,7 @@ mod tests {
     #[tokio::test]
     async fn confirm_absent_returns_at_once_when_node_answers() {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let p = NodePresence::with_settle(&l.local_addr().unwrap().to_string(), FAST);
+        let p = NodePresence::with_settle(&l.local_addr().unwrap().to_string(), FAST, &no_procs());
         let began = std::time::Instant::now();
         assert!(!p.confirm_absent(Duration::from_secs(5)).await);
         assert!(began.elapsed() < Duration::from_millis(1_000));
@@ -471,7 +571,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_malformed_address_proves_nothing() {
-        let p = NodePresence::with_settle("not an address", Duration::ZERO);
+        let p = NodePresence::with_settle("not an address", Duration::ZERO, &no_procs());
         for _ in 0..3 {
             assert!(!p.proven_absent().await);
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -481,16 +581,16 @@ mod tests {
 
     #[tokio::test]
     async fn confirm_absent_waits_out_the_settle_time_within_its_budget() {
-        let p = NodePresence::with_settle(&dead_port().await, FAST);
+        let p = NodePresence::with_settle(&dead_port().await, FAST, &no_procs());
         assert!(p.confirm_absent(Duration::from_secs(3)).await);
-        let q = NodePresence::with_settle(&dead_port().await, Duration::from_secs(30));
+        let q = NodePresence::with_settle(&dead_port().await, Duration::from_secs(30), &no_procs());
         assert!(!q.confirm_absent(Duration::from_millis(600)).await);
     }
 
     #[tokio::test]
     async fn eager_start_proves_absence_before_first_check() {
         // Without start(), the first proven_absent() only starts the sampler and returns false even after waiting.
-        let lazy = NodePresence::with_settle(&dead_port().await, FAST);
+        let lazy = NodePresence::with_settle(&dead_port().await, FAST, &no_procs());
         tokio::time::sleep(FAST + Duration::from_millis(350)).await;
         assert!(
             !lazy.proven_absent().await,
@@ -498,7 +598,7 @@ mod tests {
         );
 
         // With start(), the sampler runs from boot so the very first proven_absent() after SETTLE is true.
-        let eager = NodePresence::with_settle(&dead_port().await, FAST);
+        let eager = NodePresence::with_settle(&dead_port().await, FAST, &no_procs());
         eager.start();
         eager.start(); // idempotent
         assert!(
@@ -517,7 +617,7 @@ mod tests {
     async fn absence_is_unproven_only_until_proven_or_node_answers() {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
-        let p = NodePresence::manual(&addr, FAST);
+        let p = NodePresence::manual(&addr, FAST, &no_procs());
         assert!(p.absence_unproven(), "nothing looked yet");
         p.sample_once().await;
         assert!(!p.absence_unproven(), "Node answered: not pending absence");
@@ -530,7 +630,7 @@ mod tests {
         }
         assert!(p.reading());
         assert!(!p.absence_unproven(), "proven absent: nothing pending");
-        let q = NodePresence::manual("not an address", FAST);
+        let q = NodePresence::manual("not an address", FAST, &no_procs());
         q.sample_once().await;
         assert!(
             q.absence_unproven(),
@@ -567,12 +667,81 @@ mod tests {
     async fn eager_start_never_marks_listening_node_absent() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
-        let eager = NodePresence::with_settle(&addr, FAST);
+        let eager = NodePresence::with_settle(&addr, FAST, &no_procs());
         eager.start();
         tokio::time::sleep(FAST + Duration::from_millis(350)).await;
         assert!(
             !eager.proven_absent().await,
             "a listening Node must never be marked absent"
         );
+    }
+
+    /// sbstndalton/noevia#3274: Node bound to another address or port, or not listening yet, still runs as a
+    /// process in this pid namespace: never absent, however long the configured address refuses. A real child
+    /// process named `node` (a shell script of that name: the kernel names a script's process after the
+    /// script), read from the real process table.
+    #[tokio::test]
+    async fn a_node_process_that_does_not_listen_at_the_address_is_never_absent() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("qa-node-presence-bin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = dir.join("node");
+        std::fs::write(&node, "#!/bin/sh\nsleep 20\n").unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = std::process::Command::new(&node).spawn().unwrap();
+        // Wait until the kernel lists it under that name (the exec has happened).
+        let comm = format!("/proc/{}/comm", child.id());
+        for _ in 0..50 {
+            if std::fs::read_to_string(&comm).is_ok_and(|c| c.trim_end() == "node") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(std::fs::read_to_string(&comm).unwrap().trim_end(), "node");
+        let p = NodePresence::new(&dead_port().await);
+        let absent = p.confirm_absent(SETTLE + Duration::from_secs(1)).await;
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&node);
+        assert!(!absent, "a running Node process is never absent");
+    }
+
+    /// The process table decides before the address: a Node listed by name or by the program it was started
+    /// as is present; with none listed, refusals prove absence as before; an unreadable table proves nothing.
+    #[tokio::test]
+    async fn the_process_table_decides_before_the_address() {
+        let port = dead_port().await;
+        for (tag, comm, cmdline) in [
+            ("comm", "node\n", b"node\0server/index.cjs\0".as_slice()),
+            (
+                "argv0",
+                "noevia-core\n",
+                b"/usr/local/bin/node\0server/index.cjs\0".as_slice(),
+            ),
+            ("nodejs", "nodejs\n", b"nodejs\0".as_slice()),
+        ] {
+            let p = NodePresence::manual(&port, Duration::ZERO, &procs_with(tag, comm, cmdline));
+            for _ in 0..3 {
+                p.sample_once().await;
+            }
+            assert!(!p.reading(), "{tag}: a Node process is present");
+            assert!(!p.absence_unproven(), "{tag}: present, not pending");
+        }
+        let other = procs_with("other", "sleep\n", b"/usr/bin/sleep\x0030\0");
+        let p = NodePresence::manual(&port, Duration::ZERO, &other);
+        p.sample_once().await;
+        p.sample_once().await;
+        assert!(
+            p.reading(),
+            "no Node process and a refusing address: absent"
+        );
+        let gone =
+            std::env::temp_dir().join(format!("qa-node-presence-none-{}", std::process::id()));
+        let p = NodePresence::manual(&port, Duration::ZERO, &gone);
+        for _ in 0..3 {
+            p.sample_once().await;
+        }
+        assert!(!p.reading(), "an unreadable process table proves nothing");
+        assert!(p.absence_unproven());
     }
 }

@@ -478,9 +478,9 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
         "bearer" => match server.token_env.as_deref().and_then(|e| b.static_token(e)) {
             Some(token) => bearer(&Zeroizing::new(token)),
             None => {
+                // #3493: the person is not shown the operator's setting name.
                 return Answer::plain(format!(
-                    "ERROR: {name} needs {}, which is not configured on this deployment.",
-                    server.token_env.as_deref().unwrap_or("undefined")
+                    "ERROR: {name} is not set up on this server yet: an administrator must add its access key."
                 ))
             }
         },
@@ -507,7 +507,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
                 .iter()
                 .map(|(k, v)| (k.clone(), (**v).clone()))
                 .collect(),
-            _ => return Answer::plain("ERROR: this tool needs your Nextcloud account. Connect Nextcloud in Settings → Storage, then try again. (If it is already connected, the administrator has not listed its address in MCP_NEXTCLOUD_ORIGINS.)".into()),
+            _ => return Answer::plain("ERROR: this tool needs your storage account. Connect it in Settings → Integrations → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools.".into()),
         },
         _ => Vec::new(),
     });
