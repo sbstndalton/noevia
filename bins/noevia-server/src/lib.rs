@@ -237,7 +237,7 @@ pub mod write_fence;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{header, Method, Request, Response, StatusCode};
+use axum::http::{Method, Request, Response, StatusCode};
 use axum::Router;
 use std::sync::Arc;
 
