@@ -920,6 +920,7 @@ fn the_contract_fixture_matches_the_crate() {
         ("stale_generation", 409),
         ("body_too_large", 413),
         ("generation_required", 400),
+        ("generation_exhausted", 500),
     ] {
         assert_eq!(doc["errors"][code], status);
     }
@@ -1090,10 +1091,6 @@ fn r4_a_private_provider_serves_only_its_owner() {
             "{viewer}: a row of their own with the same id is never borrowed"
         );
     }
-    // A record with no owner (written before the rule) on a private row serves nobody.
-    let mut legacy = creative.clone();
-    legacy.provider_owner = None;
-    assert_eq!(effective_slot_for(&legacy, &facts()), SlotView::Unavailable);
     // Unset and shared/default rows.
     assert_eq!(
         effective_slot_for(&Record::unset(Slot::Creative), &facts()),
@@ -1259,4 +1256,94 @@ fn the_image_and_3d_slots_take_only_their_own_kind() {
     assert_eq!(check("image_gen", "model-3"), Err("kind_mismatch"));
     assert_eq!(check("design_3d", "model-3"), Ok(()));
     assert_eq!(check("design_3d", "model-i"), Err("kind_mismatch"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// noevia-rs#892.
+
+/// A slot bound to `prov-private` before the owner was recorded (#890).
+fn legacy_private() -> Stored {
+    let mut stored = Stored::default();
+    let mut creative = record(Slot::Creative, Lane::Gpu1, &["fast_worker"]);
+    creative.provider_id = Some("prov-private".into());
+    creative.model_id = Some("model-p".into());
+    creative.provider_owner = None;
+    creative.policy.residency = Residency::OnDemand;
+    creative.policy.idle_ttl_seconds = Some(600);
+    stored.slots.insert(Slot::Creative, creative);
+    stored
+}
+
+/// R2: a binding with no recorded owner on a row that is the viewer's own private row is theirs
+/// (only the row's owner can see it); everyone else still reads it as missing.
+#[test]
+fn r2_a_legacy_private_binding_belongs_to_the_rows_owner() {
+    let stored = legacy_private();
+    let all = rows(&stored.slots, &seeds());
+    let row = &all[4];
+    assert!(matches!(
+        effective_slot_for(&row.record, &facts()),
+        SlotView::Serves(p) if p.id == "prov-private"
+    ));
+    assert_eq!(problems(row, &all, &facts()), Vec::<&str>::new());
+    assert_eq!(model_known(row, &facts()), Some(true));
+    let mine = admin_view(0, false, &all, &facts());
+    assert_eq!(mine["slots"][4]["providerId"], "prov-private");
+    assert_eq!(mine["slots"][4]["driver"], "openai-compatible");
+    for viewer in ["admin-c", "member-b"] {
+        let other = facts_of(viewer);
+        assert_eq!(effective_slot_for(&row.record, &other), SlotView::Unavailable);
+        assert_eq!(problems(row, &all, &other), vec!["provider_missing"]);
+        assert_eq!(member_view(&all, &other)["slots"][4]["answeredBy"], Value::Null);
+    }
+    // The owner's next write, to any slot, records them as the owner.
+    let w = parse_collection(&one("sota_local", json!({"policy": {"minComplexityThreshold": 5}})))
+        .unwrap();
+    let next = apply(&stored, &seeds(), &w.patches, &facts());
+    assert_eq!(next[&Slot::Creative].provider_owner.as_deref(), Some(ADMIN_A));
+    // Another account's write leaves it unowned (they cannot see the row).
+    let next = apply(&stored, &seeds(), &w.patches, &facts_of("admin-c"));
+    assert_eq!(next[&Slot::Creative].provider_owner, None);
+    // A binding recorded for someone else is never adopted, even by a row of the same id.
+    let mut theirs = stored.clone();
+    theirs.slots.get_mut(&Slot::Creative).unwrap().provider_owner = Some("admin-c".into());
+    let next = apply(&theirs, &seeds(), &w.patches, &facts());
+    assert_eq!(next[&Slot::Creative].provider_owner.as_deref(), Some("admin-c"));
+    assert_eq!(
+        effective_slot_for(&next[&Slot::Creative], &facts()),
+        SlotView::Unavailable
+    );
+}
+
+/// R3: another account's private binding shows neither its provider nor its model, and its row
+/// is identical to one whose provider is gone.
+#[test]
+fn r3_a_private_binding_is_redacted_for_everyone_else() {
+    let mut owned = legacy_private();
+    owned.slots.get_mut(&Slot::Creative).unwrap().provider_owner = Some(ADMIN_A.into());
+    let mut gone = owned.clone();
+    {
+        let r = gone.slots.get_mut(&Slot::Creative).unwrap();
+        r.provider_id = Some("prov-gone".into());
+        r.model_id = Some("model-gone".into());
+        r.provider_owner = None;
+    }
+    for stored in [&owned, &legacy_private()] {
+        let all = rows(&stored.slots, &seeds());
+        let mine = admin_view(0, false, &all, &facts());
+        assert_eq!(mine["slots"][4]["providerId"], "prov-private");
+        assert_eq!(mine["slots"][4]["modelId"], "model-p");
+        for viewer in ["admin-c", "member-b"] {
+            let other = facts_of(viewer);
+            let v = admin_view(0, false, &all, &other);
+            assert_eq!(v["slots"][4]["providerId"], Value::Null, "{viewer}");
+            assert_eq!(v["slots"][4]["modelId"], Value::Null, "{viewer}");
+            let g = admin_view(0, false, &rows(&gone.slots, &seeds()), &other);
+            assert_eq!(v["slots"][4], g["slots"][4], "{viewer}");
+            assert!(!v.to_string().contains("prov-private"));
+            assert!(!v.to_string().contains("model-p"));
+            let m = member_view(&all, &other);
+            assert_eq!(m["slots"][4]["modelId"], Value::Null);
+        }
+    }
 }
