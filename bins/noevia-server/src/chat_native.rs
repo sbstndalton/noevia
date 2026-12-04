@@ -840,6 +840,11 @@ async fn drive_prepared(
             crate::chat_provider::Setup::Provider(turn) => Some(turn),
         }
     };
+    // noevia-rs#937: a turn with egress facts or an egress gate sends every tool call to core's execute bridge.
+    #[cfg(feature = "rust-storage-reads")]
+    let egress = p.egress.is_some() || provider.as_ref().is_some_and(|turn| turn.egress_gated());
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let egress = p.egress.is_some();
     // noevia#2996 R2: a turn on the default row whose deployment has a key sends it as its bearer, read
     // through provider_key.rs `chat_row_key`, with a client that follows no redirect (Node's
     // `redirect: 'error'`), so the key never follows a 3xx elsewhere.
@@ -914,6 +919,7 @@ async fn drive_prepared(
         answers,
         turn_fence: p.turn_fence.clone(),
         approved_at: AtomicI64::new(0),
+        egress,
         detach: detach.clone(),
     });
     for v in &forwarded {
@@ -1388,6 +1394,10 @@ pub(crate) struct FrontHost {
     /// noevia-rs#566: when the held card was approved (ms since the epoch, 0: none). A held call carries it to core
     /// (`turnFence.approvedAt`), which refuses it once that approval expired or the chat's grants were revoked since.
     approved_at: AtomicI64,
+    /// noevia-rs#937: the turn carries egress facts or runs with an egress gate (a handed-off external row or a
+    /// cloud route). None of its calls is answered by a tool this front runs itself (`read_project_file`, Drive,
+    /// MCP, page save): each goes to core's execute bridge, which enforces the private-tool and Diary-folder rules.
+    egress: bool,
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
     detach: Option<Arc<crate::chat_detach::Detach>>,
 }
@@ -2694,9 +2704,19 @@ impl Host for FrontHost {
 
 impl FrontHost {
     async fn run_tool(&self, run: &ToolRun) -> Ran {
+        self.run_tool_with(run, crate::project_file_read::enabled())
+            .await
+    }
+
+    /// [`Self::run_tool`] with `NOEVIA_RUST_READ_FILE` as `read_file` (read once per process in production).
+    async fn run_tool_with(&self, run: &ToolRun, read_file: bool) -> Ran {
+        // noevia-rs#937 (review finding 2): an egress turn never takes the tools this front runs itself below
+        // (read_project_file, Drive, MCP, page save): every call goes to core's execute bridge, where the
+        // private-tool refusal and the Diary-folder storage rule are enforced. Local turns keep the native path.
+        let native = !self.egress;
         // Track R13: read_project_file answered here when NOEVIA_RUST_READ_FILE is on and the call is one
         // the port answers as core would (project_file_read.rs); core still counts it.
-        if crate::project_file_read::enabled() && run.name == crate::project_file_read::NAME {
+        if native && read_file && run.name == crate::project_file_read::NAME {
             let (data, user, call) = (self.data_dir.clone(), self.user.clone(), run.clone());
             let native = tokio::task::spawn_blocking(move || {
                 crate::project_file_read::answer(&data, &user, &call, |u| {
@@ -2730,7 +2750,7 @@ impl FrontHost {
         // Chat executor slice 2 (NOEVIA_RUST_TOOL_EXEC): a call of a family this front runs itself never
         // reaches core's execute bridge (tool_runner.rs decides once, before any effect). The turn fence is the
         // one the bridge call below would carry, with the same refusals for a held call without one.
-        if self.app.config.tool_exec.any() {
+        if native && self.app.config.tool_exec.any() {
             let held = *self.hold.borrow();
             let chat = self
                 .answers
@@ -3766,6 +3786,7 @@ mod tests {
             answers: None,
             turn_fence: None,
             approved_at: AtomicI64::new(0),
+            egress: false,
             detach: None,
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
@@ -3808,6 +3829,224 @@ mod tests {
         assert_eq!(v.get("reason").as_str(), Some("sensitive-rule"));
         assert_eq!(v.get("flag").as_str(), Some("iban"));
         assert!(!text.contains("DE89"), "no result text");
+    }
+
+    /// noevia-rs#937: a mock of core's bridge on an ephemeral loopback port. Every request's path is kept; each
+    /// answer is a tool result core ran (`core-answer`).
+    async fn core_bridge() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&paths);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    // Headers, then the body by its length.
+                    let (head_end, length) = loop {
+                        let Ok(n) = sock.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
+                        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(buf.get(..at).unwrap_or_default())
+                                .to_ascii_lowercase();
+                            let length = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            break (at + 4, length);
+                        }
+                    };
+                    while buf.len() < head_end + length {
+                        match sock.read(&mut chunk).await {
+                            Ok(n) if n > 0 => {
+                                buf.extend_from_slice(chunk.get(..n).unwrap_or_default())
+                            }
+                            _ => return,
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&buf);
+                    let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                    seen.lock().unwrap().push(path);
+                    let body = r#"{"text":"core-answer","failed":false}"#;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        (url, paths)
+    }
+
+    const TOOL_USER: &str = "00000000-0000-4000-8000-0000000009a7";
+
+    /// noevia-rs#937: a front host for `TOOL_USER` (an active account with one QA project file) whose core bridge
+    /// is `core`; `egress` as a handed-off external row's or cloud route's turn sets it.
+    fn tool_host(
+        d: &Path,
+        core: &str,
+        tool_exec: Option<&str>,
+        egress: bool,
+    ) -> (FrontHost, mpsc::UnboundedReceiver<Bytes>) {
+        static SCHEMA: OnceLock<&'static str> = OnceLock::new();
+        let schema = SCHEMA.get_or_init(|| {
+            include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql")
+        });
+        let db = server_store::rusqlite::Connection::open(server_store::db_path(d)).unwrap();
+        db.execute_batch(schema).unwrap();
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'qa-tools','qa-tools','QA tools','member','x',?1,1,1)",
+            [TOOL_USER],
+        )
+        .unwrap();
+        drop(db);
+        let user_dir = d.join("users").join(TOOL_USER);
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(
+            user_dir.join("projects.json"),
+            r#"{"projects":[{"id":"qa-proj","name":"QA","files":[{"name":"QA-notes.md","content":"QA notes text"}]}]}"#,
+        )
+        .unwrap();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "UI_DATA_DIR" => Some(d.display().to_string()),
+            "NOEVIA_LEGACY_UPSTREAM" => Some(core.to_string()),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-bridge-token".into()),
+            crate::tool_runner::SWITCH => tool_exec.map(str::to_string),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let host = FrontHost {
+            approvals: approvals(&app),
+            app,
+            user: TOOL_USER.into(),
+            user_dir,
+            data_dir: d.to_path_buf(),
+            tx,
+            queued: Arc::new(Queued::default()),
+            saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
+            partial: PartialGate::default(),
+            journal: OnceLock::new(),
+            lease: Mutex::new(None),
+            lease_token: Mutex::new(None),
+            lease_model: Mutex::new(None),
+            client: reqwest::Client::new(),
+            #[cfg(feature = "rust-storage-reads")]
+            default_key: None,
+            hold: tokio::sync::watch::Sender::new(false),
+            answers: None,
+            turn_fence: None,
+            approved_at: AtomicI64::new(0),
+            egress,
+            detach: None,
+        };
+        (host, rx)
+    }
+
+    fn tool_call(name: &str, args: &str, allowed: &[&str]) -> ToolRun {
+        ToolRun {
+            project_id: Some("qa-proj".into()),
+            name: name.into(),
+            args: args.into(),
+            allowed: allowed.iter().map(|a| (*a).to_string()).collect(),
+            routes: Vec::new(),
+            chat_key: Some("qa-chat".into()),
+            exchange_key: "qa-exchange".into(),
+            edit_target: None,
+            grant: None,
+        }
+    }
+
+    const EXECUTE: &str = "/internal/chat/tools/execute";
+
+    fn done_text(ran: &Ran) -> String {
+        match ran {
+            Ran::Done { text, .. } => text.clone(),
+            Ran::Threw(e) => format!("threw: {e}"),
+            Ran::Refused => "refused".into(),
+            Ran::Unavailable => "unavailable".into(),
+            Ran::Aborted => "aborted".into(),
+        }
+    }
+
+    /// noevia-rs#937 (review finding 2): with NOEVIA_RUST_READ_FILE on, an egress turn's read_project_file goes to
+    /// core's execute bridge (where the private-tool and Diary-folder rules are enforced); a local turn's is still
+    /// answered here (core only counts it).
+    #[tokio::test]
+    async fn an_egress_turns_project_file_read_goes_to_cores_bridge() {
+        let read = crate::project_file_read::NAME;
+        let call = tool_call(read, r#"{"name":"QA-notes.md"}"#, &[read]);
+        // Local turn: answered natively.
+        let d = tempfile::tempdir().unwrap();
+        let (core, paths) = core_bridge().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, false);
+        let ran = host.run_tool_with(&call, true).await;
+        assert_eq!(
+            done_text(&ran),
+            "File \"QA-notes.md\" (13 chars):\n\nQA notes text"
+        );
+        let local = paths.lock().unwrap().clone();
+        assert!(
+            !local.iter().any(|p| p == EXECUTE),
+            "local turn sent {local:?}"
+        );
+        // Egress turn: core's execute bridge, and nothing answered here.
+        let d = tempfile::tempdir().unwrap();
+        let (core, paths) = core_bridge().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, true);
+        let ran = host.run_tool_with(&call, true).await;
+        assert_eq!(done_text(&ran), "core-answer");
+        assert_eq!(paths.lock().unwrap().clone(), [EXECUTE]);
+    }
+
+    /// noevia-rs#937 (review finding 2): with NOEVIA_RUST_TOOL_EXEC on, an egress turn's Drive, page-save and MCP
+    /// calls go to core's execute bridge; a local turn's are still planned and answered here.
+    #[tokio::test]
+    async fn an_egress_turns_drive_mcp_and_page_calls_go_to_cores_bridge() {
+        // Each name is one this front's runner answers itself for a local turn (core's early refusal of a tool
+        // the project does not offer, before any executor).
+        for name in [
+            "drive_create_file",
+            "drive_read_file",
+            crate::tool_runner::PAGE_SAVE,
+            "qa_mcp_search",
+        ] {
+            let call = tool_call(name, "{}", &["qa-other"]);
+            let d = tempfile::tempdir().unwrap();
+            let (core, paths) = core_bridge().await;
+            let (host, _rx) = tool_host(d.path(), &core, Some("drive,page-save,mcp"), false);
+            let ran = host.run_tool_with(&call, false).await;
+            let local = paths.lock().unwrap().clone();
+            assert!(
+                !local.iter().any(|p| p == EXECUTE),
+                "{name}: local turn sent {local:?} ({})",
+                done_text(&ran)
+            );
+            assert!(
+                done_text(&ran).contains("is not enabled for this project"),
+                "{name}: {}",
+                done_text(&ran)
+            );
+            let d = tempfile::tempdir().unwrap();
+            let (core, paths) = core_bridge().await;
+            let (host, _rx) = tool_host(d.path(), &core, Some("drive,page-save,mcp"), true);
+            let ran = host.run_tool_with(&call, false).await;
+            assert_eq!(done_text(&ran), "core-answer", "{name}");
+            assert_eq!(paths.lock().unwrap().clone(), [EXECUTE], "{name}");
+        }
     }
 
     #[test]
