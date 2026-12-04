@@ -3219,7 +3219,7 @@ fn egress_turns_replay_node_after_the_cut() {
         assert_node_after_the_cut(f, c, &script, &name, idle);
         ran.push(name);
     }
-    assert_eq!(ran.len(), 9, "{ran:?}");
+    assert_eq!(ran.len(), 10, "{ran:?}");
 }
 
 /// #887 R1: the sets the executor builds from the runtime catalogue are chat.cjs's own classification
