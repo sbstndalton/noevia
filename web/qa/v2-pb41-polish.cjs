@@ -168,12 +168,15 @@ async function runViewport(browser, opts) {
       calls += 1;
       const answer = calls === 1 ? 'Node 24 is the current release line.' : 'The current line is Node 24.';
       return route.fulfill({ status: 200, contentType: 'text/event-stream', body: sse(
-        { type: 'meta', model: 'Synthetic-27B' },
+        // web#303: a long model name and usage give the action row the long stats line that squeezed the pager live.
+        { type: 'meta', model: 'Synthetic-27B-UD-Q4_K_XL-long-model-name', route: 'fast' },
         { type: 'tool', index: 0, name: 'search_tool', args: '{"query":"current node"}' },
         { type: 'tool_result', index: 0, name: 'search_tool', public: true, text: 'Results: https://nodejs.org/en/about/previous-releases and https://www.example.org/node-24-notes' },
         { type: 'warning', text: 'Thinking reached its budget, so the answer was written without further reasoning.' },
         { type: 'delta', text: answer },
-        { type: 'done', model: 'Synthetic-27B' },
+        { type: 'usage', promptTokens: 1200, completionTokens: 6, totalTokens: 1206, tokensPerSecond: 33.7 },
+        { type: 'telemetry', timeToFirstToken: 6.61 },
+        { type: 'done', model: 'Synthetic-27B-UD-Q4_K_XL-long-model-name' },
       ) });
     });
     await p.goto(`${BASE}/ui-v2.html#/chat`);
@@ -209,6 +212,8 @@ async function runViewport(browser, opts) {
     const pager = p.locator('[data-role="assistant"] [role="group"][aria-label="Answer 2 of 2"]').last();
     await pager.waitFor({ state: 'visible', timeout: 15000 });
     check((await pager.locator('span[title="Answer 2 of 2"]').innerText()) === '2 / 2', `${tag}: R5-2 the pager reads 2 / 2 with the tooltip "Answer 2 of 2"`);
+    const counter = await pager.locator('span[title="Answer 2 of 2"]').evaluate((el) => ({ lines: el.getClientRects().length, h: Math.round(el.getBoundingClientRect().height) }));
+    check(counter.lines === 1 && counter.h <= 20, `${tag}: web#303 the 2 / 2 counter stays on one line beside the stats (${counter.lines} line(s), ${counter.h}px)`);
     await pager.scrollIntoViewIfNeeded();
     await pager.locator('span[title="Answer 2 of 2"]').hover().catch(() => undefined);
     await shot(p, `r5-2-pager-${tag}`);
@@ -254,6 +259,11 @@ async function runViewport(browser, opts) {
           const misses = [cy - 21, cy, cy + 21].map((y) => { const at = document.elementFromPoint(cx, y); return !!at && (at === e || e.contains(at) || !!at.closest('label')?.contains(e)) ? '' : `${Math.round(y - cy)}:${at ? at.tagName.toLowerCase() + (at.getAttribute('aria-label') ? `[${at.getAttribute('aria-label')}]` : '') : 'none'}`; }).filter(Boolean);
           return { h: Math.round(r.height), ok: misses.length === 0, name: `${e.getAttribute('aria-label') || e.id || ''} (${misses.join(' ')})` };
         }));
+      }
+      if (page === 'appearance') {
+        // web#308: every Screen layout segment keeps its label inside its own pill and inside the screen.
+        const seg = await p.locator('[role="radiogroup"][aria-label="Screen layout"] [role="radio"]').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { t: e.textContent, spill: e.scrollWidth > e.clientWidth + 1, out: r.left < 0 || r.right > window.innerWidth }; }));
+        check(seg.length === 3 && seg.every((x) => !x.spill && !x.out), `${tag}: web#308 Screen layout labels stay inside their pills (${seg.map((x) => `${x.t}${x.spill ? ' spills' : ''}${x.out ? ' off-screen' : ''}`).join(' | ')})`);
       }
       const bad = res.filter((r) => !r.ok);
       check(res.length > 0 && bad.length === 0, `${tag}: R4-3 ${page}: ${res.length} switches, each answers a tap 21 px above and below its centre (track ${res.map((r) => r.h).join('/')} px)${bad.length ? `; misses: ${bad.map((b) => b.name).join(', ')}` : ''}`);

@@ -14,14 +14,19 @@ test.after(async () => { await server.close(); });
 const SPACE_A = '11111111-1111-4111-8111-111111111111';
 const SPACE_B = '22222222-2222-4222-8222-222222222222';
 
+// The Space list answers late on purpose: under a full gate on a loaded build machine it does (web#305), and a fixed pause then read the card
+// before its destination line was there. Each test waits for the line the answer produces instead.
+const SPACES_DELAY_MS = 300;
 function makeHandler(spacesReply) {
-  return (rel, method) => {
+  return async (rel, method) => {
     if (rel === '/api/spaces' && method === 'GET') {
+      await new Promise((r) => setTimeout(r, SPACES_DELAY_MS));
       return typeof spacesReply === 'function' ? spacesReply() : json({ revision: 1, spaces: spacesReply }, 200);
     }
     return undefined;
   };
 }
+const waitText = (d, re) => d.waitFor(() => re.test(d.text()), { what: String(re) });
 
 test('#190: pending space_page_save renders page-save card with Space id when twin name exists', async () => {
   const spaces = [
@@ -39,7 +44,7 @@ test('#190: pending space_page_save renders page-save card with Space id when tw
     }];
     const decisions = [];
     await d.mount(d.React.createElement(ToolCalls, { calls, onDecide: (id, dec) => decisions.push([id, dec]) }));
-    await d.settle(150);
+    await waitText(d, /This page will be saved to Notes/);
     const text = d.text();
     assert.match(text, /Save a page/);
     assert.match(text, new RegExp(`This page will be saved to Notes \\(Space id: ${SPACE_B}\\)\\. Another Space has the same name\\.`));
@@ -67,7 +72,7 @@ test('#190: pending space_page_save omits Space id when Space name is unique, an
       once: true,
     }];
     await d.mount(d.React.createElement(ToolCalls, { calls, onDecide: () => {} }));
-    await d.settle(150);
+    await waitText(d, /This page will be saved to Journal/);
     const text = d.text();
     assert.match(text, /This page will be saved to Journal\./);
     assert.doesNotMatch(text, new RegExp(SPACE_A));
@@ -83,7 +88,7 @@ test('#190: pending space_page_save omits Space id when Space name is unique, an
       once: true,
     }];
     await d.mount(d.React.createElement(ToolCalls, { calls, onDecide: () => {} }));
-    await d.settle(150);
+    await waitText(d, /Could not check the destination/);
     assert.match(d.text(), new RegExp(`Could not check the destination \\(Space id: ${SPACE_A}\\)`));
   });
 });
@@ -97,7 +102,7 @@ test('#190: stopped in-flight space_page_save warns that page may be saved and l
       status: 'stopped',
     }];
     await d.mount(d.React.createElement(ToolCalls, { calls }));
-    await d.settle(80);
+    await waitText(d, /Stopped while saving/);
     assert.match(d.text(), /Stopped while saving\. The page may already be saved\./);
     const link = d.q(`a[href="#/spaces/${SPACE_A}"]`);
     assert.ok(link, 'link to Space');

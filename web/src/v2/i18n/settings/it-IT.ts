@@ -36,8 +36,6 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.title": "Layout dello schermo",
   "settings.screen.mobile": "Layout telefono",
   "settings.screen.desktop": "Layout desktop",
-  "settings.screen.autoPhone": "{label} · questo è un telefono",
-  "settings.screen.autoComputer": "{label} · questo è un computer",
   "settings.screen.hintMobile": "Automatico segue questo telefono o tablet. Il layout desktop mostra lo schermo a tutta larghezza, ridotto per adattarsi. Il layout telefono mantiene quello compatto.",
   "settings.screen.hintDesktop": "Automatico segue la dimensione di questa finestra. Il layout telefono mostra in anteprima lo schermo compatto su questo computer.",
   "settings.theme.hint": "Ogni preset ha una versione chiara e una scura e segue la modalità qui sopra.",

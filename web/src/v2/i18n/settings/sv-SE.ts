@@ -36,8 +36,6 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.title": "Skärmlayout",
   "settings.screen.mobile": "Mobillayout",
   "settings.screen.desktop": "Datorlayout",
-  "settings.screen.autoPhone": "{label} · det här är en mobil",
-  "settings.screen.autoComputer": "{label} · det här är en dator",
   "settings.screen.hintMobile": "Automatiskt följer den här mobilen eller surfplattan. Datorlayouten visar skärmen i full bredd, nedskalad så att den får plats. Mobillayouten behåller den kompakta.",
   "settings.screen.hintDesktop": "Automatiskt följer storleken på det här fönstret. Mobillayouten visar en förhandsvisning av den kompakta skärmen på den här datorn.",
   "settings.theme.hint": "Varje förinställning har en ljus och en mörk version och följer läget ovan.",

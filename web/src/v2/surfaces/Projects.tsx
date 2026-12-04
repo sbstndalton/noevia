@@ -196,6 +196,11 @@ export function ProjectHome({ project }: { project: Project }) {
   const { refresh } = useWorkspace();
   // B3: linked storage folders are read again on their own while this project is open (see data/use-source-sync.ts).
   const sync = useSourceSync(project, refresh);
+  // The chat this page's composer starts: its id is known before the first message so its Web chip choice carries into it (noevia-rs#924).
+  // Each send, and each other project, gets a new one.
+  const [next, setNext] = useState(() => ({ projectId: project.id, chatId: uid() }));
+  const nextChatId = next.projectId === project.id ? next.chatId : null;
+  if (nextChatId === null) setNext({ projectId: project.id, chatId: uid() });
   const chats = [...(project.chats || [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 8);
   const archive = useSetArchived();
   const [confirming, setConfirming] = useState<Project | null>(null);
@@ -231,7 +236,7 @@ export function ProjectHome({ project }: { project: Project }) {
           </div>
         )}
         <ArchiveDialog project={confirming} onClose={() => setConfirming(null)} onArchive={(p) => { setConfirming(null); void archive.set(p, true).then((ok) => { if (ok) go('projects'); }); }} />
-        <Composer placeholder={t('projects.home.ask', { name: project.name })} project={project} onSend={(text) => { const id = uid(); queueProjectChat({ chatId: id, projectId: project.id, text }); go('chat', id); }} />
+        <Composer placeholder={t('projects.home.ask', { name: project.name })} project={project} webChat={nextChatId ? { chatId: nextChatId, home: project.id } : undefined} onSend={(text) => { const id = nextChatId ?? uid(); setNext({ projectId: project.id, chatId: uid() }); queueProjectChat({ chatId: id, projectId: project.id, text }); go('chat', id); }} />
         <div className="flex flex-col">
           <h2 className="pb-2 text-sm font-medium">{t('projects.home.chats')}</h2>
           {chats.length === 0 && <p className="border-t border-border py-3 text-sm text-fg-subtle">{t('projects.home.noChats')}</p>}

@@ -36,8 +36,6 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.title": "Skjermoppsett",
   "settings.screen.mobile": "Mobiloppsett",
   "settings.screen.desktop": "Skrivebordsoppsett",
-  "settings.screen.autoPhone": "{label} · dette er en mobil",
-  "settings.screen.autoComputer": "{label} · dette er en datamaskin",
   "settings.screen.hintMobile": "Automatisk følger denne mobilen eller nettbrettet. Skrivebordsoppsettet viser skjermen i full bredde, skalert ned. Mobiloppsettet beholder det kompakte.",
   "settings.screen.hintDesktop": "Automatisk følger størrelsen på dette vinduet. Mobiloppsettet viser en forhåndsvisning av den kompakte skjermen på denne datamaskinen.",
   "settings.theme.hint": "Hver forhåndsinnstilling har en lys og en mørk versjon og følger modusen over.",

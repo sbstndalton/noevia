@@ -1,8 +1,8 @@
-import { createProvider, fetchProviders, getJson, postJson, putJson } from './api';
+import { createProvider, deleteProvider, fetchProviders, getJson, postJson, putJson, testProvider } from './api';
 import { cached, invalidateCached } from './request-cache';
 import type { Provider } from './types';
 
-export { createProvider, fetchProviders };
+export { createProvider, deleteProvider, fetchProviders, testProvider };
 
 const DRIVERS_CACHE_KEY = 'noevia:provider-drivers';
 const STATUS_CACHE_KEY = 'noevia:provider-status';
@@ -42,6 +42,9 @@ export type ProviderStatusReason =
 export interface ProviderStatusModel {
   id: string;
   kind: string;
+  /** Backend gap (S3c): the engine could not load this model; `failedReason` says why. Absent on today's server. */
+  failed?: boolean;
+  failedReason?: string;
 }
 
 export interface ProviderStatusEntry {
@@ -50,6 +53,8 @@ export interface ProviderStatusEntry {
   reason?: ProviderStatusReason;
   checkedAt: number;
   version?: string;
+  /** Backend gap (S3c): a short note when this version has a known problem or an update (T3 version advisory). */
+  versionAdvisory?: string;
   models: ProviderStatusModel[];
   error?: string;
 }
@@ -102,4 +107,18 @@ export function setProviderEnabled(id: string, enabled: boolean): Promise<Provid
 /** POST /api/providers/discover (S2b contract, admin only). */
 export function discoverProviders(): Promise<DiscoveredProvider[]> {
   return postJson<DiscoveredProvider[]>('/api/providers/discover', {});
+}
+
+/** The detail pane's auto-saved fields. PUT /api/providers/{id} keeps every field left out. `accentColor` is sent only when
+ *  the server's row carries it (the server lists the field once it stores it). */
+export interface ProviderPatch {
+  label?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  accentColor?: string | null;
+}
+
+/** PUT /api/providers/{id} with only the changed fields. */
+export function patchProvider(id: string, patch: ProviderPatch): Promise<Provider> {
+  return putJson<Provider>(`/api/providers/${encodeURIComponent(id)}`, patch);
 }

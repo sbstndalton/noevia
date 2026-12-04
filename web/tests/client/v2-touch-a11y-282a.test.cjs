@@ -128,7 +128,7 @@ test('item 2: Web chip has accessible name, aria-pressed state, and container-qu
     const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
     const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
     const E = d.React.createElement;
-    await d.mount(E(TooltipProvider, null, E(UnfinishedProvider, null, E(Composer, { onSend() {} }))));
+    await d.mount(E(TooltipProvider, null, E(UnfinishedProvider, null, E(Composer, { onSend() {}, webChat: { chatId: 'a11y-chat', home: null } }))));
     await d.settle();
     const webBtn = d.q('button[aria-pressed][aria-label^="Web search"]');
     assert.ok(webBtn, 'Web chip has aria-pressed and accessible name');

@@ -330,6 +330,8 @@ export interface Provider {
   driver?: string;
   machineId?: string | null;
   enabled?: boolean;
+  /** Backend gap (S3c): the list colour the owner picked. Present (even null) only once the server stores it. */
+  accentColor?: string | null;
 }
 
 export type ChatGptConnectionState = 'connected' | 'reconnect' | 'disconnected';

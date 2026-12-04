@@ -1,11 +1,11 @@
 import { decideToolApproval, fetchPermittedTools, saveChatHistory, startCodeTask, streamChat } from '../../shared/api';
-import { turnBoxesFor } from '../../shared/tool-catalogue';
+import { turnBoxesFor, type PermittedBox } from '../../shared/tool-catalogue';
+import { chosenWebChip, webSaved, WEB_BOX } from './web-chip';
 import { parseAnsweredBy, parseOverflow } from '../../shared/answered-by';
 import { turnImageIdsToSend } from '../../shared/turn-images';
 import { storablePin } from '../../shared/skill-pin-store';
 import type { SkillPin } from '../../shared/api-contract';
 import { notifyIfAway } from '../../shared/notify';
-import { readPref } from '../lib/persist';
 import { declinedNames, modelHistory } from '../../shared/applied-writes';
 import { deriveChatTitle, titleAfterSend, adoptGeneratedTitle } from '../../shared/chat-title';
 import { STOPPED_SENDER, CODE_TASK_SENDER } from '../../shared/chat-labels';
@@ -364,15 +364,16 @@ export async function startChatStream(opts: {
     if (!isCurrentRun()) return;
     if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
 
-    // The composer's Web chip adds the web-search toolbox for this turn, when the server offers it to this account.
-    let turnToolboxes: string[] = [];
-    const wanted = readPref('webSearch', false) ? ['web-search'] : [];
-    if (wanted.length) {
-      try { turnToolboxes = turnBoxesFor(text, (await fetchPermittedTools(home, 'chat')).boxes, wanted); } catch { /* the reply still goes out without them */ }
-      if (!isCurrentRun()) return;
-      if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-    }
-    for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages,
+    // noevia-rs#924: the composer's Web chip, sent on every turn. It starts as the saved setting (web search in the project's or home's
+    // saved tools list) unless the person changed it in this chat. ON also adds the web-search toolbox for this turn, when the server
+    // offers it to this account; OFF tells the server to leave web search out even where it is saved. A list that cannot be read counts as OFF.
+    let boxes: PermittedBox[] = [];
+    try { const r = await fetchPermittedTools(home, 'chat'); if (Array.isArray(r?.boxes)) boxes = r.boxes; } catch { /* the reply still goes out, without web search */ }
+    if (!isCurrentRun()) return;
+    if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const webChip = chosenWebChip(chatId) ?? webSaved(boxes);
+    const turnToolboxes = webChip ? turnBoxesFor(text, boxes, [WEB_BOX]) : [];
+    for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, webChip,
       ...(turnToolboxes.length ? { turnToolboxes } : {}),
       ...(turn.skill ? { skill: turn.skill } : {}),
       ...requestFields(modelPick),

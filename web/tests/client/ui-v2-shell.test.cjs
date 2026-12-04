@@ -279,7 +279,8 @@ test('legacy parity: chat search, pin, rename, move, export, archive and delete;
   }
   assert.match(rail, /<AlertDialogAction[\s\S]*?\}\}>\{t\('common\.delete'\)\}<\/AlertDialogAction>/, 'delete asks first');
   const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
-  assert.match(composer, /usePref\('webSearch', false\)/);
+  assert.match(composer, /useWebChip\(chatId, home\)/);
+  assert.doesNotMatch(composer, /usePref\('webSearch'/);
   assert.match(composer, /Connectors \(MCP\)/);
   assert.match(composer, /Add files/);
   const chat = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
@@ -389,7 +390,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(projects, /deleteProject\(/);
   assert.doesNotMatch(projects, /PROJECTS\b/);
   // The Web chip adds the web-search toolbox to the turn; the + menu has no inert items.
-  assert.match(read('data', 'chat-streams.ts'), /readPref\('webSearch'[\s\S]*'web-search'[\s\S]*turnBoxesFor\(text,[\s\S]*wanted/);
+  assert.match(read('data', 'chat-streams.ts'), /chosenWebChip\(chatId\) \?\? webSaved\(boxes\)[\s\S]*turnBoxesFor\(text, boxes, \[WEB_BOX\]\)[\s\S]*webChip,/);
   // "Add files" is real inside a project (it uploads into the project); the disabled entries remain only for the unfinished switch.
   assert.match(read('components', 'Composer.tsx'), /chat\.composer\.addToProject/);
   assert.doesNotMatch(read('components', 'Composer.tsx'), /Attach files in the classic chat for now/);

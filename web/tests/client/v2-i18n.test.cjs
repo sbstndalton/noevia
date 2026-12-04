@@ -554,7 +554,7 @@ const CONVERTED = [
   { file: 'surfaces/Spaces.tsx' }, { file: 'surfaces/SpacePageEditor.tsx' }, { file: 'surfaces/space-parts.tsx' }, { file: 'lib/spaces-model.ts' },
   { file: 'surfaces/Assistants.tsx' }, { file: 'surfaces/AssistantForm.tsx' }, { file: 'lib/assistants-model.ts' },
   { file: 'data/open-approvals.ts' }, { file: 'genui/Renderer.tsx' },
-  { file: 'surfaces/Ai.tsx' }, { file: 'surfaces/SlotEditor.tsx' }, { file: 'surfaces/AddProviderDialog.tsx' }, { file: 'lib/provider-status.ts', registeredBy: 'surfaces/Ai.tsx' },
+  { file: 'surfaces/Ai.tsx' }, { file: 'surfaces/SlotEditor.tsx' }, { file: 'surfaces/AddProviderDialog.tsx' }, { file: 'surfaces/ProviderDetail.tsx' }, { file: 'lib/provider-status.ts', registeredBy: 'surfaces/Ai.tsx' },
 ];
 
 test('converted files hold no English sentence in JSX text, text attributes, status setters or plainError fallbacks (the rule behind phases B and C)', () => {

@@ -131,8 +131,12 @@ const MACHINES = {
     await p.waitForTimeout(300);
 
     // 1. Providers list with reasons (1280 & 768)
+    // S3c device tabs: MS02's rows first (the Off row runs there); the web host's rows under the DaServer tab.
+    const ms02Text = await p.locator('.ai-providers-list').innerText();
+    await p.locator('[data-device-tab="DaServer"]').click();
+    await p.waitForSelector('[data-provider-row="prov-not-approved"]');
     const listText = await p.locator('.ai-providers-list').innerText();
-    check(listText.includes('Not approved') && listText.includes('Invalid URL') && listText.includes('Off'), 'list shows reason labels and Off');
+    check(listText.includes('Not approved') && listText.includes('Invalid URL') && ms02Text.includes('Off'), 'list shows reason labels and Off');
     await shot(p, 's3b-providers-list-1280');
     await p.setViewportSize({ width: 768, height: 900 });
     await p.waitForTimeout(200);

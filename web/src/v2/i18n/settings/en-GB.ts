@@ -35,8 +35,6 @@ export const EN_GB_SETTINGS = {
   "settings.screen.title": "Screen layout",
   "settings.screen.mobile": "Phone layout",
   "settings.screen.desktop": "Desktop layout",
-  "settings.screen.autoPhone": "{label} · this is a phone",
-  "settings.screen.autoComputer": "{label} · this is a computer",
   "settings.screen.hintMobile": "Automatic follows this phone or tablet. Desktop layout shows the full-width screen, scaled to fit. Phone layout keeps the compact one.",
   "settings.screen.hintDesktop": "Automatic follows the size of this window. Phone layout previews the compact screen on this computer.",
   "settings.theme.hint": "Each preset has a light and a dark version, and follows the mode above.",

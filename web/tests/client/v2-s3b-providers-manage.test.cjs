@@ -110,6 +110,9 @@ test('reason codes map to distinct labels and dots, disabled shows Off with no d
     const { AiSurface } = await ssr('/src/v2/surfaces/Ai.tsx');
 
     await mount(React.createElement(TooltipProvider, null, React.createElement(AiSurface)));
+    // S3c device tabs: these rows run on the web host, under its tab.
+    await waitFor(() => q('[data-device-tab="DaServer"]'), { what: 'device tabs' });
+    await click(q('[data-device-tab="DaServer"]'));
     await waitFor(() => q('[data-provider-row="p-not-found"]'), { what: 'reason rows' });
 
     const cases = [
@@ -188,7 +191,8 @@ test('enable/disable switch sends PUT {enabled}, re-reads list + status, is hidd
     // Default row gets no switch
     assert.equal(q('[data-provider-toggle="p-default"]'), null, 'env default row has no switch');
 
-    // Custom row gets a switch
+    // Custom row gets a switch (S3c: it sits under its machine's device tab)
+    if (!q('[data-provider-row="p-custom"]')) await click(q('[data-device-tab="DaServer"]'));
     await click(q('[data-provider-row="p-custom"]'));
     const toggle = await waitFor(() => q('[data-provider-toggle="p-custom"]'), { what: 'custom toggle' });
     assert.equal(toggle.getAttribute('aria-checked'), 'true');

@@ -784,8 +784,6 @@ test('pre-stream pagehide during fetchPermittedTools await, then pageshow: strea
     await d.waitFor(() => h.workspace.loaded, { what: 'workspace loaded' });
     const streamsMod = await d.ssr('/src/v2/data/chat-streams.ts');
     const streamingState = await d.ssr('/src/v2/data/streaming-state.ts');
-    const { writePref } = await d.ssr('/src/v2/lib/persist.ts');
-    writePref('webSearch', true);
 
     world.holdPermittedTools();
     await d.act(async () => { void h.chat.send('Held in permitted tools'); });

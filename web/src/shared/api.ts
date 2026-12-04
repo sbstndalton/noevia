@@ -754,6 +754,9 @@ export async function* streamChat(
     exchangeId?: string; recoveryId?: string; preparationId?: string; files?: Record<string,string>; entryTime?: string; entryDay?: string; sessionId?: string; message: string; history: ModelHistoryEntry[]; projectId?: string | null; chatId?: string | null;
     /** #236/#237: the session's harness, and boxes added for this turn only. */
     mode?: 'chat'; turnToolboxes?: string[];
+    /** noevia-rs#924: the composer's Web chip for this turn. Chat turns always send it; `false` makes the server leave web search out
+     *  even when the chat's saved tools list holds it. Compaction-only requests leave it out. */
+    webChip?: boolean;
     /** #1512: the project image sources this message attaches. Always sent (`[]` when none), so the
      *  server describes only these and a text-only turn does no vision work. */
     turnImageIds?: string[];

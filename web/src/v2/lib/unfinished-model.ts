@@ -29,7 +29,7 @@ export interface NavFacts {
   spacesAvailable?: boolean;
   /** Same for `/api/specialists` (Assistants). */
   assistantsAvailable?: boolean;
-  /** Admin-only single-pane AI surface: `aiPane` + `aiProviders` on and `/api/providers/drivers` + `/status` answered. */
+  /** Single-pane AI surface (members read-only): `aiPane` + `aiProviders` on and `/api/providers/drivers` + `/status` answered. */
   aiAvailable?: boolean;
 }
 
@@ -44,7 +44,7 @@ export function surfaceVisible(surface: SurfaceId, f: NavFacts): boolean {
     case 'diary': return f.unfinished || f.diaryEnabled;
     case 'spaces': return f.spacesAvailable === true;
     case 'assistants': return f.assistantsAvailable === true;
-    case 'ai': return f.isAdmin && f.aiAvailable === true;
+    case 'ai': return f.aiAvailable === true;
     default: return true;
   }
 }

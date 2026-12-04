@@ -93,12 +93,15 @@ export function ModeToggle({ mode, access, projectId, disabled, onChoose }: { mo
   );
 }
 
-/** What the chosen mode will do, with the repository choice. A Task that cannot run says so instead of failing the send. */
-export function ModeCaption({ mode, access, projectId, repository, disabled, onRepository }: { mode: ChatMode; access: TaskAccess; projectId: string | null; repository: string | null; disabled: boolean; onRepository: (id: string) => void }) {
+/** What the chosen mode will do, with the repository choice. A Task that cannot run says so instead of failing the send.
+ *  In a free chat, Task cannot be chosen; why, and the way to a project, show only on the empty chat (`freeChatHint`), where the choice is made.
+ *  Once the chat has messages the disabled Task button's own title carries the reason, so the line does not sit on every reply (web#300). */
+export function ModeCaption({ mode, access, projectId, repository, disabled, onRepository, freeChatHint = false }: { mode: ChatMode; access: TaskAccess; projectId: string | null; repository: string | null; disabled: boolean; onRepository: (id: string) => void; freeChatHint?: boolean }) {
   const t = useT();
   if (!access.offered || !access.known) return null;
   const decision = decideDispatch({ mode, harnessEnabled: access.harnessEnabled, canUseCode: access.canUseCode, projectId, repository });
   if (!projectId) {
+    if (!freeChatHint) return null;
     return (
       <p className="flex flex-wrap items-center gap-x-2 text-xs text-fg-subtle">
         <span>{t('chat.modeSwitch.needsProject')}</span>

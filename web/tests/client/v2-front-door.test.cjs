@@ -285,9 +285,9 @@ test('Settings > Appearance offers Automatic, Phone layout and Desktop layout, s
     await d.settle();
     const group = d.q('[role="radiogroup"][aria-label="Screen layout"]');
     assert.ok(group);
-    assert.deepEqual([...group.querySelectorAll('[role="radio"]')].map((b) => b.textContent), ['Automatic · this is a computer', 'Phone layout', 'Desktop layout']);
+    assert.deepEqual([...group.querySelectorAll('[role="radio"]')].map((b) => b.textContent), ['Automatic', 'Phone layout', 'Desktop layout']);
     assert.match(d.text(), /Phone layout previews the compact screen on this computer/);
-    assert.equal(group.querySelector('[aria-checked="true"]').textContent.startsWith('Automatic'), true);
+    assert.equal(group.querySelector('[aria-checked="true"]').textContent, 'Automatic');
     await d.click([...group.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Phone layout'));
     assert.equal(d.w.localStorage.getItem('noevia-layout-mode'), 'mobile');
     assert.equal(d.q('[role="radiogroup"][aria-label="Screen layout"] [aria-checked="true"]').textContent, 'Phone layout');

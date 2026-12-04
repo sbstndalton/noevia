@@ -27,10 +27,8 @@ import {
   type ProviderStatusEntry,
 } from '../../shared/providers-api';
 import type { Provider } from '../../shared/types';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { ScrollArea } from '../components/ui/scroll-area';
-import { Switch } from '../components/ui/switch';
 import { useFeature } from '../data/features';
 import { SessionContext } from '../data/session';
 import { useT } from '../i18n';
@@ -43,10 +41,6 @@ import {
   formatDiscoveredAddress,
   formatProviderVersion,
   getProviderStatusSummary,
-  isDefaultEnvProvider,
-  isExternalManagedProvider,
-  isProviderEnabled,
-  modelKindBadgeText,
   resolveDriverMeta,
   resolveProviderMachineName,
   resolveScopeHosts,
@@ -55,6 +49,7 @@ import { cn } from '../lib/utils';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useSubroute } from '../shell/routes';
 import { AddProviderDialog, type AddProviderPrefill } from './AddProviderDialog';
+import { accentDotClass, ProviderDetail } from './ProviderDetail';
 import { SlotEditor, useSlotsAvailable } from './SlotEditor';
 
 const DRIVER_ICONS: Record<string, LucideIcon> = {
@@ -123,8 +118,10 @@ export function AiSurface() {
   const [discoverHidden, setDiscoverHidden] = useState(false);
   const [discovered, setDiscovered] = useState<DiscoveredProvider[] | null>(null);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [deviceId, setDeviceId] = useState<string | null>(null);
 
-  const enabled = isAdmin && aiPane.on && aiProviders.on;
+  // Members get the same pane read-only (T3 "Limited permissions"); only an administrator adds, edits or discovers.
+  const enabled = aiPane.on && aiProviders.on;
   // "Who answers what" opens the slot editor here when the server has the slots routes; otherwise the tab keeps its old link.
   const slotsOn = useSlotsAvailable(enabled);
   const sub = useSubroute();
@@ -233,6 +230,7 @@ export function AiSurface() {
     setProviders(nextRows);
     if (selectId) {
       setSelectedId(selectId);
+      setDeviceId(null);
     } else {
       setSelectedId((cur) => (cur && nextRows.some((r) => r.id === cur) ? cur : (nextRows[0]?.id ?? null)));
     }
@@ -286,23 +284,28 @@ export function AiSurface() {
   if (!enabled || hiddenBy404) return null;
 
   const { webHost, engineHost } = resolveScopeHosts(machines);
-  const scopeSentence =
-    webHost && engineHost && webHost !== engineHost
-      ? t('ai.page.scopeBoth', { webHost, engineHost })
-      : (engineHost ?? webHost)
-        ? t('ai.page.scopeSingle', { host: (engineHost ?? webHost)! })
-        : t('ai.page.scopeFallback');
-
-  const rows = providers ?? [];
+  const allRows = providers ?? [];
+  const machineOf = (p: Provider) => resolveProviderMachineName(p, resolveDriverMeta(p, drivers).id, machines);
+  // T3 device tabs: one tab per named machine when there is more than one; each provider sits under the machine it runs on
+  // (a cloud provider under the web host), a provider with no known machine under the engine host.
+  const devices = [...new Set([engineHost, webHost, ...allRows.map(machineOf)].filter((n): n is string => !!n))];
+  const homeDevice = engineHost ?? webHost ?? devices[0] ?? null;
+  // A tab the person picked wins; otherwise the tab follows the selected provider (a new one, or the first read's pick).
+  const selectedRow = allRows.find((p) => p.id === selectedId);
+  const device = devices.length > 1
+    ? (deviceId && devices.includes(deviceId) ? deviceId : selectedRow ? (machineOf(selectedRow) ?? homeDevice) : homeDevice)
+    : null;
+  const rows = device ? allRows.filter((p) => (machineOf(p) ?? homeDevice) === device) : allRows;
   const selectedProvider = rows.find((p) => p.id === selectedId) ?? rows[0] ?? null;
+  // Without the machines list (a member, or a read that failed) a provider only carries a machine id: show no name rather than an id.
+  const scopeMachine = machines ? device ?? (selectedProvider ? machineOf(selectedProvider) : null) ?? homeDevice : null;
   const selectedStatus = selectedProvider ? statusById[selectedProvider.id] : undefined;
   const selectedDriver = selectedProvider ? resolveDriverMeta(selectedProvider, drivers) : null;
   const selectedSummary = selectedProvider
     ? getProviderStatusSummary(selectedProvider, selectedStatus, loadingStatus, Boolean(statusError))
     : null;
-  const selectedVersion = formatProviderVersion(selectedStatus?.version);
   const selectedMachineName =
-    selectedProvider && selectedDriver
+    machines && selectedProvider && selectedDriver
       ? resolveProviderMachineName(selectedProvider, selectedDriver.id, machines)
       : null;
 
@@ -311,7 +314,16 @@ export function AiSurface() {
       <Column width="page" className="flex flex-col gap-6 py-10">
         <header className="flex flex-col gap-2">
           <h1 className="font-display text-display">{t('ai.page.title')}</h1>
-          <p className="max-w-prose text-sm text-fg-muted">{scopeSentence}</p>
+          {scopeMachine ? (
+            <p data-scope-sentence className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm text-fg-muted">
+              <span>{t('ai.page.scopeFor')}</span>
+              <span className="rounded-md bg-field px-1.5 py-0.5 text-fg">{t('ai.page.allProjects')}</span>
+              <span>{t('ai.page.scopeOn')}</span>
+              <span data-scope-machine className="rounded-md bg-field px-1.5 py-0.5 font-medium text-fg">{scopeMachine}</span>
+            </p>
+          ) : (
+            <p className="max-w-prose text-sm text-fg-muted">{t('ai.page.scopeFallback')}</p>
+          )}
         </header>
 
         <nav aria-label={t('ai.page.navAria')} className="flex flex-wrap items-center gap-4">
@@ -355,7 +367,7 @@ export function AiSurface() {
           </span>
         </nav>
 
-        {showWho ? slotsOn && <SlotEditor admin /> : (
+        {showWho ? slotsOn && <SlotEditor admin={isAdmin} /> : (
         <section aria-labelledby="ai-providers-heading" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="ai-providers-heading" className="text-sm font-medium text-fg">
@@ -499,6 +511,18 @@ export function AiSurface() {
             </div>
           )}
 
+          {device && (
+            <div role="group" aria-label={t('ai.page.devicesAria')} className="flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1">
+              {devices.map((name) => (
+                <button key={name} type="button" data-device-tab={name} aria-pressed={device === name}
+                  onClick={() => { setDeviceId(name); setSelectedId(null); setToggleError(null); }}
+                  className={cn(TAB, device === name ? TAB_ON : TAB_OFF)}>
+                  {name}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="ai-providers-container">
             <div className="ai-providers-grid overflow-hidden rounded-lg bg-surface">
               <div className="ai-providers-list border-b border-border bg-field">
@@ -529,6 +553,7 @@ export function AiSurface() {
                           <DriverIcon icon={driver.icon} className="mt-0.5 size-4 shrink-0 text-fg-muted" />
                           <span className="min-w-0 flex-1">
                             <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                              {accentDotClass(provider.accentColor) && <span aria-hidden data-provider-accent-dot className={cn('size-2 shrink-0 self-center rounded-full', accentDotClass(provider.accentColor))} />}
                               <span className="truncate text-sm font-medium text-fg">{provider.label}</span>
                               <span className="truncate text-xs text-fg-subtle">{driver.label}</span>
                               {version && (
@@ -550,109 +575,24 @@ export function AiSurface() {
               <div data-provider-detail className="ai-providers-detail min-w-0">
                 {selectedProvider && selectedDriver && selectedSummary ? (
                   <ScrollArea className="ai-providers-detail-scroll">
-                    <div className="flex flex-col gap-5 p-4 sm:p-6">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <DriverIcon icon={selectedDriver.icon} className="size-5 shrink-0 text-fg-muted" />
-                          <div className="min-w-0">
-                            <h3 className="truncate text-base font-medium text-fg">
-                              {selectedProvider.label}
-                            </h3>
-                            <p className="text-xs text-fg-subtle">{selectedDriver.label}</p>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          {selectedVersion && (
-                            <code className="shrink-0 text-xs text-fg-subtle">{selectedVersion}</code>
-                          )}
-                          {isAdmin && !isDefaultEnvProvider(selectedProvider) && !isExternalManagedProvider(selectedProvider) && (
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs text-fg-subtle">{t('ai.providers.enabledLabel')}</span>
-                              <Switch
-                                data-provider-toggle={selectedProvider.id}
-                                checked={isProviderEnabled(selectedProvider, selectedStatus)}
-                                disabled={togglingId === selectedProvider.id}
-                                aria-label={t('ai.providers.toggleAria', { provider: selectedProvider.label })}
-                                onCheckedChange={(checked) => void handleToggleEnabled(selectedProvider, checked)}
-                              />
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {toggleError && (
-                        <p role="alert" data-provider-toggle-error className="text-sm text-danger">
-                          {toggleError}
-                        </p>
-                      )}
-
-                      <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-label-value sm:gap-x-6 sm:gap-y-3">
-                        <dt className="text-xs font-medium text-fg-subtle">
-                          {t('ai.providers.statusLabel')}
-                        </dt>
-                        <dd className="flex flex-col gap-1">
-                          <span className="flex items-center gap-2 font-medium text-fg">
-                            <StatusDotIndicator dot={selectedSummary.dot} />
-                            <span>{t(selectedSummary.headlineKey)}</span>
-                          </span>
-                          {(selectedSummary.detailText || selectedSummary.detailKey) && (
-                            <span className="text-xs text-fg-muted">
-                              {selectedSummary.detailText ?? t(selectedSummary.detailKey!)}
-                            </span>
-                          )}
-                        </dd>
-
-                        {selectedMachineName && (
-                          <>
-                            <dt className="text-xs font-medium text-fg-subtle">
-                              {t('ai.providers.runsOn')}
-                            </dt>
-                            <dd className="text-sm text-fg" data-provider-machine>
-                              {selectedMachineName}
-                            </dd>
-                          </>
-                        )}
-
-                        <dt className="text-xs font-medium text-fg-subtle">
-                          {t('ai.providers.address')}
-                        </dt>
-                        <dd className="min-w-0">
-                          <code className="break-all text-xs text-fg" data-provider-address>
-                            {selectedProvider.baseUrl}
-                          </code>
-                        </dd>
-                      </dl>
-
-                      <div className="flex flex-col gap-2 border-t border-border pt-4">
-                        <div className="flex items-center justify-between gap-2">
-                          <h4 className="text-xs font-medium text-fg-subtle">
-                            {t('ai.providers.models')}
-                          </h4>
-                          {selectedStatus && selectedStatus.models.length > 0 && (
-                            <span className="text-xs tabular-nums text-fg-subtle">
-                              {selectedStatus.models.length}
-                            </span>
-                          )}
-                        </div>
-                        {!selectedStatus || selectedStatus.models.length === 0 ? (
-                          <p className="text-xs text-fg-subtle">{t('ai.providers.noModels')}</p>
-                        ) : (
-                          <ul className="divide-y divide-border rounded-md bg-field" data-provider-models>
-                            {selectedStatus.models.map((m) => (
-                              <li
-                                key={m.id}
-                                className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
-                              >
-                                <span className="min-w-0 truncate font-mono text-fg">{m.id}</span>
-                                <Badge variant="outline" className="shrink-0">
-                                  {modelKindBadgeText(m, t)}
-                                </Badge>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    </div>
+                    {toggleError && (
+                      <p role="alert" data-provider-toggle-error className="px-4 pt-4 text-sm text-danger sm:px-6">
+                        {toggleError}
+                      </p>
+                    )}
+                    <ProviderDetail
+                      provider={selectedProvider}
+                      status={selectedStatus}
+                      summary={selectedSummary}
+                      driver={selectedDriver}
+                      machineName={selectedMachineName}
+                      admin={isAdmin}
+                      toggling={togglingId === selectedProvider.id}
+                      onToggle={(checked) => void handleToggleEnabled(selectedProvider, checked)}
+                      onSaved={() => reloadProvidersAndStatus(selectedProvider.id)}
+                      onDeleted={() => reloadProvidersAndStatus()}
+                      icon={<DriverIcon icon={selectedDriver.icon} className="size-5 shrink-0 text-fg-muted" />}
+                    />
                   </ScrollArea>
                 ) : (
                   <div className="p-6 text-sm text-fg-muted">{t('ai.providers.empty')}</div>

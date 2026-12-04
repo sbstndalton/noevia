@@ -1,13 +1,12 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { fetchProviderDrivers, fetchProviderStatus, isEndpointMissingError } from '../../shared/providers-api';
 import { useFeature } from './features';
-import { useSession } from './session';
 
 const DEFAULT_RETRY_DELAYS_MS = [1000, 3000] as const;
 
 const Ctx = createContext<{ available: boolean; settled: boolean }>({ available: false, settled: false });
 
-/** True only for admins when `aiPane` and `aiProviders` are on and `/api/providers/drivers` + `/status` do not 404/405. */
+/** True when `aiPane` and `aiProviders` are on and `/api/providers/drivers` + `/status` do not 404/405. Members get the pane read-only. */
 export function useAiAvailable(): boolean {
   return useContext(Ctx).available;
 }
@@ -24,14 +23,12 @@ export function AiAvailabilityProvider({
   retryDelaysMs?: readonly number[];
 }) {
   const [state, setState] = useState({ available: false, settled: false });
-  const { user } = useSession();
-  const isAdmin = user.role === 'admin';
   const aiPane = useFeature('aiPane');
   const aiProviders = useFeature('aiProviders');
 
   useEffect(() => {
     if (!aiPane.known || !aiProviders.known) return;
-    if (!isAdmin || !aiPane.on || !aiProviders.on) {
+    if (!aiPane.on || !aiProviders.on) {
       setState({ available: false, settled: true });
       return;
     }
@@ -61,7 +58,7 @@ export function AiAvailabilityProvider({
       live = false;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [isAdmin, aiPane.known, aiPane.on, aiProviders.known, aiProviders.on, retryDelaysMs]);
+  }, [aiPane.known, aiPane.on, aiProviders.known, aiProviders.on, retryDelaysMs]);
 
   return <Ctx.Provider value={state}>{children}</Ctx.Provider>;
 }

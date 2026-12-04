@@ -36,8 +36,6 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.title": "Disposition de l’écran",
   "settings.screen.mobile": "Disposition mobile",
   "settings.screen.desktop": "Disposition bureau",
-  "settings.screen.autoPhone": "{label} · c’est un téléphone",
-  "settings.screen.autoComputer": "{label} · c’est un ordinateur",
   "settings.screen.hintMobile": "Automatique suit ce téléphone ou cette tablette. La disposition bureau affiche l’écran en pleine largeur, réduit pour tenir. La disposition mobile garde l’affichage compact.",
   "settings.screen.hintDesktop": "Automatique suit la taille de cette fenêtre. La disposition mobile affiche un aperçu de l’écran compact sur cet ordinateur.",
   "settings.theme.hint": "Chaque préréglage a une version claire et une version sombre, et suit le mode ci-dessus.",

@@ -36,8 +36,6 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.title": "Layout da tela",
   "settings.screen.mobile": "Layout de celular",
   "settings.screen.desktop": "Layout de computador",
-  "settings.screen.autoPhone": "{label} · isto é um celular",
-  "settings.screen.autoComputer": "{label} · isto é um computador",
   "settings.screen.hintMobile": "Automático acompanha este celular ou tablet. O layout de computador mostra a tela em largura total, reduzida para caber. O de celular mantém o compacto.",
   "settings.screen.hintDesktop": "Automático acompanha o tamanho desta janela. O layout de celular mostra uma prévia da tela compacta neste computador.",
   "settings.theme.hint": "Cada predefinição tem uma versão clara e uma escura e segue o modo acima.",

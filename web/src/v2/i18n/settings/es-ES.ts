@@ -36,8 +36,6 @@ export const ES_ES_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.title": "Diseño de pantalla",
   "settings.screen.mobile": "Diseño de móvil",
   "settings.screen.desktop": "Diseño de escritorio",
-  "settings.screen.autoPhone": "{label} · esto es un móvil",
-  "settings.screen.autoComputer": "{label} · esto es un ordenador",
   "settings.screen.hintMobile": "Automático sigue a este móvil o tableta. El diseño de escritorio muestra la pantalla a ancho completo, reducida para que quepa. El de móvil mantiene el compacto.",
   "settings.screen.hintDesktop": "Automático sigue el tamaño de esta ventana. El diseño de móvil muestra una vista previa de la pantalla compacta en este ordenador.",
   "settings.theme.hint": "Cada preajuste tiene una versión clara y otra oscura, y sigue el modo de arriba.",

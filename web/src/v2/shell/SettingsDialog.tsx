@@ -93,7 +93,7 @@ function Segmented<T extends string>({ label, options, value, onChange }: {
             aria-checked={value === o.id}
             onClick={() => onChange(o.id)}
             className={cn(
-              'flex h-8 flex-1 items-center justify-center whitespace-nowrap rounded-md px-3 text-sm text-fg-muted transition-colors duration-fast hover:text-fg',
+              'flex min-h-8 min-w-0 flex-1 items-center justify-center rounded-md px-3 py-1 text-center text-sm leading-tight text-fg-muted transition-colors duration-fast hover:text-fg',
               value === o.id && 'bg-elevated font-medium text-fg shadow-raised',
             )}
           >
@@ -171,10 +171,8 @@ function ScreenLayout() {
   const { mode, device, set } = useLayoutMode();
   return (
     <Section title={t('settings.screen.title')} hint={device === 'mobile' ? t('settings.screen.hintMobile') : t('settings.screen.hintDesktop')}>
-      <Segmented label={t('settings.screen.title')} options={LAYOUT_OPTIONS.map(([id]) => {
-        const label = t(`settings.screen.${id}` as V2Key);
-        return { id, label: id === 'auto' ? t(device === 'mobile' ? 'settings.screen.autoPhone' : 'settings.screen.autoComputer', { label }) : label };
-      })} value={mode} onChange={set} />
+      {/* web#308: the hint names this device, so the Automatic segment stays one short word and fits a phone. */}
+      <Segmented label={t('settings.screen.title')} options={LAYOUT_OPTIONS.map(([id]) => ({ id, label: t(`settings.screen.${id}` as V2Key) }))} value={mode} onChange={set} />
     </Section>
   );
 }

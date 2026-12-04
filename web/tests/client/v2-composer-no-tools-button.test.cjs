@@ -45,12 +45,12 @@ test('composer renders no Tools button on empty or existing chat and /api/chat c
       await d.click(d.q('button[aria-label="Send"]'));
       await d.settle(250);
 
-      const permitted = d.requests.filter((r) => r.url.startsWith('/api/toolboxes/permitted'));
-      assert.equal(permitted.length, 0, `${hash}: no /api/toolboxes/permitted request`);
       const chatPosts = d.requests.filter((r) => r.url === '/api/chat' && r.method === 'POST');
       assert.equal(chatPosts.length, 1, `${hash}: one /api/chat POST`);
       assert.equal(chatPosts[0].body.turnToolboxes, undefined, `${hash}: no turnToolboxes override`);
       assert.equal(chatPosts[0].body.toolboxes, undefined, `${hash}: no toolboxes override`);
+      // noevia-rs#924: the Web chip's state rides on every turn; with nothing saved and no tap it is OFF.
+      assert.equal(chatPosts[0].body.webChip, false, `${hash}: webChip false`);
     });
   }
 });

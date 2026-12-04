@@ -22,6 +22,9 @@
 //   one signed out with a CLI login) and GET/PUT /api/code/policy (the §3.3 profile; Always for a write answers 400). A chat message containing 'cloud-answer' streams
 //   `answered_by` (kind cloud) and one containing 'busy-lane' streams an `overflow` event, so the chip and the notice can be seen.
 //   It also adds the free chat 'qa-disclosure' whose saved replies carry `answeredBy` and `overflow` (#291), so both show after a reload.
+//   QA_AI_PANE=1 (S3c) turns aiPane + aiProviders on with the AI pane's provider detail data: two named machines (DaServer runs the app, MS02 the engine), the
+//   engine's status with a version note, a chat model that failed to load and helper models, a LAN engine on MS02 with a colour, and PUT /api/providers/{id}
+//   that keeps every field left out. POST /api/providers/test fails for an address containing 'unreachable'.
 //   QA_SLOTS=1|routing serves "Who answers what" (/api/providers/slots, /slots/{slot}, /slots/status; aiPane + aiProviders on, routing = aiSlots on); POST /api/qa-slots-bump is an edit made elsewhere (the next save answers 409); POST /api/qa-slots-damage makes the stored slots unreadable (500 slots_damaged until Reset all); POST /api/qa-slots-conflict puts two always-loaded slots on one card without a write (both read device_conflict).
 'use strict';
 const http = require('node:http');
@@ -90,6 +93,9 @@ const now = Date.now();
 const SLOTS = ['1', 'routing'].includes(process.env.QA_SLOTS || '') ? process.env.QA_SLOTS : '';
 const SLOT_MODELS = [{ id: 'model-a', kind: 'chat' }, { id: 'model-b', kind: 'chat' }, { id: 'model-c', kind: 'chat' }, { id: 'model-decide', kind: 'decision' }, { id: 'model-embed', kind: 'embedding' }, { id: 'model-image', kind: 'image' }, { id: 'model-3d', kind: '3d' }, { id: 'model-draft', kind: 'drafter' }];
 const SLOT_CLOUD_MODELS = [{ id: 'cloud-model-a', kind: 'chat' }];
+const AI_PANE = process.env.QA_AI_PANE === '1';
+const AI_PANE_ENGINE_MODELS = [{ id: 'Synthetic-Chat-26B', kind: 'chat' }, { id: 'Synthetic-Vision-4B', kind: 'vision' }, { id: 'Synthetic-Broken-8B', kind: 'chat', failed: true, failedReason: 'The engine stopped while loading it (exit code 1).' },
+  { id: 'dspark-Synthetic-Chat-26B', kind: 'drafter' }, { id: 'Synthetic-Embed', kind: 'embedding' }, { id: 'Synthetic-Rerank', kind: 'reranker' }, { id: 'Synthetic-Decide', kind: 'decision' }];
 const SLOT_DEVICES = [{ lane: 'gpu0', label: 'GPU0 · PCIe 5 x8', vramCapMiB: 15500 }, { lane: 'gpu1', label: 'GPU1 · PCIe 4 x4', vramCapMiB: 15500 }, { lane: 'both', label: 'GPU0 + GPU1', vramCapMiB: 31000 }, { lane: 'cpu', label: 'CPU', vramCapMiB: null }];
 const SLOT_ORDER = ['system_one', 'retrieval', 'fast_worker', 'code_rag', 'creative', 'sota_local', 'image_gen', 'design_3d', 'cloud_frontier'];
 const SLOT_KINDS = { chat: ['chat', 'vision'], decision: ['chat', 'vision', 'decision'], retrieval: ['embedding', 'reranker'], tool: ['image', '3d'] };
@@ -401,8 +407,9 @@ const state = {
   ncPolls: 0,
   backupSlot: ['unclaimed', 'unreadable'].includes(process.env.QA_BACKUP_SLOT) ? process.env.QA_BACKUP_SLOT : null,
   providers: [
-    { id: 'qa-prov-default', label: 'Local engine', baseUrl: 'http://engine.qa.invalid:8080/v1', isDefault: true, ...(SLOTS ? { driver: 'noevia-engine', enabled: true } : {}) },
-    { id: 'qa-prov', label: 'QA OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…qa42', defaultModel: 'qa-model', ...(SLOTS ? { driver: 'openai', enabled: true } : {}) },
+    { id: 'qa-prov-default', label: 'Local engine', baseUrl: 'http://engine.qa.invalid:8080/v1', isDefault: true, ...(SLOTS || AI_PANE ? { driver: 'noevia-engine', enabled: true } : {}), ...(AI_PANE ? { machineId: 'ms02' } : {}) },
+    { id: 'qa-prov', label: 'QA OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…qa42', defaultModel: 'qa-model', ...(SLOTS || AI_PANE ? { driver: 'openai', enabled: true } : {}), ...(AI_PANE ? { machineId: 'web', accentColor: null } : {}) },
+    ...(AI_PANE ? [{ id: 'qa-prov-lan', label: 'QA LAN engine', baseUrl: 'http://10.0.0.42:8888/v1', apiKeyMasked: null, driver: 'openai-compatible', machineId: 'ms02', enabled: true, accentColor: 'success' }] : []),
     { id: 'qa-prov-shared', label: 'House service', baseUrl: 'http://house.qa.invalid:9/v1', shared: true },
   ],
   chatgpt: { state: 'disconnected', polls: 0 },
@@ -658,7 +665,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }], sessions: qaSessions(now) });
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -839,7 +846,9 @@ http.createServer(async (req, res) => {
     if (Array.isArray(b.turnImageIds) && b.turnImageIds.length) return streamReply(res, `I can see ${b.turnImageIds.length} attached ${b.turnImageIds.length === 1 ? 'picture' : 'pictures'}.`, {});
     return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title' });
   }
-  if (p === '/api/toolboxes/permitted') return json({ mode: 'chat', boxes: [{ id: 'web-search', label: 'Web search', description: 'Search the web', source: 'builtin', inApp: true, state: 'available', reason: null, active: false, tools: [{ name: 'web_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'nextcloud-files', label: 'Nextcloud files', description: 'Read and write files', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, tools: [{ name: 'files_write', description: 'Write', write: true, permission: 'needs-approval', reason: null }] }, { id: 'drive', label: 'Google Drive', description: 'x', source: 'mcp', state: 'unavailable', reason: 'Not connected', active: false, tools: [] }] });
+  // noevia-rs#924: QA_WEB_SAVED=1 puts web search in the QA project's saved tools list (an `active` box), so its Web chip starts ON.
+  // Every chat body (with its `webChip`) is kept in state.lastChat and read back at /api/qa-last-chat.
+  if (p === '/api/toolboxes/permitted') return json({ mode: 'chat', boxes: [{ id: 'web-search', label: 'Web search', description: 'Search the web', source: 'builtin', inApp: true, state: 'available', reason: null, active: process.env.QA_WEB_SAVED === '1' && url.searchParams.get('projectId') === 'proj-qa1', tools: [{ name: 'web_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'nextcloud-files', label: 'Nextcloud files', description: 'Read and write files', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, tools: [{ name: 'files_write', description: 'Write', write: true, permission: 'needs-approval', reason: null }] }, { id: 'drive', label: 'Google Drive', description: 'x', source: 'mcp', state: 'unavailable', reason: 'Not connected', active: false, tools: [] }] });
   if (p === '/api/qa-last-chat') return json(state.lastChat);
   // Review B3: the project's linked folders are read again (QA_SYNC=1 gives the QA project one linked folder); every call is counted.
   const syncRoute = /^\/api\/projects\/([^/]+)\/sources\/sync$/.exec(p);
@@ -1046,6 +1055,8 @@ http.createServer(async (req, res) => {
   if (p === '/api/models/machines' && req.method === 'GET') {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     if (process.env.QA_ENGINE_MACHINES_FAIL === '1') return json({ error: 'boom' }, 500);
+    if (AI_PANE) return json({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'DaServer', address: '127.0.0.1', services: ['reranker'] }, { id: 'ms02', engineHost: true, roles: ['engine'], name: 'MS02', address: 'http://10.69.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
+      services: [], health: { services: {}, machines: { web: 'up', ms02: 'up' } } });
     return json({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
       services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
@@ -1232,6 +1243,8 @@ http.createServer(async (req, res) => {
     state.slots.stored = { ...state.slots.stored, code_rag: { ...r, policy: { ...r.policy, devicePin: 'gpu1' } } };
     return json({ ok: true });
   }
+  if (AI_PANE && p === '/api/providers/drivers') return json({ drivers: [{ id: 'noevia-engine', label: 'Noevia engine', icon: 'cpu', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: false }, { id: 'openai', label: 'OpenAI', icon: 'cloud', featured: true, defaultBaseUrl: 'https://api.openai.com/v1', defaultPort: null, fields: [], keyRequired: true }, { id: 'openai-compatible', label: 'OpenAI-compatible address', icon: 'server', featured: true, defaultBaseUrl: null, defaultPort: 8000, fields: [], keyRequired: false }] });
+  if (AI_PANE && p === '/api/providers/status') return json({ providers: [{ id: 'qa-prov-default', status: 'ready', checkedAt: now, version: '5f60181', versionAdvisory: 'A newer engine build is available on MS02.', models: AI_PANE_ENGINE_MODELS }, { id: 'qa-prov', status: 'ready', checkedAt: now, models: [{ id: 'qa-cloud-chat', kind: 'chat' }] }, { id: 'qa-prov-lan', status: 'warning', checkedAt: now, error: 'Slow response from 10.0.0.42', models: [{ id: 'qa-lan-chat', kind: 'chat' }] }] });
   if (SLOTS && p === '/api/providers/drivers') return json({ drivers: [{ id: 'noevia-engine', label: 'Noevia engine', icon: 'cpu', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: false }, { id: 'openai', label: 'OpenAI-compatible cloud', icon: 'cloud', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: true }] });
   if (SLOTS && p === '/api/providers/status') return json({ providers: [{ id: 'qa-prov-default', status: 'ready', checkedAt: now, models: SLOT_MODELS }, { id: 'qa-prov', status: 'ready', checkedAt: now, models: SLOT_CLOUD_MODELS }] });
   if (SLOTS && (p === '/api/providers/slots' || p.startsWith('/api/providers/slots/'))) {
@@ -1273,7 +1286,7 @@ http.createServer(async (req, res) => {
     else { state.slots = { generation: 0, stored: {}, damaged: false }; }
     return json(slotsBody());
   }
-  if (p === '/api/providers/test' && req.method === 'POST') return failWrite ? json({ error: 'boom' }, 400) : json({ ok: true, models: ['qa-model'] });
+  if (p === '/api/providers/test' && req.method === 'POST') return failWrite ? json({ error: 'boom' }, 400) : String(b.baseUrl || '').includes('unreachable') ? json({ error: 'fetch failed' }, 502) : json({ ok: true, models: ['qa-model'] });
   if (p === '/api/providers/chatgpt/models') return json({ models: ['qa-gpt-a', 'qa-gpt-b'] });
   if (p === '/api/providers/chatgpt/device' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 502); state.chatgpt.polls = 0; return json({ loginId: 'qa-login-1', userCode: 'QA-CHATGPT-1234', verificationUrl: 'https://auth.openai.com/codex/device', interval: 1, expiresAt: Date.now() + 600000 }); }
   if (p === '/api/providers/chatgpt/device/poll' && req.method === 'POST') { if (++state.chatgpt.polls < 3) return json({ state: 'pending', interval: 1 }); state.chatgpt = { state: 'connected', account: { email: 'qa.tester@example.com', plan: 'Plus' }, polls: 0 }; return json({ state: 'connected' }); }
@@ -1281,7 +1294,13 @@ http.createServer(async (req, res) => {
   if (p === '/api/providers/chatgpt' && req.method === 'DELETE') { state.chatgpt = { state: 'disconnected', polls: 0 }; return json({ ok: true }); }
   if (p === '/api/providers/chatgpt') return json({ state: state.chatgpt.state, account: state.chatgpt.account });
   if ((m = /^\/api\/providers\/([^/]+)$/.exec(p)) && req.method === 'DELETE') { state.providers = state.providers.filter((x) => x.id !== m[1]); return json({ ok: true }); }
-  if ((m = /^\/api\/providers\/([^/]+)$/.exec(p)) && req.method === 'PUT') { state.providers = state.providers.map((x) => (x.id === m[1] ? { ...x, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel } : x)); return json(state.providers.find((x) => x.id === m[1])); }
+  // PUT keeps every field left out, as the server does; a typed key is kept only as its masked last four characters.
+  if ((m = /^\/api\/providers\/([^/]+)$/.exec(p)) && req.method === 'PUT') {
+    const patch = Object.fromEntries(['label', 'baseUrl', 'defaultModel', 'enabled', 'accentColor'].filter((k) => b[k] !== undefined).map((k) => [k, b[k]]));
+    if (typeof b.apiKey === 'string' && b.apiKey) patch.apiKeyMasked = `sk-…${b.apiKey.slice(-4)}`;
+    state.providers = state.providers.map((x) => (x.id === m[1] ? { ...x, ...patch } : x));
+    return json(state.providers.find((x) => x.id === m[1]));
+  }
   if (p === '/api/providers' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); const row = { id: `qa-prov-${state.providers.length + 1}`, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel || '', shared: !!b.shared, apiKeyMasked: b.apiKey ? 'sk-…new1' : null }; state.providers = [...state.providers, row]; return json(row); }
   if (p === '/api/providers') return json({ providers: process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers });
   // ── H1 Spaces and H2 Assistants (QA_SPACES / QA_ASSISTANTS: off = 404 like an older server, fail = 500) ──────────────────────────────────────────────

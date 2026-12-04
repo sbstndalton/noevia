@@ -119,8 +119,9 @@ test('flag gating: aiPane off or aiProviders off hides #/ai and sends no request
   }
 });
 
-test('member role: #/ai is not shown and sends no requests to /drivers or /status', async () => {
-  await withDom(server, { role: 'member', hash: '#/ai', handler: baseHandler({ aiPane: true, aiProviders: true }) }, async ({ React, ssr, mount, settle, requests, q }) => {
+// S3c: a member gets the pane read-only (plan §2.4); the read-only detail is covered in v2-ai-pane-s3c.test.cjs.
+test('member role: #/ai is offered read-only and shows no add or discover controls', async () => {
+  await withDom(server, { role: 'member', hash: '#/ai', handler: baseHandler({ aiPane: true, aiProviders: true }) }, async ({ React, ssr, mount, waitFor, requests, q }) => {
     (await ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { AiAvailabilityProvider, useAiAvailable } = await ssr('/src/v2/data/ai-availability.tsx');
     const { AiSurface } = await ssr('/src/v2/surfaces/Ai.tsx');
@@ -134,12 +135,12 @@ test('member role: #/ai is not shown and sends no requests to /drivers or /statu
     }
 
     await mount(React.createElement(AiAvailabilityProvider, null, React.createElement(Probe)));
-    await settle();
+    await waitFor(() => q('[data-avail="true"]') && q('[data-provider-title]'), { what: 'member read-only pane' });
 
-    assert.equal(q('[data-avail]').getAttribute('data-avail'), 'false');
-    assert.equal(q('[data-provider-detail]'), null);
-    const probed = requests.filter((r) => r.url === '/api/providers/drivers' || r.url === '/api/providers/status');
-    assert.equal(probed.length, 0);
+    assert.ok(q('[data-provider-detail]'));
+    assert.equal(q('[data-add-provider-btn]'), null);
+    assert.equal(q('[data-discover-btn]'), null);
+    assert.equal(requests.filter((r) => r.method !== 'GET').length, 0);
   });
 });
 
@@ -200,15 +201,31 @@ test('status precedence, coloured dots only on warning/error, detail machine/mod
     assert.match(engineRow.textContent, /Available/);
     assert.equal(engineRow.querySelector('[data-status-dot]'), null, 'ready/available row has no coloured dot');
 
+    // S3c device tabs: MS02's providers first; the web host's (DaServer) under their own tab.
+    const ms02Rows = { warnRow: q('[data-provider-row="prov-warn"]'), disabledRow: q('[data-provider-row="prov-disabled"]'), downRow: q('[data-provider-row="prov-down"]') };
+    assert.equal(q('[data-provider-row="prov-cloud"]'), null, 'cloud rows sit under the DaServer tab');
+
+    // Detail pane for selected engine provider: machine name, address, chat models; helper models folded with S1 helper-kind badges
+    assert.equal(q('[data-provider-machine]').textContent, 'MS02');
+    assert.equal(q('[data-provider-address]').textContent, 'http://10.69.0.133:18000/v1');
+    assert.deepEqual(qa('[data-models-group="chat"] li').map((el) => el.textContent), ['chat-model-aChat']);
+    await click(q('[data-models-helpers-toggle]'));
+    const modelItems = qa('[data-models-group="helpers"] li').map((el) => el.textContent);
+    assert.equal(modelItems.length, 3);
+    assert.match(modelItems[0], /embed-model-b.*Search index/);
+    assert.match(modelItems[1], /rerank-model-c.*Reranker/);
+    assert.match(modelItems[2], /dspark-chat-model-a.*Speeds up chat-model-a/);
+
+    await click(q('[data-device-tab="DaServer"]'));
+    await waitFor(() => q('[data-provider-row="prov-cloud"]'), { what: 'DaServer tab rows' });
     const cloudRow = q('[data-provider-row="prov-cloud"]');
     assert.match(cloudRow.textContent, /Authenticated/);
     assert.equal(cloudRow.querySelector('[data-status-dot]'), null, 'authenticated row has no coloured dot');
 
-    const disabledRow = q('[data-provider-row="prov-disabled"]');
+    const { disabledRow, warnRow, downRow } = ms02Rows;
     assert.match(disabledRow.textContent, /Off/);
     assert.equal(disabledRow.querySelector('[data-status-dot]'), null, 'disabled row has no coloured dot');
 
-    const warnRow = q('[data-provider-row="prov-warn"]');
     assert.match(warnRow.textContent, /Needs attention/);
     assert.equal(warnRow.querySelector('[data-status-dot]')?.getAttribute('data-status-dot'), 'warning');
 
@@ -220,19 +237,8 @@ test('status precedence, coloured dots only on warning/error, detail machine/mod
     assert.match(missingRow.textContent, /Not found/);
     assert.equal(missingRow.querySelector('[data-status-dot]')?.getAttribute('data-status-dot'), 'error');
 
-    const downRow = q('[data-provider-row="prov-down"]');
     assert.match(downRow.textContent, /Unavailable/);
     assert.equal(downRow.querySelector('[data-status-dot]')?.getAttribute('data-status-dot'), 'error');
-
-    // Detail pane for selected engine provider: machine name, address, models with S1 helper-kind badges
-    assert.equal(q('[data-provider-machine]').textContent, 'MS02');
-    assert.equal(q('[data-provider-address]').textContent, 'http://10.69.0.133:18000/v1');
-    const modelItems = qa('[data-provider-models] li').map((el) => el.textContent);
-    assert.equal(modelItems.length, 4);
-    assert.match(modelItems[0], /chat-model-a.*Chat/);
-    assert.match(modelItems[1], /embed-model-b.*Search index/);
-    assert.match(modelItems[2], /rerank-model-c.*Reranker/);
-    assert.match(modelItems[3], /dspark-chat-model-a.*Speeds up chat-model-a/);
 
     // Selecting cloud row shows web host name (DaServer)
     await click(cloudRow);
@@ -243,6 +249,7 @@ test('status precedence, coloured dots only on warning/error, detail machine/mod
     const callsBefore = statusCalls;
     await click(q('button[aria-label="Refresh provider status"]'));
     await waitFor(() => statusCalls > callsBefore && /Checked just now/.test(q('[data-providers-checked]').textContent), { what: 'status refresh' });
+    await click(q('[data-device-tab="MS02"]'));
     await click(q('[data-provider-row="prov-engine"]'));
     assert.match(q('[data-provider-detail]').textContent, /v1\.2\.4/);
   });

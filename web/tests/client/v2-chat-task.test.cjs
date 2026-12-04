@@ -63,8 +63,8 @@ test('gating: a member, or an administrator with the code harness off, sees no T
   }
 });
 
-test('a free chat shows Task disabled with why, and Open Projects; no code request is made', async () => {
-  const w = world();
+test('an empty free chat shows Task disabled with why, and Open Projects; no code request is made', async () => {
+  const w = world({ history: [] });
   await withDom(server, { role: 'admin', hash: '#/chat/f1', handler: w.handler }, async (d) => {
     await screen(d);
     assert.equal(radios(d).length, 2);
@@ -72,6 +72,20 @@ test('a free chat shows Task disabled with why, and Open Projects; no code reque
     assert.equal(radio(d, 'chat').getAttribute('aria-checked'), 'true');
     assert.match(d.text(), /Task runs inside a project\./);
     assert.ok(d.byText('button', 'Open Projects'));
+    assert.deepEqual(codeRequests(d), []);
+  });
+});
+
+test('web#300: a free chat with messages in Chat mode has no Task hint line; the disabled Task button still says why', async () => {
+  const w = world();
+  await withDom(server, { role: 'admin', hash: '#/chat/f1', handler: w.handler }, async (d) => {
+    await screen(d);
+    assert.match(d.text(), /Earlier answer/);
+    assert.equal(radio(d, 'chat').getAttribute('aria-checked'), 'true');
+    assert.equal(radio(d, 'codeTask').disabled, true);
+    assert.equal(radio(d, 'codeTask').getAttribute('title'), 'Task runs inside a project.');
+    assert.doesNotMatch(d.text(), /Task runs inside a project\./);
+    assert.equal(d.byText('button', 'Open Projects'), undefined);
     assert.deepEqual(codeRequests(d), []);
   });
 });

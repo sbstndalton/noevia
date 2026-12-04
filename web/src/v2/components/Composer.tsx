@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from 'react';
 import { ArrowUp, FileText, Square, FolderOpen, Globe, Paperclip, Plug, Plus, Wrench } from 'lucide-react';
-import { usePref } from '../lib/persist';
+import { useWebChip } from '../data/web-chip';
 import { go } from '../shell/routes';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
@@ -37,8 +37,8 @@ interface Props {
   /** Inline content above the text box (Agents: first-message harness chooser). */
   inline?: ReactNode;
   showModel?: boolean;
-  /** Web search chip (legacy composer parity); per device, SearXNG-backed in Phase 2. */
-  showWebSearch?: boolean;
+  /** noevia-rs#924: the Web chip for the chat this composer sends to (its id and project, or null for home). Without it no chip shows. */
+  webChat?: { chatId: string; home: string | null };
   /** While a reply streams, Send becomes Stop (legacy ChatView parity). */
   streaming?: boolean;
   onStop?: () => void;
@@ -56,10 +56,9 @@ interface Props {
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder, onSend, topBar, chips, inline, showModel = true, showWebSearch = true, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, skillPin, className }: Props) {
+export function Composer({ placeholder, onSend, topBar, chips, inline, showModel = true, webChat, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, skillPin, className }: Props) {
   const t = useT();
   const { text, setText, clear: clearText } = useDraft(draftKey);
-  const [web, setWeb] = usePref('webSearch', false);
   const { sendKey } = useAccountPreferences();
   const unfinished = useShowUnfinished();
   const { openSettings } = useShell();
@@ -155,19 +154,7 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
               )}
             </DropdownMenuContent>
           </DropdownMenu>
-          {showWebSearch && (
-            <button
-              type="button"
-              aria-pressed={web}
-              aria-label={web ? t('chat.composer.webOn') : t('chat.composer.webOff')}
-              title={web ? t('chat.composer.webOn') : t('chat.composer.webOff')}
-              onClick={() => setWeb(!web)}
-              className={cn('inline-flex h-8 phone:min-h-touch phone:min-w-touch items-center justify-center gap-1 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg', web && 'bg-selected text-fg')}
-            >
-              <Globe className="size-4" strokeWidth={1.75} />
-              <span className="hidden @xs:inline">{t('chat.composer.web')}</span>
-            </button>
-          )}
+          {webChat && <WebChip chatId={webChat.chatId} home={webChat.home} />}
           {skillPin && <SkillPinSelect options={skillPin.options} value={skillPin.value} onChange={skillPin.onChange} disabled={streaming || busy} />}
           {chips}
           </div>
@@ -186,5 +173,24 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
         </div>
       </div>
     </div>
+  );
+}
+
+/** The Web chip: starts as the chat's saved setting and changes for this chat only (web-chip.ts). */
+function WebChip({ chatId, home }: { chatId: string; home: string | null }) {
+  const t = useT();
+  const { on, toggle } = useWebChip(chatId, home);
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      aria-label={on ? t('chat.composer.webOn') : t('chat.composer.webOff')}
+      title={on ? t('chat.composer.webOn') : t('chat.composer.webOff')}
+      onClick={toggle}
+      className={cn('inline-flex h-8 phone:min-h-touch phone:min-w-touch items-center justify-center gap-1 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg', on && 'bg-selected text-fg')}
+    >
+      <Globe className="size-4" strokeWidth={1.75} />
+      <span className="hidden @xs:inline">{t('chat.composer.web')}</span>
+    </button>
   );
 }

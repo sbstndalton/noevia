@@ -36,8 +36,6 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.title": "Schermindeling",
   "settings.screen.mobile": "Telefoonindeling",
   "settings.screen.desktop": "Desktopindeling",
-  "settings.screen.autoPhone": "{label} · dit is een telefoon",
-  "settings.screen.autoComputer": "{label} · dit is een computer",
   "settings.screen.hintMobile": "Automatisch volgt deze telefoon of tablet. De desktopindeling toont het scherm op volle breedte, verkleind zodat het past. De telefoonindeling houdt het compacte scherm.",
   "settings.screen.hintDesktop": "Automatisch volgt de grootte van dit venster. De telefoonindeling toont een voorbeeld van het compacte scherm op deze computer.",
   "settings.theme.hint": "Elke voorinstelling heeft een lichte en een donkere versie en volgt de modus hierboven.",

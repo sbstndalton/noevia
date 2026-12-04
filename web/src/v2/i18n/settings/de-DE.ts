@@ -36,8 +36,6 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.title": "Bildschirmlayout",
   "settings.screen.mobile": "Smartphone-Layout",
   "settings.screen.desktop": "Desktop-Layout",
-  "settings.screen.autoPhone": "{label} · dies ist ein Smartphone",
-  "settings.screen.autoComputer": "{label} · dies ist ein Computer",
   "settings.screen.hintMobile": "Automatisch richtet sich nach diesem Smartphone oder Tablet. Das Desktop-Layout zeigt die volle Breite, passend verkleinert. Das Smartphone-Layout behält die kompakte Ansicht.",
   "settings.screen.hintDesktop": "Automatisch richtet sich nach der Größe dieses Fensters. Das Smartphone-Layout zeigt die kompakte Ansicht als Vorschau auf diesem Computer.",
   "settings.theme.hint": "Jede Vorlage hat eine helle und eine dunkle Version und folgt dem Modus oben.",
