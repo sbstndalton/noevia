@@ -1227,7 +1227,11 @@ fn replay_gated(
         chat.as_deref(),
         prepared.record,
         &prepared.message,
-        left,
+        if left {
+            chat_turn::after::Client::Left
+        } else {
+            chat_turn::after::Client::Stayed
+        },
         FIXED_NOW as i64,
     );
     let _ = f;
