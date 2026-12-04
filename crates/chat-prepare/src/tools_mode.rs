@@ -30,6 +30,10 @@ pub const PUBLIC_BOXES: [&str; 2] = [WEB_SEARCH_BOX, "offline-wikipedia"];
 /// The web search box: its tools send the user's words off this box, so Automatic adds or carries
 /// it only on a turn whose composer Web chip is ON (noevia-rs#912).
 pub const WEB_SEARCH_BOX: &str = "web-search";
+/// Every box whose tools reach the public web (search and crawl): a turn whose composer Web chip is
+/// OFF is offered none of them, whatever the project's or home's saved list says (noevia-rs#924).
+/// Search-engine MCP connectors are explicit installs and are not covered by the chip.
+pub const WEB_EGRESS_BOXES: [&str; 2] = [WEB_SEARCH_BOX, "web-crawl"];
 /// `CLOUD_SAFE_BOXES`, `PRIVATE_CORE_TOOLS`, `HEALTH_PUBLIC_BOXES` and `isPrivateDataBox`: one copy, in
 /// chat-egress (the executor's egress gate classifies the runtime catalogue with them, #887 R1).
 pub use chat_egress::{
@@ -303,8 +307,8 @@ pub struct Additions<'a> {
     pub private_data: bool,
     /// `carried`: [`carried_public_boxes`].
     pub carried: &'a [String],
-    /// noevia-rs#912: the composer's Web chip is ON for this turn (`body.turnToolboxes` names
-    /// [`WEB_SEARCH_BOX`]). Without it Automatic never adds or carries the web search box, so a
+    /// noevia-rs#912/#924: the composer's Web chip is ON for this turn
+    /// ([`crate::offer::ToolTurn::web_chip`]). Without it Automatic never adds or carries the web search box, so a
     /// chip-OFF turn is never offered a search the tool gate could prefetch or require.
     pub web_chip: bool,
 }
