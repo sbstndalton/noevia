@@ -265,6 +265,28 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // Track R8 P7a: the request body again (shared, not copied), for the native preparation in
     // shadow (logs only).
     let bytes = bytes::Bytes::from(bytes);
+    // noevia-rs#963 (privacy): core reads no Web chip, so a turn whose chip is OFF is marked here, before it
+    // is relayed, and its account's web egress tool calls (which all come back through this front) are
+    // refused until the turn's answer is done (web_chip_turns.rs).
+    let web_off = (target == TURN_PATH)
+        .then(|| crate::web_chip_turns::mark(&authn.user.id, &bytes))
+        .flatten();
+    // Without the front's tool calls core runs every call itself, unguarded: a `webChip: false` turn is not
+    // relayed (fail closed), and an older client's turn (no chip) goes with a loud line.
+    let web_off = match web_off {
+        Some(m) if !crate::web_chip_turns::enforced(app) => {
+            eprintln!(
+                "noevia-server: ERROR: a chat turn with Web search off reached the relay to core, but NOEVIA_RUST_MCP_CALLS is not 1, so core's web calls cannot be refused (noevia-rs#963); {}",
+                if m.chip_off() { "the turn is refused" } else { "relayed unguarded (no webChip sent)" }
+            );
+            if m.chip_off() {
+                m.end();
+                return crate::web_chip_turns::unenforceable();
+            }
+            Some(m)
+        }
+        other => other,
+    };
     let shadow =
         (native && crate::chat_prepare_shadow::wanted(app, &authn.user.id)).then(|| bytes.clone());
     crate::chat_native::strip_client_header(&mut parts.headers);
@@ -326,6 +348,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let Some(res) = res else {
         return unavailable();
     };
+    let res = crate::web_chip_turns::hold(res, web_off);
     // Chat port S7 (chat_wire.rs): the turn's events come as NDJSON and the front writes the event
     // stream. A Core that writes its own event stream is not this front's pair: its answer is dropped
     // (which stops that turn) and the client gets the 502 of a Core that did not answer.
