@@ -154,8 +154,15 @@ pub fn refused(user: &str, name: &str) -> Option<String> {
 
 /// Whether this front refuses core's web calls: core asks it for every MCP call (`NOEVIA_RUST_MCP_CALLS=1`
 /// in a build that runs them). Otherwise core runs them itself.
+#[cfg(feature = "rust-storage-reads")]
 pub fn enforced(app: &crate::App) -> bool {
-    cfg!(feature = "rust-storage-reads") && app.config.mcp.calls
+    app.config.mcp.calls
+}
+
+/// A build without the front's tool calls: core runs every call itself.
+#[cfg(not(feature = "rust-storage-reads"))]
+pub fn enforced(_app: &crate::App) -> bool {
+    false
 }
 
 /// The answer to a `webChip: false` turn this front cannot keep off the web ([`UNENFORCEABLE`]).
