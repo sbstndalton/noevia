@@ -20,6 +20,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "support/native_catalogue.rs"]
+mod native_catalogue;
+
 const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
 const CODE: &str = "synthetic-research-code";
 const ORIGIN: &str = "http://127.0.0.1:18021";
@@ -228,6 +231,8 @@ async fn front_env(
     let mut app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     Arc::get_mut(&mut app).unwrap().storage_child =
         Some(env!("CARGO_BIN_EXE_noevia-server").into());
+    // The toolbox catalogue a report save takes (project_catalogue.rs, noevia-rs#690).
+    native_catalogue::install(&app, &data, &["core"], &[], &["core"]);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let kept = Arc::clone(&app);

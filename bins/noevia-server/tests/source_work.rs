@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "support/native_catalogue.rs"]
+mod native_catalogue;
+
 const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
 const CODE: &str = "synthetic-source-jobs-code";
 const ORIGIN: &str = "http://127.0.0.1:18021";
@@ -89,6 +92,8 @@ async fn front_unlocked() -> Front {
     env.insert("PUBLIC_ORIGIN", ORIGIN.into());
     env.insert("NOEVIA_START_ID", START.into());
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    // The toolbox catalogue an upload or sync takes (project_catalogue.rs, noevia-rs#690).
+    native_catalogue::install(&app, &data, &["core"], &[], &["core"]);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(

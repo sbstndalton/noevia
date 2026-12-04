@@ -492,23 +492,39 @@ pub fn browser_only(authn: &Identity, pathname: &str, method: &str) -> bool {
 }
 
 /// noevia-rs#679: where a cookie-session write came from. A browser sends `Origin` on every write
-/// ([`Authenticator::origin_valid`] checks it) and `Sec-Fetch-Site` beside it. A session write with
-/// no Origin is refused when `Sec-Fetch-Site` says it did not come from this origin (an Origin
-/// stripped on the way, or a cross-site request that lost it). A write with neither header is a
-/// native client, not a browser: NoeviaKit's password session sends the cookies and the CSRF token
-/// but no Origin, so it still passes on the CSRF token alone. Device and legacy tokens are not
-/// cookies, so they are not affected.
+/// ([`Authenticator::origin_valid`] checks it) and `Sec-Fetch-Site` beside it. A session write must
+/// carry one of them: with no Origin it passes only on `Sec-Fetch-Site: same-origin`, and a write
+/// with neither header is refused (a stripped Origin, or a cross-site request that lost it). This
+/// drops core auth.cjs `originValid`'s acceptance of a write without an Origin for cookie sessions
+/// only: the archived macOS app (NoeviaKit), whose password session sends the cookies and the CSRF
+/// token but no Origin, can no longer write that way (it can with a device token). Device, legacy
+/// and bearer tokens are not cookies, so they are not affected.
 pub fn fetch_site_valid(creds: &Creds, authn: &Identity) -> bool {
     if !matches!(authn.credential, Credential::Session { .. }) {
         return true;
     }
-    if !creds.origin.as_deref().unwrap_or("").is_empty() {
-        return true;
-    }
-    matches!(
-        creds.sec_fetch_site.as_deref().unwrap_or(""),
-        "" | "same-origin"
-    )
+    says_where_from(creds)
+}
+
+/// The browser headers #679 asks a cookie-session write for: an `Origin` ([`Authenticator::origin_valid`]
+/// judges its value), or else `Sec-Fetch-Site: same-origin`.
+fn says_where_from(creds: &Creds) -> bool {
+    !creds.origin.as_deref().unwrap_or("").is_empty()
+        || creds.sec_fetch_site.as_deref() == Some("same-origin")
+}
+
+/// noevia-rs#679 for a write the front forwards to Node, whose `originValid` still accepts a cookie
+/// write without an Origin: the same rule, judged from the headers alone before forwarding. A write
+/// (not GET/HEAD/OPTIONS) that carries a `cowork_session` cookie and no bearer token, but neither an
+/// Origin nor `Sec-Fetch-Site: same-origin`, is refused (the caller answers the CSRF 403). A request
+/// with a bearer token (device, legacy) is Node's to judge: a cross-site page cannot add one.
+pub fn forwarded_write_refused(creds: &Creds) -> bool {
+    !matches!(creds.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+        && request::bearer_token(creds).is_empty()
+        && creds
+            .cookie("cowork_session")
+            .is_some_and(|v| !v.is_empty())
+        && !says_where_from(creds)
 }
 
 /// Why core index.cjs refuses a signed-in /api/ request before any route runs.
@@ -525,8 +541,8 @@ pub enum Refusal {
 impl Authenticator {
     /// core index.cjs handleRequestScoped's gate for an /api/ path outside `publicAuthRoutes`:
     /// no identity is 401; a write (not GET/HEAD/OPTIONS) needs a valid origin and CSRF (and, for a
-    /// cookie session without an Origin, no `Sec-Fetch-Site` other than same-origin, #679); a
-    /// device token is refused on browser-only paths.
+    /// cookie session without an Origin, `Sec-Fetch-Site: same-origin`, #679); a device token is
+    /// refused on browser-only paths.
     pub fn gate(
         &self,
         store: &Store,
@@ -591,8 +607,8 @@ mod fetch_site_tests {
         }
     }
 
-    /// noevia-rs#679: a cookie-session write with no Origin is refused when the browser says it came from
-    /// elsewhere; with an Origin, origin_valid decides; with neither header (a native client) it passes.
+    /// noevia-rs#679: a cookie-session write with no Origin passes only on `Sec-Fetch-Site:
+    /// same-origin`; with an Origin, origin_valid decides; with neither header it is refused.
     #[test]
     fn a_session_write_without_an_origin_needs_a_same_origin_fetch_site() {
         let session = identity(Credential::Session {
@@ -618,11 +634,63 @@ mod fetch_site_tests {
             &creds(Some("https://qa.example.test"), Some("cross-site")),
             &session
         ));
+        assert!(fetch_site_valid(
+            &creds(Some("https://qa.example.test"), None),
+            &session
+        ));
         assert!(
-            fetch_site_valid(&creds(None, None), &session),
-            "native client"
+            !fetch_site_valid(&creds(None, None), &session),
+            "neither header"
         );
-        assert!(fetch_site_valid(&creds(None, Some("")), &session));
+        assert!(!fetch_site_valid(&creds(None, Some("")), &session));
+        assert!(!fetch_site_valid(&creds(Some(""), None), &session));
+    }
+
+    /// noevia-rs#679: what the front refuses before forwarding a write to Node.
+    #[test]
+    fn a_forwarded_cookie_write_needs_an_origin_or_a_same_origin_fetch_site() {
+        let c = |method: &str, headers: &[(&str, &str)]| {
+            Creds::from_headers(method, headers.iter().map(|(k, v)| (*k, v.as_bytes())))
+        };
+        let session = ("cookie", "cowork_session=s1; cowork_csrf=t1");
+        assert!(forwarded_write_refused(&c("POST", &[session])));
+        assert!(forwarded_write_refused(&c(
+            "PUT",
+            &[session, ("sec-fetch-site", "cross-site")]
+        )));
+        assert!(forwarded_write_refused(&c(
+            "DELETE",
+            &[session, ("sec-fetch-site", "")]
+        )));
+        assert!(forwarded_write_refused(&c(
+            "POST",
+            &[session, ("origin", "")]
+        )));
+        assert!(!forwarded_write_refused(&c(
+            "POST",
+            &[session, ("origin", "https://qa.example.test")]
+        )));
+        assert!(!forwarded_write_refused(&c(
+            "POST",
+            &[session, ("sec-fetch-site", "same-origin")]
+        )));
+        for safe in ["GET", "HEAD", "OPTIONS"] {
+            assert!(!forwarded_write_refused(&c(safe, &[session])), "{safe}");
+        }
+        // No session cookie, or a bearer token: not a cookie-session write.
+        assert!(!forwarded_write_refused(&c("POST", &[])));
+        assert!(!forwarded_write_refused(&c(
+            "POST",
+            &[("cookie", "cowork_session=")]
+        )));
+        assert!(!forwarded_write_refused(&c(
+            "POST",
+            &[("authorization", "Bearer nva_qa")]
+        )));
+        assert!(!forwarded_write_refused(&c(
+            "POST",
+            &[session, ("authorization", "Bearer nva_qa")]
+        )));
     }
 
     #[test]

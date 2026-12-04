@@ -1579,7 +1579,7 @@ fn sign_in_with_rp(w: &World, key: &Key, signed_rp: &str, origin: &str, now: i64
 fn cookie_writes_without_an_origin_need_a_same_origin_fetch_site() {
     // noevia-rs#679. A session write whose Origin is missing is refused when Sec-Fetch-Site says it came
     // from elsewhere, and passes when it says same-origin. A cross-site Origin is refused as before. A
-    // write with neither header (NoeviaKit's password session) still passes on the CSRF token.
+    // write with neither header (the archived NoeviaKit's password session) is refused too.
     let w = world(true);
     let mut owner = Browser::new("10.0.0.1");
     setup(&w, &mut owner);
@@ -1607,11 +1607,24 @@ fn cookie_writes_without_an_origin_need_a_same_origin_fetch_site() {
         ..owner.clone()
     };
     assert_eq!(write(&same, "qa-same").0, 200);
-    let native = Browser {
+    let neither = Browser {
         no_origin: true,
         ..owner.clone()
     };
-    assert_eq!(write(&native, "qa-native").0, 200);
+    assert_eq!(
+        write(&neither, "qa-neither"),
+        (403, "invalid CSRF token".into()),
+        "neither Origin nor Sec-Fetch-Site"
+    );
+    // The same refusal on an empty Sec-Fetch-Site.
+    let empty_site = Browser {
+        no_origin: true,
+        fetch_site: Some(String::new()),
+        ..owner.clone()
+    };
+    assert_eq!(write(&empty_site, "qa-empty").0, 403);
+    // A same-origin Origin alone passes.
+    assert_eq!(write(&owner, "qa-origin-only").0, 200);
     let with_origin = Browser {
         fetch_site: Some("same-origin".into()),
         ..owner.clone()

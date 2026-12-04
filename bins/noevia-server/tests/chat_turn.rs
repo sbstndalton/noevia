@@ -1237,6 +1237,60 @@ async fn the_web_client_reads_every_recorded_turn_through_the_front() {
     }
 }
 
+/// noevia-rs#673: a signed-in `POST /api/chat` while sign-in is unavailable (Node migrated the store
+/// past what this build knows) is the front's 503, answered before the inference gate or any Node
+/// hand-off, whether Node is open, holding maintenance, or away. The other refusal the issue names,
+/// 403 `browser_session_required`, cannot happen on this route: `/api/chat` is not a browser-only
+/// path (server-auth `browser_only_path`), so a device token passes the gate here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_while_sign_in_is_unavailable_is_refused_before_any_node_handoff() {
+    let f = front().await;
+    assert!(!server_auth::identity::browser_only_path(
+        "/api/chat",
+        "POST"
+    ));
+    let db = Connection::open(server_store::db_path(f._dir.path())).unwrap();
+    db.execute(
+        "INSERT INTO schema_migrations(version, applied_at) VALUES(9999,0)",
+        [],
+    )
+    .unwrap();
+    for mode in ["open", "held", "node-off"] {
+        *f.core.admission_reply.lock().unwrap() = None;
+        match mode {
+            "open" => *f.core.gate.lock().unwrap() = Gate::Open,
+            "held" => *f.core.gate.lock().unwrap() = Gate::Held,
+            "node-off" => {
+                *f.core.admission_reply.lock().unwrap() = Some((
+                    503,
+                    r#"{"error":"QA rehearsal: Node is off","code":"QA_NODE_OFF"}"#.into(),
+                    None,
+                    None,
+                    false,
+                ));
+            }
+            _ => unreachable!(),
+        }
+        {
+            let mut seen = f.core.seen.lock().unwrap();
+            seen.hits.clear();
+            seen.asks.clear();
+        }
+        let (res, _c) = call(&f, "POST", "/api/chat", &[], TURN.to_vec(), true).await;
+        assert_eq!(res.status(), 503, "mode={mode}");
+        assert_eq!(res.headers()["x-noevia-api"], "1", "mode={mode}");
+        let body = text(res).await;
+        assert!(
+            body.contains("Sign-in is unavailable right now. Try again shortly."),
+            "mode={mode} {body}"
+        );
+        let seen = f.core.seen.lock().unwrap();
+        assert!(seen.hits.is_empty(), "mode={mode} hits={:?}", seen.hits);
+        assert!(seen.asks.is_empty(), "mode={mode} asks={:?}", seen.asks);
+        assert_eq!(seen.live, 0, "mode={mode}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unauthenticated_and_bad_csrf_requests_are_refused_before_any_node_handoff() {
     let f = front().await;

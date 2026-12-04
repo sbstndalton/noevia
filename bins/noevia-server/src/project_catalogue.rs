@@ -1,5 +1,8 @@
-//! Track R14 step 4: the project catalogue (core server/project-catalogue.cjs) composed by this
-//! process instead of read from the `project-catalogue.json` core publishes.
+//! Track R14 step 4: the project catalogue (core server/project-catalogue.cjs), composed by this
+//! process. It is the only source: core's published `project-catalogue.json` is no longer read
+//! (noevia-rs#690: that file only gained MCP boxes once core's own discovery had refreshed, which
+//! never happens while this process serves the directory, picker and create, so reading it silently
+//! dropped every MCP selection).
 //!
 //! What a project create, its configuration, its instruction skills and a source upload validate
 //! against ([`Catalogue`]: the toolbox ids a project may select, every toolbox id the server knows,
@@ -7,23 +10,18 @@
 //! `allToolboxes()`, written through `catalogueOf`. Its toolbox ids are already this process's:
 //! [`mcp_discovery::read`] composes `allToolboxes()` from its own MCP discovery and the chat facts core
 //! publishes (built-in boxes, connector boxes, defaults), the same composition the toolbox picker and
-//! the permitted view answer from. With `NOEVIA_RUST_PROJECT_CATALOGUE=1` (read once) every reader of
-//! the catalogue takes it from there ([`of`]); unset or any other value, the file as today.
+//! the permitted view answer from.
 //!
 //! Not ready: when [`mcp_discovery::read`] cannot prove its inputs current (the chat facts are not
-//! published yet, discovery has not answered), the native catalogue is `None`, which each reader
-//! answers as it answers a missing file today (a create waits up to its 10 s, then 503 "has not
-//! published"). The file is never consulted while the switch is on, so a stale file cannot hide a
-//! fault of the native composition. The readers that write a project (create, import, uploads, sync,
-//! a research report's save, once before its first file) wait up to 10 s for it, as a create waited
-//! for the file: a first upload made
-//! without a catalogue would never get the project documents default. A request that does not read
-//! the catalogue (a configuration patch without `icon`/`toolboxes`, a report's target lookup) does
-//! not compose it ([`Source::unread`]).
+//! published yet, discovery has not answered), the catalogue is `None`, which each reader answers as
+//! unpublished (a create waits up to its 10 s, then 503 "has not published"). The readers that write a
+//! project (create, import, uploads, sync, a research report's save, once before its first file) wait
+//! up to 10 s for it: a first upload made without a catalogue would never get the project documents
+//! default. A request that does not read the catalogue (a configuration patch without
+//! `icon`/`toolboxes`, a report's target lookup) does not compose it and passes `None`.
 //!
-//! A named difference: while the front's discovery cannot answer, core still publishes a catalogue of
-//! its built-in boxes only (a project's MCP selection is then silently dropped on create or
-//! configuration); the native catalogue is not ready instead, and those writes are refused 503.
+//! While the front's discovery cannot answer, the catalogue is not ready and those writes are refused
+//! 503 (core, which published its built-in boxes only, silently dropped a project's MCP selection).
 //!
 //! Composing touches core's demand marker (`snapshot-demand`), as every reader of the chat facts in
 //! this process does: core then publishes its snapshots (chat facts, RAG status, auto roles) for the
@@ -34,25 +32,18 @@
 //! byte into noevia-rs `contracts/project-icons.json` (its sha256 is checked against the recording).
 //! Recorded proof: tests/fixtures/project-catalogue-node.v1.json (tools/gen-project-catalogue-fixtures.cjs
 //! over core's toolboxes.cjs, mcp-servers.cjs, toolbox-chat-facts.cjs and project-catalogue.cjs).
-// Without `rust-storage-reads` (no MCP discovery in the build) only the file source remains.
+// Without `rust-storage-reads` (no MCP discovery in the build) the catalogue is never ready.
 #![cfg_attr(not(feature = "rust-storage-reads"), allow(dead_code, unused_imports))]
 #[cfg(feature = "rust-storage-reads")]
 use crate::mcp_discovery;
 use crate::App;
 use server_projects::lifecycle::Catalogue;
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// core contracts/project-icons.json, byte for byte.
 const ICONS_JSON: &str = include_str!("../../../contracts/project-icons.json");
-
-/// `NOEVIA_RUST_PROJECT_CATALOGUE=1`, read once.
-pub fn native() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("NOEVIA_RUST_PROJECT_CATALOGUE").is_ok_and(|v| v == "1"))
-}
 
 /// `Object.keys(require('../contracts/project-icons.json'))`.
 fn icons() -> &'static [String] {
@@ -85,70 +76,25 @@ pub fn of(cat: &mcp_discovery::Catalogue) -> Catalogue {
     }
 }
 
-/// Where a request's catalogue comes from, settled before its blocking work starts.
-#[derive(Clone)]
-pub enum Source {
-    /// core's published `project-catalogue.json` (switch unset).
-    File,
-    /// This process's composition, `None` when not ready.
-    Native(Option<Catalogue>),
+/// The catalogue for one request, composed now; `None` when not ready.
+pub async fn get(app: &Arc<App>) -> Option<Catalogue> {
+    compose(app).await
 }
 
-impl Source {
-    /// The catalogue's source for one request; with the switch on, composed now.
-    pub async fn get(app: &Arc<App>) -> Source {
-        if !native() {
-            return Source::File;
+/// [`get`], waiting up to `wait` for a catalogue that is not ready yet. Each attempt is cut at the
+/// deadline, so the wait never runs past `wait` by more than a poll.
+pub async fn waiting(app: &Arc<App>, wait: Duration) -> Option<Catalogue> {
+    let until = Instant::now() + wait;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if let Ok(Some(c)) = tokio::time::timeout(left, compose(app)).await {
+            return Some(c);
         }
-        Source::Native(compose(app).await)
-    }
-
-    /// [`Source::get`], waiting up to `wait` for a native catalogue that is not ready yet (what
-    /// [`Catalogue::read_waiting`] does for the file). Each attempt is cut at the deadline, so the wait
-    /// never runs past `wait` by more than a poll.
-    pub async fn waiting(app: &Arc<App>, wait: Duration) -> Source {
-        if !native() {
-            return Source::File;
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
         }
-        let until = Instant::now() + wait;
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            if let Ok(Some(c)) = tokio::time::timeout(left, compose(app)).await {
-                return Source::Native(Some(c));
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Source::Native(None);
-            }
-            tokio::time::sleep(left.min(Duration::from_millis(200))).await;
-        }
-    }
-
-    /// The source for a request that does not read the catalogue: the file as today (switch unset;
-    /// nothing changes), nothing composed (switch on).
-    pub fn unread() -> Source {
-        if native() {
-            Source::Native(None)
-        } else {
-            Source::File
-        }
-    }
-
-    /// The catalogue (blocking: the file is read here).
-    pub fn read(&self, data_dir: &Path) -> Option<Catalogue> {
-        match self {
-            Source::File => Catalogue::read(data_dir),
-            Source::Native(c) => c.clone(),
-        }
-    }
-
-    /// [`Source::read`], the file waited for up to `wait` (a native one was waited for in
-    /// [`Source::waiting`]).
-    pub fn read_waiting(&self, data_dir: &Path, wait: Duration) -> Option<Catalogue> {
-        match self {
-            Source::File => Catalogue::read_waiting(data_dir, wait),
-            Source::Native(c) => c.clone(),
-        }
+        tokio::time::sleep(left.min(Duration::from_millis(200))).await;
     }
 }
 
@@ -265,26 +211,5 @@ mod tests {
         );
         assert_eq!(icons(), strings(doc.get("icons")).as_slice());
         assert!(!icons().is_empty());
-    }
-
-    /// The file a `Source::File` reads is core's publication, untouched by the native path.
-    #[test]
-    fn file_source_reads_the_published_file() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(Source::File.read(dir.path()), None);
-        std::fs::write(
-            dir.path().join("project-catalogue.json"),
-            r#"{"version":1,"selectable":["core"],"defaults":["core"],"icons":["folder"],"known":["core","gdrive"]}"#,
-        )
-        .unwrap();
-        let c = Source::File.read(dir.path()).unwrap();
-        assert_eq!(c.selectable, vec!["core".to_owned()]);
-        assert_eq!(c.known, Some(vec!["core".to_owned(), "gdrive".to_owned()]));
-        // A native source never falls back to the file.
-        assert_eq!(Source::Native(None).read(dir.path()), None);
-        assert_eq!(
-            Source::Native(None).read_waiting(dir.path(), Duration::from_millis(1)),
-            None
-        );
     }
 }
