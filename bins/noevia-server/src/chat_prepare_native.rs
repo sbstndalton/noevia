@@ -1371,13 +1371,19 @@ fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, boo
     ))
 }
 
-pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcome {
+/// `detach`: the turn outlives its client (chat_detach.rs, noevia-rs#918).
+pub async fn try_serve(
+    app: &Arc<App>,
+    authn: &Identity,
+    bytes: &[u8],
+    detach: Option<Arc<crate::chat_detach::Detach>>,
+) -> Outcome {
     // port-10: a project turn with no chat id is prepared natively and its chat-list entry written
     // last (see `NEW_PROJECT_CHAT`). Where such a turn would answer anything but the served stream
     // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes
     // the chat (or not) itself: the entry is made once, by one of the two, and only core refuses.
     let mut new_chat = false;
-    match serve(app, authn, bytes, &mut new_chat).await {
+    match serve(app, authn, bytes, &mut new_chat, detach).await {
         Outcome::Response(res) if new_chat && res.status() != StatusCode::OK => {
             Outcome::Defer(NEW_PROJECT_CHAT)
         }
@@ -1401,7 +1407,13 @@ fn chat_list_save_failed<E, J>(saved: &Result<Result<(), E>, J>) -> bool {
     !matches!(saved, Ok(Ok(())))
 }
 
-async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bool) -> Outcome {
+async fn serve(
+    app: &Arc<App>,
+    authn: &Identity,
+    bytes: &[u8],
+    new_chat: &mut bool,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
+) -> Outcome {
     let started_at = crate::identity::now_ms();
     let Some(data_dir) = app.config.data_dir.clone() else {
         return Outcome::Defer("no-data-dir");
@@ -2797,6 +2809,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         data_dir.clone(),
         pre_events,
         frame,
+        detach,
     ) else {
         return Outcome::Defer("serve-prepared");
     };

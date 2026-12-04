@@ -132,6 +132,8 @@ struct Leaving {
     leave: Notify,
     gone: Notify,
     is_gone: AtomicBool,
+    /// noevia-rs#918: what `POST /api/chat/stop` answered (status, stopped) when the client stopped as it left.
+    stop_answer: Mutex<Option<(u16, bool)>>,
 }
 
 impl Leaving {
@@ -596,6 +598,98 @@ async fn a_reply_past_the_savers_tick_has_its_partial(
         ));
     }
     Ok(())
+}
+
+/// noevia-rs#918: the recorded `plain` turn asked to outlive its client (`x-noevia-detach: 1`), its client gone
+/// after the first words, where the reply holds still for 1 s. The turn runs on: the chat keeps the finished
+/// reply after the turn's user message, not marked interrupted. Before, the client leaving ended the turn
+/// (#679) and the chat kept "Hello from " as interrupted.
+async fn a_detached_turn_outlives_its_client(
+    fixture: &JValue,
+    cases: &[JValue],
+    current: &Arc<Mutex<Option<Shared>>>,
+) -> Result<(), String> {
+    detached_plain(fixture, cases, current, false)
+        .await
+        .map_err(|e| format!("detached turn: {e}"))
+}
+
+/// noevia-rs#918: the same detached turn, its client sending `POST /api/chat/stop` as it leaves: the turn ends as
+/// a client leaving ended it before, the reply so far kept as interrupted.
+async fn a_detached_turn_ends_on_an_explicit_stop(
+    fixture: &JValue,
+    cases: &[JValue],
+    current: &Arc<Mutex<Option<Shared>>>,
+) -> Result<(), String> {
+    detached_plain(fixture, cases, current, true)
+        .await
+        .map_err(|e| format!("detached turn, stopped: {e}"))
+}
+
+async fn detached_plain(
+    fixture: &JValue,
+    cases: &[JValue],
+    current: &Arc<Mutex<Option<Shared>>>,
+    stop: bool,
+) -> Result<(), String> {
+    let mut case = cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("plain"))
+        .ok_or("no recorded plain turn")?
+        .clone();
+    let mut input = case.get("input").clone();
+    let JValue::Arr(mut rounds) = input.get("chunks").clone() else {
+        return Err("no chunks".into());
+    };
+    let Some(JValue::Arr(first)) = rounds.first_mut() else {
+        return Err("no first round".into());
+    };
+    // After the role frame and "Hello from ".
+    first.insert(2, js::obj([("leaveFor", JValue::Num(1000.0))]));
+    js::set(&mut input, "chunks", JValue::Arr(rounds));
+    js::set(&mut input, "detach", JValue::Bool(true));
+    // Finished when the turn ran on; the first words, interrupted, when it was stopped.
+    let (want, interrupted) = if stop {
+        ("Hello from ", true)
+    } else {
+        ("Hello from QA.", false)
+    };
+    js::set(
+        &mut input,
+        "keptReply",
+        js::obj([
+            ("content", js::s(want)),
+            ("interrupted", JValue::Bool(interrupted)),
+        ]),
+    );
+    js::set(&mut input, "stopOnLeave", JValue::Bool(stop));
+    js::set(&mut case, "input", input);
+    // What the client read before it left: everything up to the first words.
+    let events: Vec<JValue> = arr(case.get("events"))
+        .into_iter()
+        .take_while(|e| e.get("text").as_str() != Some("QA."))
+        .collect();
+    js::set(&mut case, "events", JValue::Arr(events));
+    if stop {
+        // The stopped reply never reached its usage.
+        let stores: Vec<JValue> = arr(case.get("stores"))
+            .into_iter()
+            .filter(|s| s.get("op").as_str() != Some("recordUsage"))
+            .collect();
+        js::set(&mut case, "stores", JValue::Arr(stores));
+    }
+    let outcome = run_case(fixture, &case, current, None, false, false).await;
+    if stop {
+        let answer = current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|s| *s.lock().unwrap().leaving.stop_answer.lock().unwrap());
+        if answer != Some((200, true)) {
+            return Err(format!("POST /api/chat/stop answered {answer:?}"));
+        }
+    }
+    outcome
 }
 
 fn health(sc: &Script) -> JValue {
@@ -1224,6 +1318,14 @@ async fn engine_service(
                         .unwrap_or(JValue::Null);
                     sc.partials.push(read);
                 }
+                // noevia-rs#918: the client leaves here (as at `leave`), and the reply goes on `leaveFor` ms later.
+                _ if c.get("leaveFor").as_num().is_some() => {
+                    let ms = c.get("leaveFor").as_num().unwrap_or(0.0).max(0.0);
+                    let leaving = Arc::clone(&s2.lock().unwrap().leaving);
+                    leaving.leave.notify_one();
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    tokio::time::sleep(Duration::from_millis(ms as u64)).await;
+                }
                 // The recorder's clock moves on (a skill check is due once a second): so does this one.
                 _ if c.get("tick").as_num().is_some() => {
                     let ms = c.get("tick").as_num().unwrap_or(0.0).max(0.0);
@@ -1530,11 +1632,15 @@ async fn register_features(f: &Front) {
 /// then [`QUIET`] without a frame).
 /// With `decide`, each card the stream shows is answered with it through POST /api/tool-approvals/{id}
 /// (its id and the route's status are returned).
+/// `detach`: the turn is asked to outlive its client (`x-noevia-detach: 1`, noevia-rs#918); `stop`: the chat whose
+/// turn the client stops (`POST /api/chat/stop`) as it leaves.
 async fn chat(
     f: &Front,
     body: &str,
     leaving: &Leaving,
     decide: Option<&str>,
+    detach: bool,
+    stop: Option<&str>,
 ) -> (u16, String, Vec<(String, u16)>) {
     let stream = TcpStream::connect(f.addr).await.unwrap();
     let (mut send, conn) =
@@ -1544,16 +1650,18 @@ async fn chat(
     let conn = tokio::spawn(async move {
         let _ = conn.await;
     });
-    let req = Request::builder()
+    let mut req = Request::builder()
         .method("POST")
         .uri("/api/chat")
         .header("host", "front.test")
         .header("origin", ORIGIN)
         .header("content-type", "application/json")
         .header("cookie", &f.jar)
-        .header("x-csrf-token", &f.csrf)
-        .body(Full::new(Bytes::from(body.to_string())))
-        .unwrap();
+        .header("x-csrf-token", &f.csrf);
+    if detach {
+        req = req.header("x-noevia-detach", "1");
+    }
+    let req = req.body(Full::new(Bytes::from(body.to_string()))).unwrap();
     let res = send.send_request(req).await.unwrap();
     let status = res.status().as_u16();
     let mut body = res.into_body();
@@ -1570,7 +1678,14 @@ async fn chat(
         } else {
             tokio::select! {
                 f = body.frame() => f,
-                () = leaving.leave.notified() => { left = true; continue; }
+                () = leaving.leave.notified() => {
+                    left = true;
+                    if let Some(chat) = stop {
+                        let answer = stop_turn(f, chat).await;
+                        *leaving.stop_answer.lock().unwrap() = Some(answer);
+                    }
+                    continue;
+                }
                 () = tokio::time::sleep_until(deadline) => panic!("the turn did not end within 60 s"),
             }
         };
@@ -1616,6 +1731,50 @@ async fn chat(
         leaving.gone.notify_one();
     }
     (status, String::from_utf8(out).unwrap(), decided)
+}
+
+/// POST /api/chat/stop for `chat` (noevia-rs#918): the status and whether a turn was stopped.
+async fn stop_turn(f: &Front, chat: &str) -> (u16, bool) {
+    let stream = TcpStream::connect(f.addr).await.unwrap();
+    let (mut send, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
+    let conn = tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/chat/stop")
+        .header("host", "front.test")
+        .header("origin", ORIGIN)
+        .header("content-type", "application/json")
+        .header("cookie", &f.jar)
+        .header("x-csrf-token", &f.csrf)
+        .body(Full::new(Bytes::from(js::stringify(&js::obj([(
+            "chatId",
+            js::s(chat),
+        )])))))
+        .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(10), send.send_request(req))
+        .await
+        .ok()
+        .and_then(Result::ok);
+    let out = match res {
+        Some(r) => {
+            let status = r.status().as_u16();
+            let body = r.into_body().collect().await.map(|b| b.to_bytes());
+            let stopped = body
+                .ok()
+                .and_then(|b| wtf16::parse(&String::from_utf8_lossy(&b)).ok())
+                .is_some_and(|v| v.get("stopped") == &JValue::Bool(true));
+            (status, stopped)
+        }
+        None => (0, false),
+    };
+    drop(send);
+    conn.abort();
+    out
 }
 
 /// POST /api/tool-approvals/{id} as the page sends it: the route's status.
@@ -1973,6 +2132,12 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         {
             failures.push(e);
         }
+        if let Err(e) = a_detached_turn_outlives_its_client(&fixture, &cases, &current).await {
+            failures.push(e);
+        }
+        if let Err(e) = a_detached_turn_ends_on_an_explicit_stop(&fixture, &cases, &current).await {
+            failures.push(e);
+        }
         if let Err(e) =
             gate_require_request_body_narrows_to_required_tool(&fixture, &cases, &current).await
         {
@@ -2172,7 +2337,12 @@ async fn run_case(
         sc.calls.clear();
         Arc::clone(&sc.leaving)
     };
-    let (status, sse, decided) = chat(&f, &js::stringify(&body), &leaving, decide).await;
+    let detach = input.get("detach") == &JValue::Bool(true);
+    let stop = chat_id
+        .as_deref()
+        .filter(|_| input.get("stopOnLeave") == &JValue::Bool(true));
+    let (status, sse, decided) =
+        chat(&f, &js::stringify(&body), &leaving, decide, detach, stop).await;
     if status != 200 {
         return Err(format!("status {status}: {sse}"));
     }
@@ -2327,6 +2497,36 @@ async fn run_case(
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
+    // noevia-rs#918: the reply a detached turn's chat keeps (its text, and whether it is marked interrupted).
+    if let JValue::Obj(_) = input.get("keptReply") {
+        let want = input.get("keptReply").get("content").as_str().unwrap_or("");
+        let interrupted = input.get("keptReply").get("interrupted") == &JValue::Bool(true);
+        let chat = chat_id.as_deref().unwrap_or_default();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = server_projects::transcript::read(&f.data, &f.user, chat)
+                .map_err(|e| format!("the transcript: {e:?}"))?;
+            let last = arr(&now.history).last().cloned().unwrap_or(JValue::Null);
+            if last.get("role").as_str() == Some("assistant") {
+                let got = last.get("content").as_str().unwrap_or("");
+                let marked = last.get("interrupted") == &JValue::Bool(true);
+                if got != want || marked != interrupted {
+                    return Err(format!(
+                        "the chat kept {} (want {want:?}, interrupted {interrupted})",
+                        js::stringify(&last)
+                    ));
+                }
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "the chat kept no reply: {}",
+                    js::stringify(&now.history)
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
     let window = (t0, now_ms());
     let sc = script.lock().unwrap();
     if sc.handoff_header.as_deref() != Some(STORE_TOKEN) {

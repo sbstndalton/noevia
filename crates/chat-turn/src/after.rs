@@ -5,7 +5,9 @@
 //! went away, the reply as it stood is appended to the stored transcript after the user message
 //! this turn carried (`transcripts.appendIfLast`, the Rust store); when the store did not take it
 //! (no user message to follow, or a failure), the partial file keeps it, unmarked, as the only
-//! copy. Otherwise the partial is cleared. A chat deleted while the turn ran has its state removed.
+//! copy. A detached turn (noevia-rs#918: its client asked the front to keep the reply) that ran to
+//! its end is appended the same way, as the finished reply, not marked interrupted. Otherwise the
+//! partial is cleared. A chat deleted while the turn ran has its state removed.
 
 use js_json::JValue;
 
@@ -32,6 +34,17 @@ pub fn safe_chat_id(raw: &str) -> String {
         .collect()
 }
 
+/// Who keeps the reply when the turn ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Client {
+    /// The client read the turn to its end and saves the reply itself.
+    Stayed,
+    /// The client went away (or stopped the turn): the reply as it stood, marked interrupted.
+    Left,
+    /// The client asked the front to keep the reply (noevia-rs#918): the finished reply.
+    Detached,
+}
+
 /// The record and what it saw.
 pub struct Saving {
     pub record: TurnRecord,
@@ -51,14 +64,14 @@ impl Saving {
 
     /// The end of the turn. `chat`: the request's own chat id (`body.chatId` when it is text).
     /// `record`: the turn keeps a record (and so a partial; chat.cjs has none for a compaction).
-    /// `left`: the client went away. `now_ms`: the partial's `savedAt`.
+    /// `client`: who keeps the reply ([`Client`]). `now_ms`: the partial's `savedAt`.
     pub fn finish<K: Keep>(
         &self,
         keep: &K,
         chat: Option<&str>,
         record: bool,
         message: &str,
-        left: bool,
+        client: Client,
         now_ms: i64,
     ) {
         let Some(raw) = chat else { return };
@@ -71,11 +84,14 @@ impl Saving {
             return;
         }
         let mut kept = None;
-        if left {
-            let entry = self
-                .record
-                .partial_entry()
-                .or_else(|| self.record.assistant_entry());
+        if client != Client::Stayed {
+            let entry = match client {
+                Client::Detached => self.record.assistant_entry(),
+                _ => self
+                    .record
+                    .partial_entry()
+                    .or_else(|| self.record.assistant_entry()),
+            };
             // chat-interrupted-turn.cjs saveInterruptedTurn.
             let outcome = match &entry {
                 _ if id.is_empty() => Ok("no-chat".to_string()),
