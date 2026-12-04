@@ -837,6 +837,13 @@ async fn drive_prepared(
                 let _ = tx.send(Bytes::from(format!("{}\n", js::stringify(&e))));
                 return;
             }
+            // noevia-rs#953: the row's address failed the address rules; nothing was sent to it.
+            crate::chat_provider::Setup::AddressRefused(text) => {
+                Journal::fail(&app, &user, p.diary_journal.clone());
+                let e = js::obj([("type", js::s("error")), ("text", js::s(text))]);
+                let _ = tx.send(Bytes::from(format!("{}\n", js::stringify(&e))));
+                return;
+            }
             crate::chat_provider::Setup::Provider(turn) => Some(turn),
         }
     };
