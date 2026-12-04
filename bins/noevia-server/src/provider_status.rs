@@ -11,7 +11,7 @@ use crate::provider_routes::{self, ViewRow};
 use crate::provider_test_routes::{self, or_empty, probe_models_endpoint, ProbeModelsError};
 use crate::App;
 use js_json::JValue;
-use server_projects::provider_rows;
+use server_projects::{provider_model_prefs, provider_rows};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -174,13 +174,13 @@ fn load_failure(item: &JValue) -> Option<String> {
     })
 }
 
-/// Plan 7.5: the row's stored per-model choices (`modelPrefs: {<model id>: {hidden, favourite}}`)
-/// on each model of a status entry, both always present (false when unset).
-pub(crate) fn with_model_prefs(entry: JValue, raw: &JValue) -> JValue {
+/// Plan 7.5: the stored per-model choices of one row (its map in the model-prefs store,
+/// `{<model id>: {hidden?, favourite?}}`, never a field of the row itself) on each model of a status
+/// entry, both always present (false when unset).
+pub(crate) fn with_model_prefs(entry: JValue, prefs: &JValue) -> JValue {
     let JValue::Obj(mut items) = entry else {
         return entry;
     };
-    let prefs = raw.get("modelPrefs");
     for (key, value) in &mut items {
         if key != "models" {
             continue;
@@ -329,11 +329,17 @@ pub async fn status_for_caller(
                 !provider_routes::is_chatgpt(&r.raw) || (chatgpt && !provider_routes::is_shared(r))
             })
             .collect::<Vec<_>>();
-        (dep.id, list)
+        // Plan 7.5: the choices, from their own files (never the key files): the shared store for
+        // shared rows and the default row, the account's for its private rows.
+        let shared_prefs = provider_model_prefs::read_shared(&data_dir);
+        let user_prefs = server_projects::store::user_dir(&data_dir, &user_owned)
+            .map(|dir| provider_model_prefs::read_user(&dir))
+            .unwrap_or_default();
+        (dep.id, list, shared_prefs, user_prefs)
     })
     .await;
 
-    let Ok((default_id, rows)) = rows else {
+    let Ok((default_id, rows, shared_prefs, user_prefs)) = rows else {
         return JValue::obj([("providers", JValue::Arr(Vec::new()))]);
     };
 
@@ -364,14 +370,19 @@ pub async fn status_for_caller(
         }
         let shared = is_default || provider_routes::is_shared(&row);
         let owner_key = if shared { None } else { Some(user) };
+        let prefs = if is_default || row.from_shared_file {
+            provider_model_prefs::for_provider(&shared_prefs, &id)
+        } else {
+            provider_model_prefs::for_provider(&user_prefs, &id)
+        };
         if let Some(cached) = app.provider_status.get(owner_key, &id) {
-            out.push(with_model_prefs(cached.to_json(), &row.raw));
+            out.push(with_model_prefs(cached.to_json(), prefs));
             continue;
         }
         let owner_admin = if shared { true } else { admin };
         let probed = probe_row(app, Some(user), owner_admin, &row, is_default).await;
         app.provider_status.insert(owner_key, &id, probed.clone());
-        out.push(with_model_prefs(probed.to_json(), &row.raw));
+        out.push(with_model_prefs(probed.to_json(), prefs));
     }
     JValue::obj([("providers", JValue::Arr(out))])
 }

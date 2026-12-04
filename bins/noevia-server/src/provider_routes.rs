@@ -311,7 +311,8 @@ pub(crate) struct ViewRow {
     pub(crate) key: Zeroizing<String>,
     /// The stored key could not be opened on this server (#782).
     unreadable: bool,
-    from_shared_file: bool,
+    /// The row lives in `shared-providers.json` (not the account's `providers.json`).
+    pub(crate) from_shared_file: bool,
 }
 
 /// core workspace.cjs `openProviderKey`: the opened key, and whether it could not be opened.
@@ -436,18 +437,25 @@ fn engine_machine_id(state: &serde_json::Value) -> String {
         .unwrap_or_else(|| "engine".to_owned())
 }
 
-fn is_valid_machine_id(state: &serde_json::Value, candidate: &str) -> bool {
-    if candidate == "web" {
-        return true;
+/// The stored machine id a request names, or none when it names no machine. A request may name a
+/// machine by its stored id or by the opaque id members see for an id that reads as an address
+/// (`ai_machines_routes::public_machine_id`); the stored id is what the row keeps.
+fn resolve_machine_id(state: &serde_json::Value, candidate: &str) -> Option<String> {
+    let engine = engine_machine_id(state);
+    let mut known: Vec<String> = vec!["web".to_owned(), engine];
+    known.extend(
+        state["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["id"].as_str().map(str::to_owned)),
+    );
+    if known.iter().any(|k| k == candidate) {
+        return Some(candidate.to_owned());
     }
-    if candidate == engine_machine_id(state) {
-        return true;
-    }
-    state["machines"]
-        .as_array()
+    known
         .into_iter()
-        .flatten()
-        .any(|m| m["id"].as_str() == Some(candidate))
+        .find(|k| crate::ai_machines_routes::public_machine_id(k) == candidate)
 }
 
 fn effective_driver(raw: &JValue, is_default: bool) -> &'static str {
@@ -551,7 +559,11 @@ fn list_row(
         put(
             &mut out,
             "machineId",
-            effective_machine_id(raw, drv, engine_host_id),
+            // The id `/api/ai/machines` lists: never one that reads as an address.
+            match effective_machine_id(raw, drv, engine_host_id) {
+                JValue::Str(m) => JValue::Str(crate::ai_machines_routes::public_machine_id(&m)),
+                other => other,
+            },
         );
         put(
             &mut out,
@@ -1083,16 +1095,17 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
             JValue::Str(v) => {
                 let m = js_trim(v).to_owned();
                 let app_clone = Arc::clone(app);
-                let ok = tokio::task::spawn_blocking(move || {
+                let stored = tokio::task::spawn_blocking(move || {
                     let state = read_machines_state(&app_clone);
-                    is_valid_machine_id(&state, &m)
+                    resolve_machine_id(&state, &m)
                 })
                 .await
-                .unwrap_or(false);
-                if !ok {
+                .ok()
+                .flatten();
+                let Some(stored) = stored else {
                     return error(400, "unknown machineId");
-                }
-                Some(js_trim(v).to_owned())
+                };
+                Some(stored)
             }
             _ => return error(400, "machineId must be a string"),
         };
@@ -1350,11 +1363,10 @@ fn edit_rows(
             JValue::Undefined => None,
             JValue::Null => Some(None),
             JValue::Str(v) => {
-                let s = js_trim(v);
-                if !is_valid_machine_id(mstate, s) {
+                let Some(stored) = resolve_machine_id(mstate, js_trim(v)) else {
                     return refuse(400, "unknown machineId");
-                }
-                Some(Some(s.to_owned()))
+                };
+                Some(Some(stored))
             }
             _ => return refuse(400, "machineId must be a string"),
         };

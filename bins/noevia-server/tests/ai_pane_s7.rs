@@ -31,10 +31,34 @@ const KEY: [u8; 32] = [7; 32];
 
 static ENV: Once = Once::new();
 
+/// The default (engine) row's upstream for the whole test binary: a loopback mock on its own
+/// thread (each test has its own runtime) answering every request with [`ENGINE_LISTING`].
+fn engine_mock() -> std::net::SocketAddr {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ENGINE_LISTING}",
+                    ENGINE_LISTING.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            });
+        }
+    });
+    addr
+}
+
 fn env_once() {
     ENV.call_once(|| {
         std::env::set_var("DEFAULT_PROVIDER_LABEL", "Synthetic engine");
-        std::env::set_var("INFERENCE_BASE_URL", "http://127.0.0.1:9");
+        std::env::set_var("INFERENCE_BASE_URL", format!("http://{}/v1", engine_mock()));
         std::env::set_var("INFERENCE_API_KEY", "sk-default-secret-0000");
         std::env::set_var("MODEL_MANAGER_KIND", "llamacpp");
         std::env::set_var("MEMBER_OUTBOUND_ORIGINS", "https://approved.example.com");
@@ -504,7 +528,7 @@ async fn ai_machines_lists_names_only_for_signed_in_accounts() {
     let db = seed(dir.path());
     db.execute(
         "INSERT OR REPLACE INTO settings(key, value) VALUES('inference:machines', ?1)",
-        [r#"{"version":1,"machines":[{"id":"ms02","name":"MS02","address":"http://10.69.0.133:18000"},{"id":"box","name":"10.0.0.9","address":"http://10.0.0.9:8080"}],"assignments":{}}"#],
+        [r#"{"version":1,"machines":[{"id":"ms02","name":"MS02","address":"http://10.69.0.133:18000"},{"id":"box","name":"10.0.0.9","address":"http://10.0.0.9:8080"},{"id":"n1","name":"daserver.lan","address":"http://10.0.0.21"},{"id":"n2","name":"10.69.133","address":"http://10.0.0.22"},{"id":"n3","name":"167772161","address":"http://10.0.0.23"},{"id":"n4","name":"10.0.0.1.","address":"http://10.0.0.24"},{"id":"n5","name":"fe80::1%eth0","address":"http://10.0.0.25"},{"id":"10.0.0.26","name":"Spare","address":"http://10.0.0.26"},{"id":"fe80::2%eth1","name":"Other","address":"http://10.0.0.27"}],"assignments":{}}"#],
     )
     .unwrap();
     let f = front(dir.path(), true, false).await;
@@ -517,6 +541,15 @@ async fn ai_machines_lists_names_only_for_signed_in_accounts() {
         for leak in [
             "10.69.0.133",
             "10.0.0.9",
+            "10.0.0.",
+            "daserver",
+            ".lan",
+            "10.69.133",
+            "167772161",
+            "fe80",
+            "eth0",
+            "eth1",
+            "%",
             "127.0.0.1",
             "18000",
             "address",
@@ -541,9 +574,23 @@ async fn ai_machines_lists_names_only_for_signed_in_accounts() {
                 {"id": "web", "name": "synthetic-web", "roles": ["web"]},
                 {"id": "engine", "name": "Engine", "roles": ["engine"]},
                 {"id": "ms02", "name": "MS02", "roles": ["engine"]},
-                {"id": "box", "name": "Machine", "roles": ["engine"]}
+                {"id": "box", "name": "Machine", "roles": ["engine"]},
+                {"id": "n1", "name": "Machine", "roles": ["engine"]},
+                {"id": "n2", "name": "Machine", "roles": ["engine"]},
+                {"id": "n3", "name": "Machine", "roles": ["engine"]},
+                {"id": "n4", "name": "Machine", "roles": ["engine"]},
+                {"id": "n5", "name": "Machine", "roles": ["engine"]},
+                {"id": machines[9]["id"], "name": "Spare", "roles": ["engine"]},
+                {"id": machines[10]["id"], "name": "Other", "roles": ["engine"]}
             ]})
         );
+        // An id that reads as an address is listed as an opaque, stable id.
+        for m in &machines[9..] {
+            let id = m["id"].as_str().unwrap();
+            assert!(id.starts_with("m-") && id.len() == 14, "{m}");
+        }
+        let (_, again) = call(f.addr, "GET", "/api/ai/machines", who, "").await;
+        assert_eq!(again, body, "stable ids");
     }
     let (st, _) = call(f.addr, "POST", "/api/ai/machines", MEMBER, "{}").await;
     assert_eq!(st, 405);
@@ -553,22 +600,101 @@ async fn ai_machines_lists_names_only_for_signed_in_accounts() {
     let off = front(off_dir.path(), false, false).await;
     let (st, _) = call(off.addr, "GET", "/api/ai/machines", MEMBER, "").await;
     assert_eq!(st, 404);
+    // Review round 2: the session gate comes before the flag, so a signed-out caller cannot tell
+    // whether the flag is on (401 either way).
+    let (st, _) = call(off.addr, "GET", "/api/ai/machines", ANON, "").await;
+    assert_eq!(st, 401);
+}
+
+/// Review round 2: a provider row's `machineId` is shown through the same opaque mapping as
+/// `/api/ai/machines`, and either form is accepted back and stored as the registry's own id.
+#[tokio::test]
+async fn provider_machine_ids_use_the_members_mapping() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key, value) VALUES('inference:machines', ?1)",
+        [r#"{"version":1,"machines":[{"id":"10.0.0.26","name":"Spare","address":"http://10.0.0.26"}],"assignments":{}}"#],
+    )
+    .unwrap();
+    write_rows(
+        dir.path(),
+        serde_json::json!([{ "id": "s1", "label": "LAN engine", "baseUrl": "http://10.0.0.26:8080/v1", "apiKey": "", "shared": true, "machineId": "10.0.0.26" }]),
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let f = front(dir.path(), true, false).await;
+    let (st, machines) = call(f.addr, "GET", "/api/ai/machines", MEMBER, "").await;
+    assert_eq!(st, 200);
+    let opaque = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "Spare")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(opaque.starts_with("m-"), "{opaque}");
+    for who in [MEMBER, ADMIN] {
+        let (st, list) = call(f.addr, "GET", "/api/providers", who, "").await;
+        assert_eq!(st, 200, "{list}");
+        assert_eq!(row(&list, "s1")["machineId"], opaque.as_str(), "{list}");
+    }
+    // The opaque id is accepted back, and the row keeps the registry's id.
+    let (st, edited) = call(
+        f.addr,
+        "PUT",
+        "/api/providers/s1",
+        ADMIN,
+        &serde_json::json!({ "machineId": opaque }).to_string(),
+    )
+    .await;
+    assert_eq!(st, 200, "{edited}");
+    let stored = &file_rows(&dir.path().join("shared-providers.json"))[0];
+    assert_eq!(stored["machineId"], "10.0.0.26");
+    let (st, _) = call(
+        f.addr,
+        "PUT",
+        "/api/providers/s1",
+        ADMIN,
+        r#"{"machineId":"m-000000000000"}"#,
+    )
+    .await;
+    assert_eq!(st, 400);
+}
+
+fn prefs_file(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(path).unwrap()).unwrap()
+        ["providers"]
+        .clone()
 }
 
 /// Item 5: hide and favourite per model, its auth matrix, model ids with `/` and `:`, and the
-/// choices surviving a restart (they live on the row in the provider file).
+/// choices surviving a restart. Review round 2: they live in their own files, never in the provider
+/// files that hold the keys.
 #[tokio::test]
 async fn model_choices_round_trip_and_persist() {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
     let (mock, _) = spawn_mock_http(200, "", ENGINE_LISTING.to_owned()).await;
+    // `modelPrefs` on a row (only an unreleased build of this branch wrote it) is ignored.
     write_rows(
         dir.path(),
-        serde_json::json!([{ "id": "s1", "label": "LAN engine", "baseUrl": format!("http://{mock}/v1"), "apiKey": "", "shared": true }]),
+        serde_json::json!([{ "id": "s1", "label": "LAN engine", "baseUrl": format!("http://{mock}/v1"), "apiKey": "", "shared": true, "modelPrefs": {"ok-model": {"hidden": true}} }]),
         serde_json::json!([]),
         serde_json::json!([{ "id": "m1", "label": "Member own", "baseUrl": "https://approved.example.com/v1", "apiKey": "" }]),
     );
     let shared_file = dir.path().join("shared-providers.json");
+    let member_file = dir.path().join("users").join(B).join("providers.json");
+    let shared_prefs = dir.path().join("shared-provider-model-prefs.json");
+    let member_prefs = dir
+        .path()
+        .join("users")
+        .join(B)
+        .join("provider-model-prefs.json");
+    let shared_before = std::fs::read(&shared_file).unwrap();
+    let member_before = std::fs::read(&member_file).unwrap();
     let encoded = "/api/providers/s1/models/org%2Fmodel%3AQ4";
     {
         let f = front(dir.path(), true, false).await;
@@ -577,6 +703,7 @@ async fn model_choices_round_trip_and_persist() {
         assert_eq!(st, 401);
         let (st, err) = call(f.addr, "PUT", encoded, MEMBER, r#"{"hidden":true}"#).await;
         assert_eq!(st, 403, "{err}");
+        assert!(!shared_prefs.exists(), "a refusal writes nothing");
         let (st, set) = call(f.addr, "PUT", encoded, ADMIN, r#"{"hidden":true}"#).await;
         assert_eq!(st, 200, "{set}");
         assert_eq!(
@@ -616,7 +743,7 @@ async fn model_choices_round_trip_and_persist() {
         );
 
         // Bodies and ids that are refused, with nothing written.
-        let before = std::fs::read_to_string(&shared_file).unwrap();
+        let before = std::fs::read_to_string(&shared_prefs).unwrap();
         for (body, status) in [
             (r#"{"hidden":"yes"}"#, 400),
             (r#"{"favourite":1}"#, 400),
@@ -626,33 +753,20 @@ async fn model_choices_round_trip_and_persist() {
             let (st, _) = call(f.addr, "PUT", encoded, ADMIN, body).await;
             assert_eq!(st, status, "{body}");
         }
-        let (st, _) = call(
-            f.addr,
-            "PUT",
+        for path in [
             "/api/providers/s1/models/bad%ZZ",
-            ADMIN,
-            r#"{"hidden":true}"#,
-        )
-        .await;
-        assert_eq!(st, 400);
-        let (st, _) = call(
-            f.addr,
-            "PUT",
             "/api/providers/s1/models/ctl%0A",
-            ADMIN,
-            r#"{"hidden":true}"#,
-        )
-        .await;
-        assert_eq!(st, 400);
-        let (st, _) = call(
-            f.addr,
-            "PUT",
-            "/api/providers/default/models/x",
-            ADMIN,
-            r#"{"hidden":true}"#,
-        )
-        .await;
-        assert_eq!(st, 400);
+            // Review round 2: names a plain JS object would take for its own.
+            "/api/providers/s1/models/__proto__",
+            "/api/providers/s1/models/constructor",
+            "/api/providers/s1/models/prototype",
+            "/api/providers/s1/models/%5F%5Fproto%5F%5F",
+            // The `lemonade` alias keeps its refusal.
+            "/api/providers/lemonade/models/x",
+        ] {
+            let (st, _) = call(f.addr, "PUT", path, ADMIN, r#"{"hidden":true}"#).await;
+            assert_eq!(st, 400, "{path}");
+        }
         let (st, _) = call(
             f.addr,
             "PUT",
@@ -684,9 +798,9 @@ async fn model_choices_round_trip_and_persist() {
         )
         .await;
         assert_ne!(st, 200);
-        assert_eq!(std::fs::read_to_string(&shared_file).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&shared_prefs).unwrap(), before);
 
-        // The member's own private row is the member's.
+        // The member's own private row is the member's, kept in the member's own prefs file.
         let (st, mine) = call(
             f.addr,
             "PUT",
@@ -700,10 +814,9 @@ async fn model_choices_round_trip_and_persist() {
             mine,
             serde_json::json!({"id": "qa-cloud-chat", "hidden": false, "favourite": true})
         );
-        let member_file = dir.path().join("users").join(B).join("providers.json");
         assert_eq!(
-            file_rows(&member_file)[0]["modelPrefs"]["qa-cloud-chat"]["favourite"],
-            true
+            prefs_file(&member_prefs)["m1"]["qa-cloud-chat"],
+            serde_json::json!({"favourite": true})
         );
 
         // Clearing both drops the model from the map.
@@ -717,18 +830,32 @@ async fn model_choices_round_trip_and_persist() {
         .await;
         assert_eq!(st, 200);
     }
-    // Persisted on the row, under the file's own format.
-    let stored = &file_rows(&shared_file)[0];
+    // The key files were never written: byte for byte as they were, with no `modelPrefs` added.
+    assert_eq!(std::fs::read(&shared_file).unwrap(), shared_before);
+    assert_eq!(std::fs::read(&member_file).unwrap(), member_before);
+    assert!(file_rows(&member_file)[0].get("modelPrefs").is_none());
+    assert!(!dir
+        .path()
+        .join("users")
+        .join(A)
+        .join("provider-model-prefs.json")
+        .exists());
+    // The shared choices, in their own file keyed by provider id then model id.
+    let stored = prefs_file(&shared_prefs);
     assert_eq!(
-        stored["modelPrefs"]["org/model:Q4"],
+        stored["s1"]["org/model:Q4"],
         serde_json::json!({"hidden": true, "favourite": true})
     );
     assert_eq!(
-        stored["modelPrefs"]["ok-model:latest"],
+        stored["s1"]["ok-model:latest"],
         serde_json::json!({"favourite": true})
     );
-    assert!(stored["modelPrefs"].get("bad-model").is_none());
-    assert_eq!(stored["label"], "LAN engine");
+    assert!(stored["s1"].get("bad-model").is_none());
+    let text = std::fs::read_to_string(&shared_prefs).unwrap();
+    assert!(
+        !text.contains("apiKey") && !text.contains("baseUrl"),
+        "{text}"
+    );
 
     // A fresh server (a restart) reads them back onto the status models, for members too.
     let f = front(dir.path(), true, false).await;
@@ -738,6 +865,7 @@ async fn model_choices_round_trip_and_persist() {
     let model = |id: &str| models.iter().find(|m| m["id"] == id).unwrap().clone();
     assert_eq!(model("org/model:Q4")["hidden"], true);
     assert_eq!(model("org/model:Q4")["favourite"], true);
+    // The row's own (ignored) `modelPrefs` does not show.
     assert_eq!(model("ok-model")["hidden"], false);
     assert_eq!(model("ok-model")["favourite"], false);
     assert_eq!(model("bad-model")["hidden"], false);
@@ -752,4 +880,103 @@ async fn model_choices_round_trip_and_persist() {
     // The session gate still comes first, as Node answered this path shape.
     let (st, _) = call(off.addr, "PUT", encoded, ANON, r#"{"hidden":true}"#).await;
     assert_eq!(st, 401);
+}
+
+/// noevia-rs#960: the default (engine) row's choices, kept in the shared prefs file under the
+/// default row's id; administrators only, shown on `/api/providers/status`, kept across a restart.
+/// Its other edits keep their refusals.
+#[tokio::test]
+async fn default_row_model_choices_are_kept_for_administrators() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    write_rows(
+        dir.path(),
+        serde_json::json!([]),
+        serde_json::json!([]),
+        serde_json::json!([]),
+    );
+    let shared_prefs = dir.path().join("shared-provider-model-prefs.json");
+    {
+        let f = front(dir.path(), true, false).await;
+        let (st, _) = call(
+            f.addr,
+            "PUT",
+            "/api/providers/default/models/ok-model",
+            ANON,
+            r#"{"hidden":true}"#,
+        )
+        .await;
+        assert_eq!(st, 401);
+        let (st, err) = call(
+            f.addr,
+            "PUT",
+            "/api/providers/default/models/ok-model",
+            MEMBER,
+            r#"{"hidden":true}"#,
+        )
+        .await;
+        assert_eq!(st, 403, "{err}");
+        assert!(!shared_prefs.exists(), "a refusal writes nothing");
+        let (st, set) = call(
+            f.addr,
+            "PUT",
+            "/api/providers/default/models/ok-model",
+            ADMIN,
+            r#"{"hidden":true}"#,
+        )
+        .await;
+        assert_eq!(st, 200, "{set}");
+        assert_eq!(
+            set,
+            serde_json::json!({"id": "ok-model", "hidden": true, "favourite": false})
+        );
+        let (st, set) = call(
+            f.addr,
+            "PUT",
+            "/api/providers/default/models/org%2Fmodel%3AQ4",
+            ADMIN,
+            r#"{"favourite":true}"#,
+        )
+        .await;
+        assert_eq!(st, 200, "{set}");
+        // Status shows them at once, for members too.
+        for who in [MEMBER, ADMIN] {
+            let (st, body) = call(f.addr, "GET", "/api/providers/status", who, "").await;
+            assert_eq!(st, 200, "{body}");
+            let models = row(&body, "default")["models"].as_array().unwrap().clone();
+            let model = |id: &str| models.iter().find(|m| m["id"] == id).unwrap().clone();
+            assert_eq!(model("ok-model")["hidden"], true, "{body}");
+            assert_eq!(model("ok-model")["favourite"], false);
+            assert_eq!(model("org/model:Q4")["favourite"], true);
+            assert_eq!(model("bad-model")["hidden"], false);
+        }
+        // The default row's other edits keep their refusal.
+        let (st, _) = call(
+            f.addr,
+            "PUT",
+            "/api/providers/default",
+            ADMIN,
+            r#"{"accentColor":"ink"}"#,
+        )
+        .await;
+        assert_eq!(st, 400);
+    }
+    assert_eq!(
+        prefs_file(&shared_prefs)["default"]["ok-model"],
+        serde_json::json!({"hidden": true})
+    );
+    assert!(
+        !dir.path().join("shared-providers.json").exists() || {
+            let rows = file_rows(&dir.path().join("shared-providers.json"));
+            rows.is_empty()
+        }
+    );
+    // A fresh server reads them back.
+    let f = front(dir.path(), true, false).await;
+    let (st, body) = call(f.addr, "GET", "/api/providers/status", MEMBER, "").await;
+    assert_eq!(st, 200);
+    let models = row(&body, "default")["models"].as_array().unwrap().clone();
+    let model = |id: &str| models.iter().find(|m| m["id"] == id).unwrap().clone();
+    assert_eq!(model("ok-model")["hidden"], true);
+    assert_eq!(model("org/model:Q4")["favourite"], true);
 }

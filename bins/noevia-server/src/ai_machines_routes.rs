@@ -4,11 +4,24 @@
 //!
 //! Names only, never addresses: each machine is built field by field from the registry
 //! (`inference:machines`) and the deployment's host identity, and a name that reads as an address
-//! (an IP, `host:port`, a URL) is replaced by a neutral one. The ids are the ones the provider rows'
-//! `machineId` uses: `web`, the engine host (`engine`, or the added machine merged with it), and
-//! every added machine.
+//! is replaced by a neutral one (`Web server`, `Engine`, `Machine`). A name reads as an address when
+//! it holds a `.` (any dotted name: an IPv4 address, short or trailing-dot forms such as `10.69.133`
+//! or `10.0.0.1.`, and every FQDN, internal ones like `daserver.lan` included), a `:` (IPv6,
+//! `host:port`, a URL), a `%` (a zone-scoped IPv6 such as `fe80::1%eth0`), a `/`, `@`, `[` or `]`,
+//! or when it is made of digits only (`167772161`) or is a `0x` number.
 //!
-//! `aiProviders` off: `404 not found` for everyone; signed out: 401; any method but GET: 405.
+//! The ids: `web`, `engine` (the standalone engine host) and the added machines' ids, the ones the
+//! provider rows' `machineId` uses. An id that could read as an address (anything but 1-64 ASCII
+//! letters, digits, `_` and `-` with at least one letter, and no `0x` prefix) is listed as an opaque
+//! `m-<12 hex>`, the first six bytes of its SHA-256: stable across requests and restarts. The server
+//! makes ids as `m_<random>`, so only a hand-edited or legacy registry ever gets one.
+//! `GET /api/providers` shows a row's `machineId` through the same mapping, and the provider create
+//! and edit routes accept either form and store the registry's own id. `/api/models/machines`
+//! (administrators) keeps the registry's ids.
+//!
+//! The session gate comes first (401, and the CSRF refusal where it applies), then `aiProviders`
+//! off is `404 not found`, so a signed-out caller cannot tell the flag's state; any method but GET:
+//! 405.
 
 use crate::inference_machines::{self as registry, HostIdentity};
 use crate::{identity, reply, App};
@@ -31,18 +44,41 @@ fn answer(status: u16, body: &Value) -> Response<Body> {
 /// A display name that is not an address, or none.
 pub(crate) fn plain_name(raw: &str) -> Option<String> {
     let name = registry::sanitize_hostname(raw)?;
-    let addressy = name.contains("://")
-        || name.parse::<std::net::IpAddr>().is_ok()
-        || name.parse::<std::net::SocketAddr>().is_ok()
-        || name
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::Ipv6Addr>()
-            .is_ok()
-        || name
-            .rsplit_once(':')
-            .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+    let addressy = name
+        .chars()
+        .any(|c| matches!(c, '.' | ':' | '%' | '/' | '@' | '[' | ']'))
+        || name.bytes().all(|b| b.is_ascii_digit())
+        || hex_number(&name);
     (!addressy).then_some(name)
+}
+
+/// `0x…` with hex digits only: a number an address parser would take as an IPv4 address.
+fn hex_number(s: &str) -> bool {
+    s.strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Whether a machine id is safe to show as it is (see the module notes).
+fn plain_id(raw: &str) -> bool {
+    (1..=64).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && raw.bytes().any(|b| b.is_ascii_alphabetic())
+        && !hex_number(raw)
+}
+
+/// The id members see for a machine: the id itself, or an opaque stable `m-<12 hex>` when the id
+/// could read as an address.
+pub(crate) fn public_machine_id(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    if plain_id(raw) {
+        return raw.to_owned();
+    }
+    let digest = Sha256::digest(raw.as_bytes());
+    let hex: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    format!("m-{hex}")
 }
 
 /// The member view of the machines, from the registry state and the host identity.
@@ -70,15 +106,12 @@ pub(crate) fn machines_view(state: &Value, id: &HostIdentity) -> Value {
             .as_str()
             .and_then(plain_name)
             .unwrap_or_else(|| "Machine".to_owned());
-        machines.push(json!({"id": mid, "name": name, "roles": ["engine"]}));
+        machines.push(json!({"id": public_machine_id(mid), "name": name, "roles": ["engine"]}));
     }
     json!({ "machines": machines })
 }
 
 pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
-    if !app.config.ai_providers {
-        return answer(404, &json!({"error": "not found"}));
-    }
     let method = req.method().clone();
     let (parts, _body) = req.into_parts();
     let creds = identity::creds_of(&parts);
@@ -88,6 +121,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
         Ok(Ok(_)) => {}
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
+    }
+    // After the session gate, so a signed-out caller cannot probe the flag (401 either way).
+    if !app.config.ai_providers {
+        return answer(404, &json!({"error": "not found"}));
     }
     if method != Method::GET && method != Method::HEAD {
         let mut res = answer(405, &json!({"error": "Method not allowed"}));
@@ -124,8 +161,9 @@ mod tests {
 
     #[test]
     fn a_name_that_reads_as_an_address_is_not_a_name() {
-        assert_eq!(plain_name("MS02").as_deref(), Some("MS02"));
-        assert_eq!(plain_name("daserver.lan").as_deref(), Some("daserver.lan"));
+        for name in ["MS02", "daserver", "Big box (spare)", "gpu-node_2"] {
+            assert_eq!(plain_name(name).as_deref(), Some(name));
+        }
         for addr in [
             "10.69.0.133",
             "10.69.0.133:18000",
@@ -133,16 +171,55 @@ mod tests {
             "fe80::1",
             "[::1]:80",
             "engine.lan:8080",
+            // Review round 2 (noevia-rs#958): FQDNs, short, numeric and trailing-dot IPv4, and
+            // zone-scoped IPv6.
+            "daserver.lan",
+            "box.local",
+            "nas.home",
+            "svc.internal",
+            "example.com",
+            "10.69.133",
+            "167772161",
+            "0x0a000001",
+            "10.0.0.1.",
+            "fe80::1%eth0",
+            "box%25",
+            "::",
+            "user@host",
         ] {
             assert_eq!(plain_name(addr), None, "{addr}");
         }
     }
 
     #[test]
+    fn an_id_that_could_read_as_an_address_is_listed_opaque_and_stable() {
+        for id in ["web", "engine", "m_0123456789ab", "ms02", "box-2"] {
+            assert_eq!(public_machine_id(id), id);
+        }
+        for id in [
+            "10.0.0.9",
+            "167772161",
+            "0x0a000001",
+            "fe80::1%eth0",
+            "daserver.lan",
+            "10.0.0.1.",
+            "",
+        ] {
+            let public = public_machine_id(id);
+            assert!(public.starts_with("m-") && public.len() == 14, "{public}");
+            assert_eq!(public, public_machine_id(id), "stable");
+            assert!(!public.contains(id) || id.is_empty(), "{public}");
+        }
+        assert_ne!(public_machine_id("10.0.0.9"), public_machine_id("10.0.0.8"));
+    }
+
+    #[test]
     fn the_view_holds_ids_names_and_roles_only() {
         let state = json!({"machines": [
             {"id": "ms02", "name": "MS02", "address": "http://10.69.0.133:18000"},
-            {"id": "box", "name": "10.0.0.9", "address": "http://10.0.0.9"}
+            {"id": "box", "name": "10.0.0.9", "address": "http://10.0.0.9"},
+            {"id": "10.0.0.7", "name": "fe80::1%eth0", "address": "http://10.0.0.7"},
+            {"id": "167772161", "name": "daserver.lan", "address": "http://10.0.0.1"}
         ]});
         let id = HostIdentity {
             web_name: "daserver".into(),
@@ -151,16 +228,25 @@ mod tests {
         };
         let v = machines_view(&state, &id);
         let text = v.to_string();
-        assert!(
-            !text.contains("10.69.0.133") && !text.contains("10.0.0.9"),
-            "{text}"
-        );
+        for leak in [
+            "10.69.0.133",
+            "10.0.0.9",
+            "10.0.0.7",
+            "167772161",
+            "fe80",
+            "eth0",
+            ".lan",
+        ] {
+            assert!(!text.contains(leak), "{leak} in {text}");
+        }
         assert_eq!(
             v,
             json!({"machines": [
                 {"id": "web", "name": "daserver", "roles": ["web"]},
                 {"id": "ms02", "name": "MS02", "roles": ["engine"]},
-                {"id": "box", "name": "Machine", "roles": ["engine"]}
+                {"id": "box", "name": "Machine", "roles": ["engine"]},
+                {"id": public_machine_id("10.0.0.7"), "name": "Machine", "roles": ["engine"]},
+                {"id": public_machine_id("167772161"), "name": "Machine", "roles": ["engine"]}
             ]})
         );
     }
