@@ -420,6 +420,12 @@ fn limited<T>(limits: &Mutex<RateLimit>, f: impl FnOnce(&mut RateLimit) -> T) ->
 /// core `executeMcpToolCall(name, args, signal, serverId)` from the routed server on (see the module docs).
 pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request) -> Answer {
     let name = req.name.as_str();
+    // noevia-rs#963 (privacy): a web egress tool of an account whose relayed turn has the Web chip OFF is
+    // never sent (web_chip_turns.rs); core and the native executor both call through here.
+    if let Some(text) = crate::web_chip_turns::refused(&req.user, name) {
+        eprintln!("[tools] {name} not run: the Web chip is off for this turn");
+        return Answer::plain(text);
+    }
     // core `new Map(MCP_SERVERS.map(...))`: of two servers with one id, the later wins. The live list never
     // holds two (a directory server cannot take an operator server's id, #2535: `with_directory`).
     let servers = b.servers().await;

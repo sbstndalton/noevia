@@ -208,15 +208,49 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
 /// noevia-rs#912/#924: the composer's Web chip is ON for this turn: `body.webChip` when the client
 /// sends it; an older client sends `turnToolboxes: ["web-search"]` only while the chip is ON.
 fn chip_on(t: &ToolTurn<'_>) -> bool {
-    t.web_chip.unwrap_or_else(|| {
-        matches!(t.turn_toolboxes, JValue::Arr(ids)
+    web_chip_on(t.web_chip, t.turn_toolboxes)
+}
+
+/// [`chip_on`] from the body's own fields: `webChip` when a boolean, else whether an older client's
+/// `turnToolboxes` picked the web search box.
+fn web_chip_on(web_chip: Option<bool>, turn_toolboxes: &JValue) -> bool {
+    web_chip.unwrap_or_else(|| {
+        matches!(turn_toolboxes, JValue::Arr(ids)
             if ids.iter().any(|id| id.as_str() == Some(tools_mode::WEB_SEARCH_BOX)))
     })
+}
+
+/// noevia-rs#963 (privacy): the web egress boxes ([`tools_mode::WEB_EGRESS_BOXES`]) a turn must not
+/// reach, from its body alone: none while the Web chip is ON ([`chip_on`]'s rule: `webChip`, or an
+/// older client's `turnToolboxes` pick), otherwise every one the message does not `@` mention (the
+/// one exception [`request_toolboxes`] keeps). `offers(box, name)`: box `box` offers tool `name`.
+/// For a turn this front does not prepare itself (it goes to core, which reads no chip), so the
+/// front refuses those boxes' calls while the turn runs.
+pub fn web_egress_off(
+    web_chip: Option<bool>,
+    turn_toolboxes: &JValue,
+    message: &str,
+    offers: &dyn Fn(&str, &str) -> bool,
+) -> Vec<&'static str> {
+    if web_chip_on(web_chip, turn_toolboxes) {
+        return Vec::new();
+    }
+    tools_mode::WEB_EGRESS_BOXES
+        .into_iter()
+        .filter(|id| !mentions(message, id, &|name| offers(id, name)))
+        .collect()
 }
 
 /// The message names box `id`, or one of its tools, as an `@` mention: the web client's
 /// `mentionedTools` (`/(?:^|\s)@([A-Za-z0-9_.-]+)/g`), also accepting the box id itself.
 fn mentioned(message: &str, id: &str, boxes: &[Toolbox]) -> bool {
+    mentions(message, id, &|name| {
+        boxes.iter().any(|b| b.id == id && b.offers(name))
+    })
+}
+
+/// [`mentioned`] with the box's tools as `offers(name)`.
+fn mentions(message: &str, id: &str, offers: &dyn Fn(&str) -> bool) -> bool {
     let name_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
     let mut prev_space = true;
     let mut rest = message;
@@ -225,9 +259,7 @@ fn mentioned(message: &str, id: &str, boxes: &[Toolbox]) -> bool {
         if c == '@' && prev_space {
             let end = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
             let name = &rest[..end];
-            if !name.is_empty()
-                && (name == id || boxes.iter().any(|b| b.id == id && b.offers(name)))
-            {
+            if !name.is_empty() && (name == id || offers(name)) {
                 return true;
             }
         }
