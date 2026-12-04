@@ -929,3 +929,41 @@ fn the_storage_projection_drops_user_information() {
         Some("nextcloud".into())
     );
 }
+
+/// #922 F3: an account routing setting that cannot be read is an error, never "unset", so R2 cannot be skipped (the
+/// egress frame is then refused in `setup`); a missing setting is unset and a stored one is read.
+#[test]
+fn unreadable_routing_setting_is_not_unset() {
+    let dir = tempfile::tempdir().unwrap();
+    let user_dir = dir.path().join("users").join(USER);
+    std::fs::create_dir_all(&user_dir).unwrap();
+    let file = user_dir.join(server_routing_mode::FILE);
+    // The setting is a directory: the store cannot read it.
+    std::fs::create_dir(&file).unwrap();
+    let got = format!("{:?}", routing_cloud_provider(dir.path(), USER));
+    assert!(
+        got.starts_with("Err("),
+        "an unreadable setting read as {got}"
+    );
+    // No data folder at all.
+    let gone = dir.path().join("qa-missing");
+    let got = format!("{:?}", routing_cloud_provider(&gone, USER));
+    assert!(
+        got.starts_with("Err("),
+        "a missing data folder read as {got}"
+    );
+    std::fs::remove_dir(&file).unwrap();
+    assert_eq!(
+        format!("{:?}", routing_cloud_provider(dir.path(), USER)),
+        "Ok(None)"
+    );
+    std::fs::write(
+        &file,
+        r#"{"mode":"cloud","cloud":{"providerId":"qa-provider"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        format!("{:?}", routing_cloud_provider(dir.path(), USER)),
+        r#"Ok(Some("qa-provider"))"#
+    );
+}

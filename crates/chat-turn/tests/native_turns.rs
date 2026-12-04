@@ -3598,6 +3598,52 @@ fn missing_egress_frame_fails_closed() {
     }
 }
 
+/// #922 F4: `prepared.egress` carries exactly the keys core's `egressFacts` sends. Every recorded frame (and core's
+/// exact shape) is read; one key more, whatever its name or value, refuses the frame (P02).
+#[test]
+fn egress_frame_keys_are_exactly_cores() {
+    let keys = [
+        "routeCloud",
+        "hybridUngranted",
+        "privateStripped",
+        "privateTools",
+        "publicTools",
+    ];
+    let JValue::Arr(cases) = egress_fixture().get("cases") else {
+        panic!("no cases")
+    };
+    let mut seen = 0;
+    for case in cases {
+        let frame = case.get("handoff").get("prepared");
+        let JValue::Obj(items) = frame.get("egress") else {
+            continue;
+        };
+        let names: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names.len(), keys.len(), "{names:?}");
+        assert!(names.iter().all(|k| keys.contains(k)), "{names:?}");
+        assert!(Prepared::read(frame).unwrap().egress.is_some());
+        seen += 1;
+    }
+    assert!(seen > 0, "no recorded egress frame");
+    let frame = egress_case("egress_external_diary_search")
+        .get("handoff")
+        .get("prepared")
+        .clone();
+    let core = r#"{"routeCloud":true,"hybridUngranted":true,"privateStripped":true,"privateTools":["read_project_file"],"publicTools":["web_search"]}"#;
+    let f = with(&frame, "egress", wtf16::parse(core).unwrap());
+    assert!(Prepared::read(&f).unwrap().egress.is_some(), "core's shape");
+    for extra in [
+        r#""routeCloudOverride":true"#,
+        r#""allowPrivate":false"#,
+        r#""":null"#,
+        r#""RouteCloud":false"#,
+    ] {
+        let bad = format!("{},{extra}}}", core.trim_end_matches('}'));
+        let f = with(&frame, "egress", wtf16::parse(&bad).unwrap());
+        assert!(Prepared::read(&f).is_err(), "{bad}");
+    }
+}
+
 /// #844 must-fail-before 10: an off-box reply is never titled, even from a frame that says titles are on.
 #[test]
 fn no_title_off_box() {
