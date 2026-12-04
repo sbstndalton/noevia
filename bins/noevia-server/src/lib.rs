@@ -177,6 +177,8 @@ pub mod provider_key;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_models_routes;
 #[cfg(feature = "rust-storage-reads")]
+pub(crate) mod provider_probe;
+#[cfg(feature = "rust-storage-reads")]
 pub mod provider_reseal;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_routes;
