@@ -182,6 +182,13 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
     selected
 }
 
+/// noevia-rs#912: the composer's Web chip is ON for this turn. The web client sends
+/// `turnToolboxes: ["web-search"]` only while the chip is ON and nothing while it is OFF.
+fn web_chip(turn_toolboxes: &JValue) -> bool {
+    matches!(turn_toolboxes, JValue::Arr(ids)
+        if ids.iter().any(|id| id.as_str() == Some(tools_mode::WEB_SEARCH_BOX)))
+}
+
 /// The boxes a turn carries before routing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Selection {
@@ -235,6 +242,7 @@ pub fn select(t: &ToolTurn<'_>) -> Selection {
                 ready: t.automatic_ready,
                 private_data: t.local,
                 carried: &carried,
+                web_chip: web_chip(t.turn_toolboxes),
             },
         );
     }

@@ -26,7 +26,10 @@ use crate::toolboxes::Toolbox;
 /// `MAX_ADDED`: boxes Automatic adds to one turn at most.
 pub const MAX_ADDED: usize = 3;
 /// `PUBLIC_BOXES`: boxes holding no user data; Automatic may add them for any provider.
-pub const PUBLIC_BOXES: [&str; 2] = ["web-search", "offline-wikipedia"];
+pub const PUBLIC_BOXES: [&str; 2] = [WEB_SEARCH_BOX, "offline-wikipedia"];
+/// The web search box: its tools send the user's words off this box, so Automatic adds or carries
+/// it only on a turn whose composer Web chip is ON (noevia-rs#912).
+pub const WEB_SEARCH_BOX: &str = "web-search";
 /// `CLOUD_SAFE_BOXES`, `PRIVATE_CORE_TOOLS`, `HEALTH_PUBLIC_BOXES` and `isPrivateDataBox`: one copy, in
 /// chat-egress (the executor's egress gate classifies the runtime catalogue with them, #887 R1).
 pub use chat_egress::{
@@ -300,6 +303,10 @@ pub struct Additions<'a> {
     pub private_data: bool,
     /// `carried`: [`carried_public_boxes`].
     pub carried: &'a [String],
+    /// noevia-rs#912: the composer's Web chip is ON for this turn (`body.turnToolboxes` names
+    /// [`WEB_SEARCH_BOX`]). Without it Automatic never adds or carries the web search box, so a
+    /// chip-OFF turn is never offered a search the tool gate could prefetch or require.
+    pub web_chip: bool,
 }
 
 /// `automaticEligible(box, ...)`.
@@ -343,6 +350,9 @@ pub fn automatic_additions(message: &str, a: &Additions<'_>) -> Vec<String> {
             break;
         }
         if a.base.iter().any(|b| b == id) || out.iter().any(|o| o == id) {
+            continue;
+        }
+        if id == WEB_SEARCH_BOX && !a.web_chip {
             continue;
         }
         // `new Map(boxes.map((b) => [b.id, b]))`: the last box of an id is the one checked.
@@ -536,6 +546,7 @@ mod tests {
                 ready: &ready,
                 private_data: false,
                 carried: &carried,
+                web_chip: false,
             },
         );
         assert!(!cloud_added.iter().any(|id| id == "diary"));
@@ -549,6 +560,7 @@ mod tests {
                 ready: &ready,
                 private_data: true,
                 carried: &carried,
+                web_chip: false,
             },
         );
         assert!(local_added.iter().any(|id| id == "diary"));
@@ -689,6 +701,7 @@ mod tests {
                 ready: &ready,
                 private_data: true,
                 carried: &[],
+                web_chip: false,
             },
         );
         assert_eq!(added.len(), MAX_ADDED);
