@@ -842,10 +842,16 @@ async fn node_off_stub() -> NodeOffStub {
     NodeOffStub { addr, hits, task }
 }
 
+/// Longer than any budget a wall-clock check could give the native GET (#926): the router is slow,
+/// as a busy engine or runner is, without the GET ever going near snapshot-demand.
+const SLOW_LISTING: Duration = Duration::from_millis(1600);
+
 struct RouterAndLoaderStub {
     addr: std::net::SocketAddr,
     models_body: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     scan_body: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// Set: the next `/models` listing is answered after [`SLOW_LISTING`] (and the flag cleared).
+    slow_listing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for RouterAndLoaderStub {
@@ -859,11 +865,12 @@ async fn router_and_loader_stub(models_json: &str, scan_json: &str) -> RouterAnd
     let addr = listener.local_addr().unwrap();
     let models_body = std::sync::Arc::new(std::sync::Mutex::new(Some(models_json.to_owned())));
     let scan_body = std::sync::Arc::new(std::sync::Mutex::new(Some(scan_json.to_owned())));
-    let (mb, sb) = (models_body.clone(), scan_body.clone());
+    let slow_listing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (mb, sb, slow) = (models_body.clone(), scan_body.clone(), slow_listing.clone());
     let task = tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let (mb, sb) = (mb.clone(), sb.clone());
+            let (mb, sb, slow) = (mb.clone(), sb.clone(), slow.clone());
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).await.unwrap_or(0);
@@ -876,6 +883,11 @@ async fn router_and_loader_stub(models_json: &str, scan_json: &str) -> RouterAnd
                     .next()
                     .and_then(|l| l.split_whitespace().nth(1))
                     .unwrap_or("");
+                if (path == "/models" || path == "/v1/models")
+                    && slow.swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    tokio::time::sleep(SLOW_LISTING).await;
+                }
                 let (status, body) = if path == "/models" || path == "/v1/models" {
                     match mb.lock().unwrap().clone() {
                         Some(b) => ("200 OK", b),
@@ -905,6 +917,7 @@ async fn router_and_loader_stub(models_json: &str, scan_json: &str) -> RouterAnd
         addr,
         models_body,
         scan_body,
+        slow_listing,
         task,
     }
 }
@@ -1116,7 +1129,7 @@ async fn native_mode_serves_get_put_and_clear_with_zero_node_calls_under_nodeoff
         )
     );
 
-    // GET: fast (no 2s demand stall, no snapshot-demand file), detects missingFile (`ghost`),
+    // GET: never waits for snapshot-demand, detects missingFile (`ghost`),
     // skips machineRoles (`fast`, `code`, `vision`), lists machineModels (`remote-only` with
     // roles ["code","vision"], excluding `alpha` which is in local catalogue).
     roles_file(
@@ -1124,16 +1137,26 @@ async fn native_mode_serves_get_put_and_clear_with_zero_node_calls_under_nodeoff
         A,
         r#"{"fast":"missing-but-on-machine","smart":"ghost","vision":"remote-only","code":"remote-only","creative":"creative-m"}"#,
     );
-    let started = std::time::Instant::now();
+    // #926: the only way a GET waits for snapshot-demand is `Demand::read`, and it touches the
+    // marker before it waits; with no marker yet, that touch always writes it (the positive control
+    // at the end shows the Node-backed GET doing so in this same data directory). So "no marker
+    // after the GET" proves "no demand wait", whatever the runner's load. A wall-clock budget did
+    // not: it also timed the session upkeep's fsync and the router and loader reads, which may be
+    // slow, as the injected slow listing is here.
+    assert!(
+        !marker(dir.path()).exists(),
+        "precondition: no snapshot-demand marker before the native GET"
+    );
+    stub.slow_listing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let got = call(addr_on, "GET", "/api/auto-roles", COOKIE_A).await;
     assert!(
-        started.elapsed() < Duration::from_millis(1500),
-        "native GET must not wait for snapshot-demand: {:?}",
-        started.elapsed()
+        !stub.slow_listing.load(std::sync::atomic::Ordering::SeqCst),
+        "the native GET reads the router listing, slowly this time"
     );
     assert!(
         !marker(dir.path()).exists(),
-        "native GET must not touch snapshot-demand"
+        "native GET must not touch or wait for snapshot-demand"
     );
     assert_eq!(
         (got.status, got.text.as_str()),
@@ -1190,6 +1213,19 @@ async fn native_mode_serves_get_put_and_clear_with_zero_node_calls_under_nodeoff
         node.hits.lock().unwrap().is_empty(),
         "native mode must make zero Node calls, saw: {:?}",
         *node.hits.lock().unwrap()
+    );
+    assert!(
+        !marker(dir.path()).exists(),
+        "no native GET touched snapshot-demand"
+    );
+
+    // Positive control for the marker check: the Node-backed GET (switch off) asks for the
+    // snapshot through snapshot-demand, and that writes the marker in this data directory.
+    let off_get = call(addr_off, "GET", "/api/auto-roles", COOKIE_A).await;
+    assert_eq!(off_get.status, 200);
+    assert!(
+        marker(dir.path()).exists(),
+        "the switch-off GET goes through snapshot-demand and writes its marker"
     );
 }
 

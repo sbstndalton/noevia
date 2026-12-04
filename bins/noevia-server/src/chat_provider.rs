@@ -87,6 +87,8 @@ pub const CLOUD_ROW: &str = "the frame's cloud row is not the account's routing 
 /// #844 R2 (noevia-rs#901): a frame naming no cloud route for the row the account routes to the cloud.
 pub const CLOUD_ROUTE_DENIED: &str =
     "the frame names no cloud route for the account's routing cloud provider";
+/// #922 F3: an egress frame whose account routing setting cannot be read (R2 could not be checked).
+pub const CLOUD_UNREAD: &str = "the account's routing cloud provider could not be read";
 /// #844 PR-B: why an egress turn has no gate (the turn is refused, never run ungated).
 pub const NO_CATALOGUE: &str = "the runtime tool catalogue could not be read or offers no tool";
 pub const UNSUPPORTED: &str =
@@ -114,8 +116,9 @@ pub struct Facts<'a> {
     /// #844 PR-B: whether this front named `egress-gate-v1` (the egress switch, as of the hand-off).
     pub egress_offered: bool,
     /// #844 PR-B: the account's routing cloud provider now (`routingModes.cloud.providerId`), read for every frame
-    /// with egress facts (`None`: not read, unset or unreadable). A cloud route's frame needs it to name the frame's
-    /// row; any other egress frame is refused when it names that row (R2).
+    /// with egress facts (`None`: not read or unset; an unreadable setting refuses the frame in [`setup`], #922 F3). A
+    /// cloud route's frame needs it to name the frame's row; any other egress frame is refused when it names that row
+    /// (R2).
     pub cloud_provider: Option<&'a str>,
 }
 
@@ -492,14 +495,21 @@ pub async fn setup(
         let (account, row) = read_facts(&accounts, &dir, &who, &id, &def, ai_providers);
         let keys = row.is_some().then(|| load_keys(&dir)).flatten();
         // #844 PR-B, R2: the account's routing cloud provider, for every frame with egress facts.
-        let cloud_provider = read_cloud
-            .then(|| routing_cloud_provider(&dir, &who))
-            .flatten();
+        let cloud_provider = if read_cloud {
+            routing_cloud_provider(&dir, &who)
+        } else {
+            Ok(None)
+        };
         (account, row, keys, cloud_provider)
     })
     .await;
     let Ok((account, row, keys, cloud_provider)) = read else {
         eprintln!("chat native: provider turn not run: its facts could not be read");
+        return Setup::Refused;
+    };
+    // #922 F3: an unreadable routing setting is not "unset": R2 could not be checked, so the egress frame is refused.
+    let Ok(cloud_provider) = cloud_provider else {
+        eprintln!("chat native: provider turn not run: {CLOUD_UNREAD}");
         return Setup::Refused;
     };
     let origins = member_origins();
@@ -560,13 +570,14 @@ pub async fn setup(
 }
 
 /// #844 PR-B: the account's routing cloud provider (`routingModes.cloud.providerId` as the routing-mode store
-/// normalizes it); `None` when unset or unreadable.
-fn routing_cloud_provider(data_dir: &Path, user: &str) -> Option<String> {
-    let root = server_routing_mode::storage::Root::open(data_dir).ok()?;
-    let setting = root
-        .read(user, &std::sync::atomic::AtomicBool::new(false))
-        .ok()?;
-    Some(setting.provider).filter(|p| !p.is_empty())
+/// normalizes it); `Ok(None)` when unset, `Err` when the setting cannot be read (#922 F3: never read as unset).
+fn routing_cloud_provider(
+    data_dir: &Path,
+    user: &str,
+) -> Result<Option<String>, server_routing_mode::storage::Fault> {
+    let root = server_routing_mode::storage::Root::open(data_dir)?;
+    let setting = root.read(user, &std::sync::atomic::AtomicBool::new(false))?;
+    Ok(Some(setting.provider).filter(|p| !p.is_empty()))
 }
 
 /// #844 PR-B: the account's storage projection for the egress gate, read on a blocking thread without its

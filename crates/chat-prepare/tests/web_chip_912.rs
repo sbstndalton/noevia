@@ -82,6 +82,7 @@ fn run(message: &str, history: &[Entry], chip_on: bool) -> Turn {
         message,
         history,
         turn_toolboxes: &chips,
+        web_chip: None,
         compact_only: false,
         boxes: &boxes,
         connected: &[],

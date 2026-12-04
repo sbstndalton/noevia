@@ -2186,6 +2186,9 @@ async fn serve(
             message,
             history: &mapped_history,
             turn_toolboxes: body.get("turnToolboxes"),
+            // noevia-rs#924: the composer's Web chip (`webChip`, a boolean the web client sends on every
+            // turn). OFF removes every web box, even a saved one; missing or not a boolean = an older client.
+            web_chip: body.get("webChip").as_bool(),
             compact_only: compact,
             boxes: &cat.boxes,
             connected: &connected,
