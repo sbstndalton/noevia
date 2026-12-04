@@ -659,7 +659,7 @@ export const PT_BR_ENGINE: Record<EngineKey, string> = {
   "ai.slots.help.design_3d": "Cria modelos 3D quando uma ferramenta pede.",
   "ai.slots.name.cloud_frontier": "Excedente na nuvem",
   "ai.slots.help.cloud_frontier": "Uma conta na nuvem para excedente e planejamento. Desligada até você definir.",
-  "ai.slots.problem.provider_missing": "O provedor escolhido não existe mais.",
+  "ai.slots.problem.provider_missing": "O provedor deste espaço foi removido ou não está disponível para você. Escolha outro.",
   "ai.slots.problem.provider_disabled": "O provedor escolhido está desligado.",
   "ai.slots.problem.model_missing": "O modelo escolhido não está mais nesse provedor.",
   "ai.slots.problem.device_unavailable": "O motor não oferece esse local agora, então o chat pula este espaço e usa a lista de repasse.",
@@ -686,4 +686,5 @@ export const PT_BR_ENGINE: Record<EngineKey, string> = {
   "ai.slots.cancel": "Cancelar",
   "ai.slots.saveAnyway": "Salvar mesmo assim",
   "ai.slots.chooseLane": "Escolher onde roda",
+  "ai.slots.chooseProvider": "Escolher um provedor",
 };

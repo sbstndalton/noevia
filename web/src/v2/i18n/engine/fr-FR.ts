@@ -659,7 +659,7 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "ai.slots.help.design_3d": "Crée des modèles 3D quand un outil le demande.",
   "ai.slots.name.cloud_frontier": "Débordement vers le cloud",
   "ai.slots.help.cloud_frontier": "Un compte cloud pour le débordement et la planification. Désactivé tant que vous ne le définissez pas.",
-  "ai.slots.problem.provider_missing": "Le fournisseur choisi n’existe plus.",
+  "ai.slots.problem.provider_missing": "Le fournisseur de cet emplacement a été retiré ou ne vous est pas accessible. Choisissez-en un autre.",
   "ai.slots.problem.provider_disabled": "Le fournisseur choisi est désactivé.",
   "ai.slots.problem.model_missing": "Le modèle choisi n’est plus chez ce fournisseur.",
   "ai.slots.problem.device_unavailable": "Le moteur ne propose pas cet emplacement pour le moment, donc le chat l’ignore et utilise la liste de relais.",
@@ -686,4 +686,5 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "ai.slots.cancel": "Annuler",
   "ai.slots.saveAnyway": "Enregistrer quand même",
   "ai.slots.chooseLane": "Choisir où il s’exécute",
+  "ai.slots.chooseProvider": "Choisir un fournisseur",
 };

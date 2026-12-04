@@ -427,6 +427,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.countSaved.other": "{count} uppgifter sparade",
   "projects.code.needLook": "Vissa behöver en titt",
   "projects.code.noTasks": "Inga uppgifter än. Beskriv en ovan. Dess gren stannar kvar i repositoriet när den är klar.",
+  "projects.code.noTasksMember": "Inga uppgifter än. När en administratör startar en visas den här.",
   "projects.code.stopTitle": "Stoppa den här uppgiften?",
   "projects.code.stopBody": "Assistenten stoppar nu. Arbete den redan sparat på sin gren stannar kvar i repositoriet, men det den höll på med blir ofullbordat, och en fråga som väntar på ditt svar nekas.",
   "projects.code.keepRunning": "Låt den fortsätta",

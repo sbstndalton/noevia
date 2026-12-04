@@ -348,6 +348,33 @@ test('a problem code this screen does not know (or a non-text entry) reads as a 
   });
 });
 
+test('provider_missing with providerId and modelId null (noevia-rs#902): one clear notice with "Choose a provider", not a never-configured slot; provider_disabled keeps its ids and box', async () => {
+  const body = adminBody();
+  Object.assign(body.slots.find((r) => r.slot === 'creative'), { providerId: null, driver: null, modelId: null, modelKnown: null, problems: ['provider_missing'] });
+  Object.assign(body.slots.find((r) => r.slot === 'fast_worker'), { problems: ['provider_disabled'] });
+  await withDom(server, { role: 'admin', hash: '#/ai/who', handler: makeHandler({ slots: () => body }) }, async (d) => {
+    await openAiWho(d);
+    await d.waitFor(() => d.qa('[data-slot-row]').length === 9, { what: 'nine slot rows' });
+    const row = d.q('[data-slot-row="creative"]');
+    const notices = row.querySelectorAll('[data-slot-provider-missing]');
+    assert.equal(notices.length, 1, 'one notice');
+    assert.equal(row.querySelectorAll('[data-slot-problem="provider_missing"]').length, 1, 'the sentence once');
+    assert.match(notices[0].textContent, /The provider for this slot was removed or isn't available to you\. Choose another\./);
+    assert.equal(!!row.querySelector('[data-slot-problems]'), false, 'not repeated in the other-problems box');
+    const choose = row.querySelector('[data-slot-choose-provider="creative"]');
+    assert.ok(choose, 'the choose action');
+    assert.equal(choose.textContent, 'Choose a provider');
+    await d.click(choose);
+    assert.ok(d.w.document.activeElement === d.q('[data-slot-provider="creative"]'), 'it moves to the provider picker');
+    // provider_disabled is unchanged: ids kept, its line in the problems box, no provider-missing notice.
+    const off = d.q('[data-slot-row="fast_worker"]');
+    assert.equal(d.q('[data-slot-provider="fast_worker"]').value, 'default');
+    assert.equal(d.q('[data-slot-model="fast_worker"]').value, 'model-b');
+    assert.ok(off.querySelector('[data-slot-problems] [data-slot-problem="provider_disabled"]'));
+    assert.equal(!!off.querySelector('[data-slot-provider-missing]'), false);
+  });
+});
+
 test('another refused save (400 kind_mismatch) still shows its own error line and no placement notice', async () => {
   await withDom(server, { role: 'admin', hash: '#/ai/who', handler: makeHandler({ put: () => json({ error: 'x', code: 'kind_mismatch', slot: 'code_rag', field: 'modelId' }, 400) }) }, async (d) => {
     await openAiWho(d);

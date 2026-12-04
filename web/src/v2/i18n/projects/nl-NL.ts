@@ -427,6 +427,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.countSaved.other": "{count} taken opgeslagen",
   "projects.code.needLook": "Sommige verdienen een blik",
   "projects.code.noTasks": "Nog geen taken. Beschrijf er hierboven een. De branch blijft in de repository staan als ze klaar is.",
+  "projects.code.noTasksMember": "Nog geen taken. Als een beheerder er een start, verschijnt die hier.",
   "projects.code.stopTitle": "Deze taak stoppen?",
   "projects.code.stopBody": "De assistent stopt nu. Werk dat al op zijn branch is opgeslagen, blijft in de repository staan, maar waar hij mee bezig was, blijft onaf, en een vraag die op jouw antwoord wacht, wordt geweigerd.",
   "projects.code.keepRunning": "Laten doorgaan",

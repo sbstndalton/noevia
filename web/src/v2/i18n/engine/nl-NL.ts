@@ -659,7 +659,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "ai.slots.help.design_3d": "Maakt 3D-modellen als een tool erom vraagt.",
   "ai.slots.name.cloud_frontier": "Overloop naar de cloud",
   "ai.slots.help.cloud_frontier": "Een cloudaccount voor overloop en planning. Uit tot je het instelt.",
-  "ai.slots.problem.provider_missing": "De gekozen provider is verdwenen.",
+  "ai.slots.problem.provider_missing": "De provider voor dit slot is verwijderd of niet beschikbaar voor jou. Kies een andere.",
   "ai.slots.problem.provider_disabled": "De gekozen provider staat uit.",
   "ai.slots.problem.model_missing": "Het gekozen model staat niet meer bij die provider.",
   "ai.slots.problem.device_unavailable": "De engine biedt die plaatsing nu niet aan, dus de chat slaat dit slot over en gebruikt de overdrachtslijst.",
@@ -686,4 +686,5 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "ai.slots.cancel": "Annuleren",
   "ai.slots.saveAnyway": "Toch opslaan",
   "ai.slots.chooseLane": "Kies waar het draait",
+  "ai.slots.chooseProvider": "Kies een provider",
 };

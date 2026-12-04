@@ -368,7 +368,10 @@ function AdminRow({ row, rows, draft, dirty, providers, statusById, state, devic
   const unavailable = canForce || problems.includes('device_unavailable');
   const conflict = problems.includes('device_conflict');
   const placement = [...(unavailable ? ['device_unavailable' as const] : []), ...(conflict ? ['device_conflict' as const] : [])];
-  const otherProblems = problems.filter((p) => p !== 'device_unavailable' && p !== 'device_conflict');
+  // A provider that is gone or not in this person's view comes back with providerId and modelId null (noevia-rs#902 redaction), so the pickers alone read
+  // like a never-configured slot. It is one notice with its way out (pick another provider); it is not repeated in the other-problems box.
+  const providerMissing = problems.includes('provider_missing');
+  const otherProblems = problems.filter((p) => p !== 'device_unavailable' && p !== 'device_conflict' && p !== 'provider_missing');
 
   return (
     <li data-slot-row={slot} className="flex min-w-0 flex-col gap-3 rounded-lg bg-surface p-4">
@@ -410,6 +413,21 @@ function AdminRow({ row, rows, draft, dirty, providers, statusById, state, devic
           {row.modelId && row.modelId === draft.modelId && row.modelKnown === false && <p className="text-xs text-fg-muted">{t('ai.slots.modelUnknown')}</p>}
         </div>
       </div>
+
+      {providerMissing && (
+        <div data-slot-provider-missing={slot} role="status" className="flex min-w-0 flex-col gap-2 rounded-md bg-warning/10 p-2.5 text-sm text-fg">
+          <p data-slot-problem="provider_missing" className="flex min-w-0 items-start gap-2">
+            <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" strokeWidth={2} />
+            <span className="min-w-0 break-words">{t('ai.slots.problem.provider_missing')}</span>
+          </p>
+          <div className="flex flex-wrap items-center gap-2 pl-6">
+            <Button type="button" size="sm" variant="secondary" data-slot-choose-provider={slot} disabled={disabled}
+              onClick={() => document.getElementById(`${id}-provider`)?.focus()}>
+              {t('ai.slots.chooseProvider')}
+            </Button>
+          </div>
+        </div>
+      )}
 
       {placement.length > 0 && (
         <div data-slot-unavailable={unavailable ? slot : undefined} data-slot-conflict={conflict ? slot : undefined} role={canForce ? 'alert' : 'status'}

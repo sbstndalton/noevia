@@ -217,7 +217,8 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
           </div>
           <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void load()}><RefreshCw /> {t('projects.code.refresh')}</Button>
         </div>
-        {state.tasks.length === 0 && <p className="py-4 text-center text-sm text-fg-subtle">{t('projects.code.noTasks')}</p>}
+        {/* R4-4: a member has no prompt above, so the empty list does not point at one. */}
+        {state.tasks.length === 0 && <p data-code-empty className="py-4 text-center text-sm text-fg-subtle">{t(canAct ? 'projects.code.noTasks' : 'projects.code.noTasksMember')}</p>}
         {state.tasks.map((task) => <CodeTaskCard key={task.id} task={task} busy={busy} onDecide={canAct ? decide : undefined} onStop={canAct ? setStopping : undefined} />)}
       </section>
 

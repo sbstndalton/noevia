@@ -56,7 +56,7 @@ test('a failed Space list is not kept: the next query asks again', async () => {
   await new Promise((r) => setImmediate(r));
   const result = await session.search('qa');
   assert.equal(n, 2);
-  assert.deepEqual(result, { hits: [], incomplete: false });
+  assert.deepEqual(result, { hits: [], spaces: [{ spaceId: 's0', name: 'QA space 0' }], incomplete: false });
   assert.equal(calls.pages.length, 1);
 });
 

@@ -58,7 +58,7 @@ import '../i18n/chat';
 import { useT, type Translate } from '../i18n';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { Badge } from '../components/ui/badge';
-import { sourceChips } from '../../shared/source-chips';
+import { sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi, type UiEvent } from '../genui/Renderer';
 import type { Message, Project, ToolCallView } from '../../shared/types';
 
@@ -110,10 +110,12 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
 function Stepper({ kind, index, count, onPick, disabled }: { kind: 'answer' | 'version'; index: number; count: number; onPick: (n: number) => void; disabled?: boolean }) {
   const t = useT();
   if (count < 2) return null;
+  // R5-2: the pager says what "2 / 2" means, to a screen reader (the group's name) and on hover.
+  const place = t(kind === 'answer' ? 'chat.stepper.answerOf' : 'chat.stepper.versionOf', { index: index + 1, count });
   return (
-    <span className="inline-flex items-center text-xs text-fg-subtle" role="group" aria-label={kind === 'answer' ? t('chat.stepper.answer') : t('chat.stepper.version')}>
+    <span className="inline-flex items-center text-xs text-fg-subtle" role="group" aria-label={place}>
       <Button variant="ghost" size="icon-sm" aria-label={kind === 'answer' ? t('chat.stepper.previousAnswer') : t('chat.stepper.previousVersion')} disabled={disabled || index <= 0} onClick={() => onPick(index - 1)}><ChevronLeft /></Button>
-      <span className="tabular-nums">{index + 1} / {count}</span>
+      <span className="tabular-nums" title={place}>{index + 1} / {count}</span>
       <Button variant="ghost" size="icon-sm" aria-label={kind === 'answer' ? t('chat.stepper.nextAnswer') : t('chat.stepper.nextVersion')} disabled={disabled || index >= count - 1} onClick={() => onPick(index + 1)}><ChevronRight /></Button>
     </span>
   );
@@ -234,12 +236,13 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
   const answers = answerCount(prev);
   const unfinished = useShowUnfinished();
   const [actionError, setActionError] = useState<string | null>(null);
+  const fileSources = project && m.sources && m.sources.length > 0 ? sourceChips(m.sources, project.files) : [];
+  const web = live ? [] : webSources(m.toolCalls);
   return (
     <div className="group flex flex-col gap-2" data-role="assistant">
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
       {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
-      {m.warning && <p className="text-sm text-warning">{m.warning}</p>}
       {m.coworkTask && <Later><TaskCard task={m.coworkTask} disabled={chat.streaming} onRetry={() => { if (prev) chat.rerunTask(prev.content, m.coworkTask!.repository); }} /></Later>}
       {m.routePending && (
         <div className="flex flex-col gap-2 rounded-md p-3 text-sm bg-warning/10">
@@ -261,13 +264,25 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
       {/* The cards are a front-end preview: a click is not sent to the assistant yet (POST /api/chat/ui-events), so the normal view does not offer them. */}
       {m.ui && !m.error && !unfinished && !m.content && <p className="text-sm text-fg-muted">{t('chat.ui.unavailable')}</p>}
       {m.ui && !m.error && unfinished && <GenUi uiId={m.ui.uiId} spec={m.ui.spec} fallback={m.content ? undefined : t('chat.ui.failed')} onEvent={onUiEvent} />}
-      {project && !m.error && m.sources && m.sources.length > 0 && (
+      {!m.error && (fileSources.length > 0 || web.length > 0) && (
         <div role="group" aria-label={t('chat.sources')} className="flex flex-wrap items-center gap-1.5 text-xs text-fg-subtle">
           <span aria-hidden>{t('chat.sources')}</span>
-          {sourceChips(m.sources, project.files).map((c) => (
+          {fileSources.map((c) => (
             <span key={c.file} title={c.snippet ? `${c.path}\n${c.snippet}` : c.path} className={cn('rounded-full px-2 py-0.5 text-fg-muted bg-field', c.available ? '' : 'line-through')}>{c.label}</span>
           ))}
+          {/* R5-3: the pages a web search read, as links; the full address is the tooltip. On a phone the chip keeps its size and grows only its hit area. */}
+          {web.map((w) => (
+            <a key={w.url} href={w.url} target="_blank" rel="noopener noreferrer" title={w.url} data-web-source data-tap="own" className="phone:tap rounded-full px-2 py-0.5 text-fg-muted no-underline bg-field hover:text-fg">{w.label}</a>
+          ))}
         </div>
+      )}
+      {/* R5-1: a note from the server about how this reply was made (thinking cut at its budget, tools off…) is a small notice after the answer,
+          never a line that reads as the answer's first sentence. */}
+      {m.warning && (
+        <p role="note" data-reply-notice className="flex items-start gap-1.5 text-xs text-fg-muted">
+          <Info aria-hidden className="mt-px size-3.5 shrink-0 text-warning" strokeWidth={1.75} />
+          <span className="min-w-0">{m.warning}</span>
+        </p>
       )}
       {m.error && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-sm text-danger bg-danger/10">
@@ -283,7 +298,8 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
         <div data-stopped={m.stopped ? 'true' : undefined} className="flex flex-wrap items-center gap-2 rounded-md bg-field px-3 py-2 text-sm text-fg-muted">
           <span className="flex flex-1 items-center gap-1.5">
             {m.stopped && <Square aria-hidden className="size-3 shrink-0 fill-current text-fg-subtle" />}
-            {m.stopped ? t('chat.stoppedByYou') : t('chat.interrupted.note')}
+            {/* Round 1 bug 5: a reply stopped before any text says so plainly instead of leaving an empty bubble. */}
+            {m.stopped ? t(m.content ? 'chat.stoppedByYou' : 'chat.stoppedBeforeAnswer') : t('chat.interrupted.note')}
           </span>
           <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.interrupted.retry')}</Button>
           {m.content && <Button size="sm" variant="secondary" onClick={chat.continueReply}><Play /> {t('chat.interrupted.continue')}</Button>}
@@ -599,12 +615,15 @@ export function ChatSurface() {
               <Column className="flex flex-col gap-6 py-8">
                 {chat.loading && <p className="text-sm text-fg-subtle">{t('chat.loadingChat')}</p>}
                 {(() => {
-                  let lastUserIndex = -1;
-                  for (let k = messages.length - 1; k >= 0; k--) if (messages[k].role === 'user') { lastUserIndex = k; break; }
+                  // C17: the filing suggestion belongs to the first message, the one it was made from: it shows once, under that message, and
+                  // does not move down with every new turn (Round 1 friction). It waits while that first reply is stopped with no text.
+                  const firstUserIndex = messages.findIndex((x) => x.role === 'user');
+                  const firstReply = messages[firstUserIndex + 1];
+                  const firstReplyEmptyStop = !!firstReply && firstReply.role === 'assistant' && !!firstReply.stopped && !firstReply.content;
                   return messages.map((m, i) => m.role === 'user' ? (
                     <div key={m.id} className="@container flex flex-col gap-3">
                       <UserMessage m={m} chat={chat} />
-                      {i === lastUserIndex && framing && frame.drafts[chatId] && (
+                      {i === firstUserIndex && !firstReplyEmptyStop && framing && frame.drafts[chatId] && (
                         <FrameChips draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
                           onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
                       )}

@@ -658,7 +658,7 @@ export const EN_GB_ENGINE = {
   "ai.slots.help.design_3d": "Makes 3D models when a tool asks for one.",
   "ai.slots.name.cloud_frontier": "Cloud overflow",
   "ai.slots.help.cloud_frontier": "A cloud account for overflow and planning. Off until you set it.",
-  "ai.slots.problem.provider_missing": "The chosen provider is gone.",
+  "ai.slots.problem.provider_missing": "The provider for this slot was removed or isn't available to you. Choose another.",
   "ai.slots.problem.provider_disabled": "The chosen provider is turned off.",
   "ai.slots.problem.model_missing": "The chosen model is no longer on that provider.",
   "ai.slots.problem.device_unavailable": "The engine does not offer that placement right now, so chat skips this slot and uses the hand-over list instead.",
@@ -685,5 +685,6 @@ export const EN_GB_ENGINE = {
   "ai.slots.cancel": "Cancel",
   "ai.slots.saveAnyway": "Save anyway",
   "ai.slots.chooseLane": "Choose where it runs",
+  "ai.slots.chooseProvider": "Choose a provider",
 };
 export type EngineKey = keyof typeof EN_GB_ENGINE;

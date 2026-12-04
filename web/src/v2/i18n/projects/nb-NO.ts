@@ -427,6 +427,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.countSaved.other": "{count} oppgaver lagret",
   "projects.code.needLook": "Noen trenger et blikk",
   "projects.code.noTasks": "Ingen oppgaver ennå. Beskriv en ovenfor. Grenen blir liggende i repositoriet når den er ferdig.",
+  "projects.code.noTasksMember": "Ingen oppgaver ennå. Når en administrator starter en, vises den her.",
   "projects.code.stopTitle": "Stoppe denne oppgaven?",
   "projects.code.stopBody": "Assistenten stopper nå. Arbeid den allerede har lagret på grenen sin, blir liggende i repositoriet, men det den holdt på med, blir uferdig, og et spørsmål som venter på svaret ditt, avvises.",
   "projects.code.keepRunning": "La den kjøre",

@@ -16,7 +16,7 @@ import {
 import { useActiveTasks } from '../data/active-tasks';
 import { useEngineStats } from '../data/engine-status';
 import { useAreas } from '../data/areas';
-import { createPageSearchSession, type PageHit, type PageSearchSession } from '../../shared/space-page-search';
+import { createPageSearchSession, type PageHit, type PageSearchSession, type SpaceHit } from '../../shared/space-page-search';
 import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
 import { searchChatText } from '../../shared/api';
@@ -27,7 +27,7 @@ import { hasTag, tagTree, type TagNode } from '../../shared/chat-organise';
 import { parseSidebarQuery } from '../../shared/sidebar-search';
 import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
-import { go, goPath, useSubroute, useSurface, type Surface } from './routes';
+import { currentRoute, go, goPath, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { quickActionVisible, surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
@@ -266,6 +266,15 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const [searchFailed, setSearchFailed] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ChatRow | null>(null);
+  // R4-1: leave a deleted chat only once its DELETE has settled, and only if it is still the open one, so no navigation runs while the write is in
+  // flight. A refused delete keeps the chat open (the workspace error says why).
+  const removeChat = (c: ChatRow) => deleteChat(c).then(() => {
+    const now = currentRoute();
+    if (now.surface === 'chat' && now.sub === c.id) go('chat');
+  }, () => undefined);
+  // R4-2: a chat unarchived from the archived list comes back to the main list, scrolled into view and marked for a moment, so it is not lost below the fold.
+  const [restored, setRestored] = useState<string | null>(null);
+  const listRef = useRef<HTMLElement>(null);
   const framing = useFeature('chatFraming').on;
   const [openTags, setOpenTags] = useState<Record<string, boolean>>({});
   const [tagsClosed, setTagsClosed] = useState(false);
@@ -288,6 +297,13 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   useEffect(() => { if (query !== null && focusSearch.current) { searchRef.current?.focus(); focusSearch.current = false; } }, [query]);
 
   const patch = (c: ChatRow, p: Partial<ChatRow>) => { void patchChat(c, p).catch(() => undefined); };
+  const unarchive = (c: ChatRow) => {
+    patch(c, restorePatch());
+    setShowArchived(false);
+    setQuery(null);
+    if (activeOnly && !isActive(c)) setActiveOnly(false);
+    setRestored(c.id);
+  };
   const q = query?.trim().toLowerCase() ?? '';
   // C19: with chat organising on, `#tag` words filter by the chat's tags (a parent tag also matches the tags under it); the rest is the usual text match.
   const parsed = framing ? parseSidebarQuery(query ?? '') : { tags: [] as string[], text: q };
@@ -312,6 +328,14 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const pinned = visible.filter((c) => c.pinned);
   const rest = visible.filter((c) => !c.pinned);
   const archivedCount = rows.filter((c) => c.archived).length;
+  // The restored row appears once its list save lands; then it is scrolled to and keeps its mark for a few seconds.
+  const restoredShown = !!restored && !showArchived && visible.some((c) => c.id === restored && !c.archived);
+  useEffect(() => {
+    if (!restoredShown || !restored) return undefined;
+    listRef.current?.querySelector<HTMLElement>(`[data-chat-row="${CSS.escape(restored)}"]`)?.scrollIntoView({ block: 'nearest' });
+    const id = window.setTimeout(() => setRestored(null), 4000);
+    return () => window.clearTimeout(id);
+  }, [restoredShown, restored]);
   const tags = framing ? tagTree(rows) : [];
   // C22: besides chats, typed text finds the places Noevia has, Settings pages (by name or task word) and files in the person's projects.
   const navFacts = useNavFacts();
@@ -322,17 +346,19 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const spacesOn = useAreas().spaces;
   const pageSearch = useRef<PageSearchSession | null>(null);
   const [pageHits, setPageHits] = useState<PageHit[]>([]);
+  const [spaceHits, setSpaceHits] = useState<SpaceHit[]>([]);
   const wantPages = spacesOn && !tagQuery && !showArchived && textQuery.length >= 2;
   useEffect(() => {
-    if (!wantPages) { setPageHits([]); if (textQuery.length < 2) pageSearch.current?.clear(); return; }
+    if (!wantPages) { setPageHits([]); setSpaceHits([]); if (textQuery.length < 2) pageSearch.current?.clear(); return; }
     const control = new AbortController();
-    const id = window.setTimeout(() => { (pageSearch.current ??= createPageSearchSession()).search(textQuery, control.signal).then((r) => { if (!control.signal.aborted) setPageHits(r.hits); }).catch(() => undefined); }, 350);
+    const id = window.setTimeout(() => { (pageSearch.current ??= createPageSearchSession()).search(textQuery, control.signal).then((r) => { if (!control.signal.aborted) { setPageHits(r.hits); setSpaceHits(r.spaces); } }).catch(() => undefined); }, 350);
     return () => { window.clearTimeout(id); control.abort(); };
   }, [wantPages, textQuery]);
   const openDestination = (d: (typeof destinations)[number]) => { if (d.kind === 'place') go(d.id); else window.location.hash = `/settings/${d.slug}`; };
 
   const row = (c: ChatRow) => (
-    <div key={c.id} className={cn(LIST_ROW, 'phone:min-h-touch pr-1 text-fg-muted')}>
+    <div key={c.id} data-chat-row={c.id} data-restored={restoredShown && restored === c.id ? '' : undefined}
+      className={cn(LIST_ROW, 'phone:min-h-touch pr-1 text-fg-muted', restoredShown && restored === c.id && 'bg-selected text-fg')}>
       {renaming === c.id ? (
         <input
           autoFocus
@@ -368,14 +394,14 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
         onRename={() => setRenaming(c.id)}
         onMove={(projectId) => { void moveChat(c, projectId).catch(() => undefined); }}
         onExport={() => { void downloadChatExport(c.id).catch((e) => window.alert(plainError(e, t('rail.exportFailed')))); }}
-        onArchive={() => patch(c, c.archived ? restorePatch() : archivePatch())}
+        onArchive={() => (c.archived ? unarchive(c) : patch(c, archivePatch()))}
         onDelete={() => setConfirmDelete(c)}
       />
     </div>
   );
 
   return (
-    <section aria-label={t('rail.allChats')} className="flex flex-col gap-0.5">
+    <section ref={listRef} aria-label={t('rail.allChats')} className="flex flex-col gap-0.5">
       <SectionLabel
         trailing={
           <span className="flex items-center gap-0.5">
@@ -446,6 +472,16 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           ))}
         </div>
       )}
+      {wantPages && spaceHits.length > 0 && (
+        <div role="group" aria-label={surfaceLabel(t, 'spaces')} data-rail-space-hits className="flex flex-col gap-0.5 pb-1">
+          <span className="px-2 pt-1 text-xs text-fg-subtle">{surfaceLabel(t, 'spaces')}</span>
+          {spaceHits.map((h) => (
+            <button key={h.spaceId} type="button" onClick={() => goPath('spaces', h.spaceId)} className={cn(LIST_ROW, 'text-fg-muted')} title={h.name}>
+              <span className="min-w-0 flex-1 truncate text-left">{h.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {wantPages && pageHits.length > 0 && (
         <div role="group" aria-label={t('rail.pagesInSpaces')} className="flex flex-col gap-0.5 pb-1">
           <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.pagesInSpaces')}</span>
@@ -463,7 +499,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
       {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
       {visible.length === 0 && !error && (
-        <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t(destinations.length || fileMatches.length || (wantPages && pageHits.length) ? 'rail.noMatchSeeAbove' : 'rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
+        <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t(destinations.length || fileMatches.length || (wantPages && (pageHits.length || spaceHits.length)) ? 'rail.noMatchSeeAbove' : 'rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
       )}
       <button type="button" onClick={() => setShowArchived(!showArchived)} className={cn(LIST_ROW, 'text-xs text-fg-subtle')}>
         {showArchived ? <ArrowLeft className="size-3.5" strokeWidth={1.75} /> : <Archive className="size-3.5" strokeWidth={1.75} />}
@@ -477,7 +513,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { const c = confirmDelete; setConfirmDelete(null); if (c) { void deleteChat(c).catch(() => undefined); if (openId === c.id) go('chat'); } }}>{t('common.delete')}</AlertDialogAction>
+            <AlertDialogAction onClick={() => { const c = confirmDelete; setConfirmDelete(null); if (c) void removeChat(c); }}>{t('common.delete')}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

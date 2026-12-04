@@ -659,7 +659,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "ai.slots.help.design_3d": "Lager 3D-modeller når et verktøy ber om det.",
   "ai.slots.name.cloud_frontier": "Overløp til skyen",
   "ai.slots.help.cloud_frontier": "En skykonto for overløp og planlegging. Av til du angir den.",
-  "ai.slots.problem.provider_missing": "Den valgte leverandøren finnes ikke lenger.",
+  "ai.slots.problem.provider_missing": "Leverandøren for denne plassen er fjernet eller ikke tilgjengelig for deg. Velg en annen.",
   "ai.slots.problem.provider_disabled": "Den valgte leverandøren er slått av.",
   "ai.slots.problem.model_missing": "Den valgte modellen finnes ikke lenger hos leverandøren.",
   "ai.slots.problem.device_unavailable": "Motoren tilbyr ikke den plasseringen akkurat nå, så chatten hopper over denne plassen og bruker overleveringslisten.",
@@ -686,4 +686,5 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "ai.slots.cancel": "Avbryt",
   "ai.slots.saveAnyway": "Lagre likevel",
   "ai.slots.chooseLane": "Velg hvor den kjører",
+  "ai.slots.chooseProvider": "Velg en leverandør",
 };

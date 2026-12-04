@@ -427,6 +427,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.countSaved.other": "{count} attività salvate",
   "projects.code.needLook": "Alcune richiedono un’occhiata",
   "projects.code.noTasks": "Ancora nessuna attività. Descrivine una qui sopra. Il suo branch resta nel repository quando finisce.",
+  "projects.code.noTasksMember": "Ancora nessuna attività. Quando un amministratore ne avvia una, compare qui.",
   "projects.code.stopTitle": "Fermare questa attività?",
   "projects.code.stopBody": "L’assistente si ferma ora. Il lavoro già salvato sul suo branch resta nel repository, ma ciò che stava facendo resta incompiuto e una domanda in attesa della tua risposta viene rifiutata.",
   "projects.code.keepRunning": "Lascia in corso",

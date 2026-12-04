@@ -216,7 +216,7 @@ test('6. user turn Edit and re-run uses @container + hidden @md:inline while kee
   });
 });
 
-test('7. frame suggestion card renders only for the latest user turn', async () => {
+test('7. frame suggestion card renders once, under the first user turn it was made from (web#297 Round 1: it no longer moves down with each turn)', async () => {
   const sse = (...evs) => new Response(evs.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   const handler = (rel, method) => {
     if (rel === '/api/features') return { flags: { chatFraming: true } };
@@ -252,8 +252,8 @@ test('7. frame suggestion card renders only for the latest user turn', async () 
 
     const turns = d.qa('[data-role="user"]');
     assert.equal(acceptButtons().length, 1, 'only one suggestion card renders');
-    assert.equal([...turns[0].parentElement.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Accept'), false, 'first turn no longer has the suggestion card');
-    assert.equal([...turns[1].parentElement.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Accept'), true, 'latest turn holds the suggestion card');
+    assert.equal([...turns[0].parentElement.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Accept'), true, 'the first turn keeps the suggestion card');
+    assert.equal([...turns[1].parentElement.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Accept'), false, 'the latest turn does not take it');
   });
 });
 

@@ -659,7 +659,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "ai.slots.help.design_3d": "Skapar 3D-modeller när ett verktyg ber om det.",
   "ai.slots.name.cloud_frontier": "Överflöde till molnet",
   "ai.slots.help.cloud_frontier": "Ett molnkonto för överflöde och planering. Av tills du anger det.",
-  "ai.slots.problem.provider_missing": "Den valda leverantören finns inte längre.",
+  "ai.slots.problem.provider_missing": "Leverantören för den här platsen har tagits bort eller är inte tillgänglig för dig. Välj en annan.",
   "ai.slots.problem.provider_disabled": "Den valda leverantören är avstängd.",
   "ai.slots.problem.model_missing": "Den valda modellen finns inte längre hos leverantören.",
   "ai.slots.problem.device_unavailable": "Motorn erbjuder inte den placeringen just nu, så chatten hoppar över den här platsen och använder överlämningslistan.",
@@ -686,4 +686,5 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "ai.slots.cancel": "Avbryt",
   "ai.slots.saveAnyway": "Spara ändå",
   "ai.slots.chooseLane": "Välj var den körs",
+  "ai.slots.chooseProvider": "Välj en leverantör",
 };

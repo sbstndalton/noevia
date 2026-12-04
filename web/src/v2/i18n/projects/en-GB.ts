@@ -426,6 +426,7 @@ export const EN_GB_PROJECTS = {
   "projects.code.countSaved.other": "{count} tasks saved",
   "projects.code.needLook": "Some need a look",
   "projects.code.noTasks": "No tasks yet. Describe one above. Its branch stays in the repository when it finishes.",
+  "projects.code.noTasksMember": "No tasks yet. When an administrator starts one, it shows here.",
   "projects.code.stopTitle": "Stop this task?",
   "projects.code.stopBody": "The assistant stops now. Work it already saved on its branch stays in the repository, but anything it was doing is left unfinished, and a question waiting for your answer is refused.",
   "projects.code.keepRunning": "Keep it running",

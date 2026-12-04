@@ -1,4 +1,4 @@
-import type { ProjectFile, SourceRef } from './types';
+import type { ProjectFile, SourceRef, ToolCallView } from './types';
 
 export interface SourceChip {
   /** The project file's name, which is its key in the project. */
@@ -52,4 +52,30 @@ export function sourceChips(sources: SourceRef[] | undefined, files: Pick<Projec
     chips.push({ file: s.file, label: labels.get(s.file) ?? displayName(s.file), path: s.file, snippet: s.snippet || '', available: have.has(s.file) });
   }
   return chips;
+}
+
+/** At most this many web sources are listed under a reply. */
+export const WEB_SOURCES_MAX = 5;
+export interface WebSource { url: string; label: string }
+const URL_RE = /https?:\/\/[^\s"'<>`\\]+/g;
+
+/** web#297 R5-3: the pages a reply's public reads (the calls the server marks `public`: web search, Wikipedia) returned, as http(s) links in
+ *  their results, first seen first, each address once. A private tool's result is never read here. The label is the site's host name. */
+export function webSources(calls: ToolCallView[] | undefined): WebSource[] {
+  const out: WebSource[] = [];
+  const seen = new Set<string>();
+  for (const c of calls ?? []) {
+    if (c.public !== true || c.status === 'error' || c.status === 'denied' || typeof c.result !== 'string') continue;
+    for (const raw of c.result.match(URL_RE) ?? []) {
+      const trimmed = raw.replace(/[.,;:!?)\]}]+$/, '');
+      let url: URL;
+      try { url = new URL(trimmed); } catch { continue; }
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') continue;
+      if (seen.has(url.href)) continue;
+      seen.add(url.href);
+      out.push({ url: url.href, label: url.hostname.replace(/^www\./, '') });
+      if (out.length === WEB_SOURCES_MAX) return out;
+    }
+  }
+  return out;
 }

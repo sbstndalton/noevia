@@ -427,6 +427,7 @@ export const PT_BR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.countSaved.other": "{count} tarefas salvas",
   "projects.code.needLook": "Algumas precisam de uma olhada",
   "projects.code.noTasks": "Ainda não há tarefas. Descreva uma acima. A branch dela fica no repositório quando terminar.",
+  "projects.code.noTasksMember": "Ainda não há tarefas. Quando um administrador iniciar uma, ela aparece aqui.",
   "projects.code.stopTitle": "Parar esta tarefa?",
   "projects.code.stopBody": "O assistente para agora. O trabalho que ele já salvou na branch dele fica no repositório, mas o que estava fazendo fica inacabado, e uma pergunta aguardando sua resposta é recusada.",
   "projects.code.keepRunning": "Deixar continuar",

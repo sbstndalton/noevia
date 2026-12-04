@@ -659,7 +659,7 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "ai.slots.help.design_3d": "Erstellt 3D-Modelle, wenn ein Werkzeug danach fragt.",
   "ai.slots.name.cloud_frontier": "Cloud-Überlauf",
   "ai.slots.help.cloud_frontier": "Ein Cloud-Konto für Überlauf und Planung. Aus, bis du es festlegst.",
-  "ai.slots.problem.provider_missing": "Der gewählte Anbieter ist nicht mehr da.",
+  "ai.slots.problem.provider_missing": "Der Anbieter für diesen Platz wurde entfernt oder ist für dich nicht verfügbar. Wähle einen anderen.",
   "ai.slots.problem.provider_disabled": "Der gewählte Anbieter ist ausgeschaltet.",
   "ai.slots.problem.model_missing": "Das gewählte Modell ist bei diesem Anbieter nicht mehr vorhanden.",
   "ai.slots.problem.device_unavailable": "Die Engine bietet diese Platzierung gerade nicht an, daher überspringt der Chat diesen Platz und nutzt stattdessen die Übergabeliste.",
@@ -686,4 +686,5 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "ai.slots.cancel": "Abbrechen",
   "ai.slots.saveAnyway": "Trotzdem speichern",
   "ai.slots.chooseLane": "Ort wählen",
+  "ai.slots.chooseProvider": "Anbieter wählen",
 };

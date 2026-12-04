@@ -427,6 +427,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.countSaved.other": "{count} Aufgaben gespeichert",
   "projects.code.needLook": "Einige brauchen einen Blick",
   "projects.code.noTasks": "Noch keine Aufgaben. Beschreibe oben eine. Ihr Branch bleibt im Repository, wenn sie fertig ist.",
+  "projects.code.noTasksMember": "Noch keine Aufgaben. Wenn ein Administrator eine startet, erscheint sie hier.",
   "projects.code.stopTitle": "Diese Aufgabe stoppen?",
   "projects.code.stopBody": "Der Assistent stoppt jetzt. Was er schon auf seinem Branch gespeichert hat, bleibt im Repository, aber was er gerade tat, bleibt unfertig, und eine Frage, die auf deine Antwort wartet, wird abgelehnt.",
   "projects.code.keepRunning": "Weiterlaufen lassen",

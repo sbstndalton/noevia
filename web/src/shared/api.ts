@@ -71,6 +71,13 @@ export async function readApiJson<T>(response: Response): Promise<T> {
 export const postApiJson = (url: string, body?: unknown) =>
   apiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
 
+/** A write whose answer is only its status. The body is read anyway: a fetch whose body is never read stays open in the browser until the page goes away,
+ *  and then shows as an aborted request even though the server finished (PB41 R4-1). */
+async function settleWrite(r: Response, failure: string): Promise<void> {
+  await r.arrayBuffer().catch(() => undefined);
+  if (!r.ok) throw new Error(failure);
+}
+
 export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   // The cookie every request carries is already the new account's; this tab's state and drafts are not.
   if (accountChangedElsewhere()) throw new AccountChangedError();
@@ -128,7 +135,7 @@ export interface SessionInfo { id: string; createdAt: number; lastSeenAt: number
    *  "this device" versus every other signed-in session — not a liveness check. */
   current?: boolean }
 export const fetchProfile = () => cached(PROFILE_KEY, () => getJson<unknown>('/api/profile').then(parseProfile));
-export const revokeSession = (id: string) => apiFetch(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(r => { if (!r.ok) throw new Error('session revoke failed'); invalidateCached(PROFILE_KEY); });
+export const revokeSession = (id: string) => apiFetch(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(r => settleWrite(r, 'session revoke failed')).then(() => { invalidateCached(PROFILE_KEY); });
 export const updateProfile = (displayName: string) => apiFetch('/api/profile', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName }) }).then(r => { if (!r.ok) throw new Error('profile update failed'); return r.json(); }).then(v => { invalidateCached(PROFILE_KEY); return v; });
 export const updateFeatures = (diaryEnabled: boolean) => putJson<{ diaryEnabled: boolean }>('/api/profile/features', { diaryEnabled }).then(v => { invalidateCached(PROFILE_KEY); return v; });
 /** Marks the setup wizard as finished for this account (resumability gate). */
@@ -193,7 +200,7 @@ export const cancelNextcloud = (flowId: string) => nextcloudCall<{ cancelled: bo
 export const pollNextcloud = (flowId: string, corpusRoot: string) => nextcloudCall<StorageSaveResult & { pending?: boolean }>('/api/integrations/storage/nextcloud/poll', { flowId, corpusRoot });
 export const deleteProjectImage = (id: string, assetId: string) =>
   apiFetch(`/api/projects/${encodeURIComponent(id)}/assets/${encodeURIComponent(assetId)}`, { method: 'DELETE' })
-    .then((r) => { if (!r.ok) throw new Error('could not remove that image'); });
+    .then((r) => settleWrite(r, 'could not remove that image'));
 
 export const projectImageUrl = (id: string, assetId: string) =>
   `/api/projects/${encodeURIComponent(id)}/assets/${encodeURIComponent(assetId)}`;
@@ -453,12 +460,9 @@ export function createProject(body: {
 }
 
 export function deleteProject(projectId: string): Promise<{ ok: true }> {
-  return apiFetch(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' }).then(
-    (r) => {
-      if (!r.ok) throw new Error(`delete failed: ${r.status}`);
-      return { ok: true } as const;
-    },
-  );
+  return apiFetch(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' })
+    .then((r) => settleWrite(r, `delete failed: ${r.status}`))
+    .then(() => ({ ok: true } as const));
 }
 
 export function saveProjectConfig(
@@ -593,13 +597,9 @@ export function saveProjectChats(projectId: string, chats: ChatMeta[]): Promise<
 }
 
 export function deleteChat(projectId: string, chatId: string): Promise<{ ok: true }> {
-  return apiFetch(
-    `/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(chatId)}`,
-    { method: 'DELETE' },
-  ).then((r) => {
-    if (!r.ok) throw new Error(`delete failed: ${r.status}`);
-    return { ok: true } as const;
-  });
+  return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' })
+    .then((r) => settleWrite(r, `delete failed: ${r.status}`))
+    .then(() => ({ ok: true } as const));
 }
 
 export function fetchStats(): Promise<LiveStats> {
@@ -667,10 +667,9 @@ export function saveFreeChats(chats: ChatMeta[]): Promise<ListSaveResult> {
 }
 
 export function deleteFreeChat(chatId: string): Promise<{ ok: true }> {
-  return apiFetch(`/api/freechats/${encodeURIComponent(chatId)}`, { method: 'DELETE' }).then((r) => {
-    if (!r.ok) throw new Error(`delete failed: ${r.status}`);
-    return { ok: true } as const;
-  });
+  return apiFetch(`/api/freechats/${encodeURIComponent(chatId)}`, { method: 'DELETE' })
+    .then((r) => settleWrite(r, `delete failed: ${r.status}`))
+    .then(() => ({ ok: true } as const));
 }
 
 // ── Chat framing (#737/#738) ─────────────────────────────────────────────

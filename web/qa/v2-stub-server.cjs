@@ -85,7 +85,7 @@ const now = Date.now();
 // (routingActive true, no "Not used for chat yet" banner). It follows the real routes (noevia-rs#882, contracts/http/provider-slots.v1.json): the generation
 // starts at 0 and reset-all returns it to 0, a wrong method gets 405 with Allow, writes are parsed and checked in the server's order (invalid_body, kinds,
 // device_conflict, device_unavailable unless ?force=1, ranges, overflow, delegate). The engine advertises gpu0, gpu1, both and cpu but no npu lane, so the
-// Quick decisions seed (npu) reads device_unavailable. The Writing seed names a provider that is gone (admin: provider_missing; member: answeredBy null).
+// Quick decisions seed (npu) reads device_unavailable. The Writing seed names a provider that is gone (admin: provider_missing with providerId and modelId null, as noevia-rs#902; member: answeredBy null).
 // POST /api/qa-slots-damage makes the stored file unreadable: 500 slots_damaged until a confirmed reset-all.
 const SLOTS = ['1', 'routing'].includes(process.env.QA_SLOTS || '') ? process.env.QA_SLOTS : '';
 const SLOT_MODELS = [{ id: 'model-a', kind: 'chat' }, { id: 'model-b', kind: 'chat' }, { id: 'model-c', kind: 'chat' }, { id: 'model-decide', kind: 'decision' }, { id: 'model-embed', kind: 'embedding' }, { id: 'model-image', kind: 'image' }, { id: 'model-3d', kind: '3d' }, { id: 'model-draft', kind: 'drafter' }];
@@ -146,12 +146,17 @@ function slotProblems(r, slot, eff) {
   if (slotOccupiesLane(r) && SLOT_ORDER.some((o) => o !== slot && slotOccupiesLane(eff[o]) && eff[o].policy.devicePin === r.policy.devicePin)) out.push('device_conflict');
   return out;
 }
-function slotRows() {
+// `redact` false is the stored binding before the admin view hides it (the member body is built from that, as the server's member view is).
+function slotRows({ redact = true } = {}) {
   const eff = slotEffective(state.slots.stored);
   return SLOT_ORDER.map((slot) => {
     const r = eff[slot];
     const prov = r.providerId ? slotProvider(r.providerId) : null;
-    return { slot, source: state.slots.stored[slot] ? 'stored' : SLOT_SEED[slot].providerId ? 'seeded' : 'unset', enabled: r.enabled, providerId: r.providerId, driver: prov ? state.providers.find((x) => x.id === r.providerId).driver || null : null, modelId: r.modelId, modelKnown: slotModelKnown(r), policy: r.policy, problems: slotProblems(r, slot, eff) };
+    const problems = slotProblems(r, slot, eff);
+    // noevia-rs#902 R3: a slot whose provider is gone (or not in this viewer's view) comes back with providerId and modelId null, so a gone provider and
+    // another account's private one read the same.
+    const hidden = redact && problems.includes('provider_missing');
+    return { slot, source: state.slots.stored[slot] ? 'stored' : SLOT_SEED[slot].providerId ? 'seeded' : 'unset', enabled: r.enabled, providerId: hidden ? null : r.providerId, driver: prov ? state.providers.find((x) => x.id === r.providerId).driver || null : null, modelId: hidden ? null : r.modelId, modelKnown: hidden ? null : slotModelKnown(r), policy: r.policy, problems };
   });
 }
 const HARNESSES_ON = process.env.QA_HARNESSES === '1';
@@ -172,7 +177,7 @@ const slotState = (r) => {
   return r.policy.residency === 'resident' ? 'resident' : 'idle_unloaded';
 };
 // The member body: who answers, never how. answeredBy is null when the slot's provider is not in view (gone, or another administrator's own).
-const memberSlotsBody = () => ({ slots: slotRows().map((r) => {
+const memberSlotsBody = () => ({ slots: slotRows({ redact: false }).map((r) => {
   const prov = r.providerId ? slotProvider(r.providerId) : null;
   return { slot: r.slot, enabled: r.enabled && !slotUnset(r), answeredBy: prov ? { kind: prov.cloud ? 'cloud' : 'local', label: prov.driverLabel } : null, modelId: prov ? r.modelId : null, residency: r.policy.residency };
 }) });

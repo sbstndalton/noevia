@@ -34,6 +34,9 @@ function readSub(): string {
   return window.location.hash.replace(/^#\/?/, '').split('/')[1] ?? '';
 }
 
+/** The surface and second segment as the address reads right now, for code that acts after an await (a hook's value may be stale by then). */
+export const currentRoute = (): { surface: Surface; sub: string } => ({ surface: read(), sub: readSub() });
+
 export function useSubroute(): string {
   return useSyncExternalStore(
     (onChange) => {

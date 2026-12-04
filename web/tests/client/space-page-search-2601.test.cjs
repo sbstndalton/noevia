@@ -33,8 +33,17 @@ test('a page in a Space is found, with its Space, and the query reaches the serv
 });
 
 test('no Spaces, or no match, is an empty and complete answer', async () => {
-  assert.deepEqual(await searchSpacePages('x', undefined, { listSpaces: async () => spaces(0), listPages: async () => { throw new Error('not called'); } }), { hits: [], incomplete: false });
-  assert.deepEqual(await searchSpacePages('x', undefined, { listSpaces: async () => spaces(3), listPages: async () => ({ pages: [], truncated: false }) }), { hits: [], incomplete: false });
+  assert.deepEqual(await searchSpacePages('x', undefined, { listSpaces: async () => spaces(0), listPages: async () => { throw new Error('not called'); } }), { hits: [], spaces: [], incomplete: false });
+  assert.deepEqual(await searchSpacePages('x', undefined, { listSpaces: async () => spaces(3), listPages: async () => ({ pages: [], truncated: false }) }), { hits: [], spaces: [], incomplete: false });
+});
+
+test('web#297 R4-5: a Space whose name matches is found by name (any case), from the list already read, with no extra request', async () => {
+  let listed = 0;
+  const api = { listSpaces: async () => { listed++; return { revision: 1, spaces: [{ id: 'a', name: 'PB41 QA Swarm Space', createdAt: 0, updatedAt: 0 }, { id: 'b', name: 'Recipes', createdAt: 0, updatedAt: 0 }] }; }, listPages: async () => ({ pages: [], truncated: false }) };
+  const result = await searchSpacePages('qa swarm', undefined, api);
+  assert.deepEqual(result.spaces, [{ spaceId: 'a', name: 'PB41 QA Swarm Space' }]);
+  assert.deepEqual(result.hits, []);
+  assert.equal(listed, 1);
 });
 
 test('only the first Spaces are asked, a few at a time, and the answer says it may be incomplete', async () => {

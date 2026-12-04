@@ -89,7 +89,12 @@ async function runViewport(browser, opts) {
     await p.locator('[data-slot-row="system_one"]').scrollIntoViewIfNeeded();
     await shot(p, `device-unavailable-stored-${tag}`);
     await p.locator('[data-slot-row="creative"]').scrollIntoViewIfNeeded();
-    await shot(p, `other-problem-${tag}`);
+    // noevia-rs#902: a gone provider comes back with no ids; one notice with its way out, not a never-configured row.
+    check(await p.locator('[data-slot-row="creative"] [data-slot-provider-missing]').count() === 1, `${tag}: one provider-missing notice`);
+    check(await p.locator('[data-slot-row="creative"] [data-slot-problems]').count() === 0, `${tag}: provider_missing is not repeated in the problems box`);
+    await tap(p.locator('[data-slot-choose-provider="creative"]'));
+    await p.locator('[data-slot-provider="creative"]:focus').waitFor({ timeout: 5000 });
+    await shot(p, `provider-missing-${tag}`);
 
     // Edit + Advanced.
     await p.locator('[data-slot-model="code_rag"]').selectOption('model-b');

@@ -377,6 +377,23 @@ test('source rules: the new Spaces and Assistants files hold no route, no server
   assert.deepEqual([...classic].filter((m) => !allowed.includes(m)), [], 'only the listed classic modules are imported');
 });
 
+test('web#297 R4-5: rail search also finds a Space by its name, from the Space list it already reads, and choosing it opens the Space', async () => {
+  const world = makeWorld();
+  await withDom(server, opts(world, { hash: '#/chat' }), async (d) => {
+    await mountShell(d);
+    await d.click(d.q('button[aria-label="Search chats"]'));
+    await d.settle(50);
+    await d.setValue(d.q('input[aria-label^="Search chats by title"]'), 'recip');
+    await d.settle(700);
+    const group = d.q('[role=group][aria-label="Spaces"]');
+    assert.ok(group, 'a group of matching Spaces appears');
+    assert.deepEqual([...group.querySelectorAll('button')].map((b) => b.textContent.trim()), ['Recipes']);
+    assert.equal(world.calls.filter((c) => c.method === 'GET' && c.url === '/api/spaces').length - 1, 1, 'no extra list read for the names');
+    await d.click(d.byText('[role=group][aria-label="Spaces"] button', 'Recipes'));
+    assert.equal(d.w.location.hash, '#/spaces/sp2', 'choosing a Space opens it');
+  });
+});
+
 test('rail search (C22) also finds pages in Spaces: one Space-list read per open search, a few page reads per pause, and nothing at all where there are no Spaces', async () => {
   const world = makeWorld();
   await withDom(server, opts(world, { hash: '#/chat' }), async (d) => {

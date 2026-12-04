@@ -68,6 +68,21 @@ test('the member view has no way to act: no prompt, capability boxes, preparatio
   });
 });
 
+test('R4-4: a member with no tasks reads one coherent read-only empty state, never "Describe one above"', async () => {
+  const c = memberServer({ tasks: [] });
+  await openProject(server, { role: 'member', flags: FLAGS, tab: 'code', routes: c.routes }, async (d) => {
+    const empty = await d.waitFor(() => d.byText('p', 'No tasks yet'), { what: 'the empty task list' });
+    assert.equal(empty.textContent, 'No tasks yet. When an administrator starts one, it shows here.');
+    assert.doesNotMatch(d.text(), /Describe one above/);
+    assert.equal(d.text().split(LINE).length - 1, 1, 'the read-only line, once');
+  });
+  const a = codeServer({ tasks: [] });
+  await openProject(server, { role: 'admin', flags: FLAGS, tab: 'code', routes: a.routes }, async (d) => {
+    const empty = await d.waitFor(() => d.byText('p', 'No tasks yet'), { what: 'the empty task list' });
+    assert.match(empty.textContent, /Describe one above/, 'an administrator still has the prompt above');
+  });
+});
+
 test('an administrator is unchanged: every control, no read-only line', async () => {
   const a = codeServer({ tasks: [EDIT] });
   await openProject(server, { role: 'admin', flags: FLAGS, tab: 'code', routes: a.routes }, async (d) => {

@@ -50,6 +50,9 @@ test('stub serves the slots routes like the real server (noevia-rs#882): generat
   assert.deepEqual(first.body.slots.find((s) => s.slot === 'system_one').problems, ['device_unavailable']);
   assert.deepEqual(first.body.slots.find((s) => s.slot === 'sota_local').problems, []);
   assert.deepEqual(first.body.slots.find((s) => s.slot === 'creative').problems, ['provider_missing']);
+  // noevia-rs#902 R3: the admin view hides a gone provider's ids, so it reads the same as another account's private one.
+  assert.equal(first.body.slots.find((s) => s.slot === 'creative').providerId, null);
+  assert.equal(first.body.slots.find((s) => s.slot === 'creative').modelId, null);
   const gen = first.body.generation;
 
   // A wrong method answers 405 with the server's Allow header.

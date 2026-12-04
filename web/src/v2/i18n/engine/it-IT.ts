@@ -659,7 +659,7 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "ai.slots.help.design_3d": "Crea modelli 3D quando uno strumento lo chiede.",
   "ai.slots.name.cloud_frontier": "Trabocco nel cloud",
   "ai.slots.help.cloud_frontier": "Un account cloud per il trabocco e la pianificazione. Spento finché non lo imposti.",
-  "ai.slots.problem.provider_missing": "Il fornitore scelto non c’è più.",
+  "ai.slots.problem.provider_missing": "Il fornitore di questo slot è stato rimosso o non è disponibile per te. Scegline un altro.",
   "ai.slots.problem.provider_disabled": "Il fornitore scelto è disattivato.",
   "ai.slots.problem.model_missing": "Il modello scelto non è più su quel fornitore.",
   "ai.slots.problem.device_unavailable": "Il motore non offre quella posizione in questo momento, quindi la chat salta questo slot e usa l’elenco dei passaggi.",
@@ -686,4 +686,5 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "ai.slots.cancel": "Annulla",
   "ai.slots.saveAnyway": "Salva comunque",
   "ai.slots.chooseLane": "Scegli dove gira",
+  "ai.slots.chooseProvider": "Scegli un fornitore",
 };

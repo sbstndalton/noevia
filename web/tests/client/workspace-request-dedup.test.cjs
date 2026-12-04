@@ -38,7 +38,7 @@ async function withWorkspaceModules(fn) {
     }
     if (url === '/api/projects/p1/sources/sync?background=1') return { ok: true, status: 202, json: async () => ({ poll: '/api/source-job' }) };
     if (url === '/api/source-job') return { ok: true, status: 200, json: async () => ({ done: true, status: 200, body: { files: [] } }) };
-    if (method !== 'GET') return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    if (method !== 'GET') return { ok: true, status: 200, json: async () => ({ ok: true }), arrayBuffer: async () => new ArrayBuffer(0) };
     if (url === '/api/expired') return { ok: false, status: 401 };
     throw new Error(`unexpected synthetic fetch: ${method} ${url}`);
   };

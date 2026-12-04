@@ -427,6 +427,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.countSaved.other": "{count} tâches enregistrées",
   "projects.code.needLook": "Certaines demandent un coup d’œil",
   "projects.code.noTasks": "Pas encore de tâches. Décrivez-en une ci-dessus. Sa branche reste dans le dépôt une fois terminée.",
+  "projects.code.noTasksMember": "Pas encore de tâches. Quand un administrateur en démarre une, elle apparaît ici.",
   "projects.code.stopTitle": "Arrêter cette tâche ?",
   "projects.code.stopBody": "L’assistant s’arrête maintenant. Le travail déjà enregistré sur sa branche reste dans le dépôt, mais ce qu’il faisait reste inachevé, et une question en attente de votre réponse est refusée.",
   "projects.code.keepRunning": "La laisser tourner",
