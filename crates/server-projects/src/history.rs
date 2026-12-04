@@ -1103,11 +1103,11 @@ mod tests {
         // Within every field cap and the 32 MiB body limit, over the whole chat's cap: four stored
         // answers of 40 tool calls with 200 Ki-unit results (about 31.3 MiB).
         let call = format!(r#"{{"name":"t","result":"{}"}}"#, "r".repeat(200 * 1024));
-        let calls = format!("[{}]", vec![call.as_str(); 40].join(","));
+        let calls = format!("[{}]", [call.as_str(); 40].join(","));
         let answer = format!(r#"{{"content":"a","toolCalls":{calls}}}"#);
         let newest = format!(
             r#"{{"role":"user","content":"q2","answers":[{}],"answer":0}}"#,
-            vec![answer.as_str(); 4].join(",")
+            [answer.as_str(); 4].join(",")
         );
         let body = format!(r#"{{"history":{},{newest}]}}"#, h.trim_end_matches(']'));
         assert!(newest.len() > crate::history_known::CHAT_MAX_BYTES);

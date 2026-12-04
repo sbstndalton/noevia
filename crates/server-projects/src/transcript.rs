@@ -1518,7 +1518,11 @@ mod tests {
 
     /// Entry `i` of a long chat: about 1 MiB, users on even indexes, `NN` leading its content.
     fn turn(i: usize) -> JValue {
-        let role = if i % 2 == 0 { "user" } else { "assistant" };
+        let role = if i.is_multiple_of(2) {
+            "user"
+        } else {
+            "assistant"
+        };
         JValue::obj([
             ("role", JValue::Str(role.into())),
             (
@@ -1602,11 +1606,11 @@ mod tests {
         // A newest entry over the whole cap even within every field cap: many tool calls of
         // 8 MiB, inside stored answers.
         let call = format!(r#"{{"name":"t","result":"{}"}}"#, "r".repeat(200 * 1024));
-        let calls = format!("[{}]", vec![call.as_str(); 40].join(","));
+        let calls = format!("[{}]", [call.as_str(); 40].join(","));
         let answer = format!(r#"{{"content":"a","toolCalls":{calls}}}"#);
         let huge = wtf16::parse(&format!(
             r#"{{"role":"user","content":"q","answers":[{}],"answer":0}}"#,
-            vec![answer.as_str(); 5].join(",")
+            [answer.as_str(); 5].join(",")
         ))
         .unwrap();
         let mut next = stored.clone();
