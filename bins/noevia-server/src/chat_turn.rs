@@ -271,6 +271,22 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let web_off = (target == TURN_PATH)
         .then(|| crate::web_chip_turns::mark(&authn.user.id, &bytes))
         .flatten();
+    // Without the front's tool calls core runs every call itself, unguarded: a `webChip: false` turn is not
+    // relayed (fail closed), and an older client's turn (no chip) goes with a loud line.
+    let web_off = match web_off {
+        Some(m) if !crate::web_chip_turns::enforced(app) => {
+            eprintln!(
+                "noevia-server: ERROR: a chat turn with Web search off reached the relay to core, but NOEVIA_RUST_MCP_CALLS is not 1, so core's web calls cannot be refused (noevia-rs#963); {}",
+                if m.chip_off() { "the turn is refused" } else { "relayed unguarded (no webChip sent)" }
+            );
+            if m.chip_off() {
+                m.end();
+                return crate::web_chip_turns::unenforceable();
+            }
+            Some(m)
+        }
+        other => other,
+    };
     let shadow =
         (native && crate::chat_prepare_shadow::wanted(app, &authn.user.id)).then(|| bytes.clone());
     crate::chat_native::strip_client_header(&mut parts.headers);

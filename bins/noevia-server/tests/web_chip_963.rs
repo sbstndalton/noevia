@@ -40,8 +40,24 @@ type UpBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 /// The front's turn marks are per account and process-wide: these tests share accounts, so they run one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// A third account, for the one test whose mark outlives its turn (the grace after a client leaves).
+const C: &str = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+const MEMBER_C: &str = "cowork_session=c-token; cowork_csrf=csrf";
+
+/// How the stand-in core answers a turn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    /// Makes the web call, then answers JSON with what it got.
+    Call,
+    /// NDJSON status lines until the front closes the answer (the client left), then the web call.
+    LeaveThenCall,
+    /// NDJSON: a `tools_scope` with Core tools and Web search, then `done`.
+    Scope,
+}
+
 /// The stand-in core: every turn it was sent, and what the front answered the web call it made for it.
 struct Core {
+    mode: Mutex<Mode>,
     addr: SocketAddr,
     /// The front's internal store listener (set once the front is up).
     store: OnceLock<SocketAddr>,
@@ -84,7 +100,56 @@ async fn core_service(
         .lock()
         .unwrap()
         .push(serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null));
-    // Core's tool gate prefetch (`rule: search`) of the turn, through the front.
+    let mode = *core.mode.lock().unwrap();
+    if mode == Mode::Scope {
+        let lines = concat!(
+            r#"{"type":"tools_scope","text":"Core tools, Web search","boxes":[{"id":"core","label":"Core tools","inApp":true},{"id":"web-search","label":"Web search","inApp":false}]}"#,
+            "\n",
+            r#"{"type":"done"}"#,
+            "\n"
+        );
+        return Ok(ndjson(
+            Full::new(Bytes::from(lines))
+                .map_err(|e| match e {})
+                .boxed(),
+        ));
+    }
+    if mode == Mode::LeaveThenCall {
+        let (mut tx, rx) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+        let c = Arc::clone(&core);
+        tokio::spawn(async move {
+            for _ in 0..1500 {
+                let line = Bytes::from_static(b"{\"type\":\"status\",\"text\":\"qa-status\"}\n");
+                if tx.send_data(line).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // The front closed the answer: core has not noticed yet, and its prefetch goes out now.
+            let answer = web_call(&c).await;
+            c.calls.lock().unwrap().push(answer);
+        });
+        return Ok(ndjson(rx.boxed()));
+    }
+    let (status, answer) = web_call(&core).await;
+    core.calls.lock().unwrap().push((status, answer.clone()));
+    Ok(json(
+        200,
+        serde_json::json!({ "toolResult": answer }).to_string(),
+    ))
+}
+
+fn ndjson(body: UpBody) -> Response<UpBody> {
+    Response::builder()
+        .status(200)
+        .header("content-type", "application/x-ndjson")
+        .header("x-noevia-api", "1")
+        .body(body)
+        .unwrap()
+}
+
+/// Core's tool gate prefetch (`rule: search`) of the turn, through the front.
+async fn web_call(core: &Core) -> (u16, serde_json::Value) {
     let call = serde_json::json!({
         "server": "tavily",
         "name": "tavily_search",
@@ -94,12 +159,7 @@ async fn core_service(
     })
     .to_string();
     let store = *core.store.get().expect("the front is up");
-    let (status, answer) = store_call(store, &call).await;
-    core.calls.lock().unwrap().push((status, answer.clone()));
-    Ok(json(
-        200,
-        serde_json::json!({ "toolResult": answer }).to_string(),
-    ))
+    store_call(store, &call).await
 }
 
 /// [`mcp_support::store`]'s `call`, from the stand-in core's own task.
@@ -111,6 +171,7 @@ async fn core(user: &'static str) -> Arc<Core> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let core = Arc::new(Core {
         addr: listener.local_addr().unwrap(),
+        mode: Mutex::new(Mode::Call),
         store: OnceLock::new(),
         user,
         turns: Mutex::new(Vec::new()),
@@ -168,12 +229,33 @@ struct Setup {
 /// A front whose account `user` (signed in with `cookie`) has Automatic roles and the routing mode
 /// `local`, its native executor and preparation on (as live), core's tool calls through the front.
 async fn setup(user: &'static str, cookie: &'static str, executor: &str) -> Setup {
+    setup_with(user, cookie, executor, true).await
+}
+
+/// [`setup`], with the front's tool calls (`NOEVIA_RUST_MCP_CALLS`) on or off.
+async fn setup_with(
+    user: &'static str,
+    cookie: &'static str,
+    executor: &str,
+    calls: bool,
+) -> Setup {
     // A Node start is registered with this process's admission authority before any lease is issued.
     engine_admission::authority::global()
         .node_session("web-chip-963-test", 1)
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    seed(dir.path());
+    let db = seed(dir.path());
+    if user == C {
+        let now = noevia_server::identity::now_ms();
+        db.execute("INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic','member','x',?1,1,1)", [C]).unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+            (hex("c-token"), C, hex("csrf"), now, now + 86400000),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("users").join(C)).unwrap();
+    }
+    drop(db);
     let home = dir.path().join("users").join(user);
     std::fs::write(
         home.join("auto-roles.json"),
@@ -184,7 +266,7 @@ async fn setup(user: &'static str, cookie: &'static str, executor: &str) -> Setu
     let up = upstream().await;
     web_search(&up);
     let core = core(user).await;
-    let env = [
+    let mut env = vec![
         ("NOEVIA_LEGACY_UPSTREAM", format!("http://{}", core.addr)),
         ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_owned()),
         (
@@ -195,8 +277,10 @@ async fn setup(user: &'static str, cookie: &'static str, executor: &str) -> Setu
         ("NOEVIA_RUST_CHAT_PREPARE", "1".to_owned()),
         ("NOEVIA_FEATURE_ROUTING_MODES", "1".to_owned()),
         ("MCP_SERVERS", format!("tavily|{}/mcp|none", up.base())),
-        ("NOEVIA_RUST_MCP_CALLS", "1".to_owned()),
     ];
+    if calls {
+        env.push(("NOEVIA_RUST_MCP_CALLS", "1".to_owned()));
+    }
     let front = front_env(dir.path(), true, &env).await;
     core.store.set(front.store).unwrap();
     Setup {
@@ -344,4 +428,86 @@ async fn chip_off_is_held_on_every_path_to_core() {
         );
         assert_eq!(tool_calls(&s.up), before + 1, "{reason}");
     }
+}
+
+/// Review finding 1: the client leaves mid-answer (not detached) while core already has its web call on the
+/// way. The front closes core's answer at once, but the mark stays for its grace, so the call is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_web_call_after_the_client_left_is_still_refused() {
+    let _serial = SERIAL.lock().await;
+    let s = setup(C, MEMBER_C, "native:qa-someone-else").await;
+    *s.core.mode.lock().unwrap() = Mode::LeaveThenCall;
+    let addr = s.front.addr;
+    let body = home_turn(Some(false)).to_string();
+    let mut t = TcpStream::connect(addr).await.unwrap();
+    t.write_all(format!("POST /api/chat HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nOrigin: http://{addr}\r\nX-CSRF-Token: csrf\r\nCookie: {MEMBER_C}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !String::from_utf8_lossy(&seen).contains("qa-status") {
+        let n = tokio::time::timeout(Duration::from_secs(30), t.read(&mut buf))
+            .await
+            .expect("the turn's first event")
+            .unwrap();
+        assert!(n > 0, "{}", String::from_utf8_lossy(&seen));
+        seen.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(s.core.turns.lock().unwrap().len(), 1, "relayed");
+    // The tab closes.
+    drop(t);
+    let mut calls = Vec::new();
+    for _ in 0..400 {
+        calls = s.core.calls.lock().unwrap().clone();
+        if !calls.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        calls.len(),
+        1,
+        "core made its call after the front closed the answer"
+    );
+    assert_eq!(calls[0].1["text"], REFUSED, "{:?}", calls[0]);
+    assert_eq!(tool_calls(&s.up), 0, "nothing reached the web");
+}
+
+/// Review finding 2: with the front's tool calls off, core would run its web calls itself, unguarded. A turn
+/// with `webChip: false` is refused before it reaches core; an older client's turn (no chip) and a chip-ON
+/// turn are relayed as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_fronts_tool_calls_a_chip_off_turn_never_reaches_core() {
+    let _serial = SERIAL.lock().await;
+    let s = setup_with(A, ADMIN, "native", false).await;
+    let (status, text) = chat(&s, &home_turn(Some(false))).await;
+    assert_eq!(status, 409, "{text}");
+    assert!(text.contains("cannot keep it off the web"), "{text}");
+    assert!(s.core.turns.lock().unwrap().is_empty(), "never relayed");
+    for body in [home_turn(None), home_turn(Some(true))] {
+        s.core.turns.lock().unwrap().clear();
+        let (status, text) = chat(&s, &body).await;
+        assert_eq!(status, 200, "{body} -> {text}");
+        assert_eq!(s.core.turns.lock().unwrap().len(), 1, "{body}");
+    }
+}
+
+/// Review finding 4: core's `tools_scope` lists the boxes it offered, Web search among them on a chip-OFF turn;
+/// the client must never show "Using: Web search" for it. Chip ON keeps the scope as core wrote it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chip_off_turn_never_shows_web_search_in_use() {
+    let _serial = SERIAL.lock().await;
+    let s = setup(B, MEMBER, "native:qa-someone-else").await;
+    *s.core.mode.lock().unwrap() = Mode::Scope;
+    let (status, text) = chat(&s, &home_turn(Some(false))).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        text.contains("tools_scope") && text.contains("Core tools"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Web search") && !text.contains("web-search"),
+        "{text}"
+    );
+    let (status, text) = chat(&s, &home_turn(Some(true))).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("Core tools, Web search"), "{text}");
 }

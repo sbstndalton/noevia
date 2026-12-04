@@ -11,14 +11,23 @@
 //!
 //! [`mark`] notes the turn, before it is relayed, with the web egress boxes its body rules out
 //! (chat-prepare [`web_egress_off`]: chip OFF, or missing and not picked by an older client's
-//! `turnToolboxes`, minus a box the message `@` mentions); the [`Mark`] lives as long as the relay and the
-//! answer's body. While a turn of an account is marked, [`refused`] answers a call of that account to a
-//! tool of a ruled-out box with the refusal text, and nothing is sent. Calls carry the account, not the turn
-//! (core's `/v1/mcp/call` body names no turn), so a second turn of the same account running at the same
-//! time (another tab with the chip ON) is refused web egress too until the marked turn ends: fail closed.
-//! Turns with the chip ON are never marked, so they behave as before.
+//! `turnToolboxes`, minus a box the message `@` mentions). While a turn of an account is marked, [`refused`]
+//! answers a call of that account (or of no account) to a tool of a ruled-out box with the refusal text, and
+//! nothing is sent. Calls carry the account, not the turn (core's `/v1/mcp/call` body names no turn), so a
+//! second turn of the same account running at the same time (another tab with the chip ON) is refused web
+//! egress too until the marked turn ends: fail closed. Turns with the chip ON are never marked.
+//!
+//! The [`Mark`] is held by the relay and then by core's answer body ([`hold`]). An answer read to its end
+//! (core's last event: core calls nothing after it) clears the mark at once; any other end (the client went
+//! away, the lease was lost, core failed) keeps it [`GRACE`] longer, since core may have a call already on its
+//! way when it notices. A marked answer's `tools_scope` events lose the ruled-out boxes, so the client never
+//! shows "Using: Web search" on a chip-OFF turn.
+//!
+//! Without the front's tool calls ([`enforced`] false) core runs every call itself and nothing here can stop
+//! one: a turn with `webChip: false` is refused before it is relayed ([`unenforceable`]), and every other
+//! marked turn (an older client that sends no chip) logs that it is relayed unguarded.
 use axum::body::{Body, Bytes};
-use axum::http::Response;
+use axum::http::{header, Response, StatusCode};
 use chat_prepare::offer::web_egress_off;
 use js_json::{wtf16, JValue};
 use std::collections::HashMap;
@@ -26,6 +35,13 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
+
+/// How long a mark outlives an answer that did not end cleanly.
+pub const GRACE: Duration = Duration::from_secs(30);
+
+/// What a turn with `webChip: false` is answered when this front cannot keep it off the web.
+pub const UNENFORCEABLE: &str = "Web search is off for this message, and this server cannot keep it off the web right now, so it was not sent. Turn Web search on for it, or ask an administrator.";
 
 /// A marked turn: its account, and the web egress boxes it rules out.
 type Turn = (String, Vec<&'static str>);
@@ -33,13 +49,46 @@ type Turn = (String, Vec<&'static str>);
 static TURNS: LazyLock<Mutex<HashMap<u64, Turn>>> = LazyLock::new(Mutex::default);
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// A relayed turn's note; the account's calls to the boxes it rules out are refused until it is dropped.
+/// A relayed turn's note; the account's calls to the boxes it rules out are refused while it is held, and
+/// for [`GRACE`] after it is dropped without [`Mark::end`].
 #[derive(Debug)]
-pub struct Mark(u64);
+pub struct Mark {
+    id: u64,
+    off: Vec<&'static str>,
+    chip_off: bool,
+    ended: bool,
+}
+
+impl Mark {
+    /// The body said `webChip: false` (not a missing chip).
+    pub fn chip_off(&self) -> bool {
+        self.chip_off
+    }
+
+    /// The turn is over and core calls nothing more for it: the mark goes now.
+    pub fn end(mut self) {
+        self.ended = true;
+    }
+}
 
 impl Drop for Mark {
     fn drop(&mut self) {
-        turns().remove(&self.0);
+        if self.ended {
+            turns().remove(&self.id);
+            return;
+        }
+        // A thread, not a task: a runtime that stops would drop the task and keep the mark for good.
+        let id = self.id;
+        let lingered = std::thread::Builder::new()
+            .name("web-chip-grace".into())
+            .spawn(move || {
+                std::thread::sleep(GRACE);
+                turns().remove(&id);
+            });
+        if lingered.is_err() {
+            // No thread to wait with: keeping the mark for good would refuse this account's web calls forever.
+            turns().remove(&id);
+        }
     }
 }
 
@@ -74,26 +123,28 @@ pub fn mark(user: &str, body: &[u8]) -> Option<Mark> {
     let text = std::str::from_utf8(body).ok()?;
     let body = wtf16::parse(text).ok().filter(JValue::is_object)?;
     let message = body.get("message").as_str().unwrap_or("");
-    let off = web_egress_off(
-        body.get("webChip").as_bool(),
-        body.get("turnToolboxes"),
-        message,
-        &offers,
-    );
+    let chip = body.get("webChip").as_bool();
+    let off = web_egress_off(chip, body.get("turnToolboxes"), message, &offers);
     if off.is_empty() {
         return None;
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    turns().insert(id, (user.to_owned(), off));
-    Some(Mark(id))
+    turns().insert(id, (user.to_owned(), off.clone()));
+    Some(Mark {
+        id,
+        off,
+        chip_off: chip == Some(false),
+        ended: false,
+    })
 }
 
 /// The answer to a call of `user` to tool `name` while a marked turn of `user` rules out a box offering
-/// it: the text the model gets, with nothing sent. `None` lets the call run.
+/// it: the text the model gets, with nothing sent. A call that names no account cannot be told apart, so
+/// any marked turn rules it out. `None` lets the call run.
 pub fn refused(user: &str, name: &str) -> Option<String> {
     let blocked = turns()
         .values()
-        .any(|(u, off)| u == user && off.iter().any(|id| offers(id, name)));
+        .any(|(u, off)| (u == user || user.is_empty()) && off.iter().any(|id| offers(id, name)));
     blocked.then(|| {
         format!(
             "ERROR: {name} was not run: Web search is off for this message (the Web chip), so nothing was sent to the web."
@@ -101,18 +152,139 @@ pub fn refused(user: &str, name: &str) -> Option<String> {
     })
 }
 
-/// Core's answer `res` with `mark` held until its body is done with (read to its end or dropped): core
-/// may still call tools until its last event.
+/// Whether this front refuses core's web calls: core asks it for every MCP call (`NOEVIA_RUST_MCP_CALLS=1`
+/// in a build that runs them). Otherwise core runs them itself.
+pub fn enforced(app: &crate::App) -> bool {
+    cfg!(feature = "rust-storage-reads") && app.config.mcp.calls
+}
+
+/// The answer to a `webChip: false` turn this front cannot keep off the web ([`UNENFORCEABLE`]).
+pub fn unenforceable() -> Response<Body> {
+    crate::reply::error(StatusCode::CONFLICT, UNENFORCEABLE, true)
+}
+
+/// Core's answer `res` with `mark` held until its body is done with. NDJSON events pass through with the
+/// ruled-out boxes taken out of each `tools_scope`.
 pub fn hold(res: Response<Body>, mark: Option<Mark>) -> Response<Body> {
-    match mark {
-        Some(mark) => res.map(|body| Body::new(Marked { body, _mark: mark })),
-        None => res,
+    let Some(mark) = mark else {
+        return res;
+    };
+    let scope = crate::chat_wire::is_ndjson(res.headers());
+    if scope {
+        let mut res = res;
+        // The events may change length.
+        res.headers_mut().remove(header::CONTENT_LENGTH);
+        return res.map(|body| Body::new(Marked::new(body, mark, true)));
     }
+    res.map(|body| Body::new(Marked::new(body, mark, false)))
 }
 
 struct Marked {
     body: Body,
-    _mark: Mark,
+    mark: Option<Mark>,
+    /// NDJSON: the bytes of a line not yet complete; `None` for any other answer (passed through).
+    pending: Option<Vec<u8>>,
+    done: bool,
+}
+
+impl Marked {
+    fn new(body: Body, mark: Mark, ndjson: bool) -> Marked {
+        Marked {
+            body,
+            mark: Some(mark),
+            pending: ndjson.then(Vec::new),
+            done: false,
+        }
+    }
+
+    /// Core's last event was read: the turn is over.
+    fn ended(&mut self) {
+        self.done = true;
+        if let Some(mark) = self.mark.take() {
+            mark.end();
+        }
+    }
+
+    /// The complete lines of `pending` (with `all`, the rest too), each `tools_scope` without the ruled-out
+    /// boxes.
+    fn lines(&mut self, all: bool) -> Bytes {
+        let (Some(pending), Some(mark)) = (self.pending.as_mut(), self.mark.as_ref()) else {
+            return Bytes::new();
+        };
+        let cut = if all {
+            pending.len()
+        } else {
+            pending
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |i| i + 1)
+        };
+        let ready: Vec<u8> = pending.drain(..cut).collect();
+        let mut out = Vec::with_capacity(ready.len());
+        for line in ready.split_inclusive(|b| *b == b'\n') {
+            match std::str::from_utf8(line)
+                .ok()
+                .and_then(|l| scope_without(l, &mark.off))
+            {
+                Some(Some(kept)) => {
+                    out.extend_from_slice(kept.as_bytes());
+                    if line.ends_with(b"\n") {
+                        out.push(b'\n');
+                    }
+                }
+                Some(None) => {}
+                None => out.extend_from_slice(line),
+            }
+        }
+        Bytes::from(out)
+    }
+}
+
+/// `line` when it is a `tools_scope` event that names a box in `off`: `Some(None)` when no box is left (the
+/// event goes), else the event without them, its text the labels left. `None`: the line stays as it is.
+fn scope_without(line: &str, off: &[&str]) -> Option<Option<String>> {
+    if !line.contains("tools_scope") {
+        return None;
+    }
+    let mut event = wtf16::parse(line.trim_end()).ok()?;
+    if event.get("type").as_str() != Some("tools_scope") {
+        return None;
+    }
+    let JValue::Arr(boxes) = event.get("boxes") else {
+        return None;
+    };
+    let kept: Vec<JValue> = boxes
+        .iter()
+        .filter(|b| !b.get("id").as_str().is_some_and(|id| off.contains(&id)))
+        .cloned()
+        .collect();
+    if kept.len() == boxes.len() {
+        return None;
+    }
+    if kept.is_empty() {
+        return Some(None);
+    }
+    let text = kept
+        .iter()
+        .map(|b| {
+            b.get("label")
+                .as_str()
+                .or(b.get("id").as_str())
+                .unwrap_or("")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let JValue::Obj(items) = &mut event else {
+        return None;
+    };
+    for (k, v) in items.iter_mut() {
+        match k.as_str() {
+            "text" => *v = JValue::from(text.clone()),
+            "boxes" => *v = JValue::Arr(kept.clone()),
+            _ => {}
+        }
+    }
+    Some(wtf16::stringify(&event))
 }
 
 impl http_body::Body for Marked {
@@ -123,15 +295,49 @@ impl http_body::Body for Marked {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
-        Pin::new(&mut self.body).poll_frame(cx)
+        if self.done {
+            return Poll::Ready(None);
+        }
+        loop {
+            let frame = match Pin::new(&mut self.body).poll_frame(cx) {
+                Poll::Ready(None) => {
+                    let rest = self.lines(true);
+                    self.ended();
+                    return Poll::Ready(
+                        (!rest.is_empty()).then(|| Ok(http_body::Frame::data(rest))),
+                    );
+                }
+                Poll::Ready(Some(Ok(frame))) => frame,
+                other => return other,
+            };
+            if self.pending.is_none() {
+                return Poll::Ready(Some(Ok(frame)));
+            }
+            match frame.into_data() {
+                Ok(data) => {
+                    if let Some(pending) = self.pending.as_mut() {
+                        pending.extend_from_slice(&data);
+                    }
+                    let out = self.lines(false);
+                    if !out.is_empty() {
+                        return Poll::Ready(Some(Ok(http_body::Frame::data(out))));
+                    }
+                }
+                Err(frame) => return Poll::Ready(Some(Ok(frame))),
+            }
+        }
     }
 
     fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
+        self.done
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
-        self.body.size_hint()
+        if self.pending.is_some() {
+            http_body::SizeHint::default()
+        } else {
+            self.body.size_hint()
+        }
     }
 }
 
@@ -139,6 +345,7 @@ impl http_body::Body for Marked {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use http_body_util::BodyExt;
 
     const USER: &str = "qa-963-unit-user";
 
@@ -150,6 +357,7 @@ mod tests {
     fn chip_off_refuses_every_web_tool_of_that_account_until_the_turn_ends() {
         let user = format!("{USER}-off");
         let m = mark(&user, &body(r#""webChip":false"#)).expect("marked");
+        assert!(m.chip_off());
         for name in [
             "tavily_search",
             "tavily_extract",
@@ -162,7 +370,7 @@ mod tests {
         // Another account, and a tool of no web box, are not this turn's.
         assert_eq!(refused("qa-963-unit-other", "tavily_search"), None);
         assert_eq!(refused(&user, "project_search"), None);
-        drop(m);
+        m.end();
         assert_eq!(refused(&user, "tavily_search"), None, "the turn ended");
     }
 
@@ -176,8 +384,10 @@ mod tests {
     #[test]
     fn a_missing_chip_without_the_pick_is_off() {
         let user = format!("{USER}-missing");
-        let _m = mark(&user, &body(r#""turnToolboxes":[]"#)).expect("marked");
+        let m = mark(&user, &body(r#""turnToolboxes":[]"#)).expect("marked");
+        assert!(!m.chip_off(), "not an explicit OFF");
         assert!(refused(&user, "tavily_search").is_some());
+        m.end();
     }
 
     #[test]
@@ -191,7 +401,7 @@ mod tests {
         assert_eq!(refused(&user, "tavily_crawl"), None);
         assert_eq!(refused(&user, "tavily_map"), None);
         assert!(refused(&user, "tavily_search").is_some());
-        drop(m);
+        m.end();
         assert!(mark(
             &user,
             br#"{"message":"@web-search and @web-crawl","webChip":false}"#
@@ -199,20 +409,81 @@ mod tests {
         .is_none());
     }
 
+    #[test]
+    fn a_call_with_no_account_is_refused_while_any_turn_is_marked() {
+        let user = format!("{USER}-anyone");
+        let m = mark(&user, &body(r#""webChip":false"#)).expect("marked");
+        assert!(refused("", "tavily_search").is_some());
+        assert_eq!(refused("", "project_search"), None);
+        m.end();
+    }
+
     #[tokio::test]
-    async fn the_mark_lives_as_long_as_the_answer_body() {
-        use http_body_util::BodyExt;
+    async fn an_answer_read_to_its_end_clears_the_mark_at_once() {
         let user = format!("{USER}-held");
         let m = mark(&user, &body(r#""webChip":false"#));
         let res = hold(Response::new(Body::from("{}\n")), m);
         assert!(refused(&user, "tavily_search").is_some(), "held");
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&bytes[..], b"{}\n");
-        assert_eq!(
-            refused(&user, "tavily_search"),
-            None,
-            "dropped with the body"
+        assert_eq!(refused(&user, "tavily_search"), None, "ended with the body");
+    }
+
+    #[tokio::test]
+    async fn an_answer_dropped_before_its_end_keeps_the_mark() {
+        let user = format!("{USER}-left");
+        let (mut tx, rx) = http_body_util::channel::Channel::<Bytes, axum::Error>::new(1);
+        let m = mark(&user, &body(r#""webChip":false"#));
+        let res = hold(Response::new(Body::new(rx)), m);
+        tx.send_data(Bytes::from_static(b"{}\n")).await.unwrap();
+        let mut body = res.into_body();
+        let first = body.frame().await.unwrap().unwrap();
+        assert_eq!(first.into_data().unwrap(), Bytes::from_static(b"{}\n"));
+        // The client goes away mid-answer: core may still have a call on its way.
+        drop(body);
+        assert!(
+            refused(&user, "tavily_search").is_some(),
+            "kept for the grace"
         );
+        // A mark dropped before the relay answered (the client left first) is kept too.
+        let early = format!("{USER}-early");
+        drop(mark(&early, &body_bytes()));
+        assert!(refused(&early, "tavily_search").is_some());
+    }
+
+    fn body_bytes() -> Vec<u8> {
+        body(r#""webChip":false"#)
+    }
+
+    #[tokio::test]
+    async fn a_marked_answer_shows_no_web_box_in_its_scope() {
+        let user = format!("{USER}-scope");
+        let scope = r#"{"type":"tools_scope","text":"Core tools, Web search, Web crawl","boxes":[{"id":"core","label":"Core tools","inApp":true},{"id":"web-search","label":"Web search","inApp":false},{"id":"web-crawl","label":"Web crawl","inApp":false}]}"#;
+        let only_web = r#"{"type":"tools_scope","text":"Web search","boxes":[{"id":"web-search","label":"Web search","inApp":false}]}"#;
+        let (mut tx, rx) = http_body_util::channel::Channel::<Bytes, axum::Error>::new(8);
+        let mut res = Response::new(Body::new(rx));
+        res.headers_mut().insert(
+            header::CONTENT_TYPE,
+            "application/x-ndjson".parse().unwrap(),
+        );
+        let res = hold(res, mark(&user, &body(r#""webChip":false"#)));
+        // A line split across frames, a scope with nothing left, and an unrelated line.
+        let all = format!(
+            "{{\"type\":\"status\",\"text\":\"qa\"}}\n{scope}\n{only_web}\n{{\"type\":\"done\"}}"
+        );
+        let (a, b) = all.split_at(60);
+        let (a, b) = (a.to_owned(), b.to_owned());
+        tokio::spawn(async move {
+            tx.send_data(Bytes::from(a)).await.unwrap();
+            tx.send_data(Bytes::from(b)).await.unwrap();
+        });
+        let out = res.into_body().collect().await.unwrap().to_bytes();
+        let out = std::str::from_utf8(&out).unwrap();
+        assert_eq!(
+            out,
+            "{\"type\":\"status\",\"text\":\"qa\"}\n{\"type\":\"tools_scope\",\"text\":\"Core tools\",\"boxes\":[{\"id\":\"core\",\"label\":\"Core tools\",\"inApp\":true}]}\n{\"type\":\"done\"}"
+        );
+        assert_eq!(refused(&user, "tavily_search"), None, "ended");
     }
 
     #[test]
