@@ -55,6 +55,10 @@ pub struct ToolTurn<'a> {
     pub history: &'a [Entry],
     /// `body.turnToolboxes` (only a list is read).
     pub turn_toolboxes: &'a JValue,
+    /// `body.webChip` when a boolean (noevia-rs#924): the composer's Web chip for this turn. `None`
+    /// (an older client that does not send it) keeps the #912 reading: ON when `turnToolboxes`
+    /// names the web search box.
+    pub web_chip: Option<bool>,
     /// `body.compactOnly` is truthy.
     pub compact_only: bool,
     /// `allToolboxes()`.
@@ -163,6 +167,25 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
             }
         }
     }
+    match t.web_chip {
+        // Chip ON: the web search box is the turn's, as the #912 client's `turnToolboxes` pick was.
+        Some(true) => {
+            if t.boxes.iter().any(|b| b.id == tools_mode::WEB_SEARCH_BOX)
+                && !selected.iter().any(|s| s == tools_mode::WEB_SEARCH_BOX)
+            {
+                selected.push(tools_mode::WEB_SEARCH_BOX.to_string());
+            }
+        }
+        // noevia-rs#924 (privacy): chip OFF means no public web egress on this turn, so every web box
+        // goes, however it was chosen: the project's or home's saved list, the composer's pick or
+        // Automatic. The one exception is the user's own explicit `@` mention of the box or one of
+        // its tools in this turn's message: that is a deliberate per-turn request, so it stays.
+        Some(false) => selected.retain(|id| {
+            !tools_mode::WEB_EGRESS_BOXES.contains(&id.as_str())
+                || mentioned(t.message, id, t.boxes)
+        }),
+        None => {}
+    }
     // chat.cjs: without the Diary add-on every "diary" entry goes, however often a stored project
     // list names it (noevia#2585; before that core removed only the first).
     if !t.diary_enabled {
@@ -182,11 +205,35 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
     selected
 }
 
-/// noevia-rs#912: the composer's Web chip is ON for this turn. The web client sends
-/// `turnToolboxes: ["web-search"]` only while the chip is ON and nothing while it is OFF.
-fn web_chip(turn_toolboxes: &JValue) -> bool {
-    matches!(turn_toolboxes, JValue::Arr(ids)
-        if ids.iter().any(|id| id.as_str() == Some(tools_mode::WEB_SEARCH_BOX)))
+/// noevia-rs#912/#924: the composer's Web chip is ON for this turn: `body.webChip` when the client
+/// sends it; an older client sends `turnToolboxes: ["web-search"]` only while the chip is ON.
+fn chip_on(t: &ToolTurn<'_>) -> bool {
+    t.web_chip.unwrap_or_else(|| {
+        matches!(t.turn_toolboxes, JValue::Arr(ids)
+            if ids.iter().any(|id| id.as_str() == Some(tools_mode::WEB_SEARCH_BOX)))
+    })
+}
+
+/// The message names box `id`, or one of its tools, as an `@` mention: the web client's
+/// `mentionedTools` (`/(?:^|\s)@([A-Za-z0-9_.-]+)/g`), also accepting the box id itself.
+fn mentioned(message: &str, id: &str, boxes: &[Toolbox]) -> bool {
+    let name_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
+    let mut prev_space = true;
+    let mut rest = message;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        if c == '@' && prev_space {
+            let end = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
+            let name = &rest[..end];
+            if !name.is_empty()
+                && (name == id || boxes.iter().any(|b| b.id == id && b.offers(name)))
+            {
+                return true;
+            }
+        }
+        prev_space = c.is_whitespace();
+    }
+    false
 }
 
 /// The boxes a turn carries before routing.
@@ -242,7 +289,7 @@ pub fn select(t: &ToolTurn<'_>) -> Selection {
                 ready: t.automatic_ready,
                 private_data: t.local,
                 carried: &carried,
-                web_chip: web_chip(t.turn_toolboxes),
+                web_chip: chip_on(t),
             },
         );
     }
