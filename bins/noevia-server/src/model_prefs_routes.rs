@@ -2,9 +2,9 @@
 //! model's per-row choices, `{hidden?: boolean, favourite?: boolean}`, answered with the model's
 //! state after the change, `{id, hidden, favourite}`.
 //!
-//! - `aiProviders` off: `404 not found` for everyone, signed-out callers included (as the other
-//!   AI-pane routes).
-//! - The session gate (401, CSRF), then the row as the caller's merged view shows it: 404 without
+//! - The session gate first (401, CSRF), as Node answered this path shape; then `aiProviders` off
+//!   is `404 not found`.
+//! - Then the row as the caller's merged view shows it: 404 without
 //!   one; the default (engine) row and its `lemonade` alias are 400 (that row lives in the
 //!   deployment, not in a provider file, so there is nowhere to keep its choices); a sign-in-managed
 //!   row is 400; a shared row needs an administrator (403); a private row is its owner's (another
@@ -180,9 +180,6 @@ fn store_failed(e: &StoreError) -> Response<Body> {
 }
 
 pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
-    if !app.config.ai_providers {
-        return error(404, "not found");
-    }
     let Some((provider_seg, model_seg)) = segments(&path) else {
         return error(404, "not found");
     };
@@ -203,6 +200,11 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    // After the session gate, as Node answered this path shape (residual grid): 401 and the CSRF
+    // refusal first, then 404 while the flag is off.
+    if !app.config.ai_providers {
+        return error(404, "not found");
+    }
     if method != Method::PUT {
         let mut res = error(405, "Method not allowed");
         res.headers_mut().insert(

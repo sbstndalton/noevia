@@ -743,12 +743,13 @@ async fn model_choices_round_trip_and_persist() {
     assert_eq!(model("bad-model")["hidden"], false);
     assert_eq!(model("bad-model")["failed"], true);
 
-    // With the flag off the route is 404 for everyone.
+    // With the flag off the route is 404 for every signed-in account.
     let off_dir = tempfile::tempdir().unwrap();
     seed(off_dir.path());
     let off = front(off_dir.path(), false, false).await;
     let (st, _) = call(off.addr, "PUT", encoded, ADMIN, r#"{"hidden":true}"#).await;
     assert_eq!(st, 404);
+    // The session gate still comes first, as Node answered this path shape.
     let (st, _) = call(off.addr, "PUT", encoded, ANON, r#"{"hidden":true}"#).await;
-    assert_eq!(st, 404);
+    assert_eq!(st, 401);
 }
