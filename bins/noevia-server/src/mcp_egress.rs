@@ -2174,7 +2174,12 @@ mod tests {
                 self.park().await;
             }
             crate::mcp_call::Credential::Ready(crate::mcp_call::Session {
-                access: if rejected.is_some() { "qa-new" } else { "qa-old" }.into(),
+                access: if rejected.is_some() {
+                    "qa-new"
+                } else {
+                    "qa-old"
+                }
+                .into(),
                 generation: "g".into(),
             })
         }

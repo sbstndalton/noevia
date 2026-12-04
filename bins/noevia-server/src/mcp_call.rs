@@ -967,19 +967,21 @@ pub(crate) async fn send(
             message: CallFailure::Fenced.text(),
         });
     }
-    crate::mcp_egress::call_tool(egress, url, headers, name, arguments, rpc_id, stopped, fence)
-        .await
-        .map_err(|f| Failed {
-            http_status: match &f {
-                CallFailure::Rpc(RpcFailure::Http { status, .. }) => Some(*status),
-                _ => None,
-            },
-            retry_after: match &f {
-                CallFailure::Rpc(RpcFailure::Http { retry_after, .. }) => retry_after.clone(),
-                _ => None,
-            },
-            message: f.text(),
-        })
+    crate::mcp_egress::call_tool(
+        egress, url, headers, name, arguments, rpc_id, stopped, fence,
+    )
+    .await
+    .map_err(|f| Failed {
+        http_status: match &f {
+            CallFailure::Rpc(RpcFailure::Http { status, .. }) => Some(*status),
+            _ => None,
+        },
+        retry_after: match &f {
+            CallFailure::Rpc(RpcFailure::Http { retry_after, .. }) => retry_after.clone(),
+            _ => None,
+        },
+        message: f.text(),
+    })
 }
 
 impl<T> Credential<T> {
