@@ -17,12 +17,14 @@
 //!   (NOEVIA_RUST_STORAGE_TOOLS=1 with NOEVIA_RUST_MCP_CALLS=1).
 //! - `project_list_files`, `project_read_file`: this process when NOEVIA_RUST_INAPP_READS=1 and
 //!   [`crate::project_file_read::inapp_answer`] words the answer as core does; otherwise core.
-//! - `diary_read_month` (noevia-rs#920): this process, when its own Diary client reads the month for the token's
-//!   account ([`Ports::diary_month`]); otherwise core. Named difference from core: core cuts a month longer than
-//!   one tool result (core TOOL_RESULT_CAP, 8000 UTF-16 units) at its END, and the sidecar writes the month oldest
-//!   day first, so a long month lost its newest entries and "what did I write most recently?" named an older day.
-//!   [`diary_month_text`] keeps the newest entries instead and says the older ones were left out.
-//! - every other tool (`diary_read_today`, `diary_list_months`, `diary_append`, `project_search`, the three project writes, the
+//! - `diary_read_month` and `diary_list_months` (noevia-rs#920): this process, when its own Diary client reads the
+//!   sidecar for the token's account ([`Ports::diary_read`]); otherwise core. Named differences from core: core cut
+//!   a month longer than one tool result (core TOOL_RESULT_CAP, 8000 UTF-16 units) at its END, and the sidecar
+//!   writes the month oldest day first, so a long month lost its newest entries and "what did I write most
+//!   recently?" named an older day. [`diary_month_text`] lists the month's days newest first, puts the newest day
+//!   first, and leaves out the OLDEST days of a month too long for one read (saying so); [`diary_months_text`]
+//!   lists the months newest first (the sidecar lists them oldest first).
+//! - every other tool (`diary_read_today`, `diary_append`, `project_search`, the three project writes, the
 //!   storage tools' refusal): core's executor, relayed to `POST /internal/mcp-internal/call` on core's main
 //!   port with the store token and the same bearer (core verifies it again and runs it in the token's scope).
 //!   With core down a relayed call answers an `isError` text instead (a write whose outcome is unknown says so).
@@ -200,34 +202,182 @@ fn diary_month_arg(arguments: &JValue) -> Option<String> {
     shaped.then(|| month.to_owned())
 }
 
-/// The model's copy of one month (noevia-rs#920): core's `out.log || '(no entries in <month>)'`, and a month
-/// longer than [`TOOL_RESULT_CAP`] keeps its NEWEST entries (the log is oldest day first), from the start of a
-/// line where one starts early in what is kept, after a first line that says the older entries were left out.
+/// The calendar date of a Diary day heading (the sidecar's `_heading_date`: a `# ` or `## ` line holding an ISO date,
+/// else "Month D, YYYY"), as `YYYY-MM-DD`.
+fn heading_day(line: &str) -> Option<String> {
+    static ISO: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    static NAMED: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    if !(line.starts_with("# ") || line.starts_with("## ")) {
+        return None;
+    }
+    let iso = ISO
+        .get_or_init(|| regex::Regex::new(r"\b([0-9]{4})-([0-9]{2})-([0-9]{2})\b").ok())
+        .as_ref()?;
+    let named = NAMED
+        .get_or_init(|| {
+            regex::Regex::new(&format!(
+                r"\b({})\s+([0-9]{{1,2}}),\s+([0-9]{{4}})\b",
+                MONTHS.join("|")
+            ))
+            .ok()
+        })
+        .as_ref()?;
+    let num = |c: &regex::Captures<'_>, k: usize| c.get(k)?.as_str().parse::<u32>().ok();
+    let (y, m, d) = if let Some(c) = iso.captures(line) {
+        (num(&c, 1)?, num(&c, 2)?, num(&c, 3)?)
+    } else {
+        let c = named.captures(line)?;
+        let name = c.get(1)?.as_str();
+        let m = MONTHS.iter().position(|n| *n == name)? as u32 + 1;
+        (num(&c, 3)?, m, num(&c, 2)?)
+    };
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let last = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    ((1..=last).contains(&d) && y <= 9999).then(|| format!("{y:04}-{m:02}-{d:02}"))
+}
+
+/// The model's copy of one month (noevia-rs#920). core answered `out.log || '(no entries in <month>)'` cut at
+/// [`TOOL_RESULT_CAP`] from its end; the sidecar writes the month oldest day first, so a long month lost its newest
+/// days and "what did I write most recently?" named an older one. Here the days of `month` (split at their
+/// headings) come newest first under a first line that lists them, so the newest entry is first and named; a
+/// day's own entries keep their time order; a month still too long loses its OLDEST days, and the first line says
+/// so. A log without a day heading of `month` is kept whole when it fits, else its newest end is kept.
 pub fn diary_month_text(month: &str, log: &str) -> String {
+    let log = log.trim();
     if log.is_empty() {
         return format!("(no entries in {month})");
     }
-    if log.encode_utf16().count() <= TOOL_RESULT_CAP {
-        return log.to_owned();
+    // The preamble (text before the first day heading), then each day's block, by its heading.
+    let mut preamble = String::new();
+    let mut days: Vec<(String, String)> = Vec::new();
+    for line in log.split_inclusive('\n') {
+        match heading_day(line.trim_end()).filter(|d| d.starts_with(month)) {
+            Some(day) => days.push((day, line.to_owned())),
+            None => match days.last_mut() {
+                Some((_, block)) => block.push_str(line),
+                None => preamble.push_str(line),
+            },
+        }
     }
-    let head = format!(
-        "[{month} is longer than one read holds, so its older entries are left out. The entries below are its newest; the last one is the latest.]\n"
-    );
-    let room = TOOL_RESULT_CAP.saturating_sub(head.encode_utf16().count());
+    let units = |t: &str| t.encode_utf16().count();
+    if days.is_empty() {
+        if units(log) <= TOOL_RESULT_CAP {
+            return log.to_owned();
+        }
+        let head = format!(
+            "[{month} is longer than one read holds, so its older part is left out. What follows is its newest part; the last entry is the latest.]\n"
+        );
+        return format!(
+            "{head}{}",
+            keep_end(log, TOOL_RESULT_CAP.saturating_sub(units(&head)))
+        );
+    }
+    // Newest day first; a day's blocks (one per layout) keep their order.
+    days.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut listed: Vec<&str> = Vec::new();
+    for (d, _) in &days {
+        if listed.last() != Some(&d.as_str()) {
+            listed.push(d);
+        }
+    }
+    let head = |cut: bool| {
+        format!(
+            "[{month}: days with entries, newest first: {}. The newest entry is on {}. Days are listed newest first below; within a day, entries are in time order.{}]\n\n",
+            listed.join(", "),
+            listed.first().copied().unwrap_or(month),
+            if cut { " Older days are left out to fit one read." } else { "" }
+        )
+    };
+    let mut body = preamble.trim().to_owned();
+    for (_, block) in &days {
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        body.push_str(block.trim());
+    }
+    let full = format!("{}{body}", head(false));
+    if units(&full) <= TOOL_RESULT_CAP {
+        return full;
+    }
+    let head = head(true);
+    let room = TOOL_RESULT_CAP.saturating_sub(units(&head));
+    let mut out = String::new();
+    let mut used = 0;
+    for c in body.chars() {
+        used += c.len_utf16();
+        if used > room {
+            break;
+        }
+        out.push(c);
+    }
+    format!("{head}{}", out.trim_end())
+}
+
+/// The model's copy of the month list (noevia-rs#920): core's `months.map(m => typeof m === 'string' ? m : m.month
+/// || m.id).filter(Boolean)`, newest first, or core's "no entries yet" text.
+pub fn diary_months_text(months: &JValue) -> String {
+    let mut ids: Vec<String> = match months {
+        JValue::Arr(items) => items
+            .iter()
+            .filter_map(|m| match m {
+                JValue::Str(s) => Some(s.clone()),
+                m => [m.get("month"), m.get("id")]
+                    .into_iter()
+                    .find(|v| v.truthy())
+                    .and_then(|v| v.as_str().map(str::to_owned)),
+            })
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    if ids.is_empty() {
+        return "The diary has no entries yet.".to_owned();
+    }
+    ids.sort_by(|a, b| b.cmp(a));
+    ids.dedup();
+    let newest = ids.first().cloned().unwrap_or_default();
+    format!(
+        "Months with entries, newest first: {}. The newest month is {newest}.",
+        ids.join(", ")
+    )
+}
+
+/// The end of `text` that fits `room` UTF-16 units, cut on a character, from a line start where one comes early.
+fn keep_end(text: &str, room: usize) -> &str {
     let mut taken = 0;
-    let mut start = log.len();
-    for (i, c) in log.char_indices().rev() {
+    let mut start = text.len();
+    for (i, c) in text.char_indices().rev() {
         taken += c.len_utf16();
         if taken > room {
             break;
         }
         start = i;
     }
-    let mut tail = log.get(start..).unwrap_or("");
-    if let Some(nl) = tail.find('\n').filter(|&nl| nl < tail.len() / 4) {
-        tail = tail.get(nl + 1..).unwrap_or(tail);
+    let tail = text.get(start..).unwrap_or("");
+    match tail.find('\n').filter(|&nl| nl < tail.len() / 4) {
+        Some(nl) => tail.get(nl + 1..).unwrap_or(tail),
+        None => tail,
     }
-    format!("{head}{tail}")
 }
 
 fn is_write(entry: &JValue) -> bool {
@@ -391,14 +541,14 @@ pub trait Ports: Send + Sync {
         name: &str,
         arguments: &JValue,
     ) -> impl std::future::Future<Output = Option<JValue>> + Send;
-    /// noevia-rs#920: the month's log (the sidecar's `log`, `""` for none) for account `uid` through the front's
-    /// own Diary client, or `None` to leave the call to core (no Diary client, the add-on off, a held storage
-    /// login, or any failure: core then answers as it always did).
-    fn diary_month(
+    /// noevia-rs#920: the Diary sidecar's JSON answer to `GET <path>` (`/api/day?month=YYYY-MM`, `/api/months`) for
+    /// account `uid` through the front's own Diary client, or `None` to leave the call to core (no Diary client,
+    /// the add-on off, a held storage login, or any failure: core then answers as it always did).
+    fn diary_read(
         &self,
         uid: &str,
-        month: &str,
-    ) -> impl std::future::Future<Output = Option<String>> + Send;
+        path: &str,
+    ) -> impl std::future::Future<Output = Option<JValue>> + Send;
     /// Relay the call (raw body, the `Authorization` value) to core's executor.
     fn relay(
         &self,
@@ -576,15 +726,9 @@ impl<P: Ports> Server<P> {
                 return Some(reply(200, &rpc_ok(&id, result)));
             }
         }
-        // noevia-rs#920: the Diary month read keeps the newest entries (claims are the token's, as above).
-        if name == "diary_read_month" {
-            if let Some(month) = diary_month_arg(&arguments) {
-                let uid = js_json::to_js_string(claims.get("uid")).ok()?;
-                if let Some(log) = self.ports.diary_month(&uid, &month).await {
-                    let text = diary_month_text(&month, &log);
-                    return Some(reply(200, &rpc_ok(&id, text_result(&text, false))));
-                }
-            }
+        // noevia-rs#920: the Diary reads that must name the newest entry (claims are the token's, as above).
+        if let Some(text) = self.diary_answer(&name, &arguments, &claims).await {
+            return Some(reply(200, &rpc_ok(&id, text_result(&text, false))));
         }
         let authorization = (!auth.is_empty()).then(|| auth.to_owned());
         Some(match self.ports.relay(raw, authorization).await {
@@ -598,6 +742,39 @@ impl<P: Ports> Server<P> {
             }
             Relayed::Unknown => reply(200, &rpc_ok(&id, text_result(UNAVAILABLE, true))),
         })
+    }
+}
+
+impl<P: Ports> Server<P> {
+    /// noevia-rs#920: the front's own answer to `diary_read_month` or `diary_list_months`, or `None` for core's.
+    async fn diary_answer(
+        &self,
+        name: &str,
+        arguments: &JValue,
+        claims: &JValue,
+    ) -> Option<String> {
+        let uid = js_json::to_js_string(claims.get("uid")).ok()?;
+        match name {
+            "diary_read_month" => {
+                let month = diary_month_arg(arguments)?;
+                let body = self
+                    .ports
+                    .diary_read(&uid, &format!("/api/day?month={month}"))
+                    .await?;
+                // `out.log || ...`: a missing or empty log is no entries; any other non-text log is core's.
+                let log = match body.get("log") {
+                    JValue::Str(s) => s.as_str(),
+                    JValue::Undefined | JValue::Null | JValue::Bool(false) => "",
+                    _ => return None,
+                };
+                Some(diary_month_text(&month, log))
+            }
+            "diary_list_months" => {
+                let body = self.ports.diary_read(&uid, "/api/months").await?;
+                Some(diary_months_text(body.get("months")))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -808,7 +985,7 @@ impl Ports for AppPorts {
         .flatten()
     }
 
-    async fn diary_month(&self, uid: &str, month: &str) -> Option<String> {
+    async fn diary_read(&self, uid: &str, path: &str) -> Option<JValue> {
         let diary = self.app.diary.as_ref()?;
         let data = self.app.config.data_dir.clone()?;
         let (layer, config, user) = (
@@ -860,7 +1037,7 @@ impl Ports for AppPorts {
             .fetch_json(
                 &tenant,
                 reqwest::Method::GET,
-                &format!("/api/day?month={month}"),
+                path,
                 None,
                 Duration::from_secs(15),
             )
@@ -869,12 +1046,7 @@ impl Ports for AppPorts {
         if !reply.ok {
             return None;
         }
-        // `out.log || ...`: a missing or empty log is no entries; any other non-text log is core's.
-        match reply.body?.get("log") {
-            JValue::Str(s) => Some(s.clone()),
-            JValue::Undefined | JValue::Null | JValue::Bool(false) => Some(String::new()),
-            _ => None,
-        }
+        reply.body
     }
 
     async fn relay(&self, raw: Bytes, authorization: Option<String>) -> Relayed {

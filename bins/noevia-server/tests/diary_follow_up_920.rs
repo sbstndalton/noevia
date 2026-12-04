@@ -90,6 +90,8 @@ async fn a_carried_diary_follow_up_that_asks_for_diary_content_must_call_a_diary
         "What about the week before?",
         "List the dates you found.",
         "Did I mention anything about testing?",
+        // PB44 r2 (the round that invented a 10 Nov entry with no Diary read): Q2 and Q3.
+        "Summarise both in one sentence.",
     ] {
         // The follow-up never says "diary": the Diary is offered only because it is carried.
         assert!(

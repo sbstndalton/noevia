@@ -80,6 +80,8 @@ fn diary_follow_ups_require_a_diary_read() {
         "Did I mention anything about testing?",
         "What was the previous entry?",
         "which dates was that on?",
+        "Summarise both in one sentence.",
+        "Summarize that day in two sentences.",
     ] {
         assert!(diary_required(m), "{m}: {}", rule_of(m));
     }

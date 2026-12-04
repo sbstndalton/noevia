@@ -239,7 +239,8 @@ impl Patterns {
         // without a read the model answers from its own earlier prose.
         // /\b(did\s+I\s+(?:write|note|say|log|mention|record)|what\s+I\s+(?:wrote|noted|said|logged|mentioned|recorded)
         //   |(?:time|entry|entries|day|week|month|one)\s+before|(?:previous|earlier|older|prior)\s+(?:entry|entries|one|day|week)
-        //   |(?:list|which|what)\s+(?:the\s+)?dates)\b/i
+        //   |(?:list|which|what)\s+(?:the\s+)?dates|summari[sz]e\s+(?:both|them|those|these|that\s+day|the\s+entries)
+        //   |(?:both|all)\s+(?:entries|days))\b/i
         let diary_follow = Re::new(
             bounded(vec![
                 P::Cat(vec![
@@ -300,6 +301,26 @@ impl Patterns {
                     ws1(),
                     P::Opt(Box::new(P::Cat(vec![lit("the"), ws1()]))),
                     lit("dates"),
+                ]),
+                // PB44 r2 Q3 "Summarise both in one sentence.": the entries, not the last reply's wording.
+                P::Cat(vec![
+                    lit("summari"),
+                    P::Alt(vec![lit("s"), lit("z")]),
+                    lit("e"),
+                    ws1(),
+                    P::Alt(vec![
+                        lit("both"),
+                        lit("them"),
+                        lit("those"),
+                        lit("these"),
+                        words("that day"),
+                        words("the entries"),
+                    ]),
+                ]),
+                P::Cat(vec![
+                    P::Alt(vec![lit("both"), lit("all")]),
+                    ws1(),
+                    P::Alt(vec![lit("entries"), lit("days")]),
                 ]),
             ]),
             first_letters,
