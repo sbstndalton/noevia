@@ -83,6 +83,7 @@ fn run(message: &str, history: &[Entry], local: bool, cloud_ungranted: bool) -> 
         message,
         history,
         turn_toolboxes: &JValue::Null,
+        web_chip: None,
         compact_only: false,
         boxes: &boxes,
         connected: &connected,
