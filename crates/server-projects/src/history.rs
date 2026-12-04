@@ -54,6 +54,13 @@ pub fn history_file(dir: &Path, safe_id: &str) -> PathBuf {
     dir.join(format!("history-{safe_id}.json"))
 }
 
+/// The chat's archive, next to its transcript: the oldest entries the chat cap moved out of the
+/// transcript, one compact JSON entry a line, oldest first ([`crate::transcript`], #763). Never
+/// read by a route yet; removed with the chat.
+pub fn archive_file(dir: &Path, safe_id: &str) -> PathBuf {
+    dir.join(format!("history-{safe_id}.archive.jsonl"))
+}
+
 /// The revision Node's history routes answer: sha256 hex of `JSON.stringify(history)`.
 pub fn revision_of(history: &JValue) -> Option<String> {
     let text = wtf16::stringify(history)?;
@@ -256,6 +263,7 @@ pub fn post(ctx: Ctx<'_>, raw_chat: &str, body: &[u8], over: bool, start_id: &st
         Ok(Saved::Deleted) => deleted(),
         Err(TranscriptError::InvalidChat) => Reply::error(400, "invalid chat id"),
         Err(TranscriptError::Unsanitisable) => Reply::error(400, "invalid JSON"),
+        Err(TranscriptError::TooLong) => Reply::error(413, crate::transcript::TOO_LONG),
         Err(TranscriptError::Store(e)) => store_failure(&e),
     }
 }
@@ -1049,7 +1057,7 @@ mod tests {
 
     #[test]
     fn a_32_mib_save_through_known_fields_is_stored_within_the_chat_cap() {
-        let (root, _dir) = setup();
+        let (root, dir) = setup();
         let body = known_junk();
         assert!(body.len() > 31 * 1024 * 1024, "{}", body.len());
         assert!(body.len() <= BODY_LIMIT, "{}", body.len());
@@ -1075,6 +1083,42 @@ mod tests {
             first.get(..4).and_then(|n| n.parse::<usize>().ok()),
             Some(1800 - back.len())
         );
+        // The oldest ones are archived, not deleted: every one of them, whole and in order.
+        let archive = std::fs::read_to_string(archive_file(&dir, "heavy")).unwrap();
+        let lines: Vec<JValue> = archive.lines().map(|l| wtf16::parse(l).unwrap()).collect();
+        assert_eq!(lines.len() + back.len(), 1800);
+        for (i, entry) in lines.iter().enumerate() {
+            let content = entry.get("content").as_str().unwrap();
+            assert!(content.starts_with(&format!("{i:04} ")), "{i}");
+            assert_eq!(content.len(), 16 * 1024 + 5);
+        }
+    }
+
+    #[test]
+    fn a_save_whose_newest_entry_alone_is_over_the_chat_cap_is_a_413_and_keeps_the_file() {
+        let (root, dir) = setup();
+        let h = r#"[{"role":"user","content":"q"},{"role":"assistant","content":"a"}]"#;
+        save(root.path(), "c413", &format!(r#"{{"history":{h}}}"#));
+        let before = stored_text(&dir, "c413");
+        // Within every field cap and the 32 MiB body limit, over the whole chat's cap: four stored
+        // answers of 40 tool calls with 200 Ki-unit results (about 31.3 MiB).
+        let call = format!(r#"{{"name":"t","result":"{}"}}"#, "r".repeat(200 * 1024));
+        let calls = format!("[{}]", vec![call.as_str(); 40].join(","));
+        let answer = format!(r#"{{"content":"a","toolCalls":{calls}}}"#);
+        let newest = format!(
+            r#"{{"role":"user","content":"q2","answers":[{}],"answer":0}}"#,
+            vec![answer.as_str(); 4].join(",")
+        );
+        let body = format!(r#"{{"history":{},{newest}]}}"#, h.trim_end_matches(']'));
+        assert!(newest.len() > crate::history_known::CHAT_MAX_BYTES);
+        assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+        let reply = save(root.path(), "c413", &body);
+        assert_eq!(
+            reply,
+            Reply::error(413, "this chat is too long, start a new chat")
+        );
+        assert_eq!(stored_text(&dir, "c413"), before);
+        assert!(!archive_file(&dir, "c413").exists());
     }
 
     #[test]

@@ -45,7 +45,7 @@
 //!
 //! A named difference from Node: Node no longer writes transcripts (sbstndalton/noevia#1071 slice 4).
 
-use crate::history_known::{Known, KnownReport};
+use crate::history_known::{ChatCap, Known, KnownReport};
 use js_json::wtf16;
 use js_json::JValue;
 use sha2::{Digest, Sha256};
@@ -139,7 +139,7 @@ impl Report {
             || self.answers_dropped > 0
             || self.known.cut > 0
             || self.known.dropped > 0
-            || self.known.entries_dropped > 0
+            || self.known.chat != ChatCap::Fits
     }
 }
 
@@ -222,7 +222,8 @@ struct Walk<'a> {
 }
 
 /// Bounds `history` in place (see the module). `existing` is the transcript as it is on disk now,
-/// the grandfather list; `None` for a chat with nothing stored.
+/// the grandfather list; `None` for a chat with nothing stored. The whole-chat cap is only planned
+/// here (`report.known.chat`): no entry is removed, the writer archives what the plan names.
 pub fn bound(history: &mut Vec<JValue>, existing: Option<&[JValue]>) -> Report {
     let mut walk = Walk {
         used: 0,
@@ -242,8 +243,8 @@ pub fn bound(history: &mut Vec<JValue>, existing: Option<&[JValue]>) -> Report {
     for entry in history.iter_mut().rev() {
         walk.item(entry, None, 0);
     }
-    walk.known.cap_chat(history);
     walk.report.known = walk.known.report;
+    walk.report.known.chat = walk.known.plan_chat(history);
     walk.report
 }
 
@@ -373,6 +374,7 @@ impl Walk<'_> {
         let role = role.as_deref();
 
         let mut kept_here = 0usize;
+        self.known.cut_here = false;
         let old = std::mem::take(fields);
         let mut next = Vec::with_capacity(old.len());
         for (key, value) in old {
@@ -406,6 +408,14 @@ impl Walk<'_> {
                         next.push((key, value));
                     }
                 }
+            }
+        }
+        // A known value of this item was cut: say so on the item, with the flag the server already
+        // sets on a reply it shortened.
+        if std::mem::take(&mut self.known.cut_here) {
+            match next.iter_mut().find(|(k, _)| k == "truncated") {
+                Some((_, flag)) => *flag = JValue::Bool(true),
+                None => next.push(("truncated".to_owned(), JValue::Bool(true))),
             }
         }
         *fields = next;
@@ -601,6 +611,16 @@ mod tests {
         assert_eq!(report.known.cut, 2);
         assert_eq!(report.dropped_fields, 0);
         assert!(report.changed());
+        // The entry says it was cut: `truncated`, set once, an existing `false` overwritten.
+        assert_eq!(kept.get("truncated"), &JValue::Bool(true));
+        let (out, _) = run(&format!(
+            r#"[{{"role":"assistant","truncated":false,"content":"{huge}x{huge}"}}]"#
+        ));
+        // `huge` is exactly the `content` cap: the value is cut back to it.
+        assert_eq!(
+            out,
+            format!(r#"[{{"role":"assistant","truncated":true,"content":"{huge}"}}]"#)
+        );
     }
 
     #[test]
@@ -630,6 +650,11 @@ mod tests {
             units(&tail[0]),
             Some(crate::history_known::REASONING.string_units)
         );
+        // The items that held a cut value are marked; the one that did not is left alone.
+        assert_eq!(answers[0].get("truncated"), &JValue::Bool(true));
+        assert_eq!(tail[0].get("truncated"), &JValue::Bool(true));
+        assert_eq!(branches[0].get("truncated"), &JValue::Undefined);
+        assert_eq!(kept.get("truncated"), &JValue::Undefined);
         // Bounding again changes nothing.
         let mut twice = parse(&out);
         assert!(!bound(&mut twice, None).changed());

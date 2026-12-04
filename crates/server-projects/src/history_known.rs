@@ -30,21 +30,31 @@
 //! stored unchanged. A chat whose every one of 7,500 tool results is at the 4,000-unit limit is about
 //! 31 MiB, so it is within 1 MiB of the 32 MiB save limit, past which the client cannot save it at all.
 //!
-//! ## What happens past a cap: cut, as B5a does, never a refusal
+//! ## What happens past a cap
 //!
-//! The save still answers 200 with what it stored, as for an unknown key.
-//!
-//! - A key over its shape is cut to fit: a string to its unit cap, an array to its first items, an
-//!   object to its first keys, containers past the depth removed. Still over its bytes, a string is
-//!   cut further and an array loses items from its end; an object is dropped as a whole.
-//! - A chat over the total keeps its newest entries, as the 5,000-entry cap ([`crate::transcript::HISTORY_CAP`])
-//!   already does: the oldest turns are the ones that go.
+//! - A key over its shape is cut to fit, as B5a cuts: a string to its unit cap, an array to its
+//!   first items, an object to its first keys, containers past the depth removed. Still over its
+//!   bytes, a string is cut further and an array loses items from its end; an object is dropped as a
+//!   whole. The entry that held it is marked `truncated: true` (the flag the server already sets on
+//!   a reply it shortened), so a cut reply never looks like one that just stopped.
+//! - A chat over the total is **archived, never deleted** (the owner's rule): [`Known::plan_chat`]
+//!   names how many of the oldest entries have to leave the transcript, and the writer
+//!   ([`crate::transcript`]) appends exactly those to the chat's archive file
+//!   ([`crate::history::archive_file`]) before it writes the shorter transcript. Where the archive
+//!   cannot be written, nothing is dropped: a client save is refused (413) and the stored file is
+//!   kept; a reply the server appends is stored without the chat cap.
+//! - The newest entry is never archived. A chat whose newest entry alone is over the total is
+//!   [`ChatCap::TooLong`]: a client save is refused and the stored file kept, so a save never stores
+//!   a chat emptier than the one it replaces.
 //!
 //! **A chat already on disk is grandfathered**, as B5a grandfathers unknown keys. A known value over
 //! its cap that the transcript already holds, byte for byte, is kept (counted as a multiset, so one
-//! stored copy covers one value in the save). A chat already over the total may keep its stored size:
-//! sending it back keeps every entry, and a new turn on it rolls the oldest off rather than growing it.
-//! Reads are never bounded.
+//! stored copy covers one value in the save). A list (`toolCalls`, ...) is matched item by item as
+//! well: when one call of a stored over-cap list changes, every unchanged call is kept as stored,
+//! the changed one is cut to the item caps, and the list may hold as many new items as the stored
+//! lists gave up (so it can change, but not grow). A chat already over the total may keep its stored
+//! size: sending it back keeps every entry, and a new turn on it archives the oldest rather than
+//! growing it. Reads are never bounded.
 //!
 //! Privacy: only counts are reported (see [`crate::history_bounds::Report`]); no key, value or size
 //! of one entry is logged.
@@ -189,34 +199,43 @@ pub fn fits(v: &JValue, s: &Shape) -> bool {
     within(v, s, 0) && (upper(v) <= s.bytes || size(v) <= s.bytes)
 }
 
-/// Cuts `v`, at `depth`, to `s` apart from its bytes.
-fn cut(v: &mut JValue, s: &Shape, depth: usize) {
+/// Cuts `v`, at `depth`, to `s` apart from its bytes; whether anything was cut.
+fn cut(v: &mut JValue, s: &Shape, depth: usize) -> bool {
     match v {
         JValue::Str(x) => {
             if wtf16::len(x) > s.string_units {
                 *x = wtf16::slice(x, s.string_units);
+                true
+            } else {
+                false
             }
         }
         JValue::Arr(items) => {
+            let before = items.len();
             items.truncate(s.items);
             if depth + 1 >= s.depth {
                 items.retain(|x| !is_container(x));
             }
+            let mut changed = items.len() != before;
             for x in items.iter_mut() {
-                cut(x, s, depth + 1);
+                changed |= cut(x, s, depth + 1);
             }
+            changed
         }
         JValue::Obj(fields) => {
+            let before = fields.len();
             fields.retain(|(k, _)| wtf16::len(k) <= s.string_units);
             fields.truncate(s.keys);
             if depth + 1 >= s.depth {
                 fields.retain(|(_, x)| !is_container(x));
             }
+            let mut changed = fields.len() != before;
             for (_, x) in fields.iter_mut() {
-                cut(x, s, depth + 1);
+                changed |= cut(x, s, depth + 1);
             }
+            changed
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -271,6 +290,20 @@ fn digest(key: &str, text: &str) -> Vec<u8> {
     h.finalize().to_vec()
 }
 
+/// What the whole-chat cap asks of a save ([`Known::plan_chat`]). The writer acts on it: nothing
+/// here drops an entry.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ChatCap {
+    /// Within the cap (or within what the transcript already holds).
+    #[default]
+    Fits,
+    /// The oldest `entries` (`bytes` with their commas) have to move to the chat's archive for the
+    /// rest to fit. Never the newest entry.
+    Archive { entries: usize, bytes: usize },
+    /// The newest entry alone is over the cap: nothing can be archived to make the chat fit.
+    TooLong,
+}
+
 /// What the known-field caps did, counts only.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct KnownReport {
@@ -278,28 +311,41 @@ pub struct KnownReport {
     pub cut: usize,
     /// Known values dropped as a whole (an object still over its bytes once cut).
     pub dropped: usize,
-    /// Known values over their cap kept because the transcript already held them.
+    /// Known values over their cap kept because the transcript already held them (a list kept
+    /// item by item counts once).
     pub grandfathered: usize,
-    /// Oldest entries dropped to bring the chat within [`CHAT_MAX_BYTES`].
-    pub entries_dropped: usize,
-    /// Their size.
-    pub entries_dropped_bytes: usize,
+    /// What the whole-chat cap asks for.
+    pub chat: ChatCap,
+}
+
+/// The stored known values over their cap, built on first need.
+#[derive(Default)]
+struct Stored {
+    /// Per (key, value).
+    whole: HashMap<Vec<u8>, usize>,
+    /// The items of stored over-cap lists, per (key, item).
+    items: HashMap<Vec<u8>, usize>,
+    /// Per key: how many of those items are not spent yet, and their bytes (with a comma each).
+    left: HashMap<String, (usize, usize)>,
 }
 
 /// The known-field caps for one save; `existing` is the transcript on disk now.
 pub(crate) struct Known<'a> {
     existing: Option<&'a [JValue]>,
-    /// Stored known values over their cap, per (key, value). Built on first need.
-    over: Option<HashMap<Vec<u8>, usize>>,
+    stored: Option<Stored>,
     pub report: KnownReport,
+    /// Set when a known value of the item being walked was cut or dropped; the walker
+    /// ([`crate::history_bounds`]) marks that item `truncated` and clears it.
+    pub(crate) cut_here: bool,
 }
 
 impl<'a> Known<'a> {
     pub fn new(existing: Option<&'a [JValue]>) -> Self {
         Known {
             existing,
-            over: None,
+            stored: None,
             report: KnownReport::default(),
+            cut_here: false,
         }
     }
 
@@ -316,7 +362,14 @@ impl<'a> Known<'a> {
             self.report.grandfathered += 1;
             return Some(value);
         }
+        if let JValue::Arr(items) = value {
+            match self.keep_items(key, items, &shape) {
+                Ok(kept) => return Some(kept),
+                Err(items) => value = JValue::Arr(items),
+            }
+        }
         cut(&mut value, &shape, 0);
+        self.cut_here = true;
         if cut_bytes(&mut value, &shape) {
             self.report.cut += 1;
             Some(value)
@@ -326,44 +379,138 @@ impl<'a> Known<'a> {
         }
     }
 
-    /// Spends one stored occurrence of this over-cap value, if one is left.
-    fn take(&mut self, key: &str, value: &JValue) -> bool {
-        let Some(history) = self.existing else {
-            return false;
-        };
-        let over = self.over.get_or_insert_with(|| {
-            let mut out = HashMap::new();
+    fn stored(&mut self) -> Option<&mut Stored> {
+        let history = self.existing?;
+        Some(self.stored.get_or_insert_with(|| {
+            let mut out = Stored::default();
             for entry in history {
                 collect(entry, 0, &mut out);
             }
             out
-        });
-        let text = wtf16::stringify(value).unwrap_or_default();
-        match over.get_mut(&digest(key, &text)) {
-            Some(n) if *n > 0 => {
-                *n -= 1;
-                true
-            }
-            _ => false,
-        }
+        }))
     }
 
-    /// Keeps the newest entries of `history` that fit the chat total (see the module).
-    pub fn cap_chat(&mut self, history: &mut Vec<JValue>) {
+    /// Spends one stored occurrence of this over-cap value, if one is left. A list spent whole
+    /// spends its items too, so they cannot cover a second copy.
+    fn take(&mut self, key: &str, value: &JValue) -> bool {
+        let text = wtf16::stringify(value).unwrap_or_default();
+        let Some(stored) = self.stored() else {
+            return false;
+        };
+        match stored.whole.get_mut(&digest(key, &text)) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => return false,
+        }
+        if let JValue::Arr(items) = value {
+            for item in items {
+                self.take_item(key, &wtf16::stringify(item).unwrap_or_default());
+            }
+        }
+        true
+    }
+
+    /// Spends one stored occurrence of this item of an over-cap list, if one is left.
+    fn take_item(&mut self, key: &str, text: &str) -> bool {
+        let Some(stored) = self.stored() else {
+            return false;
+        };
+        match stored.items.get_mut(&digest(key, text)) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => return false,
+        }
+        if let Some((n, bytes)) = stored.left.get_mut(key) {
+            *n = n.saturating_sub(1);
+            *bytes = bytes.saturating_sub(text.len().saturating_add(1));
+        }
+        true
+    }
+
+    /// A list over its cap that is not stored whole, kept item by item: every item a stored
+    /// over-cap list of this key holds byte for byte stays as stored; each other item is cut to the
+    /// item caps, and they are kept, in order, while they fit what the cap leaves beside the kept
+    /// items or what the stored lists gave up, whichever is more. `Err` gives the list back when no
+    /// item is stored (it is then cut as a whole).
+    fn keep_items(
+        &mut self,
+        key: &str,
+        items: Vec<JValue>,
+        shape: &Shape,
+    ) -> Result<JValue, Vec<JValue>> {
+        if !self
+            .stored()
+            .is_some_and(|stored| stored.left.contains_key(key))
+        {
+            return Err(items);
+        }
+        let texts: Vec<String> = items
+            .iter()
+            .map(|x| wtf16::stringify(x).unwrap_or_default())
+            .collect();
+        let kept: Vec<bool> = texts.iter().map(|t| self.take_item(key, t)).collect();
+        if !kept.contains(&true) {
+            return Err(items);
+        }
+        let (kept_n, kept_bytes) = kept
+            .iter()
+            .zip(&texts)
+            .filter(|(k, _)| **k)
+            .fold((0usize, 0usize), |(n, b), (_, t)| {
+                (n + 1, b.saturating_add(t.len()).saturating_add(1))
+            });
+        let (left_n, left_bytes) = self
+            .stored()
+            .and_then(|stored| stored.left.get(key).copied())
+            .unwrap_or((0, 0));
+        let max_n = shape.items.saturating_sub(kept_n).max(left_n);
+        let max_bytes = shape.bytes.saturating_sub(kept_bytes).max(left_bytes);
+        let (mut n, mut bytes, mut changed) = (0usize, 0usize, false);
+        let mut out = Vec::with_capacity(items.len());
+        for ((mut item, keep), text) in items.into_iter().zip(kept).zip(texts) {
+            if keep {
+                out.push(item);
+                continue;
+            }
+            let this = if cut(&mut item, shape, 1) {
+                changed = true;
+                size(&item)
+            } else {
+                text.len()
+            };
+            let add = this.saturating_add(1);
+            if n < max_n && bytes.saturating_add(add) <= max_bytes {
+                n += 1;
+                bytes += add;
+                out.push(item);
+            } else {
+                changed = true;
+            }
+        }
+        self.report.grandfathered += 1;
+        if changed {
+            self.report.cut += 1;
+            self.cut_here = true;
+        }
+        Ok(JValue::Arr(out))
+    }
+
+    /// What the chat total asks of `history` (see the module): how many of the oldest entries
+    /// must move to the archive for the newest to fit, the newest entry always among them that stay.
+    /// The cap is [`CHAT_MAX_BYTES`], or the transcript's stored size when that is larger.
+    pub fn plan_chat(&self, history: &[JValue]) -> ChatCap {
         if list_size(&history.iter().map(upper).collect::<Vec<_>>()) <= CHAT_MAX_BYTES {
-            return;
+            return ChatCap::Fits;
         }
         let sizes: Vec<usize> = history.iter().map(size).collect();
         let total = list_size(&sizes);
         if total <= CHAT_MAX_BYTES {
-            return;
+            return ChatCap::Fits;
         }
         let allowed = match self.existing {
             Some(old) => CHAT_MAX_BYTES.max(list_size(&old.iter().map(size).collect::<Vec<_>>())),
             None => CHAT_MAX_BYTES,
         };
         if total <= allowed {
-            return;
+            return ChatCap::Fits;
         }
         // Newest first, while the kept entries (with their commas) still fit.
         let mut from = history.len();
@@ -377,14 +524,19 @@ impl<'a> Known<'a> {
             kept += add;
             from = prev;
         }
-        history.drain(..from);
-        self.report.entries_dropped += from;
-        self.report.entries_dropped_bytes = total.saturating_sub(kept);
+        if from == history.len() {
+            return ChatCap::TooLong;
+        }
+        ChatCap::Archive {
+            entries: from,
+            bytes: total.saturating_sub(kept),
+        }
     }
 }
 
-/// Every known value over its cap in `v` and in the alternatives inside it, hashed.
-fn collect(v: &JValue, depth: usize, out: &mut HashMap<Vec<u8>, usize>) {
+/// Every known value over its cap in `v` and in the alternatives inside it, hashed, and the items
+/// of every such list.
+fn collect(v: &JValue, depth: usize, out: &mut Stored) {
     let JValue::Obj(fields) = v else { return };
     for (key, value) in fields {
         if !crate::history_bounds::is_known(key) {
@@ -392,8 +544,18 @@ fn collect(v: &JValue, depth: usize, out: &mut HashMap<Vec<u8>, usize>) {
         }
         if let Some(shape) = shape_of(key) {
             if !fits(value, &shape) {
-                *out.entry(digest(key, &wtf16::stringify(value).unwrap_or_default()))
+                *out.whole
+                    .entry(digest(key, &wtf16::stringify(value).unwrap_or_default()))
                     .or_insert(0) += 1;
+                if let JValue::Arr(items) = value {
+                    for item in items {
+                        let text = wtf16::stringify(item).unwrap_or_default();
+                        *out.items.entry(digest(key, &text)).or_insert(0) += 1;
+                        let left = out.left.entry(key.clone()).or_insert((0, 0));
+                        left.0 += 1;
+                        left.1 = left.1.saturating_add(text.len()).saturating_add(1);
+                    }
+                }
             }
         }
     }
@@ -532,35 +694,147 @@ mod tests {
         assert_eq!(k.report.cut, 1);
     }
 
+    fn entry(i: usize) -> JValue {
+        JValue::obj([
+            ("role", s("user")),
+            ("content", s(&format!("{i:02}{}", "c".repeat(MIB)))),
+        ])
+    }
+
+    /// Forty entries of about 1 MiB each: about 40 MiB, built once.
+    fn forty() -> &'static Vec<JValue> {
+        static CHAT: std::sync::OnceLock<Vec<JValue>> = std::sync::OnceLock::new();
+        CHAT.get_or_init(|| (0..40).map(entry).collect())
+    }
+
     #[test]
-    fn the_chat_total_keeps_the_newest_entries() {
-        let entry = |i: usize| {
-            JValue::obj([
-                ("role", s("user")),
-                ("content", s(&format!("{i:02}{}", "c".repeat(MIB)))),
-            ])
+    fn the_chat_total_archives_the_oldest_and_keeps_the_newest() {
+        let h = forty();
+        let k = Known::new(None);
+        let ChatCap::Archive { entries, bytes } = k.plan_chat(h) else {
+            panic!("not archived")
         };
-        let mut h: Vec<JValue> = (0..40).map(entry).collect();
-        let mut k = Known::new(None);
-        k.cap_chat(&mut h);
-        assert!(size(&JValue::Arr(h.clone())) <= CHAT_MAX_BYTES);
-        assert_eq!(h.len() + k.report.entries_dropped, 40);
-        assert!(h.len() >= 29);
-        assert!(h[h.len() - 1]
+        // The plan only names them; nothing is dropped here.
+        assert_eq!(h.len(), 40);
+        let kept = h.get(entries..).unwrap();
+        assert!(size(&JValue::Arr(kept.to_vec())) <= CHAT_MAX_BYTES);
+        assert!(kept.len() >= 29);
+        assert!(bytes > 9 * MIB);
+        assert!(kept[kept.len() - 1]
             .get("content")
             .as_str()
             .unwrap()
             .starts_with("39"));
         // An over-total chat already on disk keeps its size: sent back, nothing goes.
-        let stored: Vec<JValue> = (0..40).map(entry).collect();
-        let mut same = stored.clone();
+        let k = Known::new(Some(h));
+        assert_eq!(k.plan_chat(h), ChatCap::Fits);
+        // One more turn on it archives the oldest instead of growing it.
+        let mut more = h.clone();
+        more.push(entry(40));
+        assert!(matches!(
+            k.plan_chat(&more),
+            ChatCap::Archive { entries: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn the_newest_entry_is_never_archived_and_alone_over_the_cap_is_too_long() {
+        // An older small turn and a newest one over the whole cap on its own.
+        let huge = JValue::obj([
+            ("role", s("assistant")),
+            ("content", s(&"h".repeat(CHAT_MAX_BYTES))),
+        ]);
+        let h = vec![
+            JValue::obj([("role", s("user")), ("content", s("q"))]),
+            huge,
+        ];
+        assert_eq!(Known::new(None).plan_chat(&h), ChatCap::TooLong);
+        // Even against a stored chat: the plan never reaches the newest entry.
+        let stored = vec![h[0].clone()];
+        assert_eq!(Known::new(Some(&stored)).plan_chat(&h), ChatCap::TooLong);
+        // Just under the cap on its own: everything older is archived, the newest stays.
+        let mut fits = h.clone();
+        fits[1] = JValue::obj([
+            ("role", s("assistant")),
+            ("content", s(&"h".repeat(CHAT_MAX_BYTES - 64))),
+        ]);
+        assert_eq!(
+            Known::new(None).plan_chat(&fits),
+            ChatCap::Archive {
+                entries: 1,
+                bytes: size(&h[0]) + 1
+            }
+        );
+    }
+
+    /// A stored list of 600 tool calls (over the 512 cap), each call a little different.
+    fn calls(n: usize, status: impl Fn(usize) -> &'static str) -> JValue {
+        let list = (0..n)
+            .map(|i| {
+                format!(
+                    r#"{{"name":"t{i}","args":"{{}}","result":"r","status":"{}"}}"#,
+                    status(i)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        wtf16::parse(&format!("[{list}]")).unwrap()
+    }
+
+    #[test]
+    fn an_over_cap_list_is_kept_item_by_item_when_one_item_changes() {
+        let old = calls(600, |_| "running");
+        let stored = vec![JValue::obj([
+            ("role", s("assistant")),
+            ("toolCalls", old.clone()),
+        ])];
+        // Call 7 finishes: every other call is kept as stored, and the changed one is kept too.
+        let changed = calls(600, |i| if i == 7 { "done" } else { "running" });
         let mut k = Known::new(Some(&stored));
-        k.cap_chat(&mut same);
-        assert_eq!(same, stored);
-        // One more turn on it rolls the oldest off instead of growing it.
-        same.push(entry(40));
-        k.cap_chat(&mut same);
-        assert_eq!(same.len(), 40);
-        assert!(same[0].get("content").as_str().unwrap().starts_with("01"));
+        let got = k.field("toolCalls", changed.clone()).unwrap();
+        assert_eq!(got, changed);
+        assert_eq!(k.report.grandfathered, 1);
+        assert_eq!(k.report.cut, 0);
+        assert!(!k.cut_here);
+        // It may change, not grow: 600 stored calls sent back with 100 new ones keep the 600.
+        let mut k = Known::new(Some(&stored));
+        let JValue::Arr(mut grown) = old.clone() else {
+            panic!()
+        };
+        let JValue::Arr(extra) = calls(100, |_| "new") else {
+            panic!()
+        };
+        grown.extend(extra);
+        let got = k.field("toolCalls", JValue::Arr(grown)).unwrap();
+        assert_eq!(got, old);
+        assert_eq!(k.report.cut, 1);
+        assert!(k.cut_here);
+        // A changed call is cut to the item caps; the stored ones stay as stored.
+        let mut k = Known::new(Some(&stored));
+        let JValue::Arr(mut items) = old.clone() else {
+            panic!()
+        };
+        items[3] = wtf16::parse(&format!(
+            r#"{{"name":"w","args":"{}"}}"#,
+            "a".repeat(TOOL_CALLS.string_units + 9)
+        ))
+        .unwrap();
+        let JValue::Arr(got) = k.field("toolCalls", JValue::Arr(items)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(got.len(), 600);
+        assert_eq!(
+            got[3].get("args").as_str().map(wtf16::len),
+            Some(TOOL_CALLS.string_units)
+        );
+        let JValue::Arr(was) = &old else { panic!() };
+        assert_eq!(got[4], was[4]);
+        assert!(k.cut_here);
+        // With nothing stored the same list is cut as a whole, to its first 512.
+        let mut k = Known::new(None);
+        let JValue::Arr(got) = k.field("toolCalls", changed).unwrap() else {
+            panic!()
+        };
+        assert_eq!(got.len(), 512);
     }
 }
