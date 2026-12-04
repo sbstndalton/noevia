@@ -248,12 +248,13 @@ async fn call(
     }
 }
 
-/// The one intended difference from the Node oracle (noevia#3480, commit c5d9f5c4). A member's
-/// `GET /api/providers` blanks `baseUrl` (an empty string, so the web can still parse the row) on the engine row (`default`) and on shared rows, on
-/// purpose: non-admins must not see internal endpoints. The Node oracle still returns it, so this
-/// one case expects the oracle body with exactly that field emptied on exactly those rows. A member's own
-/// non-shared rows keep `baseUrl`, administrators see every address, and every other case, row and
-/// field is compared exactly as before.
+/// The one intended difference from the Node oracle (noevia#3480, noevia-rs#935). A member's
+/// `GET /api/providers` leaves `baseUrl` and `apiKeyMasked` out of the engine row (`default`) and
+/// of shared rows, on purpose: non-admins must not see internal endpoints or the operator's key.
+/// The Node oracle still returns them, so this one case expects the oracle body with exactly those
+/// two fields removed from exactly those rows. A member's own non-shared rows keep both,
+/// administrators see everything, and every other case, row and field is compared exactly as
+/// before.
 fn intended_difference(id: &str, expected: &Value) -> Value {
     let mut body = expected.clone();
     if id != "GET /api/providers member" {
@@ -266,7 +267,8 @@ fn intended_difference(id: &str, expected: &Value) -> Value {
         for row in rows.iter_mut() {
             if row["id"] == "default" || row["shared"] == true {
                 if let Some(fields) = row.as_object_mut() {
-                    fields.insert("baseUrl".into(), Value::String(String::new()));
+                    fields.remove("baseUrl");
+                    fields.remove("apiKeyMasked");
                 }
             }
         }

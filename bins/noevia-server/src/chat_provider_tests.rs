@@ -725,6 +725,153 @@ mod client {
             "a redirect was followed"
         );
     }
+
+    const OK: &str = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+    const METADATA: std::net::IpAddr =
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(169, 254, 169, 254));
+    const LOOPBACK: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    /// The resolver seam provider_probe.rs reads (debug builds), keyed by data directory: a name
+    /// listed twice answers its first entry once, the second from then on.
+    fn resolve(dir: &Path, answers: &[(&str, Vec<std::net::IpAddr>)]) {
+        crate::provider_routes::hooks::DISCOVER_RESOLVER
+            .lock()
+            .unwrap()
+            .push((
+                dir.to_path_buf(),
+                answers
+                    .iter()
+                    .map(|(h, ips)| ((*h).to_owned(), ips.clone()))
+                    .collect(),
+            ));
+    }
+
+    fn answers_left(dir: &Path, name: &str) -> usize {
+        crate::provider_routes::hooks::DISCOVER_RESOLVER
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(d, _)| d == dir)
+            .map_or(0, |(_, e)| e.iter().filter(|(h, _)| h == name).count())
+    }
+
+    /// The turn as chat_provider.rs `setup` runs it: the row's client, then a chat request with it.
+    async fn chat(dir: &Path, url: &str) -> Result<u16, &'static str> {
+        let client = row_client(Some(dir), url).await?;
+        let answer = client
+            .post(url)
+            .header("content-type", "application/json")
+            .body(r#"{"model":"qa-model","messages":[]}"#)
+            .send()
+            .await
+            .map_err(|_| "sent, no answer")?;
+        Ok(answer.status().as_u16())
+    }
+
+    fn port(base: &str) -> &str {
+        base.rsplit(':').next().unwrap()
+    }
+
+    /// noevia-rs#953: a row whose address is (or resolves to) link-local or cloud metadata gets no
+    /// chat request, whoever stored it: the client is told why and the stub sees no connection. A
+    /// name with one checked-good and one metadata answer is refused whole.
+    #[tokio::test]
+    async fn a_row_at_a_metadata_address_gets_no_chat_request() {
+        let (base, hits) = stub(OK.into()).await;
+        let port = port(&base);
+        let dir = tempfile::tempdir().unwrap();
+        resolve(
+            dir.path(),
+            &[
+                ("qa-metadata.test", vec![METADATA]),
+                ("qa-mixed.test", vec![LOOPBACK, METADATA]),
+                ("qa-linklocal.test", vec!["fe80::1".parse().unwrap()]),
+                ("qa-nowhere.test", vec![]),
+            ],
+        );
+        for url in [
+            format!("http://qa-metadata.test:{port}/v1/chat/completions"),
+            format!("http://qa-mixed.test:{port}/v1/chat/completions"),
+            format!("http://qa-linklocal.test:{port}/v1/chat/completions"),
+            format!("http://169.254.169.254:{port}/v1/chat/completions"),
+            format!("http://[fe80::1]:{port}/v1/chat/completions"),
+            format!("http://[::ffff:169.254.169.254]:{port}/v1/chat/completions"),
+            format!("http://[64:ff9b::a9fe:a9fe]:{port}/v1/chat/completions"),
+        ] {
+            assert_eq!(
+                chat(dir.path(), &url).await,
+                Err(ADDRESS_NOT_ALLOWED_TEXT),
+                "{url}"
+            );
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "a refused row was sent to");
+        // A name that resolves to nothing is refused with its own text, nothing sent.
+        assert_eq!(
+            chat(
+                dir.path(),
+                &format!("http://qa-nowhere.test:{port}/v1/chat/completions")
+            )
+            .await,
+            Err(ADDRESS_UNRESOLVED_TEXT)
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    /// noevia-rs#953: a rebinding name is looked up once per turn; the turn's requests all go to the
+    /// address that was checked, never to what a later lookup would answer.
+    #[tokio::test]
+    async fn a_rebinding_row_name_is_pinned_to_its_checked_address() {
+        let (base, hits) = stub(OK.into()).await;
+        let port = port(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let name = "qa-rebind.test";
+        resolve(
+            dir.path(),
+            &[(name, vec![LOOPBACK]), (name, vec![METADATA])],
+        );
+        let url = format!("http://{name}:{port}/v1/chat/completions");
+        let client = row_client(Some(dir.path()), &url).await.unwrap();
+        for n in 1..=2 {
+            let answer = client
+                .post(&url)
+                .header("content-type", "application/json")
+                .body(r#"{"model":"qa-model","messages":[]}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status().as_u16(), 200);
+            assert_eq!(hits.load(Ordering::SeqCst), n);
+        }
+        // Exactly one lookup: the rebinding answer is still waiting, never asked.
+        assert_eq!(answers_left(dir.path(), name), 1);
+        // The pinned client answers no other name (a request elsewhere is not sent).
+        let other = format!("http://qa-other.test:{port}/v1/chat/completions");
+        assert!(client.post(&other).send().await.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    /// Existing behaviour kept: a loopback or private row (an admin's local engine) still gets its
+    /// chat, and the row's client follows no redirect.
+    #[tokio::test]
+    async fn a_local_row_still_gets_its_chat_and_no_redirect_is_followed() {
+        let (base, hits) = stub(OK.into()).await;
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            chat(dir.path(), &format!("{base}/v1/chat/completions")).await,
+            Ok(200)
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let (elsewhere, elsewhere_hits) = stub(OK.into()).await;
+        let (moved, _) = stub(format!(
+            "HTTP/1.1 307 Moved\r\nlocation: {elsewhere}/v1/chat/completions\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        ))
+        .await;
+        assert_eq!(
+            chat(dir.path(), &format!("{moved}/v1/chat/completions")).await,
+            Ok(307)
+        );
+        assert_eq!(elsewhere_hits.load(Ordering::SeqCst), 0);
+    }
 }
 
 // ---- #844 PR-B: external rows and cloud routes behind the egress gate --------------------------------------------
@@ -966,4 +1113,54 @@ fn unreadable_routing_setting_is_not_unset() {
         format!("{:?}", routing_cloud_provider(dir.path(), USER)),
         r#"Ok(Some("qa-provider"))"#
     );
+}
+
+/// noevia-rs#937 (review finding 3): a routing setting locked for writing is read once more; busy twice, the read
+/// still fails (the turn is refused, #922 F3); any other fault is not retried.
+#[test]
+fn a_busy_routing_setting_is_read_once_more() {
+    use server_routing_mode::storage::Fault;
+    let pause = std::time::Duration::from_millis(1);
+    let mut reads = 0;
+    let got = once_more_if_busy(
+        || {
+            reads += 1;
+            if reads == 1 {
+                Err(Fault::Busy)
+            } else {
+                Ok(Some("qa-provider".to_string()))
+            }
+        },
+        pause,
+    );
+    assert_eq!(
+        format!("{got:?}"),
+        r#"Ok(Some("qa-provider"))"#,
+        "busy, then read"
+    );
+    assert_eq!(reads, 2);
+    let mut reads = 0;
+    let got = once_more_if_busy(
+        || -> Result<Option<String>, Fault> {
+            reads += 1;
+            Err(Fault::Busy)
+        },
+        pause,
+    );
+    assert_eq!(
+        format!("{got:?}"),
+        "Err(Busy)",
+        "busy twice still fails closed"
+    );
+    assert_eq!(reads, 2, "only one retry");
+    let mut reads = 0;
+    let got = once_more_if_busy(
+        || -> Result<Option<String>, Fault> {
+            reads += 1;
+            Err(Fault::Unavailable)
+        },
+        pause,
+    );
+    assert_eq!(format!("{got:?}"), "Err(Unavailable)");
+    assert_eq!(reads, 1, "only a busy answer is retried");
 }

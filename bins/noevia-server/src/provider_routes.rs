@@ -411,13 +411,6 @@ pub(crate) fn is_shared(row: &ViewRow) -> bool {
     row.from_shared_file || row.raw.get("shared").truthy()
 }
 
-/// core routes/providers.cjs `listRow(pr, authn)`.
-///
-/// noevia#3480: the engine's row and a shared row point at addresses the operator set (the
-/// inference endpoint, a provider's host). Only an administrator sees where those point; a member
-/// gets the row with an empty `baseUrl`: the key stays, because the web parses every listing row
-/// and rejects one without a string `baseUrl` (Integrations -> AI services would not load for any
-/// member), and a member cannot edit those rows anyway. A member's own row keeps its address.
 pub(crate) fn read_machines_state(app: &App) -> serde_json::Value {
     let raw = app.identity.store_blocking().ok().and_then(|s| {
         s.read(|r| {
@@ -481,6 +474,13 @@ fn effective_machine_id(raw: &JValue, driver: &str, engine_host_id: &str) -> JVa
     }
 }
 
+/// core routes/providers.cjs `listRow(pr, authn)`.
+///
+/// noevia#3480, noevia-rs#935: the engine's row and a shared row point at addresses the operator
+/// set (the inference endpoint, a provider's host) with a key the operator holds. Only an
+/// administrator sees where those point and the masked key; for anyone else the row has no
+/// `baseUrl` and no `apiKeyMasked` at all (omitted, not empty). A member cannot edit those rows
+/// anyway. The account's own private row keeps both.
 fn list_row(
     row: &ViewRow,
     dep: &Deployment,
@@ -491,19 +491,27 @@ fn list_row(
 ) -> JValue {
     let raw = &row.raw;
     let is_default = has_string_id(raw, &dep.id);
-    let redact_base = !admin && (is_default || is_shared(row));
+    let operator_row = !admin && (is_default || is_shared(row));
     let mut out: Vec<(String, JValue)> = vec![
         ("id".into(), raw.get("id").clone()),
         ("label".into(), raw.get("label").clone()),
+        // `Undefined` is left out of the JSON: the field is absent, not empty.
         (
             "baseUrl".into(),
-            if redact_base {
-                JValue::Str(String::new())
+            if operator_row {
+                JValue::Undefined
             } else {
                 raw.get("baseUrl").clone()
             },
         ),
-        ("apiKeyMasked".into(), mask_key(&row.key)),
+        (
+            "apiKeyMasked".into(),
+            if operator_row {
+                JValue::Undefined
+            } else {
+                mask_key(&row.key)
+            },
+        ),
         ("isDefault".into(), JValue::Bool(is_default)),
         (
             "managed".into(),

@@ -262,10 +262,12 @@ fn actual_auth_gate_before_row_open_and_effective_device_role() {
         ),
     )
     .unwrap();
+    // A browser's session write: noevia-rs#679 refuses one carrying neither Origin nor Sec-Fetch-Site.
     let browser = Creds {
         method: "POST".into(),
         cookie: Some("cowork_session=session; cowork_csrf=csrf".into()),
         csrf: Some("csrf".into()),
+        sec_fetch_site: Some("same-origin".into()),
         ..Creds::default()
     };
     assert!(auth

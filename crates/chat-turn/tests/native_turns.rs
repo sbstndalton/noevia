@@ -1227,7 +1227,11 @@ fn replay_gated(
         chat.as_deref(),
         prepared.record,
         &prepared.message,
-        left,
+        if left {
+            chat_turn::after::Client::Left
+        } else {
+            chat_turn::after::Client::Stayed
+        },
         FIXED_NOW as i64,
     );
     let _ = f;
@@ -2344,6 +2348,45 @@ fn a_prefetched_search_says_so_before_it_starts() {
     assert!(!sent(&script)
         .iter()
         .any(|e| e.get("id").as_str() == Some("searching")));
+}
+
+/// The recorded `gate_prefetch` turn with its read renamed to a search and the frame's `public` tools set.
+fn prefetched_search_with_public(f: &JValue, public: &[&str]) -> JValue {
+    let mut case = renamed(&case_named(f, "gate_prefetch"), true, true);
+    let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+    *field_mut(prepared, "public") = JValue::Arr(public.iter().map(|n| js::s(*n)).collect());
+    case
+}
+
+/// The prefetch's `tool_result` event for `name`.
+fn prefetch_result(script: &Script, name: &str) -> JValue {
+    sent(script)
+        .into_iter()
+        .find(|e| {
+            e.get("type").as_str() == Some("tool_result") && e.get("name").as_str() == Some(name)
+        })
+        .expect("the prefetch's tool_result")
+}
+
+/// #936: a prefetched public search's result is marked public like the model's own call, so the client's Sources row
+/// lists it.
+#[test]
+fn a_prefetched_public_search_result_is_public() {
+    let f = fixture();
+    let case = prefetched_search_with_public(&f, &["drive_search_files"]);
+    let (script, _) = replay(&f, &case);
+    let result = prefetch_result(&script, "drive_search_files");
+    assert_eq!(result.get("public").as_bool(), Some(true), "{result:?}");
+}
+
+/// #936: a prefetched tool outside the public set carries no `public` mark.
+#[test]
+fn a_prefetched_tool_outside_the_public_set_is_not_public() {
+    let f = fixture();
+    let case = prefetched_search_with_public(&f, &["some_other_search"]);
+    let (script, _) = replay(&f, &case);
+    let result = prefetch_result(&script, "drive_search_files");
+    assert!(result.get("public").as_bool().is_none(), "{result:?}");
 }
 
 // ── #3570: answer from the gate's prefetch ──────────────────────────────────

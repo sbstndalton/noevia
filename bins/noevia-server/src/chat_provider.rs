@@ -29,8 +29,13 @@
 //!   binding of the file it was read from and the row's stored id, so a bound key copied to another
 //!   row, file or account does not open (no bearer is sent, as core `openProviderKey` answers '').
 //!   A rotated key is picked up on the next request.
-//! - [`provider_client`]: an engine client that follows no redirect (Node's fetch with
-//!   `redirect: 'error'`), so a 3xx reaches [`ProviderHost`] as an answer and is refused.
+//! - [`row_client`] (noevia-rs#953): the turn's engine client, made once per turn for the bound
+//!   address through provider_probe.rs: the address is resolved once, every address it resolved to
+//!   must pass the stored-row rules (link-local and cloud metadata never do, whoever owns the row),
+//!   and the client connects only to those checked addresses (no second lookup, so no DNS
+//!   rebinding). It follows no redirect (Node's fetch with `redirect: 'error'`), so a 3xx reaches
+//!   [`ProviderHost`] as an answer and is refused. A refused address ends the turn with a clear
+//!   error ([`Setup::AddressRefused`]) before anything is sent; there is no unchecked fallback.
 //!
 //! #844 PR-B (`NOEVIA_RUST_CHAT_EGRESS`, [`crate::chat_native::ChatEgress`]; only with the providers switch): an
 //! external row's turn and a cloud route's turn are cut here too ([`Plan::Egress`]) and run with the egress gate
@@ -95,6 +100,17 @@ pub const UNSUPPORTED: &str =
     "the row is not one the provider host takes (default, machine or sign-in transport)";
 /// Why a provider-row turn has no client (see [`provider_client`]).
 pub const NO_CLIENT: &str = "the redirect-refusing engine client could not be built";
+/// noevia-rs#953: what the client is told when the row's address fails the address rules.
+pub const ADDRESS_NOT_ALLOWED_TEXT: &str = "This provider's address is not allowed (a link-local, cloud metadata or reserved address), so nothing was sent to it.";
+/// noevia-rs#953: what the client is told when the row's address resolves to nothing.
+pub const ADDRESS_UNRESOLVED_TEXT: &str =
+    "This provider's address could not be resolved, so nothing was sent to it.";
+/// noevia-rs#953: what the client is told when the row's address is not an http(s) address, or
+/// its checked client cannot be built.
+pub const ADDRESS_INVALID_TEXT: &str =
+    "This provider's address could not be used, so nothing was sent to it.";
+/// How long the turn's one lookup of the row's address may take (the probe's deadline).
+const ADDRESS_DEADLINE: std::time::Duration = crate::provider_probe::DEADLINE;
 
 /// core ssrf.cjs `MEMBER_OUTBOUND_ORIGINS`, read per call ("" when unset).
 fn member_origins() -> String {
@@ -413,6 +429,9 @@ pub enum Setup {
     Plain,
     /// Not run: the reason is logged here, the turn ends with the native failure text.
     Refused,
+    /// noevia-rs#953: not run, nothing sent: the row's address failed the address rules. The turn
+    /// ends with this text for the client.
+    AddressRefused(&'static str),
     /// A provider row's turn, cut and bound (boxed: clippy large_enum_variant).
     Provider(Box<ProviderTurn>),
 }
@@ -429,6 +448,12 @@ pub struct ProviderTurn {
 }
 
 impl ProviderTurn {
+    /// noevia-rs#937: whether the turn runs with an egress gate (an external row or a cloud route). Its tool calls
+    /// then all go through core's execute bridge (chat_native.rs `run_tool`), never a tool this front runs itself.
+    pub fn egress_gated(&self) -> bool {
+        self.egress.is_some()
+    }
+
     /// The engine client the front host of this turn must use (no proxy, no redirect followed).
     pub fn client(&self) -> reqwest::Client {
         self.client.clone()
@@ -496,7 +521,7 @@ pub async fn setup(
         let keys = row.is_some().then(|| load_keys(&dir)).flatten();
         // #844 PR-B, R2: the account's routing cloud provider, for every frame with egress facts.
         let cloud_provider = if read_cloud {
-            routing_cloud_provider(&dir, &who)
+            once_more_if_busy(|| routing_cloud_provider(&dir, &who), BUSY_PAUSE)
         } else {
             Ok(None)
         };
@@ -548,9 +573,17 @@ pub async fn setup(
             (cut, Some(gate))
         }
     };
-    let Some(client) = provider_client() else {
-        eprintln!("chat native: provider turn not run: {NO_CLIENT}");
-        return Setup::Refused;
+    // noevia-rs#953: the turn's every request goes to the checked, pinned addresses of the bound
+    // address, or the turn is refused (never an unchecked client).
+    let client = match row_client(Some(data_dir), &cut.target.url).await {
+        Ok(c) => c,
+        Err(text) => {
+            eprintln!(
+                "chat native: provider turn not run: the row's address was refused ({})",
+                chat_upstream::target::printable_url(&cut.target.url)
+            );
+            return Setup::AddressRefused(text);
+        }
     };
     let rows = FrontRows::new(
         AppAccounts(Arc::clone(app)),
@@ -578,6 +611,27 @@ fn routing_cloud_provider(
     let root = server_routing_mode::storage::Root::open(data_dir)?;
     let setting = root.read(user, &std::sync::atomic::AtomicBool::new(false))?;
     Ok(Some(setting.provider).filter(|p| !p.is_empty()))
+}
+
+/// noevia-rs#937 (review finding 3): how long [`setup`] waits before it reads the routing setting a second time,
+/// after the first read found it locked for writing.
+const BUSY_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// noevia-rs#937 (review finding 3): `read`, and once more after `pause` when it answered
+/// [`Fault::Busy`](server_routing_mode::storage::Fault::Busy) (the setting was being written). A second busy
+/// answer, or any other fault, is returned as it is: the turn is still refused (#922 F3, fail closed). Runs on a
+/// blocking thread ([`setup`]).
+fn once_more_if_busy<T>(
+    mut read: impl FnMut() -> Result<T, server_routing_mode::storage::Fault>,
+    pause: std::time::Duration,
+) -> Result<T, server_routing_mode::storage::Fault> {
+    match read() {
+        Err(server_routing_mode::storage::Fault::Busy) => {
+            std::thread::sleep(pause);
+            read()
+        }
+        other => other,
+    }
 }
 
 /// #844 PR-B: the account's storage projection for the egress gate, read on a blocking thread without its
@@ -741,7 +795,27 @@ pub fn read_facts<A: Accounts>(
     (account, row)
 }
 
-/// One client for every provider-row turn's calls: no proxy from the environment (as Node's fetch)
+/// noevia-rs#953: the engine client of a provider-row turn bound to `url`: provider_probe.rs
+/// [`check_row_address`](crate::provider_probe::check_row_address) (one lookup, every address
+/// allowed for a stored row's own) then its
+/// [`pinned_client`](crate::provider_probe::pinned_client). `Err` is the client's error text; nothing
+/// was sent. `data_dir` keys the tests' resolver seam.
+pub async fn row_client(
+    data_dir: Option<&Path>,
+    url: &str,
+) -> Result<reqwest::Client, &'static str> {
+    use crate::provider_probe::{check_row_address, pinned_client, Refusal};
+    let deadline = tokio::time::Instant::now() + ADDRESS_DEADLINE;
+    match check_row_address(data_dir, url, deadline).await {
+        Ok(target) => pinned_client(&target).ok_or(ADDRESS_NOT_ALLOWED_TEXT),
+        Err(Refusal::NotAllowed) => Err(ADDRESS_NOT_ALLOWED_TEXT),
+        Err(Refusal::Unresolved) => Err(ADDRESS_UNRESOLVED_TEXT),
+        Err(Refusal::Invalid) => Err(ADDRESS_INVALID_TEXT),
+    }
+}
+
+/// The default row's client (a deployment key's turn on the front's own engine, not a provider
+/// row's address): no proxy from the environment (as Node's fetch)
 /// and no redirect followed (a 3xx comes back as the answer, which [`ProviderHost`] refuses as
 /// Node's fetch does). `None` when it cannot be built: the turn is refused, never sent with a
 /// client that follows redirects.

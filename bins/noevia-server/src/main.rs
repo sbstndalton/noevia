@@ -414,6 +414,14 @@ async fn server_main() -> ExitCode {
     if app.config.framing_settings {
         println!("{}", noevia_server::framing_settings_routes::STARTUP_LOG);
     }
+    // noevia-rs#675: whether native auto roles are on, once (a bad value already refused the start).
+    if let Some(note) = noevia_server::auto_roles_routes::startup_note(
+        std::env::var(noevia_server::auto_roles_routes::NATIVE_SWITCH)
+            .ok()
+            .as_deref(),
+    ) {
+        println!("{note}");
+    }
     if app.config.turn_fence {
         println!("{}", noevia_server::turn_fence_routes::STARTUP_LOG);
     }
@@ -576,6 +584,12 @@ async fn server_main() -> ExitCode {
     let drained = async {
         let _ = stop_wait.wait_for(|s| *s).await;
         tokio::time::sleep(DRAIN).await;
+    };
+    // noevia-rs#918 review m2: a detached chat turn whose client has gone is no connection the server counts; the
+    // shutdown waits for it to end and keep its reply too, within the same drain.
+    let server = async {
+        server.await;
+        noevia_server::chat_detach::idle().await;
     };
     let exit = tokio::select! {
         () = server => ExitCode::SUCCESS,
