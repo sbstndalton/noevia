@@ -705,6 +705,10 @@ fn provider(method: &str, path: &str) -> Option<Kind> {
     {
         return None;
     }
+    // Plan 2026-12-02 §7.5: one model's choices answer every method themselves (model_prefs_routes.rs).
+    if crate::model_prefs_routes::owns(path) {
+        return None;
+    }
     if let Some(rest) = path.strip_prefix("/api/providers/") {
         if !rest.is_empty()
             && !rest.contains('/')
