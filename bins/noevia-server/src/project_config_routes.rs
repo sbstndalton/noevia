@@ -131,19 +131,19 @@ async fn run_config(work: Config) -> Response<Body> {
         _ => None,
     };
     let roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
-    // Track R14 step 4: NOEVIA_RUST_PROJECT_CATALOGUE (unset = core's published file); composed only
-    // for a patch that reads it (icon, toolboxes).
+    // Track R14 step 4 (project_catalogue.rs): composed only for a patch that reads it (icon,
+    // toolboxes).
     let catalogue_source = if over || !server_projects::config::reads_catalogue(&bytes) {
-        crate::project_catalogue::Source::unread()
+        None
     } else {
-        crate::project_catalogue::Source::get(&app).await
+        crate::project_catalogue::get(&app).await
     };
     let ai_providers = app.config.ai_providers;
     let done = tokio::task::spawn_blocking(move || {
         if let Err(response) = regate.again(&data_dir, &user) {
             return *response;
         }
-        let catalogue = catalogue_source.read(&data_dir);
+        let catalogue = catalogue_source;
         // core index.cjs `DEFAULT_PROVIDER_ID` (provider_test_routes.rs needs a feature this route does not).
         let default_provider = std::env::var("DEFAULT_PROVIDER_ID")
             .ok()

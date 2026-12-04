@@ -1229,13 +1229,15 @@ async fn native_mode_serves_get_put_and_clear_with_zero_node_calls_under_nodeoff
     );
 }
 
-/// Live parity oracle against real `noevia-core` (`NOEVIA_CORE_CHECKOUT` set, same convention as
-/// `crates/server-store/tests/node_guard.rs`): compares `native_published` + `answer` byte-for-byte
-/// against core `rust-auto-roles.cjs` + `auto-roles-check.cjs` + `chat-machines.cjs`.
+/// Live parity oracle against real `noevia-core` (`NOEVIA_CORE_CHECKOUT` set): compares
+/// `native_published` + `answer` byte-for-byte against core `rust-auto-roles.cjs` +
+/// `auto-roles-check.cjs` + `chat-machines.cjs`. noevia-rs#675: a gate that sets
+/// `AUTO_ROLES_ORACLE_REQUIRED=1` fails here when `NOEVIA_CORE_CHECKOUT` is unset instead of
+/// skipping (the `*_ORACLE_REQUIRED` convention of crates/model-writes/tests/budget_get.rs).
 #[test]
 fn native_published_and_answer_match_core_oracle_byte_for_byte() {
     let Ok(core) = std::env::var("NOEVIA_CORE_CHECKOUT") else {
-        eprintln!("NOEVIA_CORE_CHECKOUT not set: skipped");
+        oracle_skip(std::env::var("AUTO_ROLES_ORACLE_REQUIRED").ok().as_deref());
         return;
     };
     let script = r#"
@@ -1361,4 +1363,21 @@ fn native_published_and_answer_match_core_oracle_byte_for_byte() {
             case["name"]
         );
     }
+}
+
+/// What the oracle does without `NOEVIA_CORE_CHECKOUT`: fail when the gate requires it, else skip.
+fn oracle_skip(required: Option<&str>) {
+    assert!(
+        required != Some("1"),
+        "AUTO_ROLES_ORACLE_REQUIRED=1 but NOEVIA_CORE_CHECKOUT is unset: the auto roles oracle did not run"
+    );
+    eprintln!("NOEVIA_CORE_CHECKOUT not set: skipped");
+}
+
+/// noevia-rs#675: a required oracle without a core checkout fails instead of skipping.
+#[test]
+fn a_required_oracle_without_a_core_checkout_fails() {
+    oracle_skip(None);
+    oracle_skip(Some("0"));
+    assert!(std::panic::catch_unwind(|| oracle_skip(Some("1"))).is_err());
 }
