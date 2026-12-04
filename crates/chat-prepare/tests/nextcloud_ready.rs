@@ -72,6 +72,7 @@ fn request(project: &JValue, turn_toolboxes: &JValue, nextcloud_usable: bool) ->
         message: "List my files.",
         history: &[],
         turn_toolboxes,
+        web_chip: None,
         compact_only: false,
         boxes: &boxes,
         connected: &[],

@@ -297,9 +297,18 @@ fn widen(v: &JValue) -> Result<Option<Widen>, Unreadable> {
     }
 }
 
+/// The keys of `egress`: exactly what core's `egressFacts` (rust-chat-native.cjs) sends (#922 F4).
+const EGRESS_KEYS: [&str; 5] = [
+    "routeCloud",
+    "hybridUngranted",
+    "privateStripped",
+    "privateTools",
+    "publicTools",
+];
+
 /// `egress`: absent, or `{routeCloud, hybridUngranted, privateStripped, privateTools, publicTools}` with booleans and
-/// name lists exactly; anything else refuses the frame (P02: never read as "no egress"). `hybridUngranted` only on a
-/// cloud route.
+/// name lists exactly and no other key; anything else refuses the frame (P02: never read as "no egress").
+/// `hybridUngranted` only on a cloud route.
 fn egress(v: &JValue) -> Result<Option<chat_egress::Frame>, Unreadable> {
     let bad = |what: &str| Unreadable(format!("prepared.egress.{what} is not readable"));
     let boolean = |key: &str| match v.get(key) {
@@ -308,7 +317,15 @@ fn egress(v: &JValue) -> Result<Option<chat_egress::Frame>, Unreadable> {
     };
     match v {
         JValue::Undefined => Ok(None),
-        JValue::Obj(_) => {
+        JValue::Obj(items) => {
+            if items
+                .iter()
+                .any(|(k, _)| !EGRESS_KEYS.contains(&k.as_str()))
+            {
+                return Err(Unreadable(
+                    "prepared.egress holds a key core does not send".into(),
+                ));
+            }
             let frame = chat_egress::Frame {
                 route_cloud: boolean("routeCloud")?,
                 hybrid_ungranted: boolean("hybridUngranted")?,

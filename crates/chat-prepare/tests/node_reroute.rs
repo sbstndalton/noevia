@@ -378,6 +378,7 @@ fn run(f: &JValue, c: &JValue, ctx: &Ctx<'_>, out: &mut Out, log: &mut LongProfi
         message,
         history: &[],
         turn_toolboxes: &turn_toolboxes,
+        web_chip: None,
         compact_only,
         boxes: &boxes,
         connected: &texts(cat.get("connected")),
