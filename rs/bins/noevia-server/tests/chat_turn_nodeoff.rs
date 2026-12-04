@@ -26,6 +26,9 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "support/native_catalogue.rs"]
+mod native_catalogue;
+
 const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
 const CODE: &str = "synthetic-nodeoff-chat-code";
 const ORIGIN: &str = "http://127.0.0.1:18021";
@@ -266,6 +269,7 @@ fn ensure_nodeoff_latch() {
 }
 
 struct TestFront {
+    app: Arc<noevia_server::App>,
     _dir: tempfile::TempDir,
     data: std::path::PathBuf,
     user_dir: std::path::PathBuf,
@@ -343,6 +347,7 @@ async fn spawn_front(prepare_on: bool, overrides: &[(&'static str, Option<&str>)
     );
     node.hits.lock().unwrap().clear();
     TestFront {
+        app,
         _dir: dir,
         data,
         user_dir,
@@ -734,13 +739,9 @@ async fn nodeoff_project_chat_turn_and_first_chat_delete_succeed_with_node_stopp
         ],
     )
     .await;
-    // The toolbox catalogue an earlier Node run published (project creates read it; NOEVIA_RUST_PROJECT_CATALOGUE
-    // is not set here).
-    std::fs::write(
-        f.data.join("project-catalogue.json"),
-        r#"{"version":1,"selectable":["core"],"defaults":["core"],"icons":[],"known":["core"]}"#,
-    )
-    .unwrap();
+    // The toolbox catalogue project creates read: since noevia-rs#944 (#690 retired) the front composes it
+    // itself (chat facts + MCP discovery); core's project-catalogue.json is no longer read.
+    native_catalogue::install(&f.app, &f.data, &["core"], &[], &["core"]);
 
     let (status, _, body) = send_json(
         f.addr,
