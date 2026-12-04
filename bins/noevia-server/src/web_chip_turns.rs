@@ -27,9 +27,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::task::{Context, Poll};
 
-/// The marked turns: id -> (account, the web egress boxes it rules out).
-static TURNS: LazyLock<Mutex<HashMap<u64, (String, Vec<&'static str>)>>> =
-    LazyLock::new(Mutex::default);
+/// A marked turn: its account, and the web egress boxes it rules out.
+type Turn = (String, Vec<&'static str>);
+/// The marked turns, by id.
+static TURNS: LazyLock<Mutex<HashMap<u64, Turn>>> = LazyLock::new(Mutex::default);
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A relayed turn's note; the account's calls to the boxes it rules out are refused until it is dropped.
@@ -42,14 +43,22 @@ impl Drop for Mark {
     }
 }
 
-fn turns() -> std::sync::MutexGuard<'static, HashMap<u64, (String, Vec<&'static str>)>> {
+fn turns() -> std::sync::MutexGuard<'static, HashMap<u64, Turn>> {
     TURNS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether curated box `id` offers tool `name` (mcp_toolbox_manifest.json, as core's
-/// `buildToolboxManifest` lists it).
+/// The curated boxes (mcp_toolbox_manifest.json, the list core's `buildToolboxManifest` starts from).
+static BOXES: LazyLock<Vec<JValue>> =
+    LazyLock::new(
+        || match js_json::parse(include_str!("mcp_toolbox_manifest.json")) {
+            Ok(JValue::Arr(boxes)) => boxes,
+            _ => Vec::new(),
+        },
+    );
+
+/// Whether curated box `id` offers tool `name`.
 fn offers(id: &str, name: &str) -> bool {
-    crate::mcp_manifest::manifest_with(false, false)
+    BOXES
         .iter()
         .filter(|b| b.get("id").as_str() == Some(id))
         .any(|b| match b.get("tools") {
@@ -204,6 +213,13 @@ mod tests {
             None,
             "dropped with the body"
         );
+    }
+
+    #[test]
+    fn the_manifest_names_the_web_boxes_tools() {
+        assert!(offers("web-search", "tavily_search"));
+        assert!(offers("web-crawl", "tavily_crawl"));
+        assert!(!offers("web-search", "tavily_crawl"));
     }
 
     #[test]
