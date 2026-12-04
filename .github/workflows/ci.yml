@@ -146,6 +146,13 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/release-kit/tests/test-diary-kit.sh
+      # CLI runner contract §13: the kit refuses any step that would delete, recreate or chown the encrypted CLI
+      # homes or their key (check-cli-homes.sh, hooked into kit_conf), and cli-homes.sh never re-formats.
+      - name: Release kit CLI homes guard
+        if: env.RUN_JOB == 'true'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: bash deploy/release-kit/tests/test-cli-homes.sh
       # #1148: build/tag helpers refuse cowork-diary:* outside diary-overlay.sh (stub docker).
       - run: bash deploy/tools/test-diary-image-guard.sh
         if: env.RUN_JOB == 'true'
