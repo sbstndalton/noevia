@@ -576,18 +576,19 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
     })
 }
 
-/// Whether `body.turnToolboxes` added a box [`request_toolboxes`] kept: one of the turn's boxes
-/// that neither the project's list nor Automatic's additions already carried (noevia-web#284).
+/// Whether the composer's chips (`body.turnToolboxes`, or `webChip: true` for the web search box,
+/// #924) added a box [`request_toolboxes`] kept: one of the turn's boxes that neither the
+/// project's list nor Automatic's additions already carried (noevia-web#284).
 fn chip_added(t: &ToolTurn<'_>, sel: &Selection) -> bool {
-    let JValue::Arr(chips) = t.turn_toolboxes else {
-        return false;
+    let picked = |id: &str| {
+        (t.web_chip == Some(true) && id == tools_mode::WEB_SEARCH_BOX)
+            || matches!(t.turn_toolboxes, JValue::Arr(chips)
+                if chips.iter().any(|c| c.as_str() == Some(id)))
     };
     let base = selected_toolbox_ids(t.project, t.connected);
-    sel.selected.iter().any(|id| {
-        !base.contains(id)
-            && !sel.added.contains(id)
-            && chips.iter().any(|c| c.as_str() == Some(id.as_str()))
-    })
+    sel.selected
+        .iter()
+        .any(|id| !base.contains(id) && !sel.added.contains(id) && picked(id))
 }
 
 /// `send({ type: 'tools_scope', text, boxes })`.
