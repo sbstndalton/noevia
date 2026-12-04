@@ -1135,6 +1135,20 @@ path = "/api/providers/{providerId}/models{*?}"
 owner = "rust"
 
 [[route]]
+# Plan 2026-12-02 §7.5 (aiProviders): one model's hidden/favourite choices on a provider row, every
+# method (the handler answers its own 405). The web names it once its UI lands.
+path = "/api/providers/{id}/models/{modelId}"
+owner = "rust"
+client = false
+
+[[route]]
+# Plan 2026-12-02 §7.4 (aiProviders): the machines' names for any signed-in account, never an
+# address; every method (the handler answers its own 405). The web names it once its UI lands.
+path = "/api/ai/machines"
+owner = "rust"
+client = false
+
+[[route]]
 path = "/api/ready"
 owner = "rust"
 methods = ["GET"]

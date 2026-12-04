@@ -605,6 +605,7 @@ fn expected_ids(policy: &Value) -> (BTreeSet<String>, usize) {
                     | "/api/providers/slots"
                     | "/api/providers/slots/{slot}"
                     | "/api/providers/slots/status"
+                    | "/api/providers/{id}/models/{modelId}"
             )
     }) {
         routes += 1;
