@@ -634,6 +634,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "cli-runner"
+version = "0.1.0"
+dependencies = [
+ "cli-runner-proto",
+ "rand_core 0.6.4",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cli-runner-proto"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
+]
+
+[[package]]
 name = "code-acp"
 version = "0.1.0"
 dependencies = [
@@ -2595,6 +2622,8 @@ dependencies = [
  "chat-template-caps",
  "chat-turn",
  "chat-upstream",
+ "cli-runner",
+ "cli-runner-proto",
  "code-acp",
  "code-engine-relay",
  "code-harness",
