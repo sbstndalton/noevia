@@ -2018,3 +2018,20 @@ nothing is written or repaired. A key that later differs from the one held is an
 superseded, never overwritten; with a persisted candidate only an exact match is adopted. The paired Core
 carries `noevia-code-egress-client/1` (`server/code-egress-client.cjs`) and publishes no key; it
 drops its reference to a grant once the one-shot cleanup flight has settled.
+
+## noevia-rs#953: provider-row egress and `MEMBER_OUTBOUND_ORIGINS`
+
+Every connection to a provider row's address goes through `provider_probe.rs`: the model-list probe
+(test, discover, status, model list) and, since #953, a native chat turn on a provider row
+(`chat_provider.rs` `row_client`). The bound address is resolved once per turn, every address it resolves
+to must pass the stored-row rules, and the turn's requests connect only to those checked addresses (no
+second lookup, so a name cannot rebind between the check and the chat). Link-local (169.254.0.0/16,
+fe80::/10) and cloud metadata addresses (including the IPv6 one and any IPv4-mapped, NAT64, 6to4 or
+Teredo form of them) are refused for every caller, administrators and stored rows included; a refused
+turn ends with an error for the client and nothing is sent.
+
+**`MEMBER_OUTBOUND_ORIGINS` (operators):** every origin listed there may be named by any member as a
+provider or storage address, and loopback and private addresses pass the address rules. Do not list
+loopback origins (`http://127.0.0.1:…`, `http://localhost:…`) or the origin of any service meant for
+administrators only (the model loader, the inference engine's admin port, the Diary sidecar, the
+database, the host's own panels): a member could then send requests to it.
