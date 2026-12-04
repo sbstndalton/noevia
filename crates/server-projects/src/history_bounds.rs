@@ -17,11 +17,10 @@
 //!
 //! **A legitimate chat loses nothing.** A key is *unknown* only when it is not in [`KNOWN`], which
 //! lists every field the web client saves (`entryOf`, `answerOf`), every field the server writes
-//! itself (`TurnRecord`, the partial reply). Known fields are never bounded here, however large (a
-//! long tool-call log, the reasoning, the stats), so a chat with hundreds of turns and many tool calls
-//! is stored exactly as before. This is by design and means the abuse is not closed for known
-//! fields: bounding them is a follow-up. Content that
-//! is already within the bounds comes out byte-identical.
+//! itself (`TurnRecord`, the partial reply). Known fields are not bounded by these rules: each has
+//! its own cap, set far above what the app writes, and the whole chat has one
+//! ([`crate::history_known`], #763), so a chat with hundreds of turns and many tool calls is stored
+//! exactly as before. Content that is already within the bounds comes out byte-identical.
 //!
 //! **A chat saved before this existed is grandfathered.** The unknown keys the transcript already holds
 //! on disk are counted as a multiset of (name, value): each stored occurrence can cover at most one
@@ -46,6 +45,7 @@
 //!
 //! A named difference from Node: Node no longer writes transcripts (sbstndalton/noevia#1071 slice 4).
 
+use crate::history_known::{ChatCap, Known, KnownReport};
 use js_json::wtf16;
 use js_json::JValue;
 use sha2::{Digest, Sha256};
@@ -69,8 +69,8 @@ const ANSWER_VALUE_KEYS: usize = 8;
 /// levels, so this only meets a body built to nest further, which loses its nested alternatives.
 const MAX_NEST: usize = 64;
 
-/// The fields the app writes, never bounded here (known fields stay unbounded by design; bounding
-/// them is a follow-up, plan section 4).
+/// The fields the app writes: not bounded by the unknown-key rules here, but each by its own cap in
+/// [`crate::history_known`] (#763).
 ///
 /// Web `entryOf` / `answerOf` (src/shared/transcript-variants.ts) and `HistoryEntry` / `ReplyVariant`
 /// / `TurnBranch` (src/shared/types.ts): `role content model routingDecision routeTarget reasoning
@@ -126,6 +126,8 @@ pub struct Report {
     pub cards_dropped: usize,
     /// `uiAnswer` keys dropped.
     pub answers_dropped: usize,
+    /// What the known-field and whole-chat caps did (#763).
+    pub known: KnownReport,
 }
 
 impl Report {
@@ -135,6 +137,9 @@ impl Report {
             || self.cards_rewritten > 0
             || self.cards_dropped > 0
             || self.answers_dropped > 0
+            || self.known.cut > 0
+            || self.known.dropped > 0
+            || self.known.chat != ChatCap::Fits
     }
 }
 
@@ -175,6 +180,11 @@ fn digest(key: &str, text: &str) -> Vec<u8> {
     h.finalize().to_vec()
 }
 
+/// Whether `key` is one the app writes (bounded by [`crate::history_known`], not here).
+pub(crate) fn is_known(key: &str) -> bool {
+    KNOWN.contains(&key)
+}
+
 fn is_unknown(key: &str) -> bool {
     key != CARD && key != CARD_ANSWER && !KNOWN.contains(&key)
 }
@@ -202,6 +212,8 @@ fn collect(v: &JValue, depth: usize, out: &mut HashMap<Vec<u8>, usize>) {
 
 struct Walk<'a> {
     used: usize,
+    /// The known-field caps, applied in the first pass.
+    known: Known<'a>,
     report: Report,
     existing: Existing<'a>,
     /// First pass: only keys over [`FIELD_MAX_BYTES`] are decided (kept when a stored occurrence
@@ -210,10 +222,12 @@ struct Walk<'a> {
 }
 
 /// Bounds `history` in place (see the module). `existing` is the transcript as it is on disk now,
-/// the grandfather list; `None` for a chat with nothing stored.
+/// the grandfather list; `None` for a chat with nothing stored. The whole-chat cap is only planned
+/// here (`report.known.chat`): no entry is removed, the writer archives what the plan names.
 pub fn bound(history: &mut [JValue], existing: Option<&[JValue]>) -> Report {
     let mut walk = Walk {
         used: 0,
+        known: Known::new(existing),
         report: Report::default(),
         existing: Existing {
             history: existing,
@@ -229,6 +243,8 @@ pub fn bound(history: &mut [JValue], existing: Option<&[JValue]>) -> Report {
     for entry in history.iter_mut().rev() {
         walk.item(entry, None, 0);
     }
+    walk.report.known = walk.known.report;
+    walk.report.known.chat = walk.known.plan_chat(history);
     walk.report
 }
 
@@ -358,6 +374,7 @@ impl Walk<'_> {
         let role = role.as_deref();
 
         let mut kept_here = 0usize;
+        self.known.cut_here = false;
         let old = std::mem::take(fields);
         let mut next = Vec::with_capacity(old.len());
         for (key, value) in old {
@@ -378,12 +395,27 @@ impl Walk<'_> {
                         self.report.answers_dropped += 1;
                     }
                 }
-                name if KNOWN.contains(&name) => next.push((key, value)),
+                name if KNOWN.contains(&name) => {
+                    // Decided once, in the first pass; the second sees what it kept.
+                    if !self.reserving {
+                        next.push((key, value));
+                    } else if let Some(kept) = self.known.field(name, value) {
+                        next.push((key, kept));
+                    }
+                }
                 _ => {
                     if self.admit(&key, &value, &mut kept_here) {
                         next.push((key, value));
                     }
                 }
+            }
+        }
+        // A known value of this item was cut: say so on the item, with the flag the server already
+        // sets on a reply it shortened.
+        if std::mem::take(&mut self.known.cut_here) {
+            match next.iter_mut().find(|(k, _)| k == "truncated") {
+                Some((_, flag)) => *flag = JValue::Bool(true),
+                None => next.push(("truncated".to_owned(), JValue::Bool(true))),
             }
         }
         *fields = next;
@@ -553,14 +585,80 @@ mod tests {
     }
 
     #[test]
-    fn known_fields_are_never_bounded() {
-        let huge = "y".repeat(2 * 1024 * 1024);
+    fn known_fields_are_not_bounded_as_unknown_ones_but_by_their_own_caps() {
+        // Far over every unknown-key bound, within every known cap: kept as given.
+        let big = "y".repeat(200 * 1024);
         let input = format!(
-            r#"[{{"role":"assistant","content":"{huge}","reasoning":"{huge}","toolCalls":[{{"result":"{huge}"}}],"stats":{{"note":"{huge}"}},"sources":[{{"title":"{huge}"}}],"routeFallbacks":["{huge}"],"failureAction":"{huge}"}}]"#
+            r#"[{{"role":"assistant","content":"{big}","reasoning":"{big}","toolCalls":[{{"result":"{big}"}}],"stats":{{"note":"x"}},"sources":[{{"title":"t"}}],"routeFallbacks":["a"],"failureAction":"retry"}}]"#
         );
         let (out, report) = run(&input);
         assert_eq!(out, input);
         assert!(!report.changed());
+        // Over a known cap: cut (history_known), never dropped as an unknown key would be.
+        let huge = "y".repeat(2 * 1024 * 1024);
+        let (out, report) = run(&format!(
+            r#"[{{"role":"assistant","content":"a","reasoning":"{huge}","failureAction":"{huge}"}}]"#
+        ));
+        let kept = &parse(&out)[0];
+        assert_eq!(
+            kept.get("reasoning").as_str().map(wtf16::len),
+            Some(crate::history_known::REASONING.string_units)
+        );
+        assert_eq!(
+            kept.get("failureAction").as_str().map(wtf16::len),
+            Some(crate::history_known::SMALL.string_units)
+        );
+        assert_eq!(report.known.cut, 2);
+        assert_eq!(report.dropped_fields, 0);
+        assert!(report.changed());
+        // The entry says it was cut: `truncated`, set once, an existing `false` overwritten.
+        assert_eq!(kept.get("truncated"), &JValue::Bool(true));
+        let (out, _) = run(&format!(
+            r#"[{{"role":"assistant","truncated":false,"content":"{huge}x{huge}"}}]"#
+        ));
+        // `huge` is exactly the `content` cap: the value is cut back to it.
+        assert_eq!(
+            out,
+            format!(r#"[{{"role":"assistant","truncated":true,"content":"{huge}"}}]"#)
+        );
+    }
+
+    #[test]
+    fn a_known_cap_applies_inside_answers_branches_and_tail() {
+        let huge = "y".repeat(crate::history_known::REASONING.string_units + 1);
+        let input = format!(
+            r#"[{{"role":"user","content":"q","answers":[{{"content":"a","reasoning":"{huge}"}}],"answer":0,"branches":[{{"content":"v","tail":[{{"role":"assistant","content":"t","reasoning":"{huge}"}}]}}],"branch":0}}]"#
+        );
+        let (out, report) = run(&input);
+        assert_eq!(report.known.cut, 2);
+        let kept = &parse(&out)[0];
+        let units = |v: &JValue| v.get("reasoning").as_str().map(wtf16::len);
+        let JValue::Arr(answers) = kept.get("answers") else {
+            panic!()
+        };
+        assert_eq!(
+            units(&answers[0]),
+            Some(crate::history_known::REASONING.string_units)
+        );
+        let JValue::Arr(branches) = kept.get("branches") else {
+            panic!()
+        };
+        let JValue::Arr(tail) = branches[0].get("tail") else {
+            panic!()
+        };
+        assert_eq!(
+            units(&tail[0]),
+            Some(crate::history_known::REASONING.string_units)
+        );
+        // The items that held a cut value are marked; the one that did not is left alone.
+        assert_eq!(answers[0].get("truncated"), &JValue::Bool(true));
+        assert_eq!(tail[0].get("truncated"), &JValue::Bool(true));
+        assert_eq!(branches[0].get("truncated"), &JValue::Undefined);
+        assert_eq!(kept.get("truncated"), &JValue::Undefined);
+        // Bounding again changes nothing.
+        let mut twice = parse(&out);
+        assert!(!bound(&mut twice, None).changed());
+        assert_eq!(text(&twice), out);
     }
 
     #[test]
