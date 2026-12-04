@@ -811,8 +811,7 @@ async fn drive_prepared(
     };
     // noevia-rs#937: a turn with egress facts or an egress gate sends every tool call to core's execute bridge.
     #[cfg(feature = "rust-storage-reads")]
-    let egress =
-        p.egress.is_some() || provider.as_ref().is_some_and(|turn| turn.egress_gated());
+    let egress = p.egress.is_some() || provider.as_ref().is_some_and(|turn| turn.egress_gated());
     #[cfg(not(feature = "rust-storage-reads"))]
     let egress = p.egress.is_some();
     // noevia#2996 R2: a turn on the default row whose deployment has a key sends it as its bearer, read
@@ -3809,7 +3808,9 @@ mod tests {
                     };
                     while buf.len() < head_end + length {
                         match sock.read(&mut chunk).await {
-                            Ok(n) if n > 0 => buf.extend_from_slice(chunk.get(..n).unwrap_or_default()),
+                            Ok(n) if n > 0 => {
+                                buf.extend_from_slice(chunk.get(..n).unwrap_or_default())
+                            }
                             _ => return,
                         }
                     }
@@ -3842,8 +3843,7 @@ mod tests {
         let schema = SCHEMA.get_or_init(|| {
             include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql")
         });
-        let db =
-            server_store::rusqlite::Connection::open(server_store::db_path(d)).unwrap();
+        let db = server_store::rusqlite::Connection::open(server_store::db_path(d)).unwrap();
         db.execute_batch(schema).unwrap();
         db.execute(
             "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'qa-tools','qa-tools','QA tools','member','x',?1,1,1)",
@@ -3932,9 +3932,15 @@ mod tests {
         let (core, paths) = core_bridge().await;
         let (host, _rx) = tool_host(d.path(), &core, None, false);
         let ran = host.run_tool_with(&call, true).await;
-        assert_eq!(done_text(&ran), "File \"QA-notes.md\" (13 chars):\n\nQA notes text");
+        assert_eq!(
+            done_text(&ran),
+            "File \"QA-notes.md\" (13 chars):\n\nQA notes text"
+        );
         let local = paths.lock().unwrap().clone();
-        assert!(!local.iter().any(|p| p == EXECUTE), "local turn sent {local:?}");
+        assert!(
+            !local.iter().any(|p| p == EXECUTE),
+            "local turn sent {local:?}"
+        );
         // Egress turn: core's execute bridge, and nothing answered here.
         let d = tempfile::tempdir().unwrap();
         let (core, paths) = core_bridge().await;

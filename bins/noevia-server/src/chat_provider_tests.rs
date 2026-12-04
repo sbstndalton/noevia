@@ -968,7 +968,6 @@ fn unreadable_routing_setting_is_not_unset() {
     );
 }
 
-
 /// noevia-rs#937 (review finding 3): a routing setting locked for writing is read once more; busy twice, the read
 /// still fails (the turn is refused, #922 F3); any other fault is not retried.
 #[test]
@@ -987,7 +986,11 @@ fn a_busy_routing_setting_is_read_once_more() {
         },
         pause,
     );
-    assert_eq!(format!("{got:?}"), r#"Ok(Some("qa-provider"))"#, "busy, then read");
+    assert_eq!(
+        format!("{got:?}"),
+        r#"Ok(Some("qa-provider"))"#,
+        "busy, then read"
+    );
     assert_eq!(reads, 2);
     let mut reads = 0;
     let got = once_more_if_busy(
@@ -997,7 +1000,11 @@ fn a_busy_routing_setting_is_read_once_more() {
         },
         pause,
     );
-    assert_eq!(format!("{got:?}"), "Err(Busy)", "busy twice still fails closed");
+    assert_eq!(
+        format!("{got:?}"),
+        "Err(Busy)",
+        "busy twice still fails closed"
+    );
     assert_eq!(reads, 2, "only one retry");
     let mut reads = 0;
     let got = once_more_if_busy(
