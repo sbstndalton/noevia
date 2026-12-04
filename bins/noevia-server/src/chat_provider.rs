@@ -429,6 +429,12 @@ pub struct ProviderTurn {
 }
 
 impl ProviderTurn {
+    /// noevia-rs#937: whether the turn runs with an egress gate (an external row or a cloud route). Its tool calls
+    /// then all go through core's execute bridge (chat_native.rs `run_tool`), never a tool this front runs itself.
+    pub fn egress_gated(&self) -> bool {
+        self.egress.is_some()
+    }
+
     /// The engine client the front host of this turn must use (no proxy, no redirect followed).
     pub fn client(&self) -> reqwest::Client {
         self.client.clone()
@@ -496,7 +502,7 @@ pub async fn setup(
         let keys = row.is_some().then(|| load_keys(&dir)).flatten();
         // #844 PR-B, R2: the account's routing cloud provider, for every frame with egress facts.
         let cloud_provider = if read_cloud {
-            routing_cloud_provider(&dir, &who)
+            once_more_if_busy(|| routing_cloud_provider(&dir, &who), BUSY_PAUSE)
         } else {
             Ok(None)
         };
@@ -578,6 +584,27 @@ fn routing_cloud_provider(
     let root = server_routing_mode::storage::Root::open(data_dir)?;
     let setting = root.read(user, &std::sync::atomic::AtomicBool::new(false))?;
     Ok(Some(setting.provider).filter(|p| !p.is_empty()))
+}
+
+/// noevia-rs#937 (review finding 3): how long [`setup`] waits before it reads the routing setting a second time,
+/// after the first read found it locked for writing.
+const BUSY_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// noevia-rs#937 (review finding 3): `read`, and once more after `pause` when it answered
+/// [`Fault::Busy`](server_routing_mode::storage::Fault::Busy) (the setting was being written). A second busy
+/// answer, or any other fault, is returned as it is: the turn is still refused (#922 F3, fail closed). Runs on a
+/// blocking thread ([`setup`]).
+fn once_more_if_busy<T>(
+    mut read: impl FnMut() -> Result<T, server_routing_mode::storage::Fault>,
+    pause: std::time::Duration,
+) -> Result<T, server_routing_mode::storage::Fault> {
+    match read() {
+        Err(server_routing_mode::storage::Fault::Busy) => {
+            std::thread::sleep(pause);
+            read()
+        }
+        other => other,
+    }
 }
 
 /// #844 PR-B: the account's storage projection for the egress gate, read on a blocking thread without its
