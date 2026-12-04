@@ -492,12 +492,13 @@ pub fn browser_only(authn: &Identity, pathname: &str, method: &str) -> bool {
 }
 
 /// noevia-rs#679: where a cookie-session write came from. A browser sends `Origin` on every write
-/// ([`Authenticator::origin_valid`] checks it) and `Sec-Fetch-Site` beside it. A session write with
-/// no Origin is refused when `Sec-Fetch-Site` says it did not come from this origin (an Origin
-/// stripped on the way, or a cross-site request that lost it). A write with neither header is a
-/// native client, not a browser: NoeviaKit's password session sends the cookies and the CSRF token
-/// but no Origin, so it still passes on the CSRF token alone. Device and legacy tokens are not
-/// cookies, so they are not affected.
+/// ([`Authenticator::origin_valid`] checks it) and `Sec-Fetch-Site` beside it. A session write must
+/// carry one of them: with no Origin it passes only on `Sec-Fetch-Site: same-origin`, and a write
+/// with neither header is refused (a stripped Origin, or a cross-site request that lost it). This
+/// drops core auth.cjs `originValid`'s acceptance of a write without an Origin for cookie sessions
+/// only: the archived macOS app (NoeviaKit), whose password session sends the cookies and the CSRF
+/// token but no Origin, can no longer write that way (it can with a device token). Device, legacy
+/// and bearer tokens are not cookies, so they are not affected.
 pub fn fetch_site_valid(creds: &Creds, authn: &Identity) -> bool {
     if !matches!(authn.credential, Credential::Session { .. }) {
         return true;
@@ -505,10 +506,7 @@ pub fn fetch_site_valid(creds: &Creds, authn: &Identity) -> bool {
     if !creds.origin.as_deref().unwrap_or("").is_empty() {
         return true;
     }
-    matches!(
-        creds.sec_fetch_site.as_deref().unwrap_or(""),
-        "" | "same-origin"
-    )
+    creds.sec_fetch_site.as_deref() == Some("same-origin")
 }
 
 /// Why core index.cjs refuses a signed-in /api/ request before any route runs.
@@ -525,8 +523,8 @@ pub enum Refusal {
 impl Authenticator {
     /// core index.cjs handleRequestScoped's gate for an /api/ path outside `publicAuthRoutes`:
     /// no identity is 401; a write (not GET/HEAD/OPTIONS) needs a valid origin and CSRF (and, for a
-    /// cookie session without an Origin, no `Sec-Fetch-Site` other than same-origin, #679); a
-    /// device token is refused on browser-only paths.
+    /// cookie session without an Origin, `Sec-Fetch-Site: same-origin`, #679); a device token is
+    /// refused on browser-only paths.
     pub fn gate(
         &self,
         store: &Store,
@@ -591,8 +589,8 @@ mod fetch_site_tests {
         }
     }
 
-    /// noevia-rs#679: a cookie-session write with no Origin is refused when the browser says it came from
-    /// elsewhere; with an Origin, origin_valid decides; with neither header (a native client) it passes.
+    /// noevia-rs#679: a cookie-session write with no Origin passes only on `Sec-Fetch-Site:
+    /// same-origin`; with an Origin, origin_valid decides; with neither header it is refused.
     #[test]
     fn a_session_write_without_an_origin_needs_a_same_origin_fetch_site() {
         let session = identity(Credential::Session {
@@ -618,11 +616,16 @@ mod fetch_site_tests {
             &creds(Some("https://qa.example.test"), Some("cross-site")),
             &session
         ));
+        assert!(fetch_site_valid(
+            &creds(Some("https://qa.example.test"), None),
+            &session
+        ));
         assert!(
-            fetch_site_valid(&creds(None, None), &session),
-            "native client"
+            !fetch_site_valid(&creds(None, None), &session),
+            "neither header"
         );
-        assert!(fetch_site_valid(&creds(None, Some("")), &session));
+        assert!(!fetch_site_valid(&creds(None, Some("")), &session));
+        assert!(!fetch_site_valid(&creds(Some(""), None), &session));
     }
 
     #[test]

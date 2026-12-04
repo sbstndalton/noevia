@@ -34,6 +34,7 @@ fn request_verdicts_agree_with_node() {
     let mut unsafe_accepts = Vec::new();
     let (mut total, mut accepted, mut ambiguous_refusals) = (0usize, 0usize, 0usize);
     let mut fetch_site_checks = 0usize;
+    let mut neither_refusals = 0usize;
     for sc in f["scenarios"].as_array().unwrap() {
         let built = build(sc);
         let auth = Authenticator::new(config(sc));
@@ -139,6 +140,23 @@ fn request_verdicts_agree_with_node() {
                 if strict_ok && g == "csrf" && want == "allow" {
                     continue;
                 }
+                // noevia-rs#679 (named difference): a cookie-session write carrying neither Origin nor
+                // Sec-Fetch-Site is refused here; Node's originValid accepted it on the CSRF token.
+                let neither = session
+                    && !matches!(*method, "GET" | "HEAD" | "OPTIONS")
+                    && c.origin.as_deref().unwrap_or("").is_empty()
+                    && c.sec_fetch_site.is_none();
+                if neither {
+                    if g == "allow" {
+                        unsafe_accepts.push(format!(
+                            "{name} / {case}: neither Origin nor Sec-Fetch-Site {method} {path}"
+                        ));
+                    }
+                    if g == "csrf" && want == "allow" {
+                        neither_refusals += 1;
+                        continue;
+                    }
+                }
                 if g != want {
                     if g == "allow" {
                         unsafe_accepts.push(format!("{name} / {case}: gate {method} {path}"));
@@ -154,6 +172,10 @@ fn request_verdicts_agree_with_node() {
     assert!(
         fetch_site_checks > 0,
         "no session write exercises the Sec-Fetch-Site refusal (#679)"
+    );
+    assert!(
+        neither_refusals > 0,
+        "no session write exercises the neither-header refusal (#679)"
     );
     assert!(
         ambiguous_refusals > 0,
