@@ -49,6 +49,7 @@ import { cn } from '../lib/utils';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useSubroute } from '../shell/routes';
 import { AddProviderDialog, type AddProviderPrefill } from './AddProviderDialog';
+import { AiModels } from './AiModels';
 import { accentDotClass, ProviderDetail } from './ProviderDetail';
 import { SlotEditor, useSlotsAvailable } from './SlotEditor';
 
@@ -98,6 +99,7 @@ export function AiSurface() {
   const aiPane = useFeature('aiPane');
   const aiProviders = useFeature('aiProviders');
   const liveOn = useFeature('engineView').on;
+  const catalogOn = useFeature('modelCatalog').on;
 
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [drivers, setDrivers] = useState<ProviderDriver[]>([]);
@@ -127,6 +129,8 @@ export function AiSurface() {
   const sub = useSubroute();
   // While the first read is out, #/ai/who shows neither tab's content, so a direct link does not flash the providers list.
   const showWho = slotsOn !== false && sub === 'who';
+  // S5: the Models tab lives here (#/ai/models), no longer a link out to the Engine page.
+  const showModels = !showWho && sub === 'models';
 
   useEffect(() => {
     if (!enabled) return;
@@ -331,17 +335,18 @@ export function AiSurface() {
             <button
               type="button"
               data-ai-tab="providers"
-              aria-current={showWho ? undefined : 'page'}
+              aria-current={showWho || showModels ? undefined : 'page'}
               onClick={() => go('ai')}
-              className={cn(TAB, showWho ? TAB_OFF : TAB_ON)}
+              className={cn(TAB, showWho || showModels ? TAB_OFF : TAB_ON)}
             >
               {t('ai.tab.providers')}
             </button>
             <button
               type="button"
               data-ai-tab="models"
-              onClick={() => go('engine')}
-              className={cn(TAB, TAB_OFF)}
+              aria-current={showModels ? 'page' : undefined}
+              onClick={() => go('ai', 'models')}
+              className={cn(TAB, showModels ? TAB_ON : TAB_OFF)}
             >
               {t('ai.tab.models')}
             </button>
@@ -367,7 +372,7 @@ export function AiSurface() {
           </span>
         </nav>
 
-        {showWho ? slotsOn && <SlotEditor admin={isAdmin} /> : (
+        {showWho ? slotsOn && <SlotEditor admin={isAdmin} /> : showModels ? <AiModels admin={isAdmin} catalogOn={catalogOn} machine={machines ? engineHost : null} /> : (
         <section aria-labelledby="ai-providers-heading" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="ai-providers-heading" className="text-sm font-medium text-fg">
@@ -512,14 +517,17 @@ export function AiSurface() {
           )}
 
           {device && (
-            <div role="group" aria-label={t('ai.page.devicesAria')} className="flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1">
-              {devices.map((name) => (
-                <button key={name} type="button" data-device-tab={name} aria-pressed={device === name}
-                  onClick={() => { setDeviceId(name); setSelectedId(null); setToggleError(null); }}
-                  className={cn(TAB, device === name ? TAB_ON : TAB_OFF)}>
-                  {name}
-                </button>
-              ))}
+            <div className="flex min-w-0 items-center gap-2">
+              <span id="ai-devices-label" className="shrink-0 text-xs text-fg-subtle">{t('ai.page.devicesAria')}</span>
+              <div role="group" aria-labelledby="ai-devices-label" className="flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1">
+                {devices.map((name) => (
+                  <button key={name} type="button" data-device-tab={name} aria-pressed={device === name}
+                    onClick={() => { setDeviceId(name); setSelectedId(null); setToggleError(null); }}
+                    className={cn(TAB, device === name ? TAB_ON : TAB_OFF)}>
+                    {name}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 

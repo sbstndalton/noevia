@@ -170,7 +170,7 @@ export async function reloadPresets(unload: boolean): Promise<ReloadResult> {
 
 // ---------- Memory budget and idle unload ----------
 
-export interface BudgetInfo { budgetGib: number; source: 'admin' | 'deployment'; defaultGib: number; minGib: number; maxGib: number; limited?: boolean }
+export interface BudgetInfo { budgetGib: number; source: 'admin' | 'deployment'; defaultGib: number; minGib: number; maxGib: number; limited?: boolean; /** S4 (Backend gap): the automatic figure, read by engine-health.ts autoBudget. */ auto?: unknown }
 export interface IdleInfo {
   seconds: number; source: 'setting' | 'env' | 'default'; fallbackSeconds: number | null; defaultSeconds: number; minSeconds: number; maxSeconds: number; applied?: boolean;
 }

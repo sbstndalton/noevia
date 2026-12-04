@@ -32,7 +32,7 @@ function NotMeasured() {
 }
 
 /** A bar that fills to `pct` (0 to 100). It is a meter with its numbers in words, so the drawing is never the only way to read it. */
-function Meter({ label, pct, valueText, stale }: { label: string; pct: number; valueText: string; /** The reading is old: the fill is drawn muted (the numbers beside it stay in full strength). */ stale: boolean }) {
+export function Meter({ label, pct, valueText, stale }: { label: string; pct: number; valueText: string; /** The reading is old: the fill is drawn muted (the numbers beside it stay in full strength). */ stale: boolean }) {
   return (
     <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)} aria-valuetext={valueText} data-meter {...(stale ? { 'data-stale': 'true' } : {})} className="flex h-2.5 w-full items-center overflow-hidden rounded-full bg-seg-track">
       <span className={cn('block rounded-full bg-seg-model', stale ? FILL_STALE : FILL_FULL)} style={{ width: `${pct}%` }} />

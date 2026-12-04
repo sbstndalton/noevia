@@ -36,6 +36,7 @@ const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'Ass
 const SettingsDialog = lazyNamed(() => import('./SettingsDialog'), 'SettingsDialog');
 import { useRadioGroupKeys } from '../lib/radio-keys';
 const ActiveTasksBanner = lazyNamed(() => import('../components/ActiveTasksBanner'), 'ActiveTasksBanner');
+const DownloadsTray = lazyNamed(() => import('../components/DownloadsTray'), 'DownloadsTray');
 import { safeLocal } from '../../shared/safe-storage';
 import '../i18n/common';
 import '../i18n/shell';
@@ -209,6 +210,8 @@ export function AppShell() {
             <Later fallback={null}><ActiveTasksBanner /></Later>
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {urlSurface === surface || probed ? <Later><SurfaceView key={surface} surface={surface} /></Later> : null}
+            {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
+            <Later fallback={null}><DownloadsTray /></Later>
           </main>
           {isMobile && !keyboardOpen && (
             <nav aria-label={t('shell.nav.main')} className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">

@@ -444,7 +444,7 @@ export function AddProviderDialog({
                 <label className="flex items-start gap-2 text-sm text-fg">
                   <input
                     type="checkbox"
-                    className="mt-1"
+                    className="mt-1 accent-brand"
                     data-wizard-field="shared"
                     checked={shared}
                     disabled={submitting || Boolean(pendingCreated)}

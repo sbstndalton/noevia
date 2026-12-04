@@ -45,7 +45,9 @@ export function parseProfile(value: unknown): { user: AuthUser; passkeys: Passke
 
 export function parseProviders(value: unknown): { providers: Provider[] } {
   if (!record(value) || !Array.isArray(value.providers) || !value.providers.every(p =>
-    record(p) && ['id', 'label', 'baseUrl'].every(key => typeof p[key] === 'string'))) {
+    record(p) && ['id', 'label'].every(key => typeof p[key] === 'string') &&
+    (p.baseUrl === undefined || typeof p.baseUrl === 'string') &&
+    (p.apiKeyMasked === undefined || p.apiKeyMasked === null || typeof p.apiKeyMasked === 'string'))) {
     throw new Error('The server returned an invalid connections response.');
   }
   return value as { providers: Provider[] };

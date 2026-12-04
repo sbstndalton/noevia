@@ -24,15 +24,18 @@ export const ACCOUNT_PRESETS: readonly AccountPreset[] = [
   { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', host: 'openrouter.ai', keyPage: 'https://openrouter.ai/settings/keys', keyPlaceholder: 'sk-or-…' },
 ];
 
-const hostOf = (url: string): string => { try { return new URL(url).hostname.toLowerCase(); } catch { return ''; } };
+const hostOf = (url: string | undefined): string => { if (!url) return ''; try { return new URL(url).hostname.toLowerCase(); } catch { return ''; } };
+
+/** A saved provider on an account card: always one whose address the server sent (members get none for shared rows, rs#946). */
+export type AccountProvider = Provider & { baseUrl: string };
 
 /** Whether this person may change or remove a saved provider (the server stays the authority; this only decides what is offered). */
 export const canEditProvider = (p: Provider, admin: boolean): boolean => !p.isDefault && !p.managed && (!p.shared || admin);
 
 /** The saved provider an account card shows: of the providers on this account's host (a member can have their own key next to one an
  *  administrator shared), the one this person can change, else the first. The ChatGPT sign-in row is never one. */
-export function accountProvider(preset: AccountPreset, providers: readonly Provider[], admin = false): Provider | null {
-  const here = providers.filter((p) => p.kind !== 'chatgpt-oauth' && hostOf(p.baseUrl) === preset.host);
+export function accountProvider(preset: AccountPreset, providers: readonly Provider[], admin = false): AccountProvider | null {
+  const here = providers.filter((p): p is AccountProvider => p.kind !== 'chatgpt-oauth' && hostOf(p.baseUrl) === preset.host);
   return here.find((p) => canEditProvider(p, admin)) ?? here[0] ?? null;
 }
 

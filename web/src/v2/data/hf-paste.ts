@@ -1,4 +1,5 @@
-// What a person pasted into "Get a model", read without the network (no imports, so tests load it alone).
+// What a person pasted into "Get a model" or the AI pane's Available search (a model link rather than search words), read without the network (no
+// imports, so tests load it alone).
 // Accepted:
 //   https://huggingface.co/<owner>/<repo>                      (also hf.co, www., /tree/<rev>, ?query, #hash)
 //   https://huggingface.co/<owner>/<repo>/blob/<rev>/<path>.gguf  (also /resolve/<rev>/…)
@@ -33,13 +34,17 @@ function repoFrom(owner: string, name: string): string | null {
   return validPart(owner) && validPart(name) ? `${owner}/${name}` : null;
 }
 
+const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+/** Whether the text is a link (a scheme, or the hub's own host without one) rather than search words or an id. */
+export const looksLikeLink = (raw: string) => { const text = String(raw ?? '').trim(); return HAS_SCHEME.test(text) || /^(?:www\.)?(?:huggingface\.co|hf\.co)\//i.test(text); };
+
 export function parseModelPaste(raw: string): PasteResult {
   const text = String(raw ?? '').trim();
   if (!text) return { kind: 'error', reason: 'empty' };
   // A link.
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text) || /^(?:www\.)?(?:huggingface\.co|hf\.co)\//i.test(text)) {
+  if (looksLikeLink(text)) {
     let url: URL;
-    try { url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`); } catch { return { kind: 'error', reason: 'notModel' }; }
+    try { url = new URL(HAS_SCHEME.test(text) ? text : `https://${text}`); } catch { return { kind: 'error', reason: 'notModel' }; }
     // A sign-in inside the link would be sent to (and logged by) the model service: never accepted.
     if (url.username || url.password) return { kind: 'error', reason: 'credentials' };
     const host = url.hostname.toLowerCase();
@@ -141,6 +146,13 @@ export function preferredChoice(choices: RepoChoice[], want: { file: string | nu
     if (hit) return hit;
   }
   return choices.find((c) => c.fit === 'fits') ?? choices[0];
+}
+
+/** Whether a choice is the file or quant that was pasted. */
+export function isWantedChoice(c: RepoChoice, want: { file: string | null; quant: string | null }): boolean {
+  const base = (p: string) => (p.split('/').pop() ?? p).toLowerCase();
+  if (want.file) return c.path.toLowerCase() === want.file.toLowerCase() || base(c.path) === base(want.file);
+  return !!want.quant && ((c.quant ?? '').toLowerCase() === want.quant.toLowerCase() || c.path.toLowerCase().includes(want.quant.toLowerCase()));
 }
 
 /** The request body the model service's `downloads` route takes for one choice. */

@@ -15,7 +15,7 @@ import { createProvider, deleteProvider, fetchProviders, fetchRoutingMode, testP
 import { fetchMachines, machineAction, type MachineServiceId, type MachinesView } from '../../shared/machines-api';
 import type { InstalledModel, Provider } from '../../shared/types';
 import type { AutoRoles } from '../../shared/api';
-import { ACCOUNT_PRESETS, accountProvider, canEditProvider, otherProviders, rolesServedBy, type AccountPreset } from '../lib/provider-accounts';
+import { ACCOUNT_PRESETS, accountProvider, canEditProvider, otherProviders, rolesServedBy, type AccountPreset, type AccountProvider } from '../lib/provider-accounts';
 import { parseContextInput, providerFailure, providerProblem } from '../lib/connections-model';
 import { ProvidersSection } from '../shell/ProvidersSection';
 import { SlotEditor } from './SlotEditor';
@@ -45,7 +45,7 @@ const note = 'text-xs text-fg-subtle';
 
 // ---------- One cloud account ----------
 
-function AccountCard({ preset, provider, admin, routing, onChanged }: { preset: AccountPreset; provider: Provider | null; admin: boolean; routing: RoutingModeSettings | null; onChanged: () => void }) {
+function AccountCard({ preset, provider, admin, routing, onChanged }: { preset: AccountPreset; provider: AccountProvider | null; admin: boolean; routing: RoutingModeSettings | null; onChanged: () => void }) {
   const t = useT();
   const [form, setForm] = useState(false);
   const [key, setKey] = useState('');

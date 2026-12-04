@@ -312,7 +312,8 @@ export interface ProviderCapabilities {
 export interface Provider {
   id: string;
   label: string;
-  baseUrl: string;
+  /** Admins and the row's owner only: the server leaves the address and the masked key out of default and shared rows for members (rs#946). */
+  baseUrl?: string;
   apiKeyMasked?: string | null;
   isDefault?: boolean;
   managed?: boolean;

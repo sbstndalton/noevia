@@ -59,6 +59,7 @@ import { useT, type Translate } from '../i18n';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { Badge } from '../components/ui/badge';
 import { sourceChips, webSources } from '../../shared/source-chips';
+import { parseSearchResults } from '../../shared/search-results';
 import { GenUi, type UiEvent } from '../genui/Renderer';
 import type { Message, Project, ToolCallView } from '../../shared/types';
 
@@ -137,6 +138,35 @@ function ProvenanceNotes({ provenance }: { provenance: ToolCallView['provenance'
   );
 }
 
+/** web#307: a web search's result reads as the pages it found, each a link a phone can open; the raw text stays one tap away. Any other
+ *  result is the raw text, as before. */
+function ToolResult({ result }: { result: string }) {
+  const t = useT();
+  const pages = parseSearchResults(result);
+  const [raw, setRaw] = useState(false);
+  const rawText = <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg">{result}</pre>;
+  if (!pages) return rawText;
+  return (
+    <div className="mt-2 flex flex-col gap-1.5">
+      <ul aria-label={t('chat.tool.pagesFound')} data-tool-pages className="flex flex-col gap-1">
+        {pages.map((r) => (
+          <li key={r.url} className="min-w-0">
+            <a href={r.url} target="_blank" rel="noopener noreferrer" title={r.url} data-tool-page
+              className="flex min-w-0 flex-col rounded-sm px-1 py-1 no-underline hover:bg-hover">
+              <span className="truncate text-sm text-fg">{r.title}</span>
+              <span className="truncate text-xs text-fg-subtle">{r.host}{r.snippet ? ` · ${r.snippet}` : ''}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+      <button type="button" aria-expanded={raw} onClick={() => setRaw(!raw)} className="self-start text-xs text-fg-subtle underline underline-offset-2 hover:text-fg">
+        {t(raw ? 'chat.tool.hideRaw' : 'chat.tool.showRaw')}
+      </button>
+      {raw && rawText}
+    </div>
+  );
+}
+
 export function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide?: (approvalId: string, d: 'approve' | 'deny' | 'approve_all') => void }) {
   const t = useT();
   return (
@@ -161,7 +191,7 @@ export function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide
               </CollapsibleTrigger>
               <CollapsibleContent className="border-t border-border px-2.5 py-2">
                 {c.args && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg-muted">{c.args}</pre>}
-                {c.result && <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg">{c.result}</pre>}
+                {c.result && <ToolResult result={c.result} />}
               </CollapsibleContent>
             </Collapsible>
             {stoppedInFlightPageSave && (

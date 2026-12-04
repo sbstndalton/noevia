@@ -171,7 +171,11 @@ async function runViewport(browser, opts) {
         // web#303: a long model name and usage give the action row the long stats line that squeezed the pager live.
         { type: 'meta', model: 'Synthetic-27B-UD-Q4_K_XL-long-model-name', route: 'fast' },
         { type: 'tool', index: 0, name: 'search_tool', args: '{"query":"current node"}' },
-        { type: 'tool_result', index: 0, name: 'search_tool', public: true, text: 'Results: https://nodejs.org/en/about/previous-releases and https://www.example.org/node-24-notes' },
+        // The live shape (web#307): the server's shortening note, then the search JSON.
+        { type: 'tool_result', index: 0, name: 'search_tool', public: true, text: '[compacted: long values shortened.] ' + JSON.stringify({ query: 'current node', results: [
+          { url: 'https://nodejs.org/en/about/previous-releases', title: 'Node.js previous releases', content: 'Node 24 is the current release line.' },
+          { url: 'https://www.example.org/node-24-notes', title: 'Node 24 notes', content: 'What changed in Node 24.' },
+        ] }) },
         { type: 'warning', text: 'Thinking reached its budget, so the answer was written without further reasoning.' },
         { type: 'delta', text: answer },
         { type: 'usage', promptTokens: 1200, completionTokens: 6, totalTokens: 1206, tokensPerSecond: 33.7 },
@@ -200,6 +204,15 @@ async function runViewport(browser, opts) {
     await sources.locator('a[data-web-source]').first().waitFor({ state: 'visible', timeout: 10000 });
     check((await sources.locator('a[data-web-source]').allInnerTexts()).join(',') === 'nodejs.org,example.org', `${tag}: R5-3 Sources lists the two sites`);
     check(!(await sources.innerText()).includes('search_tool'), `${tag}: R5-3 no tool name in the Sources row`);
+    // web#307: the opened search card lists its pages as links a thumb can open, the raw JSON one tap away.
+    await tap(p.locator('ul[aria-label="Tools used"] button', { hasText: 'search_tool' }).last());
+    const page = p.locator('a[data-tool-page]').first();
+    await page.waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined); // the check below reports a card without links
+    const pageLinks = await p.locator('a[data-tool-page]').evaluateAll((els) => els.map((e) => ({ href: e.getAttribute('href'), h: Math.round(e.getBoundingClientRect().height) })));
+    check(pageLinks.length === 2 && pageLinks[0].href === 'https://nodejs.org/en/about/previous-releases', `${tag}: web#307 the search card lists 2 page links (${pageLinks.map((x) => x.href).join(', ')})`);
+    if (phone) check(pageLinks.length > 0 && pageLinks.every((x) => x.h >= 44), `${tag}: web#307 each page link is a 44 px tap target (${pageLinks.map((x) => x.h).join('/') || 'no links'} px)`);
+    if (pageLinks.length) { await page.scrollIntoViewIfNeeded(); await shot(p, `web307-search-card-${tag}`); } // no link to scroll to is already a failed check above
+    await tap(p.locator('ul[aria-label="Tools used"] button', { hasText: 'search_tool' }).last());
     const chip = await sources.locator('a[data-web-source]').first().evaluate((el) => { const r = el.getBoundingClientRect(); const a = getComputedStyle(el, '::after'); return { h: r.height, hitH: a.content === 'none' ? r.height : parseFloat(a.height) }; });
     check(chip.h <= 28, `${tag}: R5-3 a source chip stays chip-sized (${chip.h}px)`);
     if (tag.endsWith('390')) check(chip.hitH >= 44, `${tag}: R5-3 a source chip's hit area is at least 44px on a phone (${chip.hitH}px)`);
@@ -248,7 +261,10 @@ async function runViewport(browser, opts) {
       await p.goto(`${BASE}/ui-v2.html#/settings/${page}`);
       const sw = p.locator('[role="dialog"] [role="switch"]');
       await sw.first().waitFor({ state: 'visible', timeout: 10000 });
-      await p.waitForTimeout(300); // the page's settings finish loading (a control shows once its value is read)
+      // A switch stays disabled until its page has read its value (Memory: until the memory settings answer), which takes longer than a fixed pause
+      // when several scripts run at once: wait for one that can be used, then let the rest of the page settle.
+      await p.locator('[role="dialog"] [role="switch"]:enabled').first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined);
+      await p.waitForTimeout(300);
       const res = [];
       for (const el of await sw.all()) {
         if (!(await el.isVisible()) || (await el.isDisabled())) continue; // a switch the browser cannot use (notifications in a headless browser) takes no tap

@@ -80,6 +80,7 @@ test('scope sentence names the real machine, device tabs split providers by mach
     const sentence = () => [...(d.q('[data-scope-sentence]')?.children ?? [])].map((n) => n.textContent).join(' ');
     assert.equal(sentence(), 'Applying settings for All projects on MS02');
     assert.deepEqual(d.qa('[data-device-tab]').map((b) => b.textContent), ['MS02', 'DaServer']);
+    assert.equal(d.q('#ai-devices-label')?.textContent, 'Machines', 'the machine switch is labelled, so it does not read as page tabs');
     assert.deepEqual(d.qa('[data-provider-row]').map((r) => r.getAttribute('data-provider-row')), ['p-engine', 'p-lan']);
     await d.click(d.q('[data-device-tab="DaServer"]'));
     await d.waitFor(() => sentence() === 'Applying settings for All projects on DaServer', { what: 'web host sentence' });
@@ -103,6 +104,7 @@ test('default engine detail: version, advisory, read-only setup, no delete, chat
     const broken = d.q('[data-provider-model="broken-8b"]');
     assert.equal(broken.getAttribute('data-model-failed'), 'true');
     assert.match(broken.textContent, /Failed to load/);
+    assert.match(broken.querySelector('[data-slot="badge"]').className, /text-danger/, 'a failed load is an error badge, not a warning');
     assert.match(broken.textContent, /exit code 1/);
     assert.equal(d.q('[data-models-group="helpers"]'), null, 'helpers start folded');
     await d.click(d.q('[data-models-helpers-toggle]'));
@@ -172,10 +174,11 @@ test('accent shows only when the server stores it; delete asks first and removes
     assert.equal(d.q('[data-provider-accent]'), null, 'no accentColor on the row: the server cannot store it');
     await d.click(d.q('[data-device-tab="MS02"]'));
     await d.click(d.q('[data-provider-row="p-lan"]'));
-    await d.waitFor(() => d.q('[data-provider-accent="success"]'), { what: 'accent swatches' });
-    await d.click(d.q('[data-provider-accent="success"]'));
+    await d.waitFor(() => d.q('[data-provider-accent="ink"]'), { what: 'accent swatches' }).catch(() => {});
+    assert.deepEqual(d.qa('[data-provider-accent]').map((b) => b.getAttribute('data-provider-accent')), ['brand', 'ink', 'grey'], 'no status colours (green, amber, red) as list accents');
+    await d.click(d.q('[data-provider-accent="ink"]'));
     await d.waitFor(() => d.q('[data-provider-accent-dot]'), { what: 'row accent dot' });
-    assert.ok(d.requests.some((r) => r.method === 'PUT' && r.body && r.body.accentColor === 'success'));
+    assert.ok(d.requests.some((r) => r.method === 'PUT' && r.body && r.body.accentColor === 'ink'));
 
     await d.click(d.q('[data-provider-delete]'));
     await d.waitFor(() => d.q('[data-provider-delete-dialog]'), { what: 'confirm dialog' });

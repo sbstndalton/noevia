@@ -21,7 +21,9 @@ async function readJson(path: string, init?: RequestInit): Promise<Record<string
   return v;
 }
 
-export interface DownloadJob { id: string; repo: string; filename: string; status: string; error: string | null; pct: number; speedH: string; etaH: string }
+/** `bytes` is the job's total size and `done` what is on disk so far, both as the model service counts them (null: it did not say). */
+export interface DownloadJob { id: string; repo: string; filename: string; status: string; error: string | null; pct: number; speedH: string; etaH: string; bytes: number | null; done: number | null }
+const byteCount = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
 export async function fetchDownloadJobs(): Promise<DownloadJob[]> {
   const v = await readJson('/api/model-manager/downloads');
@@ -30,6 +32,7 @@ export async function fetchDownloadJobs(): Promise<DownloadJob[]> {
     id: String(j.id ?? ''), repo: String(j.repo ?? ''), filename: String(j.filename ?? ''), status: String(j.status ?? ''),
     error: typeof j.error === 'string' ? j.error : null, pct: typeof j.pct === 'number' ? j.pct : 0,
     speedH: typeof j.speedH === 'string' ? j.speedH : '', etaH: typeof j.etaH === 'string' ? j.etaH : '',
+    bytes: byteCount(j.bytes) || null, done: byteCount(j.downloaded),
   })).filter((j) => j.id);
 }
 
@@ -86,13 +89,14 @@ export async function startDownload(body: Record<string, unknown>): Promise<stri
 }
 
 /** Where downloads go and how much room is left there (null: the service did not say). */
-export async function fetchFreeSpace(): Promise<number | null> {
+export async function fetchModelsDir(): Promise<{ path: string | null; free: number | null }> {
   try {
-    const v = await mm<{ modelsDir?: { disk?: { free?: unknown } | null } }>('overview');
+    const v = await mm<{ modelsDir?: { path?: unknown; disk?: { free?: unknown } | null } }>('overview');
     const free = v.modelsDir?.disk?.free;
-    return typeof free === 'number' && Number.isFinite(free) ? free : null;
-  } catch { return null; }
+    return { path: typeof v.modelsDir?.path === 'string' && v.modelsDir.path ? v.modelsDir.path : null, free: typeof free === 'number' && Number.isFinite(free) ? free : null };
+  } catch { return { path: null, free: null }; }
 }
+export const fetchFreeSpace = async (): Promise<number | null> => (await fetchModelsDir()).free;
 
 /** The model files in the models folder that have no settings yet (the model service's `sections` read, as classic's Configure tab uses it). */
 export async function fetchUnregistered(): Promise<string[]> {

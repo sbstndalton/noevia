@@ -237,7 +237,7 @@ function ModelRow({ model, roles, admin, open, helper = false, onToggle, onChang
 }
 
 /** The models on this server, split into Chat models (loaded now / ready), collapsed Helper models, and entries whose file the app cannot find. */
-function Models({ models, error, roles, admin, onChanged, onNotice }: { models: InstalledModel[] | null; error: string | null; roles: AutoRoles | null; admin: boolean; onChanged: () => void; onNotice: (n: Notice) => void }) {
+export function Models({ models, error, roles, admin, onChanged, onNotice }: { models: InstalledModel[] | null; error: string | null; roles: AutoRoles | null; admin: boolean; onChanged: () => void; onNotice: (n: Notice) => void }) {
   const t = useT();
   const [open, setOpen] = useState<string | null>(null);
   const [showHelpers, setShowHelpers] = useState(false);

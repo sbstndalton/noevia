@@ -21,6 +21,8 @@ export interface DeviceReading {
   usesRam: boolean;
   /** What the power figure covers, as the server says it ("package" = the whole chip). Null when not given. */
   powerScope: string | null;
+  /** Whether the engine runs models on this device (`inference: true|false`); null when the server does not say. A device's name never decides it. */
+  inference: boolean | null;
   readouts: DeviceReadouts;
 }
 
@@ -62,6 +64,7 @@ function parseDevice(raw: unknown, index: number): DeviceReading | null {
     memUsedBytes: nonNegative(d.memUsedBytes),
     usesRam: d.sharesMemoryWith === 'ram',
     powerScope: text(d.powerScope),
+    inference: typeof d.inference === 'boolean' ? d.inference : null,
     readouts,
   };
 }

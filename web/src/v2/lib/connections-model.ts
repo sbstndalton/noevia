@@ -134,12 +134,12 @@ export function originOf(url: string): string | null {
 export interface ProviderDraft { label: string; baseUrl: string; apiKey: string; defaultModel: string; contextTokens: string }
 
 /** What is wrong with a provider form before anything is sent, or null. `saved` is the row being edited, if any. */
-export function providerProblem(d: ProviderDraft, saved?: { baseUrl: string; apiKeyMasked?: string | null }): string | null {
+export function providerProblem(d: ProviderDraft, saved?: { baseUrl?: string; apiKeyMasked?: string | null }): string | null {
   if (!d.label.trim()) return t('account.conn.provName');
   if (!d.baseUrl.trim()) return t('account.conn.provAddress');
   if (originOf(d.baseUrl) === null) return t('account.conn.provNotAddress');
   if (parseContextInput(d.contextTokens) === 'invalid') return t('account.conn.provContext', { min: formatCount(PROVIDER_CONTEXT_MIN, undefined, 0), max: formatCount(PROVIDER_CONTEXT_MAX, undefined, 0) });
-  if (saved && d.baseUrl.trim().replace(/\/+$/, '') !== saved.baseUrl && !d.apiKey.trim() && saved.apiKeyMasked && originOf(d.baseUrl) !== originOf(saved.baseUrl)) return t('account.conn.provMoved');
+  if (saved && d.baseUrl.trim().replace(/\/+$/, '') !== saved.baseUrl && !d.apiKey.trim() && saved.apiKeyMasked && originOf(d.baseUrl) !== originOf(saved.baseUrl ?? '')) return t('account.conn.provMoved');
   return null;
 }
 

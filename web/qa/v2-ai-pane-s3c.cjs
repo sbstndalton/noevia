@@ -134,6 +134,17 @@ async function memberRun(browser, base) {
     await openAi(p, base);
     await p.waitForSelector('[data-provider-limited]');
     check(await p.locator('[data-provider-field], [data-provider-delete], [data-provider-toggle], [data-add-provider-btn], [data-discover-btn]').count() === 0, `${scheme}: member sees no edit controls`);
+    // web#315: the default and shared rows come without an address or masked key (rs#946); every row still lists and opens.
+    for (const [id, label] of [['qa-prov-default', 'Local engine'], ['qa-prov-shared', 'House service']]) {
+      const row = p.locator(`[data-provider-row="${id}"]`);
+      check(await row.count() === 1, `${scheme}: member lists ${label} without its address`);
+      if (await row.count()) {
+        await row.click();
+        const opened = await p.waitForFunction((l) => document.querySelector('[data-provider-title]')?.textContent === l, label, { timeout: 5000 }).then(() => true, () => false);
+        check(opened, `${scheme}: member opens ${label}`);
+      }
+      check(!/undefined/.test(await p.locator('body').innerText()), `${scheme}: no "undefined" with ${label} open`);
+    }
     await shot(p, `s3c-member-1280-${scheme}`);
     await p.setViewportSize({ width: 390, height: 844 });
     await p.waitForSelector('[data-provider-limited]');

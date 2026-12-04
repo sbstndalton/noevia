@@ -6,4 +6,5 @@ export const EN_US_ENGINE: Partial<Record<EngineKey, string>> = {
   "ai.providers.accent": "Color",
   "ai.providers.accentOption": "Color {n}",
   "ai.providers.savedAccent": "Color saved.",
+  "ai.dl.cancelled": "Canceled",
 };

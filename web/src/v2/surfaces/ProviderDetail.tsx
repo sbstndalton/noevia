@@ -36,15 +36,17 @@ import {
   type ProviderStatusSummary,
 } from '../lib/provider-status';
 import { cn } from '../lib/utils';
+import { EngineHealth } from './EngineHealth';
 
 // The provider detail pane, T3 Code's ProviderInstanceCard anatomy (header with name, version and advisory; Status; Display
 // name with accent; Setup with address, Test connection and a write-only key; Models split into chat and helper models;
 // Delete for a provider that is not the default). Every field saves when it is committed (blur or Enter); a saved
 // change shows an undo notice instead of a Save button. Members see the same pane read-only.
 
-/** The list colours a provider can carry. Stored as the name; drawn from the theme's status and accent colours. */
-export const PROVIDER_ACCENTS = ['brand', 'success', 'warning', 'danger', 'muted'] as const;
-const ACCENT_BG: Record<string, string> = { brand: 'bg-brand', success: 'bg-success', warning: 'bg-warning', danger: 'bg-danger', muted: 'bg-fg-muted' };
+/** The list colours a provider can carry. Stored as the name. Never the status colours (green, amber, red): the row's status dot owns those, and an
+ *  accent in them would read as a second status. */
+export const PROVIDER_ACCENTS = ['brand', 'ink', 'grey'] as const;
+const ACCENT_BG: Record<string, string> = { brand: 'bg-brand', ink: 'bg-fg', grey: 'bg-fg-subtle' };
 
 export function accentDotClass(accent: string | null | undefined): string | null {
   return accent ? ACCENT_BG[accent] ?? null : null;
@@ -103,7 +105,7 @@ function ModelItem({ model }: { model: ProviderStatusModel }) {
       <span className="flex items-center justify-between gap-3">
         <span className="min-w-0 truncate font-mono text-fg">{model.id}</span>
         {model.failed
-          ? <Badge variant="warning" className="shrink-0">{t('engine.st.failedLoadTitle')}</Badge>
+          ? <Badge variant="destructive" className="shrink-0">{t('engine.st.failedLoadTitle')}</Badge>
           : <Badge variant="outline" className="shrink-0">{modelKindBadgeText(model, t)}</Badge>}
       </span>
       {model.failed && <span className="text-danger">{model.failedReason?.trim() || t('engine.st.failedReasonGeneric')}</span>}
@@ -162,12 +164,12 @@ export function ProviderDetail({ provider, status, summary, driver, machineName,
   const [undo, setUndo] = useState<Undo | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
-  const [baseUrlDraft, setBaseUrlDraft] = useState(provider.baseUrl);
+  const [baseUrlDraft, setBaseUrlDraft] = useState(provider.baseUrl ?? '');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  useEffect(() => { setError(null); setUndo(null); setTestResult(null); setBaseUrlDraft(provider.baseUrl); }, [provider.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setBaseUrlDraft(provider.baseUrl); }, [provider.baseUrl]);
+  useEffect(() => { setError(null); setUndo(null); setTestResult(null); setBaseUrlDraft(provider.baseUrl ?? ''); }, [provider.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setBaseUrlDraft(provider.baseUrl ?? ''); }, [provider.baseUrl]);
   useEffect(() => {
     if (!undo) return undefined;
     const id = setTimeout(() => setUndo(null), UNDO_MS);
@@ -270,6 +272,8 @@ export function ProviderDetail({ provider, status, summary, driver, machineName,
             <span>{t(summary.headlineKey)}</span>
           </span>
           {(summary.detailText || summary.detailKey) && <span className="text-xs text-fg-muted">{summary.detailText ?? t(summary.detailKey!)}</span>}
+          {/* S4: the Noevia engine's health (cards, RAM, loaded models, memory budget) lives here, not in a page header (plan §2.4). */}
+          {driver.id === 'noevia-engine' && <EngineHealth machineId={provider.machineId ?? null} machineName={machineName} admin={admin} />}
           {!admin && (
             <span data-provider-limited className="flex items-center gap-1.5 text-xs text-fg-muted">
               <Lock aria-hidden className="size-3" />{t('ai.providers.limited')}
@@ -315,7 +319,7 @@ export function ProviderDetail({ provider, status, summary, driver, machineName,
           {editable ? (
             <span className="flex flex-wrap items-center gap-2">
               <span className="min-w-0 flex-1 basis-56">
-                <CommitField field="baseUrl" type="url" label={t('ai.providers.address')} value={provider.baseUrl} onDraft={setBaseUrlDraft} onCommit={(next) => save({ baseUrl: next }, { baseUrl: provider.baseUrl }, 'ai.providers.savedAddress')} />
+                <CommitField field="baseUrl" type="url" label={t('ai.providers.address')} value={provider.baseUrl ?? ''} onDraft={setBaseUrlDraft} onCommit={(next) => save({ baseUrl: next }, { baseUrl: provider.baseUrl ?? '' }, 'ai.providers.savedAddress')} />
               </span>
               <Button type="button" size="sm" variant="secondary" data-provider-test disabled={testing} aria-busy={testing} onClick={() => void runTest()}>
                 {t(testing ? 'ai.providers.testing' : 'ai.providers.test')}
