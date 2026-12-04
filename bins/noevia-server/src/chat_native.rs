@@ -667,6 +667,7 @@ impl RoutedLocal {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     app: Arc<App>,
     identity: server_auth::Identity,

@@ -22,10 +22,10 @@ pub mod chat_activity;
 // sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
 pub mod bearer;
 pub mod chat_admission;
-pub mod chat_detach;
 pub mod chat_bridges;
 pub mod chat_classify_native;
 pub mod chat_decision_native;
+pub mod chat_detach;
 pub mod chat_edge;
 pub mod chat_framing_native;
 pub mod chat_grants;

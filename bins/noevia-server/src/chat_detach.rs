@@ -61,8 +61,8 @@ pub struct Detach {
 }
 
 /// The newest detached turn per (user, chat), while it lives (the turn and its drain hold it).
-static TURNS: LazyLock<Mutex<HashMap<(String, String), (u64, Weak<Detach>)>>> =
-    LazyLock::new(Mutex::default);
+type Turns = HashMap<(String, String), (u64, Weak<Detach>)>;
+static TURNS: LazyLock<Mutex<Turns>> = LazyLock::new(Mutex::default);
 static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
 
 /// Whether the client asked for a detached turn (exactly `1`).
