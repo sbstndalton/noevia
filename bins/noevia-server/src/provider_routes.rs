@@ -553,8 +553,34 @@ fn list_row(
                 ai_providers,
             )),
         );
+        // Plan 7.1 (noevia-rs#949): the accent on the rows this caller may edit, null when unset.
+        if !is_default && edit_refusal(raw, admin, row.from_shared_file).is_none() {
+            put(&mut out, "accentColor", stored_accent(raw));
+        }
     }
     JValue::Obj(out)
+}
+
+/// Plan 7.1: the accents a row may carry; never a status colour (the status dot owns those).
+const ACCENTS: [&str; 3] = ["brand", "ink", "grey"];
+const ACCENT_MESSAGE: &str = "accentColor must be one of brand, ink, grey, or null";
+
+/// The stored accent, or null when unset or no longer one of [`ACCENTS`].
+fn stored_accent(raw: &JValue) -> JValue {
+    match raw.get("accentColor").as_str() {
+        Some(a) if ACCENTS.contains(&a) => JValue::Str(a.to_owned()),
+        _ => JValue::Null,
+    }
+}
+
+/// The body's `accentColor`: `None` keeps the stored one, `Some(None)` clears it.
+fn parse_accent(value: &JValue) -> Result<Option<Option<String>>, &'static str> {
+    match value {
+        JValue::Undefined => Ok(None),
+        JValue::Null => Ok(Some(None)),
+        JValue::Str(a) if ACCENTS.contains(&a.as_str()) => Ok(Some(Some(a.clone()))),
+        _ => Err(ACCENT_MESSAGE),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -736,6 +762,13 @@ pub async fn serve(
     // 9-slot PR1: `slots` is never a provider id (before the `{segment}` catch-all below).
     if crate::slot_routes::owns(&path) {
         return crate::slot_routes::serve(app, conn, req, path).await;
+    }
+    // Plan 7.5 and 7.4: one model's choices, and the members' machine names.
+    if crate::model_prefs_routes::owns(&path) {
+        return crate::model_prefs_routes::serve(app, req, path).await;
+    }
+    if path == crate::ai_machines_routes::PATH {
+        return crate::ai_machines_routes::serve(app, req).await;
     }
     if path == crate::routes::PROVIDERS_DRIVERS || path == crate::routes::PROVIDERS_STATUS {
         if !app.config.ai_providers {
@@ -1164,7 +1197,11 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
 ///
 /// `from_shared_file`: the row lives in `shared-providers.json`, which makes it shared whatever its
 /// own flag says (the write goes to that file, so the check must follow it there).
-fn edit_refusal(raw: &JValue, admin: bool, from_shared_file: bool) -> Option<(u16, &'static str)> {
+pub(crate) fn edit_refusal(
+    raw: &JValue,
+    admin: bool,
+    from_shared_file: bool,
+) -> Option<(u16, &'static str)> {
     if is_chatgpt(raw) || matches!(raw.get("external"), JValue::Bool(true)) {
         return Some((
             400,
@@ -1322,6 +1359,14 @@ fn edit_rows(
     } else {
         (None, None, None)
     };
+    let accent_update = if machines_state.is_some() {
+        match parse_accent(body.get("accentColor")) {
+            Ok(a) => a,
+            Err(e) => return refuse(400, e),
+        }
+    } else {
+        None
+    };
     // Validated in full before anything changes. A key that could not be opened is kept for its
     // own origin only: moving the row without a new key forgets it.
     let forget_key = new_key.is_empty() && unreadable && !same_origin;
@@ -1365,6 +1410,11 @@ fn edit_rows(
     }
     if let Some(en) = enabled_update {
         put(items, "enabled", JValue::Bool(en));
+    }
+    match accent_update {
+        Some(Some(a)) => put(items, "accentColor", JValue::Str(a)),
+        Some(None) => items.retain(|(k, _)| k != "accentColor"),
+        None => {}
     }
     normalise_keys(rows, keys, file);
     let Some(edited) = rows.get(at).cloned() else {
