@@ -967,3 +967,53 @@ fn unreadable_routing_setting_is_not_unset() {
         r#"Ok(Some("qa-provider"))"#
     );
 }
+
+/// noevia-rs#937 (review finding 3): a routing setting locked for writing is read once more; busy twice, the read
+/// still fails (the turn is refused, #922 F3); any other fault is not retried.
+#[test]
+fn a_busy_routing_setting_is_read_once_more() {
+    use server_routing_mode::storage::Fault;
+    let pause = std::time::Duration::from_millis(1);
+    let mut reads = 0;
+    let got = once_more_if_busy(
+        || {
+            reads += 1;
+            if reads == 1 {
+                Err(Fault::Busy)
+            } else {
+                Ok(Some("qa-provider".to_string()))
+            }
+        },
+        pause,
+    );
+    assert_eq!(
+        format!("{got:?}"),
+        r#"Ok(Some("qa-provider"))"#,
+        "busy, then read"
+    );
+    assert_eq!(reads, 2);
+    let mut reads = 0;
+    let got = once_more_if_busy(
+        || -> Result<Option<String>, Fault> {
+            reads += 1;
+            Err(Fault::Busy)
+        },
+        pause,
+    );
+    assert_eq!(
+        format!("{got:?}"),
+        "Err(Busy)",
+        "busy twice still fails closed"
+    );
+    assert_eq!(reads, 2, "only one retry");
+    let mut reads = 0;
+    let got = once_more_if_busy(
+        || -> Result<Option<String>, Fault> {
+            reads += 1;
+            Err(Fault::Unavailable)
+        },
+        pause,
+    );
+    assert_eq!(format!("{got:?}"), "Err(Unavailable)");
+    assert_eq!(reads, 1, "only a busy answer is retried");
+}

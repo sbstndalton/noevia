@@ -18,15 +18,17 @@
 //! - Other rows: `http(s)` addresses only (400 `this provider has no address`); a member's own row
 //!   must still pass the member-origin rule (a shared row is an administrator's and used as it is);
 //!   then `GET <base minus /v1>/v1/models` with the bearer key when it is real, as core's
-//!   `fetchJson(..., { redirect: 'error' }, 8000)` (provider_test_routes.rs `probe`: no redirect, no
-//!   environment proxy, 8 s, 8 MiB), model ids as `modelIdsFrom(body)` (200 at most).
+//!   `fetchJson(..., { redirect: 'error' }, 8000)` through the shared probe as the stored row's own
+//!   address (provider_probe.rs: the address policy, pinned DNS, no redirect, no environment proxy,
+//!   8 s, 8 MiB), model ids as `modelIdsFrom(body)` (200 at most).
 //!
 //! The cache is core's: per (account, provider id, address, key) for ten minutes, 500 entries; a
 //! refresh within ten seconds of the account's last one for that provider is served from the cache
 //! and marked `throttled`; concurrent fetches of one list share one request; a new list replaces
 //! the account's older lists of that provider. Keys are kept as a digest only.
+use crate::provider_probe::{self, Probe, Refusal, Scope};
 use crate::provider_test_routes::{
-    answer, default_provider_id, endpoint_approved, error, find_row, model_ids, probe, Probe,
+    answer, default_provider_id, endpoint_approved, error, find_row, model_ids, NOT_ALLOWED,
 };
 use crate::{identity, App};
 use axum::body::Body;
@@ -53,6 +55,8 @@ type Fetched = Result<(Arc<Vec<String>>, i64), Failure>;
 enum Failure {
     Status(u16),
     Unreachable,
+    /// The shared probe's address policy refused the stored address (noevia-rs#934).
+    NotAllowed,
 }
 
 struct Entry {
@@ -277,9 +281,16 @@ pub async fn serve(
     let result = match shared {
         Some(r) => r,
         None => {
-            let url = format!("{}/v1/models", base.strip_suffix("/v1").unwrap_or(&base));
-            let fetched: Fetched = match probe(&url, key_used).await {
-                Probe::Reply { ok: true, body, .. } => {
+            let probed = provider_probe::probe_models(
+                app,
+                &base,
+                key_used,
+                Scope::StoredRow,
+                provider_probe::DEADLINE,
+            )
+            .await;
+            let fetched: Fetched = match probed {
+                Ok(Probe::Reply { ok: true, body, .. }) => {
                     let models = Arc::new(model_ids(&body, LIST_MAX));
                     let fetched_at = identity::now_ms();
                     let mut m = lists.mem();
@@ -317,8 +328,9 @@ pub async fn serve(
                     }
                     Ok((models, fetched_at))
                 }
-                Probe::Reply { status, .. } => Err(Failure::Status(status)),
-                Probe::Thrown(_) => Err(Failure::Unreachable),
+                Ok(Probe::Reply { status, .. }) => Err(Failure::Status(status)),
+                Ok(Probe::Thrown(_)) | Err(Refusal::Unresolved) => Err(Failure::Unreachable),
+                Err(Refusal::NotAllowed | Refusal::Invalid) => Err(Failure::NotAllowed),
             };
             let mut m = lists.mem();
             m.seq += 1;
@@ -345,6 +357,7 @@ pub async fn serve(
         ),
         Err(Failure::Status(status)) => error(502, &format!("provider returned {status}")),
         Err(Failure::Unreachable) => error(502, "The provider could not be reached."),
+        Err(Failure::NotAllowed) => error(400, NOT_ALLOWED),
     }
 }
 

@@ -1185,14 +1185,17 @@ impl<H: Host> Turn<'_, H> {
         s.prefetch_empty = !js::has_text(&result);
         self.stages
             .add("prefetch", host.now_ms() - prefetch_started);
-        host.emit(&event(
-            "tool_result",
-            vec![
-                ("index", js::n(index)),
-                ("name", js::s(call.name.clone())),
-                ("text", js::s(gate.client_text(&result))),
-            ],
-        ));
+        let mut result_event = vec![
+            ("index", js::n(index)),
+            ("name", js::s(call.name.clone())),
+            ("text", js::s(gate.client_text(&result))),
+        ];
+        // #936: a prefetch is never a write (refused above), so it is never applied; a public tool's result is marked
+        // public as the model's own call would be, or the client's Sources row never lists a prefetched search.
+        if gate.is_public(&call.name, false) {
+            result_event.push(("public", JValue::Bool(true)));
+        }
+        host.emit(&event("tool_result", result_event));
         self.exchange.tool_offset = index + 1.0;
         let reduced = (self.helpers.reduce_tool_result)(&result, self.helpers.tool_result_cap);
         let framed = prompt_framing::framing::frame_untrusted(
