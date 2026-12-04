@@ -703,9 +703,10 @@ file whose name is a validated hex hash, never a request value.
   (#589) as `reserveProjectFolder` names it under the projects.json lock, create-time texts written to
   `project-sources/<id>/<sha256>.txt` before the projects.json that points at them (#1806), first in
   the list, every project's skills reconciled. The toolbox ids a project may select (MCP boxes
-  included) are core's runtime state: core publishes them with the default list and the icon ids as
-  `UI_DATA_DIR/project-catalogue.json` (core `project-catalogue.cjs`, written on change at startup
-  and at each request start); the create answers 503 until it exists.
+  included), the default list and the icon ids are core `project-catalogue.cjs`'s catalogue, composed
+  by the front from the chat facts and its own MCP discovery (noevia-server `project_catalogue.rs`;
+  core's `project-catalogue.json` is not read, noevia-rs#690); the create waits up to 10 s for it,
+  then answers 503.
 - Delete: the record removed under the lock (a failed save removes nothing, #1914), then the
   project's upload originals, document pages, images, RAG index, empty directories (never through
   a symlink, never recursive), its chats (the store's `Unlisted` delete) and their attachments
@@ -1718,10 +1719,10 @@ projects.json at every request start, so a chat turn sees the change at once; th
 the project's toolbox selection. Two facts come from outside the store: whether a model can answer a chat (the engine's
 `/models` listing for the one model the patch names, `model_kind.rs`: an embedding or reranking flag, the `embed|rerank`
 name rule, `models.roles.json` and the Laya name rule; an unreadable listing judges by name, as core does with an
-unreadable catalogue) and whether a provider is registered (the shared rows and the account's own). Core publishes the
-icon ids, the selectable toolboxes and, since this round, every toolbox it knows (`known`, the connector boxes
-included) in `project-catalogue.json`; a patch that needs the catalogue (an icon, toolboxes) and the manifests answer
-503 while it is unpublished.
+unreadable catalogue) and whether a provider is registered (the shared rows and the account's own). The front composes the
+icon ids, the selectable toolboxes and every toolbox it knows (`known`, the connector boxes included) through the
+front's own project catalogue (`project_catalogue.rs`, noevia-rs#690); a patch that needs the catalogue (an icon,
+toolboxes) and the manifests answer 503 while it is not ready.
 
 **Instruction skills.** `instruction_skills.rs` is core's `inspect`, `list`, `listForClient`, `manifests`, `resolve`,
 `setSelection` and the metadata-index limit (32 entries, 6,144 characters); chat keeps core's `instruction-skills.cjs`

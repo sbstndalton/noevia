@@ -878,16 +878,16 @@ pub async fn serve(
             | Route::SkillManifests { .. }
             | Route::SkillContent { .. }
     ) || (matches!(route, Route::One { .. }) && method == "DELETE");
-    // Track R14 step 4: where the toolbox catalogue comes from (NOEVIA_RUST_PROJECT_CATALOGUE; unset =
-    // core's published file), settled before the blocking work for the routes that read it.
+    // Track R14 step 4: the toolbox catalogue (project_catalogue.rs), settled before the blocking
+    // work for the routes that read it.
     let catalogue_source = match &route {
         Route::CreateProject | Route::ImportConversations => {
-            crate::project_catalogue::Source::waiting(app, std::time::Duration::from_secs(10)).await
+            crate::project_catalogue::waiting(app, std::time::Duration::from_secs(10)).await
         }
         Route::SkillManifests { .. } | Route::SkillContent { .. } => {
-            crate::project_catalogue::Source::get(app).await
+            crate::project_catalogue::get(app).await
         }
-        _ => crate::project_catalogue::Source::File,
+        _ => None,
     };
     // The per-chat model switch: a saved chat keeps its own `routing` / `model` only while it is on.
     let per_chat_model = app.config.per_chat_model;
@@ -903,7 +903,7 @@ pub async fn serve(
         };
         let create_env = create_inputs.map(|(app, authn)| {
             (
-                catalogue_source.read_waiting(&data_dir, std::time::Duration::from_secs(10)),
+                catalogue_source.clone(),
                 storage_kind(&app, &authn),
                 lifecycle::project_root_folder(),
                 (app, authn),
@@ -1029,11 +1029,11 @@ pub async fn serve(
                 server_projects::skill_routes::select(ctx, &project, &b.bytes, b.over)
             }
             (Route::SkillManifests { project }, _) => {
-                let known = catalogue_source.read(&data_dir).and_then(|c| c.known);
+                let known = catalogue_source.as_ref().and_then(|c| c.known.clone());
                 server_projects::skill_routes::manifests(ctx, &project, known.as_deref())
             }
             (Route::SkillContent { project, skill }, _) => {
-                let known = catalogue_source.read(&data_dir).and_then(|c| c.known);
+                let known = catalogue_source.as_ref().and_then(|c| c.known.clone());
                 server_projects::skill_routes::content(
                     ctx,
                     &project,

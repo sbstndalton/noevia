@@ -228,6 +228,23 @@ impl LegacyProxy {
         mut req: Request<Body>,
         extra: &[(&'static str, HeaderValue)],
     ) -> Response<Body> {
+        // noevia-rs#679: every /api/ write this front forwards passes here. Node's originValid still
+        // accepts a cookie write without an Origin, so the front applies its own rule first: a
+        // cookie-session write with neither Origin nor `Sec-Fetch-Site: same-origin` gets the CSRF 403
+        // and never reaches Node. Bearer, device and legacy tokens are Node's to judge.
+        if req.uri().path().starts_with("/api/") {
+            let creds = server_auth::Creds::from_headers(
+                req.method().as_str(),
+                req.headers()
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_bytes())),
+            );
+            if server_auth::identity::forwarded_write_refused(&creds) {
+                return axum::response::IntoResponse::into_response(
+                    crate::identity::Rejection::Refused(server_auth::Refusal::Csrf),
+                );
+            }
+        }
         if let Some(native) = &self.native {
             for (name, value) in extra {
                 req.headers_mut().insert(*name, value.clone());
