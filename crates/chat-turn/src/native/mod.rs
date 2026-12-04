@@ -1078,12 +1078,15 @@ impl<H: Host> Turn<'_, H> {
             if c.name == "more_tools" && !c.too_large {
                 if let Some(widen) = &p.widen {
                     let reply = self.more_tools(s, gate, widen);
+                    // chat.cjs `reply.slice(0, 300)`: the client sees the reply's first 300 units, not charged to
+                    // the reply's tool-result budget (#844 R5: recorded `egress_cloud_more_tools_widens`). The reply
+                    // is a static tool list with no user data: no cloud hold, as in Node (`continue` before it).
                     host.emit(&event(
                         "tool_result",
                         vec![
                             ("index", js::n(self.exchange.tool_offset + i)),
                             ("name", js::s(c.name.clone())),
-                            ("text", js::s(gate.client_text(&reply))),
+                            ("text", js::s(crate::client_result::head_units(&reply, 300))),
                         ],
                     ));
                     s.messages.push(js::obj([

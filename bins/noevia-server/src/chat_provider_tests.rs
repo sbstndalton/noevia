@@ -778,6 +778,46 @@ fn cloud_row_mismatch_refused_at_cut() {
     assert!(!egress_provider(&r, false).external);
 }
 
+/// #844 R2 (noevia-rs#901): a frame that names no cloud route for the account's routing cloud provider is refused at
+/// the cut (fail closed: no cloud hold would apply); with any other routing cloud provider, or none, it is cut as before.
+#[test]
+fn no_cloud_route_for_the_routing_cloud_row_is_refused() {
+    let u = member();
+    let ext = row(&own_row(
+        "",
+        "https://qa-provider.example/v1",
+        r#","external":true"#,
+    ));
+    let p = frame(&format!("{HOSTED}{EGRESS}"));
+    assert_eq!(
+        plan(&p, &gated(Some(&u), Some(&ext), Some("qa-provider"))),
+        Plan::Refuse(CLOUD_ROUTE_DENIED)
+    );
+    // A plain row the account routes to the cloud: refused the same way, before the row check.
+    let plain = row(&own_row("", "https://qa-provider.example/v1", ""));
+    assert_eq!(
+        plan(&p, &gated(Some(&u), Some(&plain), Some("qa-provider"))),
+        Plan::Refuse(CLOUD_ROUTE_DENIED)
+    );
+    for other in [None, Some(""), Some("qa-other")] {
+        assert!(
+            matches!(
+                plan(&p, &gated(Some(&u), Some(&ext), other)),
+                Plan::Egress { external: true, .. }
+            ),
+            "{other:?}"
+        );
+    }
+    // The cloud route's own frame for that row is still cut.
+    assert!(matches!(
+        plan(
+            &frame(&format!("{HOSTED}{CLOUD}")),
+            &gated(Some(&u), Some(&ext), Some("qa-provider"))
+        ),
+        Plan::Egress { external: true, .. }
+    ));
+}
+
 /// #844 PR-B (a): an external row is cut for the gate only with egress facts; facts for a row that is neither external
 /// nor a cloud route's, or for the default row, are refused.
 #[test]
