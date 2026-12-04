@@ -1,8 +1,12 @@
 //! Provider status cache and background poller (`GET /api/providers/status`, `aiProviders`).
 //!
-//! Reuses `provider_test_routes::probe_models_endpoint` (no duplicate probe, all SSRF rules
-//! preserved). Never holds a lock across `.await`. At most one poller runs per process.
+//! Probes through `provider_test_routes::probe_models_endpoint` and so the shared probe
+//! (`provider_probe`, noevia-rs#934): every row is probed as a stored row's own address (a public
+//! address allowed, link-local and cloud metadata never), its name resolved once and the
+//! connection pinned to the checked addresses. Entries carry no address (#935). Never holds a lock
+//! across `.await`. At most one poller runs per process.
 
+use crate::provider_probe::Scope;
 use crate::provider_routes::{self, ViewRow};
 use crate::provider_test_routes::{self, or_empty, probe_models_endpoint, ProbeModelsError};
 use crate::App;
@@ -185,7 +189,7 @@ async fn probe_row(
         };
     }
     let base_url = or_empty(row.raw.get("baseUrl"));
-    match probe_models_endpoint(owner_admin, &base_url, &row.key).await {
+    match probe_models_endpoint(app, owner_admin, Scope::StoredRow, &base_url, &row.key).await {
         Ok(body) => {
             let version = body.get("version").as_str().and_then(clean_version);
             let models = extract_models(&body, is_engine);
@@ -216,6 +220,15 @@ async fn probe_row(
             version: None,
             models: Vec::new(),
             error: Some(provider_test_routes::NOT_APPROVED.to_owned()),
+        },
+        Err(ProbeModelsError::NotAllowed) => CachedStatus {
+            id,
+            status: "error",
+            reason: Some("not_allowed"),
+            checked_at,
+            version: None,
+            models: Vec::new(),
+            error: Some(provider_test_routes::NOT_ALLOWED.to_owned()),
         },
         Err(ProbeModelsError::ProviderStatus(status)) => {
             let reason = match status {

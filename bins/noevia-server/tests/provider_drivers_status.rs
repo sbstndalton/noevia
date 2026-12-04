@@ -567,7 +567,7 @@ async fn ssrf_rules_hold_through_shared_probe() {
     .await;
     assert_eq!(st, 502);
 
-    // 2. POST /api/providers/test refuses non-allowed origin for member.
+    // 2. POST /api/providers/test refuses an address a member does not own (noevia-rs#934).
     let (st, _) = call(
         f.addr,
         "POST",
@@ -576,7 +576,7 @@ async fn ssrf_rules_hold_through_shared_probe() {
         &serde_json::json!({ "baseUrl": format!("http://{disallowed_addr}/v1") }).to_string(),
     )
     .await;
-    assert_eq!(st, 400);
+    assert_eq!(st, 403);
     assert_eq!(disallowed_hits.load(Ordering::SeqCst), 0);
 
     // 3. GET /api/providers/status enforces both redirect refusal and member-origin rule.
