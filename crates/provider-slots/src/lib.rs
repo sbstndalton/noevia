@@ -198,12 +198,38 @@ pub fn record_owners(slots: &mut BTreeMap<Slot, Record>, facts: &Facts) {
             && record
                 .provider_id
                 .as_deref()
-                .and_then(|pid| facts.provider(pid))
-                .is_some_and(|p| p.private)
+                .is_some_and(|pid| legacy_claim(pid, facts))
         {
             record.provider_owner = Some(facts.viewer.clone());
         }
     }
+}
+
+/// Whether `id` has the shape of a provider row id the server generates,
+/// `prov-<ms>-<rand6>` (`<ms>` ASCII digits, `<rand6>` six of `0-9a-z`): unique per row, never
+/// fixed and never shared between accounts (noevia-rs#903).
+pub fn generated_provider_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("prov-") else {
+        return false;
+    };
+    let Some((ms, random)) = rest.split_once('-') else {
+        return false;
+    };
+    (1..=20).contains(&ms.len())
+        && ms.bytes().all(|b| b.is_ascii_digit())
+        && random.len() == 6
+        && random
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+}
+
+/// The #892 R2 legacy-owner claim: an ownerless binding names the viewer's own row only when the
+/// id is a private row in their view AND a generated per-row id ([`generated_provider_id`]). A
+/// fixed or foreign-format id could name a private row of more than one account, so such a
+/// binding is claimed by nobody and stays unavailable to everyone (noevia-rs#903). The facts hold
+/// one account's view only, so "exactly one account holds this id" rests on the generator.
+fn legacy_claim(pid: &str, facts: &Facts) -> bool {
+    generated_provider_id(pid) && facts.provider(pid).is_some_and(|p| p.private)
 }
 
 /// Who answers one slot for one account.
@@ -228,7 +254,8 @@ pub enum SlotView<'a> {
 /// serves this one. A record without an owner (written before #890) on a private row in this view
 /// names this account's own row, which only its owner can see, so it serves them (noevia-rs#892
 /// R2) and their next write records them ([`record_owners`]); for anyone else the id is absent
-/// from their view and the slot is unavailable.
+/// from their view and the slot is unavailable. The claim holds only for a generated per-row id
+/// ([`generated_provider_id`]); an ownerless binding to any other private id serves nobody (#903).
 pub fn effective_slot_for<'a>(record: &Record, facts: &'a Facts) -> SlotView<'a> {
     let Some(pid) = record.provider_id.as_deref() else {
         return SlotView::Unset;
@@ -241,6 +268,10 @@ pub fn effective_slot_for<'a>(record: &Record, facts: &'a Facts) -> SlotView<'a>
         return SlotView::Unavailable;
     }
     match facts.provider(pid).filter(|p| p.selectable) {
+        // An ownerless binding on a private row serves only through the R2 claim (#903).
+        Some(p) if p.private && record.provider_owner.is_none() && !legacy_claim(pid, facts) => {
+            SlotView::Unavailable
+        }
         Some(p) => SlotView::Serves(p),
         None => SlotView::Unavailable,
     }
@@ -341,5 +372,41 @@ impl Facts {
         self.devices
             .as_ref()
             .map(|d| d.iter().any(|x| x.lane == lane))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::generated_provider_id;
+
+    #[test]
+    fn generated_provider_id_accepts_only_the_generator_shape() {
+        for ok in [
+            "prov-1764720000000-a1b2c3",
+            "prov-0-000000",
+            "prov-1-zzzzzz",
+        ] {
+            assert!(generated_provider_id(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "default",
+            "prov-private",
+            "prov-s",
+            "prov-1",
+            "prov--abcdef",
+            "prov-12-abcde",
+            "prov-12-abcdefg",
+            "prov-12-ABCDEF",
+            "prov-12-abc-ef",
+            "prov-1a-abcdef",
+            "prov-12-abcdef-x",
+            "prov-123456789012345678901-abcdef",
+            "Prov-12-abcdef",
+            " prov-12-abcdef",
+            "cloud:prov-12-abcdef",
+        ] {
+            assert!(!generated_provider_id(bad), "{bad:?}");
+        }
     }
 }
