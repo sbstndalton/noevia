@@ -993,6 +993,8 @@ pub const RETIRED_SWITCHES: &[&str] = &[
     "NOEVIA_RUST_SECRETS_ROTATE",
     // Track R11: /api/embedding, every method, is always the front's (embedding_admin_routes.rs).
     "NOEVIA_RUST_EMBEDDING_ADMIN",
+    // noevia-rs#690: the project catalogue is always the front's own (project_catalogue.rs).
+    "NOEVIA_RUST_PROJECT_CATALOGUE",
 ];
 
 /// The cargo features the permanent front routes need, and whether this build has each. The
@@ -1600,6 +1602,22 @@ mod front_routes_tests {
             let c = lookup(&on).unwrap();
             assert_eq!(owned(&c), [true; 10], "{value:?}");
             assert_eq!(c.retired, RETIRED_SWITCHES.to_vec());
+        }
+    }
+
+    /// noevia-rs#690: the catalogue switch is retired: a leftover value (live has =1) starts the front
+    /// and is reported as retired, never refused as a strict switch.
+    #[test]
+    fn the_project_catalogue_switch_is_retired() {
+        const KEY: &str = "NOEVIA_RUST_PROJECT_CATALOGUE";
+        assert!(RETIRED_SWITCHES.contains(&KEY));
+        assert!(!STRICT_ONE_SWITCHES.contains(&KEY));
+        if !all_compiled() {
+            return;
+        }
+        for value in ["1", "0", "yes"] {
+            let c = lookup(&[UP, DATA, (KEY, value)]).unwrap();
+            assert!(c.retired.contains(&KEY), "{value:?}");
         }
     }
 
