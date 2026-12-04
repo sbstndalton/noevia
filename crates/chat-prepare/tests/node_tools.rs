@@ -533,6 +533,9 @@ fn additions_carries_order_and_public_names_match_node() {
                 ready: &ready_fn,
                 private_data: c.get("privateData") == &JValue::Bool(true),
                 carried: &carried,
+                // Node's `automaticAdditions` as on a chip-ON turn (noevia-rs#912: without the chip the port
+                // never adds the web search box; `web_chip_912.rs` covers that).
+                web_chip: true,
             },
         );
         d.check(c, &stringify(c.get("out")), &stringify(&strs(&got)));
@@ -672,6 +675,33 @@ fn replay(f: &JValue, c: &JValue) -> Result<(), String> {
                 "selectedBoxes (#3492: the not-ready boxes are dropped)\n  node: {}\n  rust: {}",
                 stringify(&strs(&want)),
                 stringify(&strs(&sel.selected))
+            ))
+        };
+    }
+    // noevia-rs#912 (a named difference): Node's Automatic adds or carries the web search box without the composer's
+    // Web chip; the port adds it only on a turn whose `turnToolboxes` names it. Such a recorded turn is checked on its
+    // selection and additions without that box (what is derived from them is no longer comparable);
+    // tests/web_chip_912.rs covers the rule.
+    let chip = matches!(c.get("body").get("turnToolboxes"), JValue::Arr(ids)
+        if ids.iter().any(|id| id.as_str() == Some(tools_mode::WEB_SEARCH_BOX)));
+    let node_added = texts(out.get("automaticAdded"));
+    if !chip && node_added.iter().any(|id| id == tools_mode::WEB_SEARCH_BOX) {
+        let without = |v: &[String]| -> Vec<String> {
+            v.iter()
+                .filter(|id| *id != tools_mode::WEB_SEARCH_BOX)
+                .cloned()
+                .collect()
+        };
+        let (want_sel, want_added) = (without(&node_selected), without(&node_added));
+        return if want_sel == sel.selected && want_added == sel.added {
+            Ok(())
+        } else {
+            Err(format!(
+                "selectedBoxes/automaticAdded (#912: no web search without the chip)\n  node: {} {}\n  rust: {} {}",
+                stringify(&strs(&want_sel)),
+                stringify(&strs(&want_added)),
+                stringify(&strs(&sel.selected)),
+                stringify(&strs(&sel.added))
             ))
         };
     }
