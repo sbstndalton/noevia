@@ -525,6 +525,63 @@ async fn headers_cookies_and_forwarded_for() {
     );
 }
 
+/// noevia-rs#679: a cookie-session write the front forwards to Node (whose originValid accepts one
+/// without an Origin) is refused by the front, before Node is contacted, when it carries neither an
+/// Origin nor `Sec-Fetch-Site: same-origin`. With either header, or with a bearer token instead of
+/// the cookie, it is forwarded as before.
+#[tokio::test]
+async fn a_forwarded_cookie_write_without_origin_or_fetch_site_never_reaches_node() {
+    let (up, up_addr) = start_upstream().await;
+    let dist = dist_dir("csrf-679");
+    let front = start_front(up_addr, &dist, false).await;
+    let session = ("cookie", "cowork_session=s1; cowork_csrf=t1");
+    let csrf = ("x-csrf-token", "t1");
+    // Node's routes: Settings → model manager, and a browser task's start.
+    for path in ["/api/model-manager", "/api/projects/p1/browser"] {
+        for refused in [
+            vec![session, csrf],
+            vec![session, csrf, ("sec-fetch-site", "cross-site")],
+            vec![session, csrf, ("sec-fetch-site", "")],
+        ] {
+            up.hits.lock().unwrap().clear();
+            let (res, _c) = call(front, "POST", path, &refused, b"{}").await;
+            assert_eq!(res.status(), 403, "{path} {refused:?}");
+            assert!(res.headers().get("x-upstream").is_none());
+            assert!(
+                text(res).await.contains("invalid CSRF token"),
+                "{path} {refused:?}"
+            );
+            assert!(
+                up.hits.lock().unwrap().is_empty(),
+                "{path}: Node was contacted: {:?}",
+                up.hits.lock().unwrap()
+            );
+        }
+        for forwarded in [
+            vec![session, csrf, ("origin", "http://front.test")],
+            vec![session, csrf, ("sec-fetch-site", "same-origin")],
+            vec![("authorization", "Bearer qa-device-token")],
+        ] {
+            up.hits.lock().unwrap().clear();
+            let (res, _c) = call(front, "POST", path, &forwarded, b"{}").await;
+            assert_eq!(
+                res.headers().get("x-upstream").map(|v| v.as_bytes()),
+                Some(b"1".as_slice()),
+                "{path} {forwarded:?}"
+            );
+            assert_eq!(
+                up.hits.lock().unwrap().as_slice(),
+                [format!("POST {path}")],
+                "{path} {forwarded:?}"
+            );
+        }
+        // A read with the cookie alone is forwarded.
+        up.hits.lock().unwrap().clear();
+        let (res, _c) = call(front, "GET", "/api/model-manager", &[session], b"").await;
+        assert!(res.headers().get("x-upstream").is_some());
+    }
+}
+
 #[tokio::test]
 async fn request_body_cap() {
     // POST /api/chat is the front's relay since chat port S5 (its cap is Core's 413; tests/chat_turn.rs):
