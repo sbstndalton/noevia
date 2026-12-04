@@ -626,7 +626,35 @@ fn scope_event(boxes: &[Toolbox], ids: Option<&[String]>) -> JValue {
     JValue::Obj(event)
 }
 
+/// noevia-rs#920: the system line of a local turn that carries the Diary (#894) when no Diary tool runs on it.
+/// The client never sends earlier Diary reads back (#1700), so without a read this turn the model has only
+/// its own earlier prose, and a follow-up the tool gate does not force a read for (PB44 r2) was answered with
+/// an invented entry.
+pub const DIARY_GROUNDING: &str = "Diary content may come only from a diary tool result in this turn; if none ran, call one or say you need to look.";
+
+/// The turn's route note with [`DIARY_GROUNDING`] after it when the turn needs it ([`Offer::diary_grounding`])
+/// and no Diary tool runs on it: `gate_tool` is the tool the gate prefetches (its result is in the turn before
+/// the model) or requires (the first round calls it), `None` when it picked none.
+pub fn grounded_route_note(note: String, grounding: bool, gate_tool: Option<&str>) -> String {
+    let on = grounding && !gate_tool.is_some_and(|t| t.starts_with("diary_"));
+    match (on, note.is_empty()) {
+        (false, _) => note,
+        (true, true) => DIARY_GROUNDING.to_string(),
+        (true, false) => format!("{note} {DIARY_GROUNDING}"),
+    }
+}
+
 impl Offer {
+    /// noevia-rs#920: this turn needs [`DIARY_GROUNDING`] unless a Diary tool runs on it: a local turn (never a
+    /// cloud route) that offers the Diary only because a recent turn routed it (`carried_local_diary`), and
+    /// whose own message does not route it.
+    pub fn diary_grounding(&self, t: &ToolTurn<'_>) -> bool {
+        t.local
+            && self.offered.iter().any(|id| id == "diary")
+            && !tools_mode::automatic_boxes_for(t.message).contains(&"diary")
+            && tools_mode::carried_local_diary(t.history, t.boxes)
+    }
+
     /// `routeNotes()`; `gate_none`: the tool gate ran on this request and picked no tool.
     pub fn route_note(&self, t: &ToolTurn<'_>, sel: &Selection, gate_none: bool) -> String {
         let on_server: Vec<String> = t.boxes.iter().map(|b| b.id.clone()).collect();

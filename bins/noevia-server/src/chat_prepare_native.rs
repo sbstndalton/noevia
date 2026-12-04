@@ -2253,15 +2253,25 @@ async fn serve(
         // held across the decision call below.
         let route_note_none = offered.route_note(&tool_turn, &sel, true);
         let route_note_some = offered.route_note(&tool_turn, &sel, false);
-        Ok::<_, &'static str>((offered, route_note_none, route_note_some, write_turn))
+        // noevia-rs#920: the Diary grounding line, kept unless the gate runs a Diary tool on this turn.
+        let grounding = offered.diary_grounding(&tool_turn);
+        Ok::<_, &'static str>((
+            offered,
+            route_note_none,
+            route_note_some,
+            write_turn,
+            grounding,
+        ))
     };
-    let (mut offered, mut route_note_none, mut route_note_some, mut write_turn) =
+    let (mut offered, mut route_note_none, mut route_note_some, mut write_turn, mut grounding) =
         match offer_for(&model) {
             Ok(o) => o,
             Err(r) => return Outcome::Defer(r),
         };
     let mut gate_frame: Option<JValue> = None;
     let mut gate_none = false;
+    // The tool the gate prefetches or requires (noevia-rs#920: a Diary one drops the grounding line).
+    let mut gate_tool: Option<String> = None;
     // chat.cjs: `toolGate && !body.compactOnly ? evaluate(...) : null` (no gate, no gate log).
     if tool_gate && !compact {
         if offered.resolved.tools.is_empty() {
@@ -2366,11 +2376,16 @@ async fn serve(
                             routing_decision = routing_decision.map(|d| moved.decision(&d));
                             set_fallbacks(&mut routing_decision, &fallbacks);
                             route_source = source_after_move(inputs, moved.role);
-                            (offered, route_note_none, route_note_some, write_turn) =
-                                match offer_for(&model) {
-                                    Ok(o) => o,
-                                    Err(r) => return Outcome::Defer(r),
-                                };
+                            (
+                                offered,
+                                route_note_none,
+                                route_note_some,
+                                write_turn,
+                                grounding,
+                            ) = match offer_for(&model) {
+                                Ok(o) => o,
+                                Err(r) => return Outcome::Defer(r),
+                            };
                         }
                     }
                     let prefetch = d.get("mode").as_str() == Some("prefetch");
@@ -2378,6 +2393,7 @@ async fn serve(
                         return Outcome::Defer("gate-reasoner");
                     }
                     let tool = d.get("tool").as_str().unwrap_or("");
+                    gate_tool = Some(tool.to_owned());
                     let active = offered
                         .active_tools
                         .iter()
@@ -2526,6 +2542,7 @@ async fn serve(
     } else {
         route_note_some
     };
+    let route_note = offer::grounded_route_note(route_note, grounding, gate_tool.as_deref());
 
     // Recent writes fingerprints from history.
     let mut recent_writes: Vec<JValue> = Vec::new();

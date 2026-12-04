@@ -126,7 +126,9 @@ const NEXTCLOUD_APPS: [(&str, &str); 5] = [
 ];
 const FILES_WORDS: &str = r"files?|folders?|director(?:y|ies)|documents?|docs";
 const WIKIPEDIA: &str = r"\bwikipedia\b";
-const DIARY: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|diary|journal|yesterday\s+i|last\s+(?:week|month)\s+i)\b";
+/// noevia-rs#920: also writing the user did at a time ("what did I write yesterday?", "what I wrote last week"),
+/// which only a Diary holds.
+const DIARY: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|diary|journal|yesterday\s+i|last\s+(?:week|month)\s+i|(?:did\s+i\s+write|what\s+i\s+wrote)\s+(?:yesterday|today|this\s+morning|last\s+(?:night|week|month)|most\s+recently|recently|on\s+\w+day))\b";
 /// The part of [`DIARY`] that says the Diary is the user's own (noevia-rs#933): a request for new
 /// writing keeps the Diary only with one of these.
 const DIARY_MINE: &str =
@@ -526,6 +528,7 @@ mod tests {
             "add to my diary that I watered the plant",
             "show my journal",
             "diary",
+            "what did I write yesterday?",
         ] {
             assert!(automatic_boxes_for(m).contains(&"diary"), "{m}");
         }

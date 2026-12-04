@@ -55,8 +55,22 @@ pub fn creative_request(message: &[u16]) -> bool {
         if matches!(before(1), Some("i" | "we" | "did")) || before(2) == Some("did") {
             return false;
         }
+        // "tell" and "make" ask for a piece only as "tell (me|us) a story", "make (up) a poem": an article
+        // right after them. "Tell me about the note on 2026-11-24" is a recall question.
+        let mut from = i + 1;
+        if matches!(word.as_str(), "tell" | "make") {
+            if matches!(w.get(from).map(String::as_str), Some("me" | "us" | "up")) {
+                from += 1;
+            }
+            if !matches!(
+                w.get(from).map(String::as_str),
+                Some("a" | "an" | "some" | "another")
+            ) {
+                return false;
+            }
+        }
         w.iter()
-            .skip(i + 1)
+            .skip(from)
             .take(WINDOW)
             .any(|next| PIECES.split_ascii_whitespace().any(|p| p == next))
     })
@@ -78,6 +92,7 @@ mod tests {
             "compose a haiku titled Diary",
             "Can you draft an essay on keeping a diary?",
             "tell me a story set on 3 March 2026",
+            "make up a poem about my journal",
             "QA pb42 r5: write a 200-word note about Diary",
         ] {
             assert!(creative(m), "{m}");
@@ -94,6 +109,8 @@ mod tests {
             "summarise my diary for November",
             "add to my diary that I watered the plant",
             "make sense of my journal entries",
+            "Tell me about the note on 2026-11-24",
+            "make the note from yesterday shorter",
             "",
         ] {
             assert!(!creative(m), "{m}");

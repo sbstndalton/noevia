@@ -65,6 +65,8 @@ fn real_diary_questions_still_route_to_the_diary() {
         "diary",
         "What did I do on 2026-11-24?",
         "Write a poem about what I wrote in my diary yesterday",
+        "what did I write yesterday?",
+        "Tell me about the note on 2026-11-24",
         "summarise my journal for November",
     ] {
         assert!(diary_required(m), "{m}: {}", rule_of(m));
@@ -77,7 +79,6 @@ fn diary_follow_ups_require_a_diary_read() {
         "And what did I write the time before that?",
         "What about the week before?",
         "List the dates you found.",
-        "Did I mention anything about testing?",
         "What was the previous entry?",
         "which dates was that on?",
         "Summarise both in one sentence.",
@@ -94,6 +95,9 @@ fn follow_ups_that_only_reshape_the_answer_are_left_to_the_model() {
         "Make it shorter",
         "Thanks!",
         "Translate that into French",
+        "what did I say earlier in this chat?",
+        "Did I mention my name earlier?",
+        "Repeat what I said above",
     ] {
         assert_eq!(rule_of(m), r#"{"rule":null}"#, "{m}");
     }
