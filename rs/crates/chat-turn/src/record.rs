@@ -28,6 +28,11 @@
 //! - **A meta route that `String()` cannot convert** (an object with its own `toString` key):
 //!   Node's `observe` throws out of the stream writer; here the event is ignored, which leaves the
 //!   record exactly as Node's throw does (the throw comes before any field is set).
+//! - **`public` on a tool call** (noevia-rs#965): a `tool_result` the server marks `public` (a public
+//!   read such as a web search, from the model's own call or the gate's prefetch) keeps `public: true`
+//!   on its saved call, as the web client's `finishedToolCall` saves it (only for a call that ran and
+//!   was not an applied write), so a reopened chat still lists its Sources. Node's recorder never
+//!   wrote it. A call that is not public has no `public` key.
 //! - **`routeFallbacks`** (noevia-rs#762, web#216): a reply whose route meta event named a role that
 //!   fell back keeps that note on its entry, as the web client saves it. Node's recorder never wrote
 //!   it. A failed reply keeps no `failureAction`: the Automatic-roles refusal (409 `auto_roles_stale`)
@@ -101,6 +106,8 @@ struct Slot {
     target: Option<String>,
     target_kind: Option<String>,
     applied: bool,
+    /// Only a `tool_result` the server marked `public` sets it (noevia-rs#965).
+    public: bool,
 }
 
 impl Slot {
@@ -114,11 +121,12 @@ impl Slot {
             target: None,
             target_kind: None,
             applied: false,
+            public: false,
         }
     }
 
     /// Node's key order for all three makers: name, args, result, status, target, targetKind,
-    /// applied.
+    /// applied; then `public`, where the web client's `finishedToolCall` writes it.
     fn to_value(&self) -> JValue {
         let mut m = vec![
             ("name".to_owned(), str_value(&self.name)),
@@ -136,6 +144,9 @@ impl Slot {
         }
         if self.applied {
             m.push(("applied".into(), true.into()));
+        }
+        if self.public {
+            m.push(("public".into(), true.into()));
         }
         JValue::Obj(m)
     }
@@ -376,6 +387,9 @@ impl TurnRecord {
         } else {
             Status::Done
         };
+        let applied = ev.get("applied") == &JValue::Bool(true);
+        // finishedToolCall: `public` only for a call that ran and was no write (noevia-rs#965).
+        let public = ev.get("public") == &JValue::Bool(true) && !applied && status == Status::Done;
         let slot = Slot {
             name,
             args: previous.map(|p| p.args.clone()).unwrap_or_default(),
@@ -383,7 +397,8 @@ impl TurnRecord {
             status,
             target,
             target_kind: previous.and_then(|p| p.target_kind.clone()),
-            applied: ev.get("applied") == &JValue::Bool(true),
+            applied,
+            public,
         };
         self.put(at, slot);
     }
