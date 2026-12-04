@@ -388,7 +388,10 @@ async fn the_budget_is_the_figure_node_enforces_not_the_settings_row() {
             .unwrap()["fits"],
         true
     );
-    let (_, _, body) = call(addr, "PUT", "/api/models/inference-budget", ADMIN).await;
+    // A browser's write (noevia-rs#679: a forwarded cookie write needs an Origin or a same-origin
+    // Sec-Fetch-Site).
+    let browser_write = format!("{ADMIN}Sec-Fetch-Site: same-origin\r\n");
+    let (_, _, body) = call(addr, "PUT", "/api/models/inference-budget", &browser_write).await;
     assert_eq!(
         parse(&body),
         json!({"proxied":true}),

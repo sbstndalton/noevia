@@ -86,7 +86,17 @@ async fn writer_methods_still_proxy_and_trailing_path_is_native_missing() {
         ("POST", PATH),
         ("GET", "/api/models/preset/"),
     ] {
-        let (status, headers, _) = raw_text(f.addr, method, path, ADMIN, "", b"").await;
+        // A browser's request (noevia-rs#679: a forwarded cookie write needs an Origin or a
+        // same-origin Sec-Fetch-Site).
+        let (status, headers, _) = raw_text(
+            f.addr,
+            method,
+            path,
+            ADMIN,
+            "Sec-Fetch-Site: same-origin\r\n",
+            b"",
+        )
+        .await;
         assert_eq!(
             status,
             if path.ends_with('/') { 404 } else { 202 },
