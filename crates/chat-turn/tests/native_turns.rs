@@ -2389,6 +2389,114 @@ fn a_prefetched_tool_outside_the_public_set_is_not_public() {
     assert!(result.get("public").as_bool().is_none(), "{result:?}");
 }
 
+// ── #965: a reply the server records keeps `public` ─────────────────────────
+
+/// Saves only what the turn end appends (the other stores are not asked here).
+#[derive(Default)]
+struct Appended(Mutex<Vec<JValue>>);
+
+impl Keep for Appended {
+    fn append_if_last(
+        &self,
+        _chat: &str,
+        _message: &str,
+        entry: &JValue,
+    ) -> Result<String, String> {
+        self.0.lock().unwrap().push(entry.clone());
+        Ok("saved".to_string())
+    }
+    fn keep_partial(&self, _chat: &str, _file: &JValue) {}
+    fn end_partial(&self, _chat: &str) {}
+    fn tombstoned(&self, _chat: &str) -> bool {
+        false
+    }
+    fn delete_unlisted(&self, _chat: &str) {}
+}
+
+/// The entry the server appends for a replayed turn's events when the client asked the front to keep the
+/// reply (noevia-rs#918 detach) and when it left mid-turn: its saved tool calls, one list per client.
+fn server_saved_calls(script: &Script) -> Vec<Vec<JValue>> {
+    [
+        chat_turn::after::Client::Detached { done: true },
+        chat_turn::after::Client::Left,
+    ]
+    .into_iter()
+    .map(|client| {
+        let mut saving = Saving::new(TurnRecord::at(FIXED_NOW as i64));
+        for e in sent(script) {
+            saving.observe(&e, false);
+        }
+        let keep = Appended::default();
+        saving.finish(
+            &keep,
+            Some("qa-chat-1"),
+            true,
+            "QA",
+            client,
+            FIXED_NOW as i64,
+        );
+        let appended = keep.0.lock().unwrap();
+        assert_eq!(appended.len(), 1, "{client:?}: one entry");
+        let JValue::Arr(calls) = appended[0].get("toolCalls") else {
+            panic!("{client:?}: no toolCalls in {:?}", appended[0])
+        };
+        calls.clone()
+    })
+    .collect()
+}
+
+/// #965: a prefetched public search, recorded by the server, keeps `public: true` on its saved call.
+#[test]
+fn a_server_recorded_prefetched_public_search_keeps_public() {
+    let f = fixture();
+    let case = prefetched_search_with_public(&f, &["drive_search_files"]);
+    let (script, _) = replay(&f, &case);
+    for calls in server_saved_calls(&script) {
+        let call = calls
+            .iter()
+            .find(|c| c.get("name").as_str() == Some("drive_search_files"))
+            .expect("the prefetched call");
+        assert_eq!(call.get("public"), &JValue::Bool(true), "{call:?}");
+    }
+    // Outside the public set: no key.
+    let case = prefetched_search_with_public(&f, &["some_other_search"]);
+    let (script, _) = replay(&f, &case);
+    for calls in server_saved_calls(&script) {
+        assert!(
+            calls.iter().all(|c| c.get("public") == &JValue::Undefined),
+            "{calls:?}"
+        );
+    }
+}
+
+/// #965: the model's own call of a public tool, recorded by the server, keeps `public: true`; the same call
+/// outside the public set saves no key.
+#[test]
+fn a_server_recorded_public_model_call_keeps_public() {
+    let f = fixture();
+    let with_public = |public: &[&str]| {
+        let mut case = case_named(&f, "tool_read");
+        let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+        *field_mut(prepared, "public") = JValue::Arr(public.iter().map(|n| js::s(*n)).collect());
+        case
+    };
+    let (script, _) = replay(&f, &with_public(&["drive_read_file"]));
+    let result = sent(&script)
+        .into_iter()
+        .find(|e| e.get("type").as_str() == Some("tool_result"))
+        .expect("the call's result");
+    assert_eq!(result.get("public"), &JValue::Bool(true), "{result:?}");
+    for calls in server_saved_calls(&script) {
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].get("public"), &JValue::Bool(true), "{calls:?}");
+    }
+    let (script, _) = replay(&f, &with_public(&[]));
+    for calls in server_saved_calls(&script) {
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].get("public"), &JValue::Undefined, "{calls:?}");
+    }
+}
+
 // ── #3570: answer from the gate's prefetch ──────────────────────────────────
 
 /// The recorded prefetch turns with the gate's read renamed to a search (`search` true) or left a file read, and the

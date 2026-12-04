@@ -18,11 +18,15 @@ use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "support/native_catalogue.rs"]
+mod native_catalogue;
+
 const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
 const CODE: &str = "synthetic-project-config-code";
 const ORIGIN: &str = "http://127.0.0.1:18021";
 
 struct Front {
+    app: std::sync::Arc<noevia_server::App>,
     _data: tempfile::TempDir,
     data: PathBuf,
     addr: SocketAddr,
@@ -105,7 +109,7 @@ async fn front_without_folder(value: Option<&str>) -> Front {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(
         listener,
-        app,
+        std::sync::Arc::clone(&app),
         Limits::default(),
         std::future::pending(),
     ));
@@ -141,6 +145,7 @@ async fn front_without_folder(value: Option<&str>) -> Front {
         "setup makes no user directory"
     );
     Front {
+        app,
         _data: dir,
         data,
         addr,
@@ -166,13 +171,15 @@ fn hex_sha256(s: &str) -> String {
         .collect()
 }
 
-/// The catalogue core publishes (core server/project-catalogue.cjs).
+/// The toolbox catalogue (core server/project-catalogue.cjs), composed by the front (noevia-rs#690).
 fn publish_catalogue(f: &Front) {
-    std::fs::write(
-        f.data.join("project-catalogue.json"),
-        r#"{"version":1,"selectable":["core","project-docs","web-search"],"defaults":["core"],"icons":["folder","book"],"known":["core","project-docs","web-search","nextcloud"]}"#,
-    )
-    .unwrap();
+    native_catalogue::install(
+        &f.app,
+        &f.data,
+        &["core", "project-docs", "web-search"],
+        &["nextcloud"],
+        &["core"],
+    );
 }
 
 fn projects(f: &Front) -> serde_json::Value {
@@ -496,8 +503,8 @@ async fn instruction_skills_are_listed_enabled_and_resolved_through_the_routes()
     )
     .await;
     assert_eq!(s, 400, "a version is required");
-    // Before core has published which toolboxes exist, the manifests wait (503), the list does not.
-    std::fs::remove_file(f.data.join("project-catalogue.json")).unwrap();
+    // While the catalogue is not ready (no chat facts), the manifests wait (503), the list does not.
+    std::fs::remove_file(f.data.join("toolbox-chat-facts.json")).unwrap();
     assert_eq!(
         get("/api/projects/p1/instruction-skills/manifests").await.0,
         503

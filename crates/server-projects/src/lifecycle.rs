@@ -71,66 +71,24 @@ const MODES: [&str; 3] = ["chat", "cowork", "code"];
 const EFFORTS: [&str; 3] = ["default", "low", "high"];
 /// project-docs-default.cjs BOX.
 const DOCS_BOX: &str = "project-docs";
-/// The catalogue core publishes beside the users directory.
-pub const CATALOGUE_FILE: &str = "project-catalogue.json";
 /// The delete's failure message (routes/projects.cjs).
 pub const DELETE_FAILED: &str = "could not delete the project; nothing was changed";
 
-/// What a create needs of core's runtime state, read from `UI_DATA_DIR/project-catalogue.json`
-/// (core server/project-catalogue.cjs writes it whenever it changes): the toolbox ids a project
-/// may select (`allToolboxes()` without connector boxes, MCP boxes included), the default list and
-/// the project icon ids (contracts/project-icons.json).
+/// What a create needs of the server's runtime state (core server/project-catalogue.cjs, composed
+/// by noevia-server's project_catalogue.rs): the toolbox ids a project may select
+/// (`allToolboxes()` without connector boxes, MCP boxes included), the default list and the project
+/// icon ids (contracts/project-icons.json).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalogue {
     pub selectable: Vec<String>,
     pub defaults: Vec<String>,
     pub icons: Vec<String>,
     /// Every toolbox id the server knows (`allToolboxes()`, the connector boxes included), which the
-    /// instruction skills' `requires` are judged against; `None` while a core that predates
-    /// round 9 publishes the file.
+    /// instruction skills' `requires` are judged against.
     pub known: Option<Vec<String>>,
 }
 
-fn strings(v: &JValue) -> Option<Vec<String>> {
-    match v {
-        JValue::Arr(items) => items
-            .iter()
-            .map(|i| i.as_str().map(str::to_string))
-            .collect(),
-        _ => None,
-    }
-}
-
 impl Catalogue {
-    /// The catalogue, or `None` while core has not published one (a create is then refused 503).
-    pub fn read(data_dir: &Path) -> Option<Catalogue> {
-        let v = store::read_json(&data_dir.join(CATALOGUE_FILE)).ok()??;
-        if v.get("version").as_num() != Some(1.0) {
-            return None;
-        }
-        Some(Catalogue {
-            selectable: strings(v.get("selectable"))?,
-            defaults: strings(v.get("defaults"))?,
-            icons: strings(v.get("icons"))?,
-            known: strings(v.get("known")),
-        })
-    }
-
-    /// [`Catalogue::read`], waiting up to `wait` for core to publish it (a create that arrives while
-    /// core is still starting is served once it has, instead of a 503).
-    pub fn read_waiting(data_dir: &Path, wait: std::time::Duration) -> Option<Catalogue> {
-        let until = std::time::Instant::now() + wait;
-        loop {
-            if let Some(c) = Catalogue::read(data_dir) {
-                return Some(c);
-            }
-            if std::time::Instant::now() >= until {
-                return None;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-    }
-
     /// toolboxes.cjs `sanitizeToolboxes(value)`.
     pub(crate) fn sanitize(&self, value: &JValue) -> Option<Vec<String>> {
         let JValue::Arr(items) = value else {
