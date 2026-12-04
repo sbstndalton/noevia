@@ -426,6 +426,21 @@ pub fn write_root_shared_providers(
     )
 }
 
+/// Writes [`crate::ROOT_MODEL_PREFS_FILE`] in `data_dir` (which must exist) atomically with text
+/// the caller serialised; the caller holds the file's shared lock (crates/server-projects).
+pub fn write_root_shared_model_prefs(
+    data_dir: &Path,
+    text: &str,
+    _switch: crate::RustProjects,
+) -> Result<(), JsonError> {
+    write_text_atomic(
+        &data_dir.join(crate::ROOT_MODEL_PREFS_FILE),
+        text,
+        Parent::MustExist,
+        || true,
+    )
+}
+
 /// Whether `name` is `<uuid>.md` with a lowercase hyphenated UUID: the only page file name.
 fn page_file_name(name: &str) -> bool {
     let Some(id) = name.strip_suffix(".md") else {
@@ -683,6 +698,10 @@ mod tests {
         write_root_shared_providers(dir.path(), "{}", projects).unwrap();
         assert!(dir.path().join("shared-providers.json").exists());
         assert!(write_root_shared_providers(&dir.path().join("missing"), "{}", projects).is_err());
+        // The per-model choices (noevia-rs#958) are files of their own, never the key files.
+        write_shared_projects(dir.path(), "provider-model-prefs.json", "{}", projects).unwrap();
+        write_root_shared_model_prefs(dir.path(), "{}", projects).unwrap();
+        assert!(dir.path().join("shared-provider-model-prefs.json").exists());
         let owned = ["mine.json"];
         for bad in ["../mine.json", "a/mine.json", "", ".", "..", "theirs.json"] {
             assert!(

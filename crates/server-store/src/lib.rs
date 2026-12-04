@@ -382,11 +382,25 @@ impl RustRoutingMode {
 /// `providers.json` (sbstndalton/noevia#2190 round 6) is the same kind of file: the account's private
 /// provider rows, whose only writer is the Rust front (its provider routes, the ChatGPT broker's
 /// row and Node's seal-on-load migration through the project store), under the file's lock.
-pub const SHARED_PROJECT_FILES: &[&str] = &["projects.json", "free-chats.json", "providers.json"];
+///
+/// `provider-model-prefs.json` (noevia-rs#958) holds the account's per-model choices (hidden,
+/// favourite) on its private provider rows, kept apart from `providers.json` because that file
+/// holds the sealed keys; its only writer is the Rust front, under the file's lock.
+pub const SHARED_PROJECT_FILES: &[&str] = &[
+    "projects.json",
+    "free-chats.json",
+    "providers.json",
+    "provider-model-prefs.json",
+];
 
 /// The shared provider rows (`UI_DATA_DIR/shared-providers.json`, administrators'), which the Rust
 /// front alone writes since sbstndalton/noevia#2190 round 6.
 pub const ROOT_PROVIDER_FILE: &str = "shared-providers.json";
+
+/// The administrators' per-model choices on the shared provider rows and on the default (engine)
+/// row (`UI_DATA_DIR/shared-provider-model-prefs.json`, noevia-rs#958): beside
+/// [`ROOT_PROVIDER_FILE`], never inside it, because that file holds the sealed keys.
+pub const ROOT_MODEL_PREFS_FILE: &str = "shared-provider-model-prefs.json";
 
 /// Columns Rust reads or writes, per table, with the core module that creates them. Each must
 /// exist; Node may add others. (`diary_connectors` is optional: core still creates the table at boot
