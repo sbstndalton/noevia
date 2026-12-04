@@ -46,6 +46,7 @@ fn turn_scope(project_boxes: &[&str], chips: &[&str]) -> Offer {
         message: "QA question",
         history: &[],
         turn_toolboxes: &turn_toolboxes,
+        web_chip: None,
         compact_only: false,
         boxes: &boxes,
         connected: &[],
