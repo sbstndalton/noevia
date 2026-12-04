@@ -149,6 +149,12 @@ impl Detach {
         *self.state.borrow() == State::Kept
     }
 
+    /// Whether the turn was ended by an explicit Stop ([`STOP_PATH`]): its reply is kept as stopped, not interrupted
+    /// (noevia-rs#974).
+    pub fn stopped(&self) -> bool {
+        *self.state.borrow() == State::Stopped
+    }
+
     /// Resolves once the client of this turn has gone (at once when it already has).
     pub async fn client_gone(&self) {
         let mut gone = self.gone.subscribe();
