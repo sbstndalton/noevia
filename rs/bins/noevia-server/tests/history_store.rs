@@ -382,12 +382,18 @@ async fn route_fallbacks_and_failure_action_survive_save_and_read() {
     );
 
     // A failed Automatic reply is saved by the client (the 409 comes before any stream): its
-    // `failureAction`, and a long `routeFallbacks` beyond the unknown-field bounds, are kept whole.
-    let long = "y".repeat(40 * 1024);
+    // `failureAction`, and a long `routeFallbacks` beyond the unknown-field bounds (16 KiB a key),
+    // are kept whole. It is within its own known-field cap (#763: 4 Ki units a string, 64 KiB):
+    // the record's 8 fallbacks, each with a 3,000-unit name, about 24 KiB.
+    let long = "y".repeat(3000);
+    let fallbacks: Vec<Value> = (0..8)
+        .map(|i| json!({"role": format!("r{i}"), "was": long, "now": "qa-here", "why": "model_gone"}))
+        .collect();
+    assert!(serde_json::to_string(&fallbacks).unwrap().len() > 16 * 1024);
     let client = json!([
         {"role": "user", "content": "q"},
         {"role": "assistant", "content": "", "failure": "qa failed", "failureAction": "auto-roles",
-         "routeFallbacks": [{"role": "fast", "was": long, "now": "qa-here", "why": "model_gone"}]}
+         "routeFallbacks": fallbacks}
     ]);
     let (status, _) = op(
         addr,

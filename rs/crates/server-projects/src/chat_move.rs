@@ -74,6 +74,7 @@ pub fn post(
             409,
             json!({"error":"the move would evict chat metadata","code":"CHAT_DESTINATION_FULL"}).to_string(),
         ),
+        Err(MoveError::TooLong) => crate::Reply::error(413, transcript::TOO_LONG),
         Err(MoveError::Store(StoreError::Gone)) => crate::Reply::error(410, "account no longer exists"),
         Err(MoveError::Store(StoreError::InvalidUser)) => crate::Reply::error(400, "invalid user"),
         Err(MoveError::Store(StoreError::Busy)) => crate::Reply {
@@ -123,6 +124,8 @@ pub enum MoveError {
     NotFound,
     Ambiguous,
     Capacity,
+    /// The transcript write was refused as too long ([`transcript::TranscriptError::TooLong`]).
+    TooLong,
 }
 impl From<StoreError> for MoveError {
     fn from(e: StoreError) -> Self {
@@ -611,6 +614,7 @@ pub fn write_bound_transcript(
         )
         .map_err(|error| match error {
             transcript::TranscriptError::Store(error) => MoveError::Store(error),
+            transcript::TranscriptError::TooLong => MoveError::TooLong,
             transcript::TranscriptError::InvalidChat
             | transcript::TranscriptError::Unsanitisable => MoveError::Invalid,
         })

@@ -299,6 +299,7 @@ fn transcript_error(e: &TranscriptError) -> Response<Body> {
     match e {
         TranscriptError::InvalidChat => error(StatusCode::BAD_REQUEST, "invalid chat id"),
         TranscriptError::Unsanitisable => error(StatusCode::BAD_REQUEST, "invalid history"),
+        TranscriptError::TooLong => error(StatusCode::PAYLOAD_TOO_LARGE, transcript::TOO_LONG),
         TranscriptError::Store(e) => store_error(e),
     }
 }
@@ -526,6 +527,7 @@ fn move_error(problem: MoveError) -> Response<Body> {
             StatusCode::CONFLICT,
             &json!({"error":"the move would evict chat metadata","code":"CHAT_DESTINATION_FULL"}),
         ),
+        MoveError::TooLong => error(StatusCode::PAYLOAD_TOO_LARGE, transcript::TOO_LONG),
     }
 }
 
