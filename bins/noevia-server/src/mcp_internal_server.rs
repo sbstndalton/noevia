@@ -17,7 +17,12 @@
 //!   (NOEVIA_RUST_STORAGE_TOOLS=1 with NOEVIA_RUST_MCP_CALLS=1).
 //! - `project_list_files`, `project_read_file`: this process when NOEVIA_RUST_INAPP_READS=1 and
 //!   [`crate::project_file_read::inapp_answer`] words the answer as core does; otherwise core.
-//! - every other tool (the Diary reads and `diary_append`, `project_search`, the three project writes, the
+//! - `diary_read_month` (noevia-rs#920): this process, when its own Diary client reads the month for the token's
+//!   account ([`Ports::diary_month`]); otherwise core. Named difference from core: core cuts a month longer than
+//!   one tool result (core TOOL_RESULT_CAP, 8000 UTF-16 units) at its END, and the sidecar writes the month oldest
+//!   day first, so a long month lost its newest entries and "what did I write most recently?" named an older day.
+//!   [`diary_month_text`] keeps the newest entries instead and says the older ones were left out.
+//! - every other tool (`diary_read_today`, `diary_list_months`, `diary_append`, `project_search`, the three project writes, the
 //!   storage tools' refusal): core's executor, relayed to `POST /internal/mcp-internal/call` on core's main
 //!   port with the store token and the same bearer (core verifies it again and runs it in the token's scope).
 //!   With core down a relayed call answers an `isError` text instead (a write whose outcome is unknown says so).
@@ -173,6 +178,56 @@ pub fn catalogue(diary_write: bool, storage: bool) -> Vec<JValue> {
         })
         .cloned()
         .collect()
+}
+
+/// core TOOL_RESULT_CAP (toolboxes.cjs), what one tool result may hold, in UTF-16 units.
+pub const TOOL_RESULT_CAP: usize = 8000;
+
+/// core `diary_read_month`'s `month`: `String(args.month || '').trim()` matching `/^\d{4}-\d{2}$/`. Only a
+/// string month is read here (anything else is core's to answer, its error text included).
+fn diary_month_arg(arguments: &JValue) -> Option<String> {
+    let month = arguments.get("month").as_str()?;
+    let month = month.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\u{0b}');
+    let b = month.as_bytes();
+    let shaped = b.len() == 7
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        });
+    shaped.then(|| month.to_owned())
+}
+
+/// The model's copy of one month (noevia-rs#920): core's `out.log || '(no entries in <month>)'`, and a month
+/// longer than [`TOOL_RESULT_CAP`] keeps its NEWEST entries (the log is oldest day first), from the start of a
+/// line where one starts early in what is kept, after a first line that says the older entries were left out.
+pub fn diary_month_text(month: &str, log: &str) -> String {
+    if log.is_empty() {
+        return format!("(no entries in {month})");
+    }
+    if log.encode_utf16().count() <= TOOL_RESULT_CAP {
+        return log.to_owned();
+    }
+    let head = format!(
+        "[{month} is longer than one read holds, so its older entries are left out. The entries below are its newest; the last one is the latest.]\n"
+    );
+    let room = TOOL_RESULT_CAP.saturating_sub(head.encode_utf16().count());
+    let mut taken = 0;
+    let mut start = log.len();
+    for (i, c) in log.char_indices().rev() {
+        taken += c.len_utf16();
+        if taken > room {
+            break;
+        }
+        start = i;
+    }
+    let mut tail = log.get(start..).unwrap_or("");
+    if let Some(nl) = tail.find('\n').filter(|&nl| nl < tail.len() / 4) {
+        tail = tail.get(nl + 1..).unwrap_or(tail);
+    }
+    format!("{head}{tail}")
 }
 
 fn is_write(entry: &JValue) -> bool {
@@ -336,6 +391,14 @@ pub trait Ports: Send + Sync {
         name: &str,
         arguments: &JValue,
     ) -> impl std::future::Future<Output = Option<JValue>> + Send;
+    /// noevia-rs#920: the month's log (the sidecar's `log`, `""` for none) for account `uid` through the front's
+    /// own Diary client, or `None` to leave the call to core (no Diary client, the add-on off, a held storage
+    /// login, or any failure: core then answers as it always did).
+    fn diary_month(
+        &self,
+        uid: &str,
+        month: &str,
+    ) -> impl std::future::Future<Output = Option<String>> + Send;
     /// Relay the call (raw body, the `Authorization` value) to core's executor.
     fn relay(
         &self,
@@ -511,6 +574,16 @@ impl<P: Ports> Server<P> {
             let pid = if pid.truthy() { pid.as_str() } else { None };
             if let Some(result) = self.ports.inapp_read(&uid, pid, &name, &arguments).await {
                 return Some(reply(200, &rpc_ok(&id, result)));
+            }
+        }
+        // noevia-rs#920: the Diary month read keeps the newest entries (claims are the token's, as above).
+        if name == "diary_read_month" {
+            if let Some(month) = diary_month_arg(&arguments) {
+                let uid = js_json::to_js_string(claims.get("uid")).ok()?;
+                if let Some(log) = self.ports.diary_month(&uid, &month).await {
+                    let text = diary_month_text(&month, &log);
+                    return Some(reply(200, &rpc_ok(&id, text_result(&text, false))));
+                }
             }
         }
         let authorization = (!auth.is_empty()).then(|| auth.to_owned());
@@ -733,6 +806,75 @@ impl Ports for AppPorts {
         .await
         .ok()
         .flatten()
+    }
+
+    async fn diary_month(&self, uid: &str, month: &str) -> Option<String> {
+        let diary = self.app.diary.as_ref()?;
+        let data = self.app.config.data_dir.clone()?;
+        let (layer, config, user) = (
+            Arc::clone(&self.app.identity),
+            diary.sidecar().config().clone(),
+            uid.to_owned(),
+        );
+        // core's diary port: the account must exist, be enabled and have the Diary add-on; it runs as
+        // `{ user, legacy: false }` (runAs), which is `Tenant::load_user` with the account's own role.
+        let tenant = tokio::task::spawn_blocking(move || {
+            let store = layer.store_blocking().ok()?;
+            let role = store
+                .read(|r| {
+                    r.row(
+                        "SELECT u.role FROM users u JOIN user_features f ON f.user_id=u.id WHERE u.id=?1 AND u.disabled_at IS NULL AND f.diary_enabled != 0",
+                        [&user],
+                        |r| r.get::<_, String>(0),
+                    )
+                })
+                .ok()??;
+            let role = if role == "admin" {
+                server_auth::Role::Admin
+            } else {
+                server_auth::Role::Member
+            };
+            let tenant =
+                server_diary::Tenant::load_user(&user, role, &store, &data, &config).ok()?;
+            // A held storage login (or one that cannot be read) is core's to answer.
+            if let Some(s) = tenant.storage_identity() {
+                let fp = server_projects::storage_latch::fingerprint(
+                    s.kind, s.base_url, s.bucket, s.username, &s.secret,
+                );
+                let held = server_projects::storage_latch::blocked(
+                    &data,
+                    &user,
+                    &fp,
+                    server_projects::wall_ms(),
+                );
+                if !matches!(held, Ok(None)) {
+                    return None;
+                }
+            }
+            Some(tenant)
+        })
+        .await
+        .ok()??;
+        let reply = diary
+            .sidecar()
+            .fetch_json(
+                &tenant,
+                reqwest::Method::GET,
+                &format!("/api/day?month={month}"),
+                None,
+                Duration::from_secs(15),
+            )
+            .await
+            .ok()?;
+        if !reply.ok {
+            return None;
+        }
+        // `out.log || ...`: a missing or empty log is no entries; any other non-text log is core's.
+        match reply.body?.get("log") {
+            JValue::Str(s) => Some(s.clone()),
+            JValue::Undefined | JValue::Null | JValue::Bool(false) => Some(String::new()),
+            _ => None,
+        }
     }
 
     async fn relay(&self, raw: Bytes, authorization: Option<String>) -> Relayed {
