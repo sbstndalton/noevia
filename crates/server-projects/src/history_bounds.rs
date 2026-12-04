@@ -224,7 +224,7 @@ struct Walk<'a> {
 /// Bounds `history` in place (see the module). `existing` is the transcript as it is on disk now,
 /// the grandfather list; `None` for a chat with nothing stored. The whole-chat cap is only planned
 /// here (`report.known.chat`): no entry is removed, the writer archives what the plan names.
-pub fn bound(history: &mut Vec<JValue>, existing: Option<&[JValue]>) -> Report {
+pub fn bound(history: &mut [JValue], existing: Option<&[JValue]>) -> Report {
     let mut walk = Walk {
         used: 0,
         known: Known::new(existing),

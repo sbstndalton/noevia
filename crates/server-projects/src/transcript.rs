@@ -348,7 +348,7 @@ pub fn bounded(history: &[JValue]) -> Result<Vec<JValue>, Thrown> {
 /// transcript that holds `existing` now: a field over a bound that the transcript already holds,
 /// byte for byte, stays ([`history_bounds`], "grandfathered"), so a chat saved before the bounds
 /// existed never loses what it has stored.
-fn bound_against(next: &mut Vec<JValue>, existing: Option<&[JValue]>) -> history_bounds::Report {
+fn bound_against(next: &mut [JValue], existing: Option<&[JValue]>) -> history_bounds::Report {
     history_bounds::bound(next, existing)
 }
 
