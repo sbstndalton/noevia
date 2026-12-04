@@ -384,6 +384,12 @@ impl<'a> Tools<'a> {
         self.hold.held
     }
 
+    /// Whether a tool result is marked `public` for the client's Sources row: a public tool's result, unless it was
+    /// an applied write. The model's calls and the gate's prefetch (#936, never a write) share this rule.
+    pub fn is_public(&self, name: &str, applied: bool) -> bool {
+        !applied && self.public.contains(name)
+    }
+
     /// #3494: the client's copy of one tool result (`clientToolText`), charged to the reply's total.
     pub fn client_text(&mut self, result: &str) -> String {
         self.client.take(result)
@@ -604,7 +610,7 @@ impl<'a> Tools<'a> {
         if self.not_run.contains(&result) {
             event.push(("notRun", JValue::Bool(true)));
         }
-        if !applied && self.public.contains(&call.name) {
+        if self.is_public(&call.name, applied) {
             event.push(("public", JValue::Bool(true)));
         }
         let ok = !failed && !is_error;
