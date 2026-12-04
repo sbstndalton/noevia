@@ -84,6 +84,9 @@ pub const NO_EGRESS: &str = "an external row's frame carries no egress facts";
 pub const EGRESS_MISMATCH: &str =
     "the frame's egress facts are for a row that is neither external nor a cloud route's";
 pub const CLOUD_ROW: &str = "the frame's cloud row is not the account's routing cloud provider";
+/// #844 R2 (noevia-rs#901): a frame naming no cloud route for the row the account routes to the cloud.
+pub const CLOUD_ROUTE_DENIED: &str =
+    "the frame names no cloud route for the account's routing cloud provider";
 /// #844 PR-B: why an egress turn has no gate (the turn is refused, never run ungated).
 pub const NO_CATALOGUE: &str = "the runtime tool catalogue could not be read or offers no tool";
 pub const UNSUPPORTED: &str =
@@ -110,8 +113,9 @@ pub struct Facts<'a> {
     pub now_ms: f64,
     /// #844 PR-B: whether this front named `egress-gate-v1` (the egress switch, as of the hand-off).
     pub egress_offered: bool,
-    /// #844 PR-B: the account's routing cloud provider now (`routingModes.cloud.providerId`), read only for a cloud
-    /// route's frame (`None`: not read, unset or unreadable; such a frame is refused).
+    /// #844 PR-B: the account's routing cloud provider now (`routingModes.cloud.providerId`), read for every frame
+    /// with egress facts (`None`: not read, unset or unreadable). A cloud route's frame needs it to name the frame's
+    /// row; any other egress frame is refused when it names that row (R2).
     pub cloud_provider: Option<&'a str>,
 }
 
@@ -191,6 +195,11 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
                 return Plan::Refuse(CLOUD_ROW);
             }
             Some(true)
+        }
+        // #844 R2: the frame says no cloud route, but its row is the one the account routes to the cloud: the
+        // front does not take core's word that no cloud hold applies (fail closed, P02).
+        Some(_) if f.cloud_provider == Some(p.provider.id.as_str()) => {
+            return Plan::Refuse(CLOUD_ROUTE_DENIED)
         }
         Some(_) if !external => return Plan::Refuse(EGRESS_MISMATCH),
         Some(_) => Some(true),
@@ -477,13 +486,15 @@ pub async fn setup(
         p.provider.id.clone(),
         default_id.clone(),
     );
-    let cloud = egress_offered && p.egress.as_ref().is_some_and(|e| e.route_cloud);
+    let read_cloud = egress_offered && p.egress.is_some();
     let read = tokio::task::spawn_blocking(move || {
         let accounts = AppAccounts(app2);
         let (account, row) = read_facts(&accounts, &dir, &who, &id, &def, ai_providers);
         let keys = row.is_some().then(|| load_keys(&dir)).flatten();
-        // #844 PR-B: the account's routing cloud provider, for a cloud route's frame only.
-        let cloud_provider = cloud.then(|| routing_cloud_provider(&dir, &who)).flatten();
+        // #844 PR-B, R2: the account's routing cloud provider, for every frame with egress facts.
+        let cloud_provider = read_cloud
+            .then(|| routing_cloud_provider(&dir, &who))
+            .flatten();
         (account, row, keys, cloud_provider)
     })
     .await;
