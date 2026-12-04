@@ -52,7 +52,9 @@
 //! `tool_result`, `paused`, `done` or `error` event, which first lets out what was held; a `preamble`'s
 //! own text is cut at a call the same way. When a step that ends the turn (`done`) had its answer cut
 //! and showed nothing, the reply gets the final-answer fallback note instead of an empty answer. Only
-//! events that fit the hold are checked; a line that streams past it goes out as it comes.
+//! `delta` and `preamble` lines of at most 64 KiB are parsed (any other event is only recognised by its
+//! leading `type`, with no copy), so the check stays within the holdback budget's bounds; a longer one, or a
+//! line that streams past the hold, goes out as it comes.
 use axum::{
     body::Body,
     http::{header, HeaderMap, HeaderValue, Response},
@@ -982,6 +984,10 @@ pub struct EventWire {
     markup: Markup,
 }
 
+/// The longest `delta` or `preamble` line the check parses; a longer one goes out unchecked, so the check never
+/// holds a copy the holdback budget does not cover beyond this.
+const MAX_CHECKED_LINE: usize = 64 * 1024;
+
 /// The events that end a step's answer text (module docs).
 const STEP_ENDS: [&str; 7] = [
     "preamble",
@@ -1032,48 +1038,79 @@ fn delta_frame(text: String) -> Option<Bytes> {
     ]))
 }
 
-impl Markup {
-    /// The frames that go out in place of the event `line` (its own frame included), or `None` when it goes
-    /// out as it is.
-    fn check(&mut self, line: &[u8]) -> Option<Vec<Bytes>> {
-        let kind = event_type(line)?;
-        if kind != "delta" && !STEP_ENDS.contains(&kind) {
-            return None;
+/// What the check makes of one event line.
+enum Marked {
+    /// It goes out as it is.
+    Same,
+    /// These frames go out first, then the line as it is.
+    Before(Vec<Bytes>),
+    /// These frames go out instead of the line.
+    Instead(Vec<Bytes>),
+}
+
+impl Marked {
+    fn from(before: Vec<Bytes>) -> Marked {
+        if before.is_empty() {
+            Marked::Same
+        } else {
+            Marked::Before(before)
         }
-        let event = wtf16::parse(std::str::from_utf8(line).ok()?).ok()?;
-        let text = event.get("text").as_str().map(str::to_owned);
+    }
+}
+
+impl Markup {
+    /// The check of the event `line`. Only a `delta` or `preamble` of at most [`MAX_CHECKED_LINE`] bytes is
+    /// parsed (its text is read); any other step end only ends the step, and nothing of the line is copied.
+    fn check(&mut self, line: &[u8]) -> Marked {
+        let Some(kind) = event_type(line) else {
+            return Marked::Same;
+        };
+        let texted = kind == "delta" || kind == "preamble";
+        if !texted && !STEP_ENDS.contains(&kind) {
+            return Marked::Same;
+        }
+        if !texted || line.len() > MAX_CHECKED_LINE {
+            return if kind == "delta" {
+                Marked::Same
+            } else {
+                Marked::from(self.end_step(kind == "done"))
+            };
+        }
+        let Some(event) = std::str::from_utf8(line)
+            .ok()
+            .and_then(|l| wtf16::parse(l).ok())
+        else {
+            return Marked::Same;
+        };
+        let Some(text) = event.get("text").as_str().map(str::to_owned) else {
+            return if kind == "delta" {
+                Marked::Same
+            } else {
+                Marked::from(self.end_step(false))
+            };
+        };
         if kind == "delta" {
-            let text = text?;
             let shown = self.guard.push(&text);
             self.cut |= self.guard.cut();
             if shown == text {
-                return None;
+                return Marked::Same;
             }
-            return Some(if shown.is_empty() {
+            return Marked::Instead(if shown.is_empty() {
                 Vec::new()
             } else {
                 with_text(event, shown).into_iter().collect()
             });
         }
-        let mut out = self.end_step(kind == "done");
         // A preamble is answer text the turn moved to narration: a call in it is cut the same way.
-        let kept = text.filter(|_| kind == "preamble").and_then(|t| {
-            let mut g = Guard::default();
-            let mut kept = g.push(&t);
-            kept.push_str(&g.finish());
-            (kept != t).then_some(kept)
-        });
-        if out.is_empty() && kept.is_none() {
-            return None;
+        let mut out = self.end_step(false);
+        let mut g = Guard::default();
+        let mut kept = g.push(&text);
+        kept.push_str(&g.finish());
+        if kept == text {
+            return Marked::from(out);
         }
-        match kept {
-            Some(kept) => out.extend(with_text(event, kept)),
-            None => out.push(Bytes::from(format!(
-                "data: {}\n\n",
-                std::str::from_utf8(line).ok()?
-            ))),
-        }
-        Some(out)
+        out.extend(with_text(event, kept));
+        Marked::Instead(out)
     }
 
     /// The step ends: what was held goes out, and a cut step that ends the turn with nothing shown gets the
@@ -1156,11 +1193,19 @@ impl EventWire {
                     return false;
                 };
                 self.complete |= completes;
-                if let Some(frames) = self.markup.check(&line) {
-                    for f in frames {
-                        self.send(f);
+                match self.markup.check(&line) {
+                    Marked::Same => {}
+                    Marked::Before(frames) => {
+                        for f in frames {
+                            self.send(f);
+                        }
                     }
-                    return true;
+                    Marked::Instead(frames) => {
+                        for f in frames {
+                            self.send(f);
+                        }
+                        return true;
+                    }
                 }
                 // One reserved copy of the frame; when the budget cannot cover it, the line itself
                 // between its frame's two static ends (no copy at all).
@@ -1220,14 +1265,20 @@ impl EventWire {
                     self.complete |= completes;
                     let checked = frame
                         .get(6..frame.len().saturating_sub(2))
-                        .and_then(|l| self.markup.check(l));
+                        .map_or(Marked::Same, |l| self.markup.check(l));
                     match checked {
-                        Some(frames) => {
+                        Marked::Same => self.send(frame),
+                        Marked::Before(frames) => {
+                            for f in frames {
+                                self.send(f);
+                            }
+                            self.send(frame);
+                        }
+                        Marked::Instead(frames) => {
                             for f in frames {
                                 self.send(f);
                             }
                         }
-                        None => self.send(frame),
                     }
                     return true;
                 }
