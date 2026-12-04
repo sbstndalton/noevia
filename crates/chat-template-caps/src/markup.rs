@@ -567,7 +567,7 @@ mod tests {
     #[test]
     fn template_markers_catch_what_structure_does_not() {
         // `<|act|>` followed by free text is no call by structure; the template says it opens one.
-        assert_eq!(through(&[], &["<|act|>lookup(x)"]).1, false);
+        assert!(!through(&[], &["<|act|>lookup(x)"]).1);
         assert_eq!(
             through(&["<|act|>"], &["ok <|a", "ct|>lookup(x)"]),
             ("ok ".to_owned(), true)
