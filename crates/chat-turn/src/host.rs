@@ -187,6 +187,13 @@ pub trait Host: Sync {
     /// Whether the engine's chat template for `model` can take tools (chat-template-caps toolsGate);
     /// an unknown answer is yes.
     fn template_allows_tools(&self, model: &str) -> impl Future<Output = bool> + Send;
+    /// #948: the tool-call markers of the engine's chat template for `model` (chat-template-caps
+    /// `markup::tool_call_markers`), for the check of a round that offers no tools. Empty when unknown (the
+    /// default): the check then goes by structure alone.
+    fn tool_call_markers(&self, model: &str) -> impl Future<Output = Vec<String>> + Send {
+        let _ = model;
+        async { Vec::new() }
+    }
 
     /// One engine request: its answer, or the error it failed with before any answer (its deadline
     /// passing included). Dropping a body cancels it.
