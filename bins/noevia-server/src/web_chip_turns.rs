@@ -310,7 +310,12 @@ impl http_body::Body for Marked {
                 Poll::Ready(Some(Ok(frame))) => frame,
                 other => return other,
             };
+            // A body of known length is not polled past its last frame: its end is known here.
+            let last = self.body.is_end_stream();
             if self.pending.is_none() {
+                if last {
+                    self.ended();
+                }
                 return Poll::Ready(Some(Ok(frame)));
             }
             match frame.into_data() {
@@ -318,9 +323,15 @@ impl http_body::Body for Marked {
                     if let Some(pending) = self.pending.as_mut() {
                         pending.extend_from_slice(&data);
                     }
-                    let out = self.lines(false);
+                    let out = self.lines(last);
+                    if last {
+                        self.ended();
+                    }
                     if !out.is_empty() {
                         return Poll::Ready(Some(Ok(http_body::Frame::data(out))));
+                    }
+                    if last {
+                        return Poll::Ready(None);
                     }
                 }
                 Err(frame) => return Poll::Ready(Some(Ok(frame))),
@@ -427,6 +438,25 @@ mod tests {
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&bytes[..], b"{}\n");
         assert_eq!(refused(&user, "tavily_search"), None, "ended with the body");
+    }
+
+    #[tokio::test]
+    async fn a_known_length_answer_ends_with_its_last_frame() {
+        let user = format!("{USER}-length");
+        let res = hold(
+            Response::new(Body::from("{\"ok\":true}")),
+            mark(&user, &body(r#""webChip":false"#)),
+        );
+        let mut body = res.into_body();
+        let first = body.frame().await.unwrap().unwrap();
+        assert_eq!(
+            first.into_data().unwrap(),
+            Bytes::from_static(b"{\"ok\":true}")
+        );
+        // Hyper stops at the length and drops the body without asking for more.
+        assert!(http_body::Body::is_end_stream(&body));
+        drop(body);
+        assert_eq!(refused(&user, "tavily_search"), None, "ended, not kept");
     }
 
     #[tokio::test]
