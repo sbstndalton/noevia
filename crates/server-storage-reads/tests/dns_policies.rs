@@ -14,7 +14,7 @@ fn original_dns_identity_policy() {
         &fixture,
         "v4",
         "localhost",
-        lab::listener(false, 0),
+        lab::listener(false),
         false,
         Duration::from_secs(2),
         Duration::ZERO,
@@ -45,7 +45,7 @@ fn result33_policy() {
         &fixture,
         "33",
         "localhost",
-        lab::listener(false, 0),
+        lab::listener(false),
         true,
         Duration::from_secs(2),
         Duration::ZERO,
@@ -71,9 +71,8 @@ fn result33_policy() {
 #[allow(clippy::expect_used, clippy::panic)]
 fn ordered(v6_first: bool) -> bool {
     let fixture = lab::pki::Fixture::generate().expect("CONTROL fixed PKI");
-    let v4 = lab::listener(false, 0);
+    let (v4, v6) = lab::pair();
     let port = v4.local_addr().expect("CONTROL port").port();
-    let v6 = lab::listener(true, port);
     let config = fixture.server(true).expect("CONTROL certificate");
     std::thread::scope(|scope| {
         let c4 = std::sync::Arc::clone(&config);
@@ -133,7 +132,7 @@ fn remaining_deadline_policy() {
         &fixture,
         "delay",
         "localhost",
-        lab::listener(false, 0),
+        lab::listener(false),
         true,
         Duration::from_millis(500),
         Duration::from_millis(400),

@@ -21,6 +21,7 @@ use chat_prepare::reroute::{self, LongProfileLog, MoveTurn, Reroute, RerouteTurn
 use chat_prepare::roles::{self, Classification, Halt, Preload, Role, Routing};
 use chat_prepare::route::{self, RouteTurn};
 use chat_prepare::toolboxes::{Toolbox, Writes};
+use chat_prepare::tools_mode;
 use js_json::{wtf16, JValue};
 use sha2::{Digest, Sha256};
 
@@ -347,12 +348,36 @@ fn run(f: &JValue, c: &JValue, ctx: &Ctx<'_>, out: &mut Out, log: &mut LongProfi
     let ready = |_: &Toolbox| true;
     let default_provider = provider.get("id").as_str() == Some(DEFAULT);
     let external = provider.get("external") == &JValue::Bool(true);
+    // noevia-rs#912 (a named difference): Node's Automatic offers the web search box without the composer's Web chip;
+    // the port only on a turn whose `turnToolboxes` names it. A recorded turn whose Node run offered web search is
+    // replayed with that chip ON, ahead of the turn's other chips (where Automatic placed the box), so the selection
+    // and what is derived from it stay as recorded; tests/web_chip_912.rs covers chip OFF.
+    let node_web = [c.get("scope"), c.get("reply"), c.get("calls")]
+        .iter()
+        .any(|v| {
+            stringify(v).contains(tools_mode::WEB_SEARCH_BOX) || stringify(v).contains("web_search")
+        });
+    let turn_toolboxes = match body.get("turnToolboxes") {
+        JValue::Arr(ids)
+            if node_web
+                && !ids
+                    .iter()
+                    .any(|i| i.as_str() == Some(tools_mode::WEB_SEARCH_BOX)) =>
+        {
+            let mut ids = ids.clone();
+            ids.insert(0, JValue::from(tools_mode::WEB_SEARCH_BOX));
+            JValue::Arr(ids)
+        }
+        JValue::Arr(_) => body.get("turnToolboxes").clone(),
+        _ if node_web => JValue::Arr(vec![JValue::from(tools_mode::WEB_SEARCH_BOX)]),
+        other => other.clone(),
+    };
     let turn = ToolTurn {
         project: &project,
         diary_extras_id: facts.get("DIARY_EXTRAS_ID").as_str(),
         message,
         history: &[],
-        turn_toolboxes: body.get("turnToolboxes"),
+        turn_toolboxes: &turn_toolboxes,
         compact_only,
         boxes: &boxes,
         connected: &texts(cat.get("connected")),

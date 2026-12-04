@@ -388,52 +388,7 @@ async fn rig() -> Rig {
             Reply::Ready(_)
         ));
     }
-    static LATCH: std::sync::Once = std::sync::Once::new();
-    LATCH.call_once(|| {
-        let latch_dir = tempfile::tempdir().unwrap();
-        seed(latch_dir.path());
-        let latch_ini = latch_dir.path().join("models.ini");
-        std::fs::write(
-            &latch_ini,
-            "[good]\nmodel = /nonexistent/good.gguf\nctx-size = 16384\n",
-        )
-        .unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .name("specialist-runs-latch-engine".into())
-            .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
-                rt.block_on(async move {
-                    let eng = mock_engine().await;
-                    tx.send(eng.addr).unwrap();
-                    let _keep = eng;
-                    std::future::pending::<()>().await;
-                });
-            })
-            .unwrap();
-        let latch_addr = rx.recv().unwrap();
-        let latch_env = HashMap::from([
-            ("NOEVIA_LEGACY_UPSTREAM", format!("http://{node_addr}")),
-            ("PUBLIC_ORIGIN", format!("http://{addr}")),
-            ("UI_DATA_DIR", latch_dir.path().display().to_string()),
-            ("MODEL_MANAGER_KIND", "llamacpp".to_string()),
-            ("INFERENCE_BASE_URL", format!("http://{latch_addr}")),
-            ("NOEVIA_RUST_ADMISSION_LATCH", "rust".to_string()),
-            ("NOEVIA_RUST_LOAD_REFUSAL", "rust".to_string()),
-            ("NOEVIA_RUST_INFERENCE_BUDGET", "1".to_string()),
-            ("LLAMACPP_PRESETS_PATH", latch_ini.display().to_string()),
-        ]);
-        let latch_cfg = Config::from_lookup(|k| latch_env.get(k).cloned()).unwrap();
-        let _ = noevia_server::model_maint::admission_latch::install(
-            &latch_cfg.maint,
-            latch_cfg.autotune.as_ref(),
-            false,
-        );
-        std::mem::forget(latch_dir);
-    });
+    ensure_shared_latch();
     tokio::spawn(serve(
         listener,
         Arc::clone(&app),
@@ -446,6 +401,61 @@ async fn rig() -> Rig {
         engine,
         app,
     }
+}
+
+/// noevia-rs#899: the admission latch is process-wide and the first `install` wins. Its engine,
+/// Node and data dir are its own, on a thread and runtime that live as long as the process. It
+/// used to take its Node from the first test's rig, which ends with that test; today's leases
+/// do not call Node (the inference budget is native), but none may depend on a test's lifetime.
+fn ensure_shared_latch() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("specialist-runs-latch".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    let dir = tempfile::tempdir().unwrap();
+                    seed(dir.path());
+                    let ini = dir.path().join("models.ini");
+                    std::fs::write(
+                        &ini,
+                        "[good]\nmodel = /nonexistent/good.gguf\nctx-size = 16384\n",
+                    )
+                    .unwrap();
+                    let engine = mock_engine().await;
+                    let node_addr = dead_node().await;
+                    let env = HashMap::from([
+                        ("NOEVIA_LEGACY_UPSTREAM", format!("http://{node_addr}")),
+                        ("PUBLIC_ORIGIN", "http://latch.test".to_string()),
+                        ("UI_DATA_DIR", dir.path().display().to_string()),
+                        ("MODEL_MANAGER_KIND", "llamacpp".to_string()),
+                        ("INFERENCE_BASE_URL", format!("http://{}", engine.addr)),
+                        ("NOEVIA_RUST_ADMISSION_LATCH", "rust".to_string()),
+                        ("NOEVIA_RUST_LOAD_REFUSAL", "rust".to_string()),
+                        ("NOEVIA_RUST_INFERENCE_BUDGET", "1".to_string()),
+                        ("LLAMACPP_PRESETS_PATH", ini.display().to_string()),
+                    ]);
+                    let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+                    let _ = noevia_server::model_maint::admission_latch::install(
+                        &config.maint,
+                        config.autotune.as_ref(),
+                        false,
+                    );
+                    tx.send(()).unwrap();
+                    // Keep the engine, Node, settings and data dir alive for the whole process.
+                    let _keep = (dir, engine, config);
+                    std::future::pending::<()>().await;
+                });
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("shared latch did not start");
+    });
 }
 
 struct Answer {
@@ -733,6 +743,59 @@ async fn run_lifecycle_sse_and_reconnect_without_gaps_or_dups() {
     .await;
     assert_eq!(dup.status, 409);
     assert_eq!(dup.json["code"], "run_conflict");
+}
+
+/// noevia-rs#899: a rig built on a runtime that has ended must not take the shared admission latch
+/// with it: a later run in this process still gets its lease and finishes.
+#[tokio::test]
+async fn a_run_after_the_first_rig_has_ended_still_gets_its_lease() {
+    std::thread::spawn(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                drop(rig().await);
+            });
+    })
+    .join()
+    .unwrap();
+    let r = rig().await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "Say hello" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201, "start run: {}", start.body);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+    let sse = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    let frames = parse_sse(&sse.body);
+    assert_eq!(
+        frames.last().map(|(_, ev)| ev["type"].clone()),
+        Some(json!("RUN_FINISHED")),
+        "{frames:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|(_, ev)| ev["type"] == "TEXT_MESSAGE_CONTENT"),
+        "{frames:?}"
+    );
 }
 
 #[tokio::test]
