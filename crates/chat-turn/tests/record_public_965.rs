@@ -2,7 +2,12 @@
 //! keeps `public: true` on each tool call whose `tool_result` the server marked public, as the web
 //! client's `finishedToolCall` saves it, so a reopened chat still lists its Sources. A call that is
 //! not public, or was an applied write, declined or skipped, saves no `public` key.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use chat_turn::record::TurnRecord;
 use js_json::{wtf16, JValue};
