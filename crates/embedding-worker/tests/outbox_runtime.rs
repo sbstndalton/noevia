@@ -219,6 +219,71 @@ async fn missed_ownership_proof_on_last_attempt_defers_instead_of_failing() {
     );
 }
 
+/// noevia-rs#905: the uncharged deferral of #669 is bounded. Here Core never proves ownership
+/// within the publication window (every ownership answer is held 400 ms), so every pass of the
+/// row loses its proof. After `deferral_limit` such passes in a row the last one is charged; on
+/// the last text attempt that fails the row instead of deferring it every two seconds forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ownership_that_never_proves_in_time_ends_the_row_within_the_bound() {
+    let (_tmp, store, dir) =
+        queued_media_source(serde_json::json!({"name":"a.md","content":"synthetic text"}));
+    let passes = Arc::new(AtomicUsize::new(0));
+    let seen = passes.clone();
+    let stub = server_async(move |route, _| {
+        let seen = seen.clone();
+        async move {
+            if route == "/internal/embedding-worker-owner/source-changed" {
+                seen.fetch_add(1, Ordering::SeqCst);
+            } else if route == "/internal/embedding-worker-owner" {
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            }
+            outbox_ready_reply(&route)
+        }
+    })
+    .await;
+    let http = Http::new(&stub.base, None, &stub.base, None).unwrap();
+    let worker = runtime::start(
+        store,
+        http,
+        stub.base.clone(),
+        "synthetic-token".into(),
+        START.into(),
+        Options {
+            deferral_limit: 3,
+            deferral_backoff_ms: 10,
+            ..Options::default()
+        },
+        None,
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(dir.join("index-outbox.db")).unwrap();
+    let state = || {
+        db.query_row("SELECT state,attempts FROM jobs", [], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
+        .ok()
+    };
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while state().is_some_and(|(s, _)| s != "failed") {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok();
+    let last = state();
+    let at_end = passes.load(Ordering::SeqCst);
+    worker.shutdown().await;
+    assert!(
+        ended,
+        "the row was deferred forever: {last:?} after {at_end} passes"
+    );
+    assert_eq!(last, Some(("failed".to_owned(), 5)));
+    assert_eq!(
+        at_end, 3,
+        "two uncharged deferrals, then the third pass is charged"
+    );
+}
+
 /// noevia-rs#669 (after-stress): another test binary's TLS client reached the stub on a reused
 /// port; the stub panicked on the non-UTF-8 hello and every later ownership request of the test
 /// failed. A stray connection is dropped and the stub keeps answering.

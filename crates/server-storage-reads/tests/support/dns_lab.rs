@@ -29,18 +29,69 @@ pub struct Report {
     pub sni: bool,
     pub input: Vec<u8>,
 }
-pub fn listener(v6: bool, port: u16) -> TcpListener {
-    let address = if v6 {
+/// A loopback listener whose port is also held, bound but never listening, on the other address
+/// family. noevia-rs#900: the kernel hands out IPv4 and IPv6 loopback ports independently, so the
+/// same port number can be another test's server on the other family. A resolver answer that
+/// tries the other family first (v4-v6, v6-v4) then reached that server (a TLS failure here, a
+/// stray connection there) instead of being refused. A held port is always refused.
+pub struct Bound {
+    pub listener: TcpListener,
+    _other: rustix::fd::OwnedFd,
+}
+fn loopback(v6: bool, port: u16) -> SocketAddr {
+    if v6 {
         SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))
     } else {
         SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port))
-    };
-    let listener = TcpListener::bind(address)
-        .unwrap_or_else(|_| panic!("CONTROL IPv6/IPv4 loopback required"));
-    listener
-        .set_nonblocking(true)
-        .unwrap_or_else(|_| unreachable!());
-    listener
+    }
+}
+fn bind(v6: bool, port: u16) -> std::io::Result<TcpListener> {
+    let listener = TcpListener::bind(loopback(v6, port))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+/// Ports already taken on the other family are skipped; this many in a row means no loopback.
+const PORT_TRIES: usize = 64;
+pub fn listener(v6: bool) -> Bound {
+    for _ in 0..PORT_TRIES {
+        let listener =
+            bind(v6, 0).unwrap_or_else(|_| panic!("CONTROL IPv6/IPv4 loopback required"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|_| unreachable!())
+            .port();
+        let family = if v6 {
+            rustix::net::AddressFamily::INET
+        } else {
+            rustix::net::AddressFamily::INET6
+        };
+        let other = rustix::net::socket(family, rustix::net::SocketType::STREAM, None)
+            .unwrap_or_else(|_| panic!("CONTROL IPv6/IPv4 loopback required"));
+        match rustix::net::bind(&other, &loopback(!v6, port)) {
+            Ok(()) => {
+                return Bound {
+                    listener,
+                    _other: other,
+                }
+            }
+            Err(rustix::io::Errno::ADDRINUSE) => {}
+            Err(_) => panic!("CONTROL IPv6/IPv4 loopback required"),
+        }
+    }
+    panic!("CONTROL no loopback port free on both families")
+}
+/// An IPv4 and an IPv6 listener on one port.
+pub fn pair() -> (TcpListener, TcpListener) {
+    for _ in 0..PORT_TRIES {
+        let v4 = bind(false, 0).unwrap_or_else(|_| panic!("CONTROL IPv4 loopback required"));
+        let port = v4.local_addr().unwrap_or_else(|_| unreachable!()).port();
+        match bind(true, port) {
+            Ok(v6) => return (v4, v6),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+            Err(_) => panic!("CONTROL IPv6 loopback required"),
+        }
+    }
+    panic!("CONTROL no loopback port free on both families")
 }
 pub async fn serve(
     listener: TcpListener,
@@ -113,13 +164,18 @@ pub fn run(
     fixture: &pki::Fixture,
     mode: &str,
     host: &str,
-    listener: TcpListener,
+    bound: Bound,
     dns_cert: bool,
     timeout: Duration,
     delay: Duration,
     child_deadline_only: bool,
     check: impl FnOnce(&Reply<'_>),
 ) -> Report {
+    // The other family's port stays held until the child is reaped and the server has returned.
+    let Bound {
+        listener,
+        _other: _held,
+    } = bound;
     let port = listener
         .local_addr()
         .unwrap_or_else(|_| unreachable!())
