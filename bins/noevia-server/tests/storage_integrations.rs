@@ -1582,17 +1582,27 @@ async fn provider_test_probes_with_node_rules() {
     );
     let not_approved = r#"{"error":"Provider origin is not approved for member connections; contact an administrator."}"#;
     up.clear();
-    for b in [
-        format!(r#"{{"baseUrl":"{base}/v1"}}"#),
-        r#"{"baseUrl":"http://u:p@127.0.0.1:9/v1"}"#.to_string(),
-    ] {
-        let who = if b.contains("u:p@") { ADMIN } else { MEMBER };
-        assert_eq!(
-            call(addr, PROVIDER_TEST, who, &b).await,
-            (400, j(not_approved)),
-            "{b}"
-        );
-    }
+    // noevia-rs#934: a member may probe only a row it owns, at that row's address.
+    assert_eq!(
+        call(
+            addr,
+            PROVIDER_TEST,
+            MEMBER,
+            &format!(r#"{{"baseUrl":"{base}/v1"}}"#)
+        )
+        .await,
+        (403, j(r#"{"error":"administrator required"}"#))
+    );
+    assert_eq!(
+        call(
+            addr,
+            PROVIDER_TEST,
+            ADMIN,
+            r#"{"baseUrl":"http://u:p@127.0.0.1:9/v1"}"#
+        )
+        .await,
+        (400, j(not_approved))
+    );
     assert!(up.seen().is_empty(), "a refused target is never contacted");
 
     // A 2xx lists the model ids (core modelIdsFrom, at most 100); /v1 is not doubled.

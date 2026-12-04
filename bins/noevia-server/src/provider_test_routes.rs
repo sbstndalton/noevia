@@ -7,9 +7,15 @@
 //!
 //! Order and words follow core: the session gate (401/403/CSRF); the body (1 MiB, `invalid JSON`;
 //! an empty body is `{}`); `valid baseUrl required` unless the trimmed address, trailing slashes
-//! removed, starts with `http://` or `https://`; `baseUrl is too long` past 2048 UTF-16 units; the
-//! member-origin rule (core ssrf.cjs `createEndpointApproved`: an administrator any http(s)
-//! origin without credentials, a member only MEMBER_OUTBOUND_ORIGINS, read per request).
+//! removed, starts with `http://` or `https://`; `baseUrl is too long` past 2048 UTF-16 units.
+//!
+//! Who may probe what (noevia-rs#934): a member only a row it may edit (its own private row), at
+//! that row's stored origin; anything else is `403 administrator required`. An administrator may
+//! probe any address the shared probe allows: a row it may edit at that row's origin as a stored
+//! row (a public address included), any other address as typed (loopback, RFC1918 and the
+//! registered machines' addresses only). Then the member-origin rule (core ssrf.cjs
+//! `createEndpointApproved`: an administrator any http(s) origin without credentials, a member only
+//! MEMBER_OUTBOUND_ORIGINS, read per request), then [`crate::provider_probe`].
 //!
 //! The key: the one typed (`String(body.apiKey || '')`), or, with none typed and a `providerId`,
 //! that provider's stored key, only when the caller may edit that row (not the default or its
@@ -20,17 +26,20 @@
 //! default, the first of each id, the default and shared rows dropped); keys are `enc:v1`
 //! (secrets.cjs `decrypt` without an account), an unreadable key reads as none.
 //!
-//! Outbound, as Node's `fetchJson(url, { headers, redirect: 'error' }, 8000)`: `GET
-//! <baseUrl minus a trailing /v1>/v1/models` with `Content-Type: application/json` and the
-//! bearer key, no redirect followed (a 3xx is undici's `fetch failed`), no environment proxy, 8 s
-//! for the whole exchange (`This operation was aborted`), an 8 MiB reply cap (over it the probe
-//! failed: `provider returned <status>`). A 2xx answers `{ ok: true, models }` (core
-//! `modelIdsFrom(body, 100)`), anything else 502 `{ error }`.
+//! Outbound through [`crate::provider_probe`], as Node's `fetchJson(url, { headers, redirect:
+//! 'error' }, 8000)`: `GET <baseUrl minus a trailing /v1>/v1/models` with `Content-Type:
+//! application/json` and the bearer key, the name resolved once and every address checked, the
+//! connection pinned to the checked addresses, no redirect followed (a 3xx is undici's `fetch
+//! failed`), no environment proxy, 8 s for the whole exchange (`This operation was aborted`), an
+//! 8 MiB reply cap (over it the probe failed: `provider returned <status>`). A 2xx answers `{ ok:
+//! true, models }` (core `modelIdsFrom(body, 100)`), an address the policy refuses 400, anything
+//! else 502 `{ error }`.
 //!
 //! One Node bug is fixed on the way: a `null` body answered 500 (`body.baseUrl` of null); here it
 //! reads as an object without an address, as an array or a number already did:
 //! `valid baseUrl required`.
 
+use crate::provider_probe::{self, Probe, Refusal, Scope};
 use crate::{identity, reply, App};
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode};
@@ -39,17 +48,14 @@ use http_body_util::BodyExt;
 use js_json::{wtf16, JValue};
 use server_auth::secrets::SecretKeys;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 pub const TEST: &str = "/api/providers/test";
 
 const BODY_LIMIT: usize = 1024 * 1024;
 const BODY_DEADLINE: Duration = Duration::from_secs(10);
-const DEADLINE: Duration = Duration::from_secs(8);
-/// core http.cjs `DEFAULT_MAX_RESPONSE_BYTES`.
-const REPLY_CAP: usize = 8 * 1024 * 1024;
 /// #1209: provider addresses are short.
 const MAX_BASE_URL: usize = 2048;
 pub(crate) const MODELS_MAX: usize = 100;
@@ -57,12 +63,10 @@ pub(crate) const MODELS_MAX: usize = 100;
 const CHATGPT_KIND: &str = "chatgpt-oauth";
 pub(crate) const NOT_APPROVED: &str =
     "Provider origin is not approved for member connections; contact an administrator.";
-/// undici's messages, which Node passes on as `e.message`.
+/// noevia-rs#934: an address the shared probe's policy refuses.
+pub(crate) const NOT_ALLOWED: &str = "This address cannot be checked from the server: only loopback, private network and registered machine addresses, or a saved provider's own address.";
+/// undici's message, which Node passes on as `e.message`.
 const FETCH_FAILED: &str = "fetch failed";
-const ABORTED: &str = "This operation was aborted";
-const TERMINATED: &str = "terminated";
-/// undici's own User-Agent.
-const NODE_AGENT: &str = "node";
 
 pub(crate) fn answer(status: StatusCode, body: &JValue) -> Response<Body> {
     reply::json_text(status, js_json::stringify(body).unwrap_or_default(), true)
@@ -270,33 +274,24 @@ pub fn model_ids(body: &JValue, max: usize) -> Vec<String> {
     ids
 }
 
-fn client_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(NODE_AGENT)
-}
-
-fn client() -> Option<&'static reqwest::Client> {
-    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| client_builder().build().ok())
-        .as_ref()
-}
-
-/// What the probe got: Node's `{ ok, status, body }` or the thrown message.
+/// Why the probe gave no model list.
 pub(crate) enum ProbeModelsError {
     InvalidUrl(&'static str),
     NotApproved,
+    /// The shared probe's address policy refused the target (noevia-rs#934).
+    NotAllowed,
     ProviderStatus(u16),
     Thrown(&'static str),
 }
 
-/// Shared `/v1/models` probe used by both `POST /api/providers/test` and the background status
-/// poller. Enforces `http(s)://`, length limit, SSRF origin approval (`admin` vs member), no
-/// redirects, 8 s deadline and 8 MiB reply cap.
+/// The `/v1/models` probe of `POST /api/providers/test` and the background status poller: the
+/// `http(s)://` and length rules, the member-origin rule (`approve_as_admin` vs member), then
+/// [`provider_probe::probe_models`] for `scope` (address policy, pinned DNS, no redirects, 8 s,
+/// 8 MiB).
 pub(crate) async fn probe_models_endpoint(
-    admin: bool,
+    app: &Arc<App>,
+    approve_as_admin: bool,
+    scope: Scope,
     base_url: &str,
     key: &str,
 ) -> Result<JValue, ProbeModelsError> {
@@ -307,98 +302,16 @@ pub(crate) async fn probe_models_endpoint(
     if wtf16::len(&base) > MAX_BASE_URL {
         return Err(ProbeModelsError::InvalidUrl("baseUrl is too long"));
     }
-    if !endpoint_approved(admin, &base) {
+    if !endpoint_approved(approve_as_admin, &base) {
         return Err(ProbeModelsError::NotApproved);
     }
-    let url = format!("{}/v1/models", base.strip_suffix("/v1").unwrap_or(&base));
-    match probe(&url, key).await {
-        Probe::Reply { ok: true, body, .. } => Ok(body),
-        Probe::Reply { status, .. } => Err(ProbeModelsError::ProviderStatus(status)),
-        Probe::Thrown(message) => Err(ProbeModelsError::Thrown(message)),
-    }
-}
-
-pub(crate) enum Probe {
-    Reply { ok: bool, status: u16, body: JValue },
-    Thrown(&'static str),
-}
-
-pub(crate) async fn probe(url: &str, key: &str) -> Probe {
-    probe_with(url, key, DEADLINE, None).await
-}
-
-/// Shared HTTP probe with configurable deadline and optional pinned DNS resolution `(host, addr)`
-/// so callers (such as discovery) can connect directly to a pre-validated IP without TOCTOU DNS.
-pub(crate) async fn probe_with(
-    url: &str,
-    key: &str,
-    timeout: Duration,
-    pinned: Option<(&str, std::net::SocketAddr)>,
-) -> Probe {
-    let deadline = Instant::now() + timeout;
-    let owned_client;
-    let client = match pinned {
-        Some((host, addr)) => match client_builder().resolve(host, addr).build() {
-            Ok(c) => {
-                owned_client = c;
-                &owned_client
-            }
-            Err(_) => return Probe::Thrown(FETCH_FAILED),
-        },
-        None => {
-            let Some(c) = client() else {
-                return Probe::Thrown(FETCH_FAILED);
-            };
-            c
-        }
-    };
-    let mut request = client.get(url).header("Content-Type", "application/json");
-    if !key.is_empty() {
-        request = crate::bearer::with_bearer(request, key);
-    }
-    let mut response = match tokio::time::timeout_at(deadline.into(), request.send()).await {
-        Err(_) => return Probe::Thrown(ABORTED),
-        Ok(Err(e)) if e.is_timeout() => return Probe::Thrown(ABORTED),
-        Ok(Err(_)) => return Probe::Thrown(FETCH_FAILED),
-        Ok(Ok(r)) => r,
-    };
-    let status = response.status().as_u16();
-    if matches!(status, 301 | 302 | 303 | 307 | 308) {
-        return Probe::Thrown(FETCH_FAILED);
-    }
-    let read = async {
-        let mut body = Vec::new();
-        loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) => {
-                    if body.len() + chunk.len() > REPLY_CAP {
-                        return Err(None);
-                    }
-                    body.extend_from_slice(&chunk);
-                }
-                Ok(None) => return Ok(body),
-                Err(_) => return Err(Some(TERMINATED)),
-            }
-        }
-    };
-    match tokio::time::timeout_at(deadline.into(), read).await {
-        Err(_) => Probe::Thrown(ABORTED),
-        Ok(Err(Some(message))) => Probe::Thrown(message),
-        // `{ ok: false, status, error: 'response too large' }`.
-        Ok(Err(None)) => Probe::Reply {
-            ok: false,
-            status,
-            body: JValue::Undefined,
-        },
-        Ok(Ok(bytes)) => {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            let body = js_json::parse(&text).unwrap_or(JValue::Str(text));
-            Probe::Reply {
-                ok: (200..300).contains(&status),
-                status,
-                body,
-            }
-        }
+    match provider_probe::probe_models(app, &base, key, scope, provider_probe::DEADLINE).await {
+        Ok(Probe::Reply { ok: true, body, .. }) => Ok(body),
+        Ok(Probe::Reply { status, .. }) => Err(ProbeModelsError::ProviderStatus(status)),
+        Ok(Probe::Thrown(message)) => Err(ProbeModelsError::Thrown(message)),
+        Err(Refusal::Invalid) => Err(ProbeModelsError::InvalidUrl("valid baseUrl required")),
+        Err(Refusal::NotAllowed) => Err(ProbeModelsError::NotAllowed),
+        Err(Refusal::Unresolved) => Err(ProbeModelsError::Thrown(FETCH_FAILED)),
     }
 }
 
@@ -465,14 +378,12 @@ pub async fn serve(
     if base_url.encode_utf16().count() > MAX_BASE_URL {
         return error(400, "baseUrl is too long");
     }
-    // The test route must not become a prober for internal addresses on behalf of a member.
-    if !endpoint_approved(admin, &base_url) {
-        return error(400, NOT_APPROVED);
-    }
     let mut key = Zeroizing::new(or_empty(body.get("apiKey")));
-    // Editing (#535): with no key typed, an existing provider's stored key, for an editor of that
-    // row and the origin it is stored for only.
-    if let (true, JValue::Str(provider)) = (key.is_empty(), body.get("providerId")) {
+    // A row the caller may edit, named by `providerId`, at the origin it is stored for: the only
+    // target a member may probe, and the only one probed as a stored row's own address (#934).
+    // With no key typed, that row's stored key is used (#535).
+    let mut owned = false;
+    if let JValue::Str(provider) = body.get("providerId") {
         if !provider.is_empty() {
             let (provider, user, data_dir) = (
                 provider.clone(),
@@ -480,7 +391,7 @@ pub async fn serve(
                 app.config.data_dir.clone(),
             );
             let target = origin_of(&base_url);
-            let stored = tokio::task::spawn_blocking(move || {
+            let found = tokio::task::spawn_blocking(move || {
                 let data_dir = data_dir?;
                 let previous = std::env::var("SECRETS_KEY_PREVIOUS")
                     .ok()
@@ -491,7 +402,6 @@ pub async fn serve(
                 )
                 .ok();
                 let row = find_row(&data_dir, &user, &provider, keys.as_ref())?;
-                let real = !row.key.is_empty() && row.key.as_str() != "local";
                 let same_origin = target.is_some()
                     && row
                         .raw
@@ -499,17 +409,33 @@ pub async fn serve(
                         .as_str()
                         .and_then(origin_of)
                         .is_some_and(|o| Some(o) == target);
-                (editable(&provider, &row, admin) && real && same_origin).then_some(row.key)
+                (editable(&provider, &row, admin) && same_origin).then_some(row.key)
             })
             .await
             .ok()
             .flatten();
-            if let Some(stored) = stored {
-                key = stored;
+            if let Some(stored) = found {
+                owned = true;
+                let real = !stored.is_empty() && stored.as_str() != "local";
+                if key.is_empty() && real {
+                    key = stored;
+                }
             }
         }
     }
-    match probe_models_endpoint(admin, &base_url, &key).await {
+    if !admin && !owned {
+        return error(403, "administrator required");
+    }
+    // The test route must not become a prober for internal addresses on behalf of a member.
+    if !endpoint_approved(admin, &base_url) {
+        return error(400, NOT_APPROVED);
+    }
+    let scope = if owned {
+        Scope::StoredRow
+    } else {
+        Scope::Typed
+    };
+    match probe_models_endpoint(app, admin, scope, &base_url, &key).await {
         Ok(body) => {
             let models = model_ids(&body, MODELS_MAX)
                 .into_iter()
@@ -522,6 +448,7 @@ pub async fn serve(
         }
         Err(ProbeModelsError::InvalidUrl(msg)) => error(400, msg),
         Err(ProbeModelsError::NotApproved) => error(400, NOT_APPROVED),
+        Err(ProbeModelsError::NotAllowed) => error(400, NOT_ALLOWED),
         Err(ProbeModelsError::ProviderStatus(status)) => {
             error(502, &format!("provider returned {status}"))
         }

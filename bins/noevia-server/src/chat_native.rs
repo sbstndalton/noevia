@@ -386,10 +386,12 @@ async fn room(tx: &mpsc::UnboundedSender<Bytes>, queued: &Queued) -> bool {
 /// Relays the turn with the hand-off asked for, and runs it natively from the `prepared` frame.
 /// `extra` is what chat_turn.rs sends core (token, user, the gate's lease); `relay` sends it.
 /// `shadow`: the request body, when the turn is also prepared natively in shadow (chat_prepare_shadow.rs).
+/// `detach`: the turn outlives its client (chat_detach.rs, noevia-rs#918).
 pub(crate) async fn serve<F, Fut>(
     app: &Arc<App>,
     identity: server_auth::Identity,
     shadow: Option<Bytes>,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
     relay: F,
 ) -> Option<Response<Body>>
 where
@@ -417,6 +419,7 @@ where
         Arc::clone(&queued),
         approvals,
         shadow,
+        detach,
     ));
     Some(Response::from_parts(parts, Body::new(Wire(rx, queued))))
 }
@@ -440,6 +443,7 @@ pub(crate) struct Staged {
     frame: JValue,
     parsed: Prepared,
     res: Response<Body>,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
 }
 
 pub(crate) fn stage_prepared(
@@ -449,6 +453,7 @@ pub(crate) fn stage_prepared(
     data_dir: PathBuf,
     pre_events: Vec<JValue>,
     frame: JValue,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
 ) -> Option<Staged> {
     let parsed = Prepared::read(&frame).ok()?;
     let user = identity.user.id.clone();
@@ -479,12 +484,20 @@ pub(crate) fn stage_prepared(
         frame,
         parsed,
         res,
+        detach,
     })
 }
 
 impl Staged {
     /// Runs the staged turn ([`chat_turn::native::run`] through [`FrontHost`] and [`Wire`]).
     pub(crate) fn start(self) -> Response<Body> {
+        // noevia-rs#918: the front runs this turn, so it keeps a detached one's reply; settled before the answer goes
+        // out, so it carries the kept header (chat_detach.rs `drain`) and its client is told first.
+        if let Some(d) = &self.detach {
+            if d.keep() {
+                let _ = push(&self.tx, &self.queued, crate::chat_detach::event(true));
+            }
+        }
         tokio::spawn(drive_prepared(
             self.app,
             self.identity,
@@ -498,6 +511,7 @@ impl Staged {
             self.frame,
             self.parsed,
             None,
+            self.detach,
         ));
         self.res
     }
@@ -660,6 +674,7 @@ impl RoutedLocal {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     app: Arc<App>,
     identity: server_auth::Identity,
@@ -668,6 +683,7 @@ async fn drive(
     queued: Arc<Queued>,
     approvals: Arc<dyn Approvals>,
     shadow: Option<Bytes>,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
 ) {
     use http_body_util::BodyExt;
     let user = identity.user.id.clone();
@@ -721,6 +737,12 @@ async fn drive(
     };
     if !frames.handed_off() {
         // Core ran the turn itself (or its stream broke): what it held back goes on, chat_wire.rs judges it.
+        // Not this front's to keep: its client leaving ends it, detached or not, and it is told so (chat_detach.rs).
+        if let Some(d) = &detach {
+            if d.disown() {
+                let _ = push(&tx, &queued, crate::chat_detach::event(false));
+            }
+        }
         let rest = frames.rest();
         if !rest.is_empty() {
             let _ = push(&tx, &queued, Bytes::from(rest));
@@ -757,7 +779,8 @@ async fn drive(
         return failed(&tx);
     };
     drive_prepared(
-        app, identity, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p, shadow,
+        app, identity, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p,
+        shadow, detach,
     )
     .await;
 }
@@ -776,7 +799,15 @@ async fn drive_prepared(
     frame: JValue,
     mut p: Prepared,
     shadow: Option<Bytes>,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
 ) {
+    // noevia-rs#918: the front runs this turn, so it keeps the reply of a detached one (told once: a staged turn
+    // was settled as it started).
+    if let Some(d) = &detach {
+        if d.keep() {
+            let _ = push(&tx, &queued, crate::chat_detach::event(true));
+        }
+    }
     // Track R8 P7a: the same turn prepared natively beside core's frame, compared and logged only.
     // The model decider reads the same turn beside core's pick (NOEVIA_RUST_MODEL_DECIDER; logged only).
     // Row 53: when core's decision model did not choose (not configured, not loaded, unreachable, or late), the
@@ -809,6 +840,11 @@ async fn drive_prepared(
             crate::chat_provider::Setup::Provider(turn) => Some(turn),
         }
     };
+    // noevia-rs#937: a turn with egress facts or an egress gate sends every tool call to core's execute bridge.
+    #[cfg(feature = "rust-storage-reads")]
+    let egress = p.egress.is_some() || provider.as_ref().is_some_and(|turn| turn.egress_gated());
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let egress = p.egress.is_some();
     // noevia#2996 R2: a turn on the default row whose deployment has a key sends it as its bearer, read
     // through provider_key.rs `chat_row_key`, with a client that follows no redirect (Node's
     // `redirect: 'error'`), so the key never follows a 3xx elsewhere.
@@ -883,6 +919,8 @@ async fn drive_prepared(
         answers,
         turn_fence: p.turn_fence.clone(),
         approved_at: AtomicI64::new(0),
+        egress,
+        detach: detach.clone(),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -941,6 +979,18 @@ async fn drive_prepared(
         journal.finish().await;
     }
     let left = matches!(ended, native::Ended::Left) || host.left();
+    // noevia-rs#918: a detached turn's client left only by an explicit Stop (chat_detach.rs); otherwise the front
+    // keeps its finished reply, whether or not the client is still there.
+    let client = if left {
+        chat_turn::after::Client::Left
+    } else if detach.is_some() {
+        // Review m5: a detached turn that did not end on `done` keeps its reply so far, marked interrupted.
+        chat_turn::after::Client::Detached {
+            done: matches!(ended, native::Ended::Done),
+        }
+    } else {
+        chat_turn::after::Client::Stayed
+    };
     let keep = Arc::clone(&host);
     let message = p.message.clone();
     // handleChatTurn's finally reads `body.chatId` (the title's chatId: the request's own id when it is
@@ -954,7 +1004,7 @@ async fn drive_prepared(
                 turn_chat.as_deref(),
                 record,
                 &message,
-                left,
+                client,
                 crate::identity::now_ms(),
             );
         }
@@ -1344,6 +1394,12 @@ pub(crate) struct FrontHost {
     /// noevia-rs#566: when the held card was approved (ms since the epoch, 0: none). A held call carries it to core
     /// (`turnFence.approvedAt`), which refuses it once that approval expired or the chat's grants were revoked since.
     approved_at: AtomicI64,
+    /// noevia-rs#937: the turn carries egress facts or runs with an egress gate (a handed-off external row or a
+    /// cloud route). None of its calls is answered by a tool this front runs itself (`read_project_file`, Drive,
+    /// MCP, page save): each goes to core's execute bridge, which enforces the private-tool and Diary-folder rules.
+    egress: bool,
+    /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
+    detach: Option<Arc<crate::chat_detach::Detach>>,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -1508,9 +1564,20 @@ impl FrontHost {
             && self.lease_token.lock().is_ok_and(|t| t.is_some())
     }
 
+    /// `left`: the client went away. A kept detached turn's error is not a failed reply either (its reply so far is
+    /// kept, interrupted: chat-turn after.rs `Client::Detached`).
     fn observe(&self, event: &JValue, left: bool) {
+        let kept = self.detach.as_ref().is_some_and(|d| d.kept());
         if let Ok(mut s) = self.saving.lock() {
-            s.observe(event, left);
+            s.observe(event, left || kept);
+        }
+    }
+
+    /// Resolves once a kept detached turn's client has gone (never for any other turn).
+    async fn detached_client_gone(&self) {
+        match self.detach.as_ref().filter(|d| d.kept()) {
+            Some(d) => d.client_gone().await,
+            None => std::future::pending().await,
         }
     }
 
@@ -2560,9 +2627,12 @@ impl Host for FrontHost {
             return "aborted".into();
         }
         // #2936, #2490: the client leaving while the card is open no longer withdraws it at once.
+        // noevia-rs#918 review m1: a kept detached turn whose client has gone has nobody to answer its card, and must
+        // not hold the gate for the card's 5 minutes: the card is withdrawn.
         let answer = tokio::select! {
             d = &mut wait => d.outcome,
             () = closed(&self.tx) => self.wait_after_leaving(&id, wait).await,
+            () = self.detached_client_gone() => "aborted".to_string(),
         };
         if answer == "aborted" {
             self.approvals.cancel(&self.user, &id);
@@ -2634,9 +2704,19 @@ impl Host for FrontHost {
 
 impl FrontHost {
     async fn run_tool(&self, run: &ToolRun) -> Ran {
+        self.run_tool_with(run, crate::project_file_read::enabled())
+            .await
+    }
+
+    /// [`Self::run_tool`] with `NOEVIA_RUST_READ_FILE` as `read_file` (read once per process in production).
+    async fn run_tool_with(&self, run: &ToolRun, read_file: bool) -> Ran {
+        // noevia-rs#937 (review finding 2): an egress turn never takes the tools this front runs itself below
+        // (read_project_file, Drive, MCP, page save): every call goes to core's execute bridge, where the
+        // private-tool refusal and the Diary-folder storage rule are enforced. Local turns keep the native path.
+        let native = !self.egress;
         // Track R13: read_project_file answered here when NOEVIA_RUST_READ_FILE is on and the call is one
         // the port answers as core would (project_file_read.rs); core still counts it.
-        if crate::project_file_read::enabled() && run.name == crate::project_file_read::NAME {
+        if native && read_file && run.name == crate::project_file_read::NAME {
             let (data, user, call) = (self.data_dir.clone(), self.user.clone(), run.clone());
             let native = tokio::task::spawn_blocking(move || {
                 crate::project_file_read::answer(&data, &user, &call, |u| {
@@ -2670,7 +2750,7 @@ impl FrontHost {
         // Chat executor slice 2 (NOEVIA_RUST_TOOL_EXEC): a call of a family this front runs itself never
         // reaches core's execute bridge (tool_runner.rs decides once, before any effect). The turn fence is the
         // one the bridge call below would carry, with the same refusals for a held call without one.
-        if self.app.config.tool_exec.any() {
+        if native && self.app.config.tool_exec.any() {
             let held = *self.hold.borrow();
             let chat = self
                 .answers
@@ -3706,6 +3786,8 @@ mod tests {
             answers: None,
             turn_fence: None,
             approved_at: AtomicI64::new(0),
+            egress: false,
+            detach: None,
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -3747,6 +3829,224 @@ mod tests {
         assert_eq!(v.get("reason").as_str(), Some("sensitive-rule"));
         assert_eq!(v.get("flag").as_str(), Some("iban"));
         assert!(!text.contains("DE89"), "no result text");
+    }
+
+    /// noevia-rs#937: a mock of core's bridge on an ephemeral loopback port. Every request's path is kept; each
+    /// answer is a tool result core ran (`core-answer`).
+    async fn core_bridge() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&paths);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    // Headers, then the body by its length.
+                    let (head_end, length) = loop {
+                        let Ok(n) = sock.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
+                        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(buf.get(..at).unwrap_or_default())
+                                .to_ascii_lowercase();
+                            let length = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            break (at + 4, length);
+                        }
+                    };
+                    while buf.len() < head_end + length {
+                        match sock.read(&mut chunk).await {
+                            Ok(n) if n > 0 => {
+                                buf.extend_from_slice(chunk.get(..n).unwrap_or_default())
+                            }
+                            _ => return,
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&buf);
+                    let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                    seen.lock().unwrap().push(path);
+                    let body = r#"{"text":"core-answer","failed":false}"#;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        (url, paths)
+    }
+
+    const TOOL_USER: &str = "00000000-0000-4000-8000-0000000009a7";
+
+    /// noevia-rs#937: a front host for `TOOL_USER` (an active account with one QA project file) whose core bridge
+    /// is `core`; `egress` as a handed-off external row's or cloud route's turn sets it.
+    fn tool_host(
+        d: &Path,
+        core: &str,
+        tool_exec: Option<&str>,
+        egress: bool,
+    ) -> (FrontHost, mpsc::UnboundedReceiver<Bytes>) {
+        static SCHEMA: OnceLock<&'static str> = OnceLock::new();
+        let schema = SCHEMA.get_or_init(|| {
+            include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql")
+        });
+        let db = server_store::rusqlite::Connection::open(server_store::db_path(d)).unwrap();
+        db.execute_batch(schema).unwrap();
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'qa-tools','qa-tools','QA tools','member','x',?1,1,1)",
+            [TOOL_USER],
+        )
+        .unwrap();
+        drop(db);
+        let user_dir = d.join("users").join(TOOL_USER);
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(
+            user_dir.join("projects.json"),
+            r#"{"projects":[{"id":"qa-proj","name":"QA","files":[{"name":"QA-notes.md","content":"QA notes text"}]}]}"#,
+        )
+        .unwrap();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "UI_DATA_DIR" => Some(d.display().to_string()),
+            "NOEVIA_LEGACY_UPSTREAM" => Some(core.to_string()),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-bridge-token".into()),
+            crate::tool_runner::SWITCH => tool_exec.map(str::to_string),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let host = FrontHost {
+            approvals: approvals(&app),
+            app,
+            user: TOOL_USER.into(),
+            user_dir,
+            data_dir: d.to_path_buf(),
+            tx,
+            queued: Arc::new(Queued::default()),
+            saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
+            partial: PartialGate::default(),
+            journal: OnceLock::new(),
+            lease: Mutex::new(None),
+            lease_token: Mutex::new(None),
+            lease_model: Mutex::new(None),
+            client: reqwest::Client::new(),
+            #[cfg(feature = "rust-storage-reads")]
+            default_key: None,
+            hold: tokio::sync::watch::Sender::new(false),
+            answers: None,
+            turn_fence: None,
+            approved_at: AtomicI64::new(0),
+            egress,
+            detach: None,
+        };
+        (host, rx)
+    }
+
+    fn tool_call(name: &str, args: &str, allowed: &[&str]) -> ToolRun {
+        ToolRun {
+            project_id: Some("qa-proj".into()),
+            name: name.into(),
+            args: args.into(),
+            allowed: allowed.iter().map(|a| (*a).to_string()).collect(),
+            routes: Vec::new(),
+            chat_key: Some("qa-chat".into()),
+            exchange_key: "qa-exchange".into(),
+            edit_target: None,
+            grant: None,
+        }
+    }
+
+    const EXECUTE: &str = "/internal/chat/tools/execute";
+
+    fn done_text(ran: &Ran) -> String {
+        match ran {
+            Ran::Done { text, .. } => text.clone(),
+            Ran::Threw(e) => format!("threw: {e}"),
+            Ran::Refused => "refused".into(),
+            Ran::Unavailable => "unavailable".into(),
+            Ran::Aborted => "aborted".into(),
+        }
+    }
+
+    /// noevia-rs#937 (review finding 2): with NOEVIA_RUST_READ_FILE on, an egress turn's read_project_file goes to
+    /// core's execute bridge (where the private-tool and Diary-folder rules are enforced); a local turn's is still
+    /// answered here (core only counts it).
+    #[tokio::test]
+    async fn an_egress_turns_project_file_read_goes_to_cores_bridge() {
+        let read = crate::project_file_read::NAME;
+        let call = tool_call(read, r#"{"name":"QA-notes.md"}"#, &[read]);
+        // Local turn: answered natively.
+        let d = tempfile::tempdir().unwrap();
+        let (core, paths) = core_bridge().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, false);
+        let ran = host.run_tool_with(&call, true).await;
+        assert_eq!(
+            done_text(&ran),
+            "File \"QA-notes.md\" (13 chars):\n\nQA notes text"
+        );
+        let local = paths.lock().unwrap().clone();
+        assert!(
+            !local.iter().any(|p| p == EXECUTE),
+            "local turn sent {local:?}"
+        );
+        // Egress turn: core's execute bridge, and nothing answered here.
+        let d = tempfile::tempdir().unwrap();
+        let (core, paths) = core_bridge().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, true);
+        let ran = host.run_tool_with(&call, true).await;
+        assert_eq!(done_text(&ran), "core-answer");
+        assert_eq!(paths.lock().unwrap().clone(), [EXECUTE]);
+    }
+
+    /// noevia-rs#937 (review finding 2): with NOEVIA_RUST_TOOL_EXEC on, an egress turn's Drive, page-save and MCP
+    /// calls go to core's execute bridge; a local turn's are still planned and answered here.
+    #[tokio::test]
+    async fn an_egress_turns_drive_mcp_and_page_calls_go_to_cores_bridge() {
+        // Each name is one this front's runner answers itself for a local turn (core's early refusal of a tool
+        // the project does not offer, before any executor).
+        for name in [
+            "drive_create_file",
+            "drive_read_file",
+            crate::tool_runner::PAGE_SAVE,
+            "qa_mcp_search",
+        ] {
+            let call = tool_call(name, "{}", &["qa-other"]);
+            let d = tempfile::tempdir().unwrap();
+            let (core, paths) = core_bridge().await;
+            let (host, _rx) = tool_host(d.path(), &core, Some("drive,page-save,mcp"), false);
+            let ran = host.run_tool_with(&call, false).await;
+            let local = paths.lock().unwrap().clone();
+            assert!(
+                !local.iter().any(|p| p == EXECUTE),
+                "{name}: local turn sent {local:?} ({})",
+                done_text(&ran)
+            );
+            assert!(
+                done_text(&ran).contains("is not enabled for this project"),
+                "{name}: {}",
+                done_text(&ran)
+            );
+            let d = tempfile::tempdir().unwrap();
+            let (core, paths) = core_bridge().await;
+            let (host, _rx) = tool_host(d.path(), &core, Some("drive,page-save,mcp"), true);
+            let ran = host.run_tool_with(&call, false).await;
+            assert_eq!(done_text(&ran), "core-answer", "{name}");
+            assert_eq!(paths.lock().unwrap().clone(), [EXECUTE], "{name}");
+        }
     }
 
     #[test]
