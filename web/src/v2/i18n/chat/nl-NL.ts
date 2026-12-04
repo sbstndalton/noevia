@@ -290,6 +290,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.engine.hintOpen": "Open de Engine-pagina",
   "chat.loadFailed": "Deze chat kon niet worden geladen.",
   "chat.saveFailed": "De chat is niet opgeslagen. Je volgende bericht slaat hem opnieuw op.",
+  "chat.tooLong": "Deze chat is te lang om meer op te slaan. Begin een nieuwe chat om verder te gaan.",
   "chat.generationFailed": "Genereren is mislukt",
   "chat.taskStarting": "Taak starten…",
   "chat.taskStarted": "Taak gestart in **{repo}**.",

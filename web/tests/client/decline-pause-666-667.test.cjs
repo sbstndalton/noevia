@@ -29,9 +29,9 @@ test('declined note: fixed wording, the tool name, and any saved change, in ever
     const { pausedNoteText } = await server.ssrLoadModule('/src/shared/chat-labels.ts');
     const tFor = (locale) => Object.assign((k, p) => core.translate(locale, k, p), { plural: (k, c, p) => core.translatePlural(locale, k, c, p) });
     const en = tFor('en-GB');
-    assert.equal(pausedNoteText(en, { reason: 'declined', applied: 0, declined: ['project_append_file'] }), 'No change was made: you declined project_append_file.');
-    assert.equal(pausedNoteText(en, { reason: 'declined', applied: 1, declined: ['project_append_file'] }), '1 change was saved. You declined project_append_file, so nothing else was changed.');
-    assert.equal(pausedNoteText(en, { reason: 'declined', applied: 2, declined: ['a_tool', 'b_tool'] }), '2 changes were saved. You declined a_tool, b_tool, so nothing else was changed.');
+    assert.equal(pausedNoteText(en, { reason: 'declined', applied: 0, declined: ['project_append_file'] }), 'No change was made: you declined Add to a project file.');
+    assert.equal(pausedNoteText(en, { reason: 'declined', applied: 1, declined: ['project_append_file'] }), '1 change was saved. You declined Add to a project file, so nothing else was changed.');
+    assert.equal(pausedNoteText(en, { reason: 'declined', applied: 2, declined: ['a_tool', 'b_tool'] }), '2 changes were saved. You declined A tool, B tool, so nothing else was changed.');
     // #666 review: a decline whose names did not survive says so in general words.
     assert.equal(pausedNoteText(en, { reason: 'declined', applied: 0, declined: [] }), 'No change was made.');
     assert.equal(pausedNoteText(en, { reason: 'declined', applied: 1 }), '1 change was saved before this reply ended.');
@@ -42,7 +42,8 @@ test('declined note: fixed wording, the tool name, and any saved change, in ever
       const t = tFor(locale);
       for (const [applied, key] of [[0, 'chat.paused.declined'], [1, 'chat.paused.declinedApplied.one'], [3, 'chat.paused.declinedApplied.other']]) {
         const text = pausedNoteText(t, { reason: 'declined', applied, declined: ['project_append_file'] });
-        assert.ok(text.includes('project_append_file'), `${locale} ${key} names the tool: ${text}`);
+        // #326: the tool is named by its label in the locale, as the card names it, never by its raw id.
+        assert.ok(text.includes(t('tool.label.project_append_file')) && !text.includes('project_append_file'), `${locale} ${key} names the tool: ${text}`);
         assert.doesNotMatch(text, /\{(tools|count)\}/, `${locale} ${key} fills every placeholder`);
         if (applied) assert.ok(text.includes(String(applied)), `${locale} ${key} says how many were saved`);
         if (!applied) assert.notEqual(pausedNoteText(t, { reason: 'declined', applied: 0, declined: [] }), 'chat.paused.declinedNone', `${locale} has the general note`);

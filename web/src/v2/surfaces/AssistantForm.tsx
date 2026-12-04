@@ -10,6 +10,8 @@ import { ConfirmDelete } from './space-parts';
 import { AssistantMark } from './AssistantMark';
 import { fetchToolboxes } from '../../shared/api';
 import type { Toolbox } from '../../shared/types';
+import { toolboxCopy } from '../../shared/toolbox-copy';
+import { t as sharedT } from '../../shared/i18n';
 import { listSpaces, type Space } from '../../shared/spaces-api';
 import { createSpecialist, deleteSpecialist, patchSpecialist, readSpecialist, type Specialist } from '../../shared/specialists-api';
 import {
@@ -170,10 +172,11 @@ export function AssistantForm({ mode, spaces: known, onSaved, onDeleted, onClose
                       <ul className="flex flex-col gap-2">
                         {boxes.map((b) => {
                           const on = draft.toolboxes?.includes(b.id) ?? false;
+                          const copy = toolboxCopy(sharedT, b);
                           return (
                             <li key={b.id} className="flex min-w-0 items-start gap-3">
-                              <Switch checked={on} disabled={busy} aria-label={b.label} onCheckedChange={() => edit({ toolboxes: on ? (draft.toolboxes ?? []).filter((x) => x !== b.id) : [...(draft.toolboxes ?? []), b.id] })} />
-                              <span className="flex min-w-0 flex-col"><span className="break-words text-sm text-fg">{b.label}</span><span className="break-words text-xs text-fg-subtle">{b.description}</span></span>
+                              <Switch checked={on} disabled={busy} aria-label={copy.label} onCheckedChange={() => edit({ toolboxes: on ? (draft.toolboxes ?? []).filter((x) => x !== b.id) : [...(draft.toolboxes ?? []), b.id] })} />
+                              <span className="flex min-w-0 flex-col"><span className="break-words text-sm text-fg">{copy.label}</span><span className="break-words text-xs text-fg-subtle">{copy.description}</span></span>
                             </li>
                           );
                         })}

@@ -165,7 +165,7 @@ test('tool call + result, space_page_saved link, and unknown event type ignored'
     await mountAssistant(d);
     await sendMsg(d, 'Save a page');
     await d.waitFor(() => d.text().includes('All saved.'), { what: 'tool + saved page reply' });
-    assert.match(d.text(), /space_page_save/);
+    assert.match(d.text(), /Save a page to a space/); // #326: the tool's label, not its raw id
     assert.match(d.text(), /Done/);
     const link = d.q('a[href="#/spaces/sp1/pg9"]');
     assert.ok(link, 'saved page link rendered');

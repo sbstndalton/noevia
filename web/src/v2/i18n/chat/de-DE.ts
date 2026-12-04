@@ -290,6 +290,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.engine.hintOpen": "Engine-Seite öffnen",
   "chat.loadFailed": "Dieser Chat konnte nicht geladen werden.",
   "chat.saveFailed": "Der Chat wurde nicht gespeichert. Deine nächste Nachricht speichert ihn erneut.",
+  "chat.tooLong": "Dieser Chat ist zu lang, um mehr zu speichern. Starte einen neuen Chat, um weiterzumachen.",
   "chat.generationFailed": "Generierung fehlgeschlagen",
   "chat.taskStarting": "Aufgabe wird gestartet …",
   "chat.taskStarted": "Aufgabe in **{repo}** gestartet.",

@@ -1,8 +1,17 @@
 'use strict';
 // #237: the composer catalogue's search filter and what a turn adds. Synthetic boxes only.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
-const load = (file) => { const exports = {}; vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../..', file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, { exports, require }); return exports; };
-const { filterCatalogue, mentionedTools, turnBoxesFor, insertMention, placeCatalogue } = load('src/shared/tool-catalogue.ts');
+// A relative import ('./toolbox-copy') loads the sibling .ts the same way; anything else is Node's own.
+const load = (file) => {
+  const exports = {};
+  const local = (spec) => (spec.startsWith('.') ? load(path.join(path.dirname(file), `${spec}.ts`)) : require(spec));
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../..', file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, { exports, require: local });
+  return exports;
+};
+const { filterCatalogue: filterWith, mentionedTools, turnBoxesFor, insertMention, placeCatalogue } = load('src/shared/tool-catalogue.ts');
+const { catalogue } = require('./i18n-catalogue.cjs');
+const EN = catalogue('en-GB');
+const filterCatalogue = (boxes, query) => filterWith(boxes, query, (k) => EN[k] ?? k);
 const tool = (name, permission = 'allowed', description = '') => ({ name, description, write: permission === 'needs-approval', permission, reason: permission === 'unavailable' ? 'nope' : null });
 const BOXES = [
   { id: 'core', label: 'Core', description: 'Clock and project files', source: 'builtin', state: 'available', reason: null, active: true, tools: [tool('get_current_time', 'allowed', 'The server clock')] },

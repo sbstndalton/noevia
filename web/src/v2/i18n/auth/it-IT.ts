@@ -58,4 +58,12 @@ export const IT_IT_AUTH: Record<AuthKey, string> = {
   "auth.accountChanged.title": "Account cambiato",
   "auth.accountChanged.body": "Questa scheda appartiene a un altro account. Hai effettuato l’accesso come un’altra persona in un’altra scheda, quindi questa non può più essere usata. Ricarica per continuare con l’account attuale. Ciò che non è salvato qui non può essere salvato con quell’account.",
   "auth.accountChanged.reload": "Ricarica",
+  "auth.linkSignedIn.recoveryTitle": "Scegliere una nuova password?",
+  "auth.linkSignedIn.inviteTitle": "Unirti con questo invito?",
+  "auth.linkSignedIn.recoveryBody": "Questo link imposta una nuova password per un account. Hai effettuato l’accesso come {name}. Esci per usarlo, oppure resta con {name} e lascia il link inutilizzato.",
+  "auth.linkSignedIn.inviteBody": "Questo link crea un nuovo account. Hai effettuato l’accesso come {name}. Esci per usarlo, oppure resta con {name} e lascia il link inutilizzato.",
+  "auth.linkSignedIn.signOut": "Esci e continua",
+  "auth.linkSignedIn.signingOut": "Uscita in corso…",
+  "auth.linkSignedIn.stay": "Resta connesso",
+  "auth.linkSignedIn.signOutFailed": "Sei ancora connesso. Controlla la connessione e riprova.",
 };

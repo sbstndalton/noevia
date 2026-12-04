@@ -105,6 +105,7 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.panel": "panneau latéral",
   "shell.workspace.loadFailed": "Vos discussions n’ont pas pu être chargées.",
   "shell.workspace.changeFailed": "La modification n’a pas été enregistrée.",
+  "shell.workspace.moveTooLong": "Cette discussion est trop longue pour être déplacée, elle reste donc où elle était. Démarrez plutôt une nouvelle discussion là-bas.",
   "shell.activeTaskStatusFailed": "L’état des tâches de code n’a pas pu être chargé pour le moment.",
   "shell.workspace.listsNotLoaded": "Vos discussions ne sont pas encore chargées : cette modification n’a pas été enregistrée.",
   "shell.more.workspace": "Espace de travail",

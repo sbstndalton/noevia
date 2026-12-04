@@ -58,4 +58,12 @@ export const NB_NO_AUTH: Record<AuthKey, string> = {
   "auth.accountChanged.title": "Kontoen er byttet",
   "auth.accountChanged.body": "Denne fanen tilhører en annen konto. Du logget inn som en annen i en annen fane, så denne fanen kan ikke brukes lenger. Last inn på nytt for å fortsette med gjeldende konto. Alt som ikke er lagret her, kan ikke lagres under den kontoen.",
   "auth.accountChanged.reload": "Last inn på nytt",
+  "auth.linkSignedIn.recoveryTitle": "Velge et nytt passord?",
+  "auth.linkSignedIn.inviteTitle": "Bli med via denne invitasjonen?",
+  "auth.linkSignedIn.recoveryBody": "Denne lenken setter et nytt passord for en konto. Du er logget på som {name}. Logg av for å bruke den, eller forbli logget på som {name} og la lenken være ubrukt.",
+  "auth.linkSignedIn.inviteBody": "Denne lenken oppretter en ny konto. Du er logget på som {name}. Logg av for å bruke den, eller forbli logget på som {name} og la lenken være ubrukt.",
+  "auth.linkSignedIn.signOut": "Logg av og fortsett",
+  "auth.linkSignedIn.signingOut": "Logger av…",
+  "auth.linkSignedIn.stay": "Forbli pålogget",
+  "auth.linkSignedIn.signOutFailed": "Du er fortsatt logget på. Sjekk tilkoblingen og prøv igjen.",
 };

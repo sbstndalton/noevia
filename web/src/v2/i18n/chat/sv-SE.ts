@@ -290,6 +290,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.engine.hintOpen": "Öppna Motor-sidan",
   "chat.loadFailed": "Den här chatten kunde inte läsas in.",
   "chat.saveFailed": "Chatten sparades inte. Ditt nästa meddelande sparar den igen.",
+  "chat.tooLong": "Den här chatten är för lång för att spara mer. Starta en ny chatt för att fortsätta.",
   "chat.generationFailed": "Genereringen misslyckades",
   "chat.taskStarting": "Startar en uppgift …",
   "chat.taskStarted": "Startade en uppgift i **{repo}**.",

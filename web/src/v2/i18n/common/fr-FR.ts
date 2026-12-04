@@ -26,4 +26,5 @@ export const FR_FR_COMMON: Record<CommonKey, string> = {
   "common.boundary.title": "Une erreur s’est produite",
   "common.boundary.body": "Cette page a rencontré un problème et s’est arrêtée. Rien de ce qui est enregistré n’est perdu. Rechargez pour continuer.",
   "common.boundary.reload": "Recharger",
+  "common.preview": "Aperçu.",
 };

@@ -290,6 +290,7 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.engine.hintOpen": "Abre la página de Motor",
   "chat.loadFailed": "No se pudo cargar este chat.",
   "chat.saveFailed": "El chat no se guardó. Tu próximo mensaje lo vuelve a guardar.",
+  "chat.tooLong": "Este chat es demasiado largo para guardar más. Empieza un chat nuevo para seguir.",
   "chat.generationFailed": "La generación falló",
   "chat.taskStarting": "Iniciando una tarea…",
   "chat.taskStarted": "Se inició una tarea en **{repo}**.",

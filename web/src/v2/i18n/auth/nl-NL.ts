@@ -58,4 +58,12 @@ export const NL_NL_AUTH: Record<AuthKey, string> = {
   "auth.accountChanged.title": "Account gewijzigd",
   "auth.accountChanged.body": "Dit tabblad hoort bij een ander account. Je bent in een ander tabblad als iemand anders ingelogd, dus dit tabblad kan niet meer gebruikt worden. Laad opnieuw om verder te gaan met het huidige account. Wat hier niet is opgeslagen, kan niet onder dat account worden bewaard.",
   "auth.accountChanged.reload": "Opnieuw laden",
+  "auth.linkSignedIn.recoveryTitle": "Een nieuw wachtwoord kiezen?",
+  "auth.linkSignedIn.inviteTitle": "Meedoen met deze uitnodiging?",
+  "auth.linkSignedIn.recoveryBody": "Deze link stelt een nieuw wachtwoord in voor een account. Je bent ingelogd als {name}. Log uit om hem te gebruiken, of blijf ingelogd als {name} en laat de link ongebruikt.",
+  "auth.linkSignedIn.inviteBody": "Deze link maakt een nieuw account aan. Je bent ingelogd als {name}. Log uit om hem te gebruiken, of blijf ingelogd als {name} en laat de link ongebruikt.",
+  "auth.linkSignedIn.signOut": "Uitloggen en doorgaan",
+  "auth.linkSignedIn.signingOut": "Uitloggen…",
+  "auth.linkSignedIn.stay": "Ingelogd blijven",
+  "auth.linkSignedIn.signOutFailed": "Je bent nog ingelogd. Controleer je verbinding en probeer het opnieuw.",
 };

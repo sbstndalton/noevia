@@ -105,6 +105,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.panel": "sidopanel",
   "shell.workspace.loadFailed": "Dina chattar kunde inte läsas in.",
   "shell.workspace.changeFailed": "Ändringen sparades inte.",
+  "shell.workspace.moveTooLong": "Den här chatten är för lång för att flyttas, så den stannar där den var. Starta en ny chatt där i stället.",
   "shell.activeTaskStatusFailed": "Status för kodaktiviteter kunde inte läsas in just nu.",
   "shell.workspace.listsNotLoaded": "Dina chattar har inte laddats, så ändringen sparades inte.",
   "shell.more.workspace": "Arbetsyta",

@@ -58,4 +58,12 @@ export const PT_BR_AUTH: Record<AuthKey, string> = {
   "auth.accountChanged.title": "Conta alterada",
   "auth.accountChanged.body": "Esta aba pertence a outra conta. Você entrou como outra pessoa em outra aba, então esta não pode mais ser usada. Recarregue para continuar com a conta atual. O que não foi salvo aqui não pode ser salvo nessa conta.",
   "auth.accountChanged.reload": "Recarregar",
+  "auth.linkSignedIn.recoveryTitle": "Escolher uma nova senha?",
+  "auth.linkSignedIn.inviteTitle": "Entrar com este convite?",
+  "auth.linkSignedIn.recoveryBody": "Este link define uma nova senha para uma conta. Você entrou como {name}. Saia para usá-lo, ou continue como {name} e deixe o link sem uso.",
+  "auth.linkSignedIn.inviteBody": "Este link cria uma nova conta. Você entrou como {name}. Saia para usá-lo, ou continue como {name} e deixe o link sem uso.",
+  "auth.linkSignedIn.signOut": "Sair e continuar",
+  "auth.linkSignedIn.signingOut": "Saindo…",
+  "auth.linkSignedIn.stay": "Continuar conectado",
+  "auth.linkSignedIn.signOutFailed": "Você ainda está conectado. Verifique sua conexão e tente novamente.",
 };

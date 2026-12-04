@@ -50,27 +50,31 @@ import { cancelTask, decideTask, fetchTask, isUnreadableTask, type CodeApproval 
 import { shortAge } from '../data/workspace';
 import { fetchPermittedTools, ToolsPreparingError } from '../../shared/api';
 import type { PermittedBox } from '../../shared/tool-catalogue';
+import { isInAppBox, toolboxCopy } from '../../shared/toolbox-copy';
+import { toolLabel } from '../../shared/tool-copy';
+import { t as sharedT } from '../../shared/i18n';
 import {
   ACCESS, AGENTS, AWAY, CHANNELS, FEED, RUN_FLOW, TOOL_LOG, WORKSPACE, OUTPUTS, PROJECTS, PROVIDERS, ROUTINES, RUN_TREE, SUGGESTED_CONNECTORS, TASKS,
   type AccessGroup, type AgentOutput, type FlowStepState, type WorkspaceFile, type AgentTask, type FeedItem, type OutputKind, type RunNode, type TaskLink, type TaskState,
 } from '../data/mock';
 
 type Approval = 'manual' | 'auto' | 'skip';
-const APPROVALS: { id: Approval; label: string; hint: string; icon: typeof Shield }[] = [
-  { id: 'manual', label: 'Manually approve', hint: 'Ask before every tool call', icon: Shield },
-  { id: 'auto', label: 'Automatically approve', hint: 'Safe tools run; writes still ask', icon: ShieldCheck },
-  { id: 'skip', label: 'Skip all approvals', hint: 'Only for sandboxed projects', icon: ShieldOff },
-];
+const APPROVALS = [
+  { id: 'manual', label: 'agents.appr.manual', hint: 'agents.appr.manualHint', chip: 'agents.appr.chipManual', icon: Shield },
+  { id: 'auto', label: 'agents.appr.auto', hint: 'agents.appr.autoHint', chip: 'agents.appr.chipAuto', icon: ShieldCheck },
+  { id: 'skip', label: 'agents.appr.skip', hint: 'agents.appr.skipHint', chip: 'agents.appr.chipSkip', icon: ShieldOff },
+] as const satisfies readonly { id: Approval; label: string; hint: string; chip: string; icon: typeof Shield }[];
 
 /** G6 chip that opens the C7 approval-mode list (Popover desktop, bottom sheet mobile). */
 function ApprovalChip({ value, onChange }: { value: Approval; onChange: (a: Approval) => void }) {
+  const t = useT();
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const current = APPROVALS.find((a) => a.id === value)!;
   const trigger = (
     <button type="button" className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg">
       <current.icon className="size-4" strokeWidth={1.75} />
-      {value === 'manual' ? 'Ask first' : value === 'auto' ? 'Approve for me' : 'No approvals'}
+      {t(current.chip)}
     </button>
   );
   const list = (
@@ -79,8 +83,8 @@ function ApprovalChip({ value, onChange }: { value: Approval; onChange: (a: Appr
         <button key={a.id} type="button" onClick={() => { onChange(a.id); setOpen(false); }} className="flex items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover">
           <a.icon className="mt-0.5 size-4 text-fg-muted" strokeWidth={1.75} />
           <span className="flex-1">
-            <span className="block text-sm">{a.label}</span>
-            <span className="block text-xs text-fg-subtle">{a.hint}</span>
+            <span className="block text-sm">{t(a.label)}</span>
+            <span className="block text-xs text-fg-subtle">{t(a.hint)}</span>
           </span>
           {value === a.id && <Check className="size-4 text-brand" />}
         </button>
@@ -92,8 +96,8 @@ function ApprovalChip({ value, onChange }: { value: Approval; onChange: (a: Appr
       <Drawer open={open} onOpenChange={setOpen}>
         <DrawerTrigger asChild>{trigger}</DrawerTrigger>
         <DrawerContent>
-          <DrawerTitle>Approvals</DrawerTitle>
-          <DrawerDescription>Choose how this agent asks for permission</DrawerDescription>
+          <DrawerTitle>{t('agents.appr.title')}</DrawerTitle>
+          <DrawerDescription>{t('agents.appr.desc')}</DrawerDescription>
           <div className="px-2 pb-4">{list}</div>
         </DrawerContent>
       </Drawer>
@@ -108,6 +112,7 @@ function ApprovalChip({ value, onChange }: { value: Approval; onChange: (a: Appr
 }
 
 function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; depth?: number; selected: string; onSelect: (id: string) => void }) {
+  const t = useT();
   const [open, setOpen] = useState(true);
   const hasKids = !!node.children?.length;
   const [who, ...rest] = node.label.split(' · ');
@@ -117,7 +122,7 @@ function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; dept
     <Collapsible open={open} onOpenChange={setOpen}>
       <div className={cn('flex items-start gap-1.5 rounded-md px-1.5 py-1.5 transition-colors duration-instant hover:bg-hover', depth > 0 && 'border-l border-border pl-2.5', isSelected && 'bg-selected')}>
         {hasKids ? (
-          <CollapsibleTrigger aria-label={open ? 'Collapse' : 'Expand'} title={open ? 'Collapse' : 'Expand'} className="-m-1.5 mt-0 shrink-0 p-1.5 text-fg-subtle hover:text-fg">
+          <CollapsibleTrigger aria-label={open ? t('agents.tree.collapse') : t('agents.tree.expand')} title={open ? t('agents.tree.collapse') : t('agents.tree.expand')} className="-m-1.5 mt-0 shrink-0 p-1.5 text-fg-subtle hover:text-fg">
             <ChevronRight className={cn('size-3.5 transition-transform duration-fast', open && 'rotate-90')} />
           </CollapsibleTrigger>
         ) : <span className="w-3.5 shrink-0" />}
@@ -128,7 +133,7 @@ function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; dept
             <span className="ml-auto shrink-0 font-mono text-xs text-fg-muted tabular-nums">{node.elapsed}</span>
           </span>
           {taskText && <span className="line-clamp-2 pl-3.5 text-xs text-fg-muted">{taskText}</span>}
-          <span className="pl-3.5 text-xs text-fg-muted tabular-nums">{node.tools} {node.tools === 1 ? 'tool' : 'tools'}</span>
+          <span className="pl-3.5 text-xs text-fg-muted tabular-nums">{t.plural('agents.tools.count', node.tools)}</span>
         </button>
       </div>
       {hasKids && (
@@ -142,34 +147,35 @@ function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; dept
 
 /** Right-inspector Remote Browser / Desktop Container panel. */
 function RemoteDesktop() {
+  const t = useT();
   const [control, setControl] = useState(false);
   const [snapshotNote, setSnapshotNote] = useState<string | null>(null);
   return (
     <div className="flex flex-col gap-3">
-      <p className="flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">Sample</Badge> Preview of the remote browser, not connected yet.</p>
+      <p className="flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">{t('agents.sample.badge')}</Badge> {t('agents.desktop.note')}</p>
       <div className="flex items-center gap-2 text-sm">
         <Monitor className="size-4 text-fg-muted" strokeWidth={1.75} />
-        <span className="flex-1 font-medium">Desktop container</span>
-        <Badge variant={control ? 'warning' : 'outline'}>{control ? 'You have control' : 'Agent driving'}</Badge>
+        <span className="flex-1 font-medium">{t('agents.desktop.title')}</span>
+        <Badge variant={control ? 'warning' : 'outline'}>{control ? t('agents.desktop.youControl') : t('agents.desktop.agentDriving')}</Badge>
       </div>
       <div className={cn('flex aspect-video flex-col overflow-hidden rounded-md bg-bg transition-colors duration-fast', control ? 'bg-warning/10' : '')}>
         <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-2 text-xs text-fg-subtle">
           <StatusDot state={control ? 'waiting' : 'running'} />
           <Globe className="size-3 shrink-0" />
           <span className="min-w-0 flex-1 truncate font-mono">searx.local/search?q=llama.cpp+--fit</span>
-          <Button variant="ghost" size="icon-sm" aria-label="Reload page" className="size-6" disabled title="Sample: the remote browser is not connected yet">
+          <Button variant="ghost" size="icon-sm" aria-label={t('agents.desktop.reload')} className="size-6" disabled title={t('agents.desktop.notConnected')}>
             <RotateCw className="size-3" />
           </Button>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center gap-1.5 p-4 text-center">
-          <span className="text-xs text-fg-muted">{control ? 'Pointer and keyboard input forwarded to container' : 'Live view of the sandboxed browser appears here in Phase 3.'}</span>
-          <span className="font-mono text-xs text-fg-subtle">1280×720 · Chromium sandbox</span>
+          <span className="text-xs text-fg-muted">{control ? t('agents.desktop.forwarded') : t('agents.desktop.later')}</span>
+          <span className="font-mono text-xs text-fg-subtle">{t('agents.desktop.size')}</span>
         </div>
       </div>
       <div className="flex min-h-touch items-center justify-between gap-2 rounded-md bg-bg px-3 py-2">
         <label className="flex flex-1 cursor-pointer items-center justify-between gap-3 text-sm">
-          <span className="flex items-center gap-2"><Hand className="size-4 text-fg-muted" strokeWidth={1.75} /> {control ? 'You have control' : 'Take control'}</span>
-          <Switch checked={control} onCheckedChange={setControl} aria-label="You have control" />
+          <span className="flex items-center gap-2"><Hand className="size-4 text-fg-muted" strokeWidth={1.75} /> {control ? t('agents.desktop.youControl') : t('agents.desktop.takeControl')}</span>
+          <Switch checked={control} onCheckedChange={setControl} aria-label={t('agents.desktop.youControl')} />
         </label>
       </div>
       <div className="flex items-center gap-2">
@@ -178,19 +184,19 @@ function RemoteDesktop() {
           size="sm"
           className="flex-1"
           onClick={() => {
-            setSnapshotNote('Captured viewport snapshot');
+            setSnapshotNote(t('agents.desktop.snapshotNote'));
             window.setTimeout(() => setSnapshotNote(null), 2000);
           }}
         >
-          <Camera /> Snapshot
+          <Camera /> {t('agents.desktop.snapshot')}
         </Button>
       </div>
       {snapshotNote && <p className="text-xs text-fg-muted">{snapshotNote}</p>}
       <div className="flex items-center gap-2 rounded-md bg-bg px-3 py-2 text-xs text-fg-muted">
         <Search className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">Search: SearXNG, self-hosted</span>
+        <span className="min-w-0 flex-1 truncate">{t('agents.desktop.search')}</span>
         <StatusDot state="connected" />
-        <span className="shrink-0">no API key</span>
+        <span className="shrink-0">{t('agents.desktop.noKey')}</span>
       </div>
     </div>
   );
@@ -206,33 +212,34 @@ function formatInlineCode(text: string) {
 }
 
 function RunView({ label, task }: { label: string; task: string }) {
+  const t = useT();
   const [started, setStarted] = useState(false);
   return (
     <div className="flex flex-col gap-4">
       <div className="ml-auto max-w-4/5 animate-message-in rounded-lg bg-elevated px-4 py-2">{task}</div>
       <Card>
-        <CardHeader><CardTitle>Plan</CardTitle><Badge variant="outline">{label}</Badge></CardHeader>
+        <CardHeader><CardTitle>{t('agents.run.plan')}</CardTitle><Badge variant="outline">{label}</Badge></CardHeader>
         <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-fg-muted">
-          <li>Read this week's changed notes in the HomeLab vault</li>
-          <li>Search the web with SearXNG for anything referenced but missing</li>
-          <li>Draft a summary page and stage it for your approval</li>
+          <li>{t('agents.run.step1')}</li>
+          <li>{t('agents.run.step2')}</li>
+          <li>{t('agents.run.step3')}</li>
         </ol>
         {!started && (
           <div className="flex gap-2">
-            <Button size="sm" variant="ghost" disabled title="Sample: plans cannot be edited yet">Edit plan</Button>
-            <Button size="sm" onClick={() => setStarted(true)}>Start</Button>
+            <Button size="sm" variant="ghost" disabled title={t('agents.run.editPlanOff')}>{t('agents.run.editPlan')}</Button>
+            <Button size="sm" onClick={() => setStarted(true)}>{t('agents.run.start')}</Button>
           </div>
         )}
       </Card>
       {started && <FlowGate />}
       {started && (
         <Card className="bg-warning/10">
-          <CardHeader><CardTitle>Researcher wants to write a file</CardTitle><StatusDot state="waiting" /></CardHeader>
+          <CardHeader><CardTitle>{t('agents.run.wantsWrite')}</CardTitle><StatusDot state="waiting" /></CardHeader>
           <pre className="overflow-x-auto rounded-md bg-bg p-2 font-mono text-xs text-fg-muted">{`write_file\n  path: HomeLab/pages/weekly-2026-48.md\n  bytes: 1,284`}</pre>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled title="Sample: no agent is connected yet">Approve once</Button>
-            <Button size="sm" variant="secondary" disabled title="Sample: no agent is connected yet">Always for this run</Button>
-            <Button size="sm" variant="ghost" disabled title="Sample: no agent is connected yet">Deny</Button>
+            <Button size="sm" disabled title={t('agents.sample.noAgent')}>{t('agents.run.approveOnce')}</Button>
+            <Button size="sm" variant="secondary" disabled title={t('agents.sample.noAgent')}>{t('agents.run.alwaysRun')}</Button>
+            <Button size="sm" variant="ghost" disabled title={t('agents.sample.noAgent')}>{t('agents.deny')}</Button>
           </div>
         </Card>
       )}
@@ -314,7 +321,7 @@ function apiFeedToUiFeed(item: ApiFeedItemBase): LiveFeedItem {
     return {
       ...base,
       kind: 'approval',
-      agent: item.agent ?? 'Agent',
+      agent: item.agent ?? t('agents.agentFallback'),
       action: item.action ?? item.title,
       detail: item.detail ?? '',
       browser: item.browser,
@@ -370,7 +377,7 @@ function FeedCardShell({ item, children, tone, live, onDismiss }: { item: FeedIt
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Icon className={cn('size-4 shrink-0', item.kind === 'briefing' ? 'text-brand' : 'text-fg-muted')} strokeWidth={1.75} />
         <h3 className="min-w-0 flex-1 basis-40 text-sm font-medium sm:truncate">{item.title}</h3>
-        {!live && <Badge variant="outline">Sample</Badge>}
+        {!live && <Badge variant="outline">{t('agents.sample.badge')}</Badge>}
         <ChannelTag channel={item.channel} />
         <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{item.when}</span>
         {live && onDismiss && (
@@ -394,13 +401,13 @@ function ApprovalCard({
   onDismiss?: (id: string) => void;
 }) {
   const t = useT();
-  const [sampleDecided, setSampleDecided] = useState<'approved' | 'denied' | null>(null);
   const [liveDecided, setLiveDecided] = useState<ApprovalState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const serverState = live ? (liveDecided ?? item.approval?.state ?? 'open') : null;
-  const isResolved = live ? serverState !== 'open' : sampleDecided !== null;
+  // A sample card can never be answered (its buttons are disabled), so only a live card is ever resolved.
+  const isResolved = live && serverState !== 'open';
 
   const submit = async (choice: 'approve' | 'reject') => {
     if (!onDecide) return;
@@ -434,20 +441,15 @@ function ApprovalCard({
           <div className="flex flex-wrap gap-2">
             <Button size="sm" disabled={busy} onClick={() => void submit('approve')}>{t('agents.approve')}</Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => void submit('reject')}>{t('agents.deny')}</Button>
-            {item.browser && onBrowser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> Open in Remote Browser</Button>}
+            {item.browser && onBrowser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> {t('agents.openBrowser')}</Button>}
           </div>
         )
-      ) : sampleDecided ? (
-        <div className="flex items-center gap-2 text-xs text-fg-muted">
-          <Badge variant={sampleDecided === 'approved' ? 'success' : 'outline'}>{sampleDecided === 'approved' ? 'Approved' : 'Denied'}</Badge>
-          <Button size="sm" variant="ghost" onClick={() => setSampleDecided(null)}>Undo</Button>
-        </div>
       ) : (
         <div className="flex flex-wrap gap-2">
           {/* A sample card: nothing is connected, so it cannot be answered (it must never say "Approved"). */}
-          <Button size="sm" disabled title="Sample card: no agent is connected yet" onClick={() => setSampleDecided('approved')}>Approve</Button>
-          <Button size="sm" variant="ghost" disabled title="Sample card: no agent is connected yet" onClick={() => setSampleDecided('denied')}>Deny</Button>
-          {item.browser && onBrowser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> Open in Remote Browser</Button>}
+          <Button size="sm" disabled title={t('agents.sample.cardNoAgent')}>{t('agents.approve')}</Button>
+          <Button size="sm" variant="ghost" disabled title={t('agents.sample.cardNoAgent')}>{t('agents.deny')}</Button>
+          {item.browser && onBrowser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> {t('agents.openBrowser')}</Button>}
         </div>
       )}
     </FeedCardShell>
@@ -509,8 +511,8 @@ function ChannelPills({ channels, value, onChange, onAdd }: { channels: string[]
       {adding && onAdd ? (
         <input
           autoFocus
-          aria-label="New channel name"
-          placeholder="channel-name"
+          aria-label={t('agents.ch.newName')}
+          placeholder={t('agents.ch.placeholder')}
           className="h-7 w-36 rounded-full bg-field px-3 font-mono text-xs text-fg outline-none"
           onBlur={() => setAdding(false)}
           onKeyDown={(e) => {
@@ -524,7 +526,7 @@ function ChannelPills({ channels, value, onChange, onAdd }: { channels: string[]
         />
       ) : onAdd ? (
         <button type="button" onClick={() => setAdding(true)} className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs text-fg-subtle hover:bg-hover hover:text-fg">
-          <Plus className="size-3.5" /> New channel
+          <Plus className="size-3.5" /> {t('agents.ch.new')}
         </button>
       ) : null}
     </div>
@@ -715,26 +717,26 @@ function FeedTab({
       {!lean && run && (
         <div className="flex flex-col gap-2 pt-2">
           <div className="flex items-center gap-2 text-xs text-fg-subtle">
-            <span className="flex-1">New task</span>
-            <Button size="sm" variant="ghost" onClick={() => setRun(null)}>Close</Button>
+            <span className="flex-1">{t('agents.run.newTask')}</span>
+            <Button size="sm" variant="ghost" onClick={() => setRun(null)}>{t('common.close')}</Button>
           </div>
           <RunView {...run} />
         </div>
       )}
       {!lean && <Composer
         className="pt-2"
-        placeholder={run ? 'Message the agent…' : 'Ask the always-on agent, or describe a new task…'}
+        placeholder={run ? t('agents.composer.message') : t('agents.composer.ask')}
         showModel={false}
         topBar={
           <>
-            <span>Project</span>
+            <span>{t('agents.composer.project')}</span>
             <Select value={project} onValueChange={setProject}>
-              <SelectTrigger aria-label="Choose project" className="h-6 px-1 text-xs"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('agents.composer.chooseProject')} className="h-6 px-1 text-xs"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {PROJECTS.map((p) => <SelectItem key={p.id} value={p.name}>{p.name}</SelectItem>)}
               </SelectContent>
             </Select>
-            <span className="ml-auto">{channel === 'all' ? 'Everything' : `#${channel}`}</span>
+            <span className="ml-auto">{channel === 'all' ? t('agents.ch.everything') : `#${channel}`}</span>
           </>
         }
         chips={<ApprovalChip value={approval} onChange={setApproval} />}
@@ -747,7 +749,7 @@ function FeedTab({
             onStart={() => { setRun({ harness: harness.id, label: harness.label, task: pending }); setPending(null); }}
           />
         ) : undefined}
-        onSend={(t) => (run ? undefined : setPending(t))}
+        onSend={(text) => (run ? undefined : setPending(text))}
       />}
     </div>
   );
@@ -872,7 +874,7 @@ function LiveCodeTasks() {
           <li key={row.id} className="flex flex-col border-t border-border py-2 first:border-t-0">
             <span className="flex items-center gap-3 pb-1">
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-sm">{row.title || 'Code task'}</span>
+                <span className="truncate text-sm">{row.title || t('agents.code.untitled')}</span>
                 <span className={cn('text-xs text-fg-subtle', row.status === 'waiting_approval' && 'text-warning')}>
                   {liveStatus(row.status)}{row.approvalAction ? ` · ${row.approvalAction}` : ''} · {row.projectName}{row.stage ? ` · ${row.stage}` : ''} · {shortAge(row.updatedAt)}
                 </span>
@@ -934,7 +936,7 @@ export function TasksTab({
   const add = () => {
     const title = draft.trim();
     if (!title || live) return;
-    setSampleTasks((ts) => [{ id: `t${Date.now()}`, title, channel, state: 'queued', elapsed: 'queued', bucket: 'today' }, ...ts]);
+    setSampleTasks((ts) => [{ id: `t${Date.now()}`, title, channel, state: 'queued', elapsed: t('agents.tasks.queuedElapsed'), bucket: 'today' }, ...ts]);
     setDraft('');
     setFilter('today');
   };
@@ -984,7 +986,7 @@ export function TasksTab({
           )}
         </>
       ) : (
-        <h2 className="text-sm font-medium">Sample tasks <Badge variant="outline">Preview</Badge></h2>
+        <h2 className="text-sm font-medium">{t('agents.tasks.sample')} <Badge variant="outline">{t('agents.sample.preview')}</Badge></h2>
       )}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
       <div className="flex flex-wrap items-center gap-3">
@@ -1020,7 +1022,7 @@ export function TasksTab({
                 <Button variant="ghost" size="icon-sm" aria-label={t('agents.tasks.actions', { title: row.title })} data-run-actions={row.id}><MoreHorizontal /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {onOpenRun && <DropdownMenuItem onSelect={onOpenRun}><ArrowUpRight /> Open run</DropdownMenuItem>}
+                {onOpenRun && <DropdownMenuItem onSelect={onOpenRun}><ArrowUpRight /> {t('agents.tasks.openRun')}</DropdownMenuItem>}
                 {live ? (
                   <>
                     {(row.state === 'running' || row.state === 'queued' || row.state === 'needs-input') && (
@@ -1035,8 +1037,8 @@ export function TasksTab({
                   </>
                 ) : (
                   <>
-                    {row.state !== 'done' && <DropdownMenuItem onSelect={() => patch(row.id, { state: 'done' })}><Check /> Mark resolved</DropdownMenuItem>}
-                    <DropdownMenuItem onSelect={() => patch(row.id, { archived: !row.archived })}><Archive /> {row.archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
+                    {row.state !== 'done' && <DropdownMenuItem onSelect={() => patch(row.id, { state: 'done' })}><Check /> {t('agents.tasks.markResolved')}</DropdownMenuItem>}
+                    <DropdownMenuItem onSelect={() => patch(row.id, { archived: !row.archived })}><Archive /> {row.archived ? t('agents.tasks.unarchive') : t('agents.tasks.archive')}</DropdownMenuItem>
                   </>
                 )}
               </DropdownMenuContent>
@@ -1054,31 +1056,31 @@ export function TasksTab({
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Add a task..."
-            aria-label="Add a task"
+            placeholder={t('agents.tasks.addPlaceholder')}
+            aria-label={t('agents.tasks.addAria')}
             className="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-subtle"
           />
           <Select value={channel} onValueChange={setChannel}>
-            <SelectTrigger aria-label="Task channel" className="h-7 px-2 font-mono text-xs"><SelectValue /></SelectTrigger>
+            <SelectTrigger aria-label={t('agents.tasks.channelAria')} className="h-7 px-2 font-mono text-xs"><SelectValue /></SelectTrigger>
             <SelectContent>{channels.map((c) => <SelectItem key={c} value={c}>#{c}</SelectItem>)}</SelectContent>
           </Select>
-          <Button size="sm" type="submit" disabled={!draft.trim()}>Add</Button>
+          <Button size="sm" type="submit" disabled={!draft.trim()}>{t('agents.add')}</Button>
         </form>
       )}
       {!lean && <Collapsible>
         <CollapsibleTrigger className="group/rt flex min-h-8 phone:min-h-touch w-full items-center gap-1.5 text-sm text-fg-muted hover:text-fg">
           <ChevronRight className="size-3.5 transition-transform duration-fast group-data-[state=open]/rt:rotate-90" />
-          Scheduled routines <span className="text-xs text-fg-subtle">· {ROUTINES.length}</span> <Badge variant="outline">Sample</Badge>
-          <span className="ml-auto text-xs text-fg-subtle">{AGENTS.length} agents</span>
+          {t('agents.routines.title')} <span className="text-xs text-fg-subtle">· {ROUTINES.length}</span> <Badge variant="outline">{t('agents.sample.badge')}</Badge>
+          <span className="ml-auto text-xs text-fg-subtle">{t.plural('agents.routines.agents', AGENTS.length)}</span>
         </CollapsibleTrigger>
         <CollapsibleContent className="flex flex-col pt-2">
           {ROUTINES.map((r) => (
             <div key={r.id} className="flex min-h-touch items-center gap-3 border-b border-border py-2.5 last:border-b-0">
               <span className="flex-1">
                 <span className="block text-sm font-medium">{r.name}</span>
-                <span className="block text-xs text-fg-subtle">{r.schedule} · to {r.target === 'Chat' ? 'Agents feed' : r.target}</span>
+                <span className="block text-xs text-fg-subtle">{t('agents.routines.to', { schedule: r.schedule, target: r.target === 'Chat' ? t('agents.routines.feed') : r.target })}</span>
               </span>
-              <Switch defaultChecked={r.on} aria-label={`${r.name} on`} />
+              <Switch defaultChecked={r.on} aria-label={t('agents.routines.on', { name: r.name })} />
             </div>
           ))}
           <div className="flex flex-col pt-2">
@@ -1102,17 +1104,19 @@ export function TasksTab({
 
 const OUTPUT_ICON: Record<OutputKind, LucideIcon> = { page: FileText, design: Palette, report: BarChart3, script: Terminal };
 const OUTPUT_FILTERS = [
-  { id: 'all', label: 'All' }, { id: 'page', label: 'Pages' }, { id: 'design', label: 'Designs' },
-  { id: 'report', label: 'Reports' }, { id: 'script', label: 'Scripts' },
+  { id: 'all', key: 'agents.tasks.fAll' }, { id: 'page', key: 'agents.out.fPage' }, { id: 'design', key: 'agents.out.fDesign' },
+  { id: 'report', key: 'agents.out.fReport' }, { id: 'script', key: 'agents.out.fScript' },
 ] as const;
+const OUTPUT_KIND_KEY = { page: 'agents.out.kPage', design: 'agents.out.kDesign', report: 'agents.out.kReport', script: 'agents.out.kScript' } as const satisfies Record<OutputKind, string>;
 
 function OutputsTab({ onOpen, selected }: { onOpen: (o: AgentOutput) => void; selected: string | null }) {
+  const t = useT();
   const [kind, setKind] = useState<(typeof OUTPUT_FILTERS)[number]['id']>('all');
   const shown = kind === 'all' ? OUTPUTS : OUTPUTS.filter((o) => o.kind === kind);
   return (
     <div className="flex flex-col gap-4">
-      <p className="flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">Sample</Badge> Example outputs; agents do not file real ones here yet.</p>
-      <Segmented label="Output type" options={OUTPUT_FILTERS} value={kind} onChange={setKind} />
+      <p className="flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">{t('agents.sample.badge')}</Badge> {t('agents.out.note')}</p>
+      <Segmented label={t('agents.out.typeAria')} options={OUTPUT_FILTERS.map((f) => ({ id: f.id, label: t(f.key) }))} value={kind} onChange={setKind} />
       <div className="grid gap-3 sm:grid-cols-2">
         {shown.map((o) => {
           const Icon = OUTPUT_ICON[o.kind];
@@ -1131,7 +1135,7 @@ function OutputsTab({ onOpen, selected }: { onOpen: (o: AgentOutput) => void; se
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-selected"><Icon className="size-4 text-brand" strokeWidth={1.75} /></span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-fg">{o.title}</span>
-                  <span className="block text-xs text-fg-subtle capitalize">{o.kind} · {o.agent}</span>
+                  <span className="block text-xs text-fg-subtle capitalize">{t(OUTPUT_KIND_KEY[o.kind])} · {o.agent}</span>
                 </span>
               </span>
               <span className="line-clamp-2 font-mono text-xs text-fg-muted">{o.preview}</span>
@@ -1192,8 +1196,8 @@ function LiveTools() {
           <CollapsibleTrigger className="group/box flex w-full items-center gap-2 rounded-md px-1 py-1.5 text-left hover:bg-hover">
             <ChevronRight className="size-3.5 shrink-0 text-fg-subtle transition-transform duration-fast group-data-[state=open]/box:rotate-90" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm">{b.label}</span>
-              <span className="block truncate text-xs text-fg-subtle">{b.state === 'available' ? b.description : b.reason || t('agents.perm.unavailable')}</span>
+              <span className="block truncate text-sm">{toolboxCopy(sharedT, b).label}</span>
+              <span className="block truncate text-xs text-fg-subtle">{b.state === 'available' ? toolboxCopy(sharedT, b).description : b.reason || t('agents.perm.unavailable')}</span>
             </span>
             <Badge variant={b.state === 'available' ? 'outline' : 'warning'}>{b.state === 'available' ? t.plural('agents.tools.count', b.tools.length) : t('agents.perm.unavailable')}</Badge>
           </CollapsibleTrigger>
@@ -1201,7 +1205,7 @@ function LiveTools() {
             {b.tools.length === 0 && <span className="text-xs text-fg-subtle">{t('agents.tools.noIndividual')}</span>}
             {b.tools.map((tool) => (
               <span key={tool.name} className="flex items-center gap-2 text-xs">
-                <span className="min-w-0 flex-1 truncate font-mono text-fg-muted">{tool.name}</span>
+                <span className="min-w-0 flex-1 truncate text-fg-muted" title={tool.name}>{toolLabel(sharedT, tool.name, { inApp: isInAppBox(b) })}</span>
                 <span className={cn('shrink-0', tool.permission === 'needs-approval' ? 'text-warning' : 'text-fg-subtle')}>{permissionLabel(tool.permission)}{tool.write ? ` · ${t('agents.tools.writes')}` : ''}</span>
               </span>
             ))}
@@ -1213,14 +1217,15 @@ function LiveTools() {
 }
 
 export function AccessTab({ lean }: { lean?: boolean }) {
+  const t = useT();
   const [connected, setConnected] = useState<Record<string, boolean>>({});
   const [mcpUrl, setMcpUrl] = useState('');
   return (
     <div className="flex flex-col gap-4">
       <LiveTools />
       {!lean && <>
-      <h2 className="pt-2 text-sm font-medium">Sample access rules <Badge variant="outline">Preview</Badge></h2>
-      <p className="text-sm text-fg-muted">What an always-on agent could be given. These switches are samples and change nothing yet.</p>
+      <h2 className="pt-2 text-sm font-medium">{t('agents.access.sample')} <Badge variant="outline">{t('agents.sample.preview')}</Badge></h2>
+      <p className="text-sm text-fg-muted">{t('agents.access.note')}</p>
       {ACCESS.map((g) => {
         const Icon = ACCESS_ICON[g.icon];
         return (
@@ -1228,7 +1233,7 @@ export function AccessTab({ lean }: { lean?: boolean }) {
             <header className="flex items-center gap-2 pb-1">
               <Icon className="size-4 shrink-0 text-fg-muted" strokeWidth={1.75} />
               <h3 className="flex-1 text-sm font-medium">{g.title}</h3>
-              {g.icon === 'vault' && <Badge variant="outline"><Lock /> Never in model context</Badge>}
+              {g.icon === 'vault' && <Badge variant="outline"><Lock /> {t('agents.access.vault')}</Badge>}
             </header>
             {g.note && <p className="pb-1 text-xs text-fg-subtle">{g.note}</p>}
             {g.items.map((i) => (
@@ -1237,16 +1242,16 @@ export function AccessTab({ lean }: { lean?: boolean }) {
                   <span className="block text-sm">{i.name}</span>
                   <span className="block text-xs text-fg-subtle">{i.scope}</span>
                 </span>
-                <Switch defaultChecked={i.on} aria-label={`${i.name} access`} />
+                <Switch defaultChecked={i.on} aria-label={t('agents.access.itemAria', { name: i.name })} />
               </label>
             ))}
           </section>
         );
       })}
-      <section aria-label="Subscriptions" className="flex flex-col gap-1 rounded-lg bg-surface p-3">
+      <section aria-label={t('agents.access.subsAria')} className="flex flex-col gap-1 rounded-lg bg-surface p-3">
         <header className="flex items-center gap-2 pb-1">
           <Shield className="size-4 shrink-0 text-fg-muted" strokeWidth={1.75} />
-          <h3 className="flex-1 text-sm font-medium">Subscriptions & harnesses</h3>
+          <h3 className="flex-1 text-sm font-medium">{t('agents.access.subs')}</h3>
         </header>
         {PROVIDERS.map((p) => (
           <div key={p.id} className="flex items-center gap-3 px-1 py-1.5">
@@ -1255,12 +1260,12 @@ export function AccessTab({ lean }: { lean?: boolean }) {
               <span className="block text-sm">{p.name}</span>
               <span className="block text-xs text-fg-subtle">{p.note}</span>
             </span>
-            {p.state === 'disconnected' && <Button size="sm" variant="outline" disabled title="Sample: connecting is not wired yet">Connect</Button>}
+            {p.state === 'disconnected' && <Button size="sm" variant="outline" disabled title={t('agents.access.connectOff')}>{t('agents.access.connect')}</Button>}
           </div>
         ))}
       </section>
-      <section aria-label="Suggested connectors" className="flex flex-col gap-1">
-        <h3 className="flex items-center gap-2 px-1 pb-1 text-sm font-medium"><Plug className="size-4 text-fg-muted" strokeWidth={1.75} /> Suggested connectors (MCP)</h3>
+      <section aria-label={t('agents.access.suggestedAria')} className="flex flex-col gap-1">
+        <h3 className="flex items-center gap-2 px-1 pb-1 text-sm font-medium"><Plug className="size-4 text-fg-muted" strokeWidth={1.75} /> {t('agents.access.suggested')}</h3>
         {SUGGESTED_CONNECTORS.map((c) => (
           <div key={c.id} className="flex items-center gap-3 rounded-md px-3 py-2 bg-field">
             <span className="min-w-0 flex-1">
@@ -1268,15 +1273,15 @@ export function AccessTab({ lean }: { lean?: boolean }) {
               <span className="block text-xs text-fg-subtle">{c.hint}</span>
             </span>
             {connected[c.id] ? (
-              <Badge variant="success"><Check /> Connected</Badge>
+              <Badge variant="success"><Check /> {t('agents.access.connected')}</Badge>
             ) : (
-              <Button size="sm" variant="outline" onClick={() => setConnected((s) => ({ ...s, [c.id]: true }))}>Connect</Button>
+              <Button size="sm" variant="outline" onClick={() => setConnected((s) => ({ ...s, [c.id]: true }))}>{t('agents.access.connect')}</Button>
             )}
           </div>
         ))}
         <form className="flex items-center gap-2 pt-1" onSubmit={(e) => { e.preventDefault(); setMcpUrl(''); }}>
-          <Input value={mcpUrl} onChange={(e) => setMcpUrl(e.target.value)} placeholder="Add an MCP server by URL" aria-label="MCP server URL" className="flex-1" />
-          <Button size="sm" variant="secondary" type="submit" disabled={!mcpUrl.trim()}>Add</Button>
+          <Input value={mcpUrl} onChange={(e) => setMcpUrl(e.target.value)} placeholder={t('agents.access.mcpPlaceholder')} aria-label={t('agents.access.mcpAria')} className="flex-1" />
+          <Button size="sm" variant="secondary" type="submit" disabled={!mcpUrl.trim()}>{t('agents.add')}</Button>
         </form>
       </section>
       </>}
@@ -1285,6 +1290,7 @@ export function AccessTab({ lean }: { lean?: boolean }) {
 }
 
 function OutputPreview({ output }: { output: AgentOutput }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   const Icon = OUTPUT_ICON[output.kind];
   return (
@@ -1302,27 +1308,28 @@ function OutputPreview({ output }: { output: AgentOutput }) {
           className="flex-1"
           onClick={() => { navigator.clipboard?.writeText(output.preview).catch(() => {}); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }}
         >
-          {copied ? <Check className="text-success" /> : <Copy />} {copied ? 'Copied' : 'Copy'}
+          {copied ? <Check className="text-success" /> : <Copy />} {copied ? t('common.copied') : t('common.copy')}
         </Button>
         <Button size="sm" variant="outline" className="flex-1" onClick={() => downloadText(output.title.includes('.') ? output.title : `${slug(output.title)}.md`, output.preview)}>
-          <Download /> Download
+          <Download /> {t('agents.download')}
         </Button>
       </div>
     </div>
   );
 }
 
-function Inspector({ tab, onTab, output }: { tab: InspectorTab; onTab: (t: InspectorTab) => void; output: AgentOutput | null }) {
+function Inspector({ tab, onTab, output }: { tab: InspectorTab; onTab: (tab: InspectorTab) => void; output: AgentOutput | null }) {
+  const t = useT();
   const [selected, setSelected] = useState(RUN_TREE.id);
   return (
     <Tabs value={tab} onValueChange={(v) => onTab(v as InspectorTab)}>
       <TabsList>
-        <TabsTrigger value="run">Run tree</TabsTrigger>
-        <TabsTrigger value="desktop">Remote browser</TabsTrigger>
-        {output && <TabsTrigger value="output">Output</TabsTrigger>}
+        <TabsTrigger value="run">{t('agents.insp.runTree')}</TabsTrigger>
+        <TabsTrigger value="desktop">{t('agents.insp.browser')}</TabsTrigger>
+        {output && <TabsTrigger value="output">{t('agents.insp.output')}</TabsTrigger>}
       </TabsList>
       <TabsContent value="run" className="flex flex-col gap-1">
-        <p className="mb-1 flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">Sample</Badge> Example run, not one of your agents.</p>
+        <p className="mb-1 flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">{t('agents.sample.badge')}</Badge> {t('agents.insp.sampleRun')}</p>
         <TreeNode node={RUN_TREE} selected={selected} onSelect={setSelected} />
       </TabsContent>
       <TabsContent value="desktop"><RemoteDesktop /></TabsContent>
@@ -1363,19 +1370,20 @@ const FLOW_TONE: Record<FlowStepState, string> = {
 
 /** n8n-style flow with an approval gate: the run stops at the gate until you let it through. */
 function FlowGate() {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const steps = RUN_FLOW.map((st) => {
     if (!open) return st;
-    if (st.state === 'gate') return { ...st, state: 'done' as const, detail: 'approved by you' };
+    if (st.state === 'gate') return { ...st, state: 'done' as const, detail: t('agents.flow.approvedByYou') };
     if (st.state === 'pending') return { ...st, state: 'running' as const };
     return st;
   });
   const done = steps.filter((st) => st.state === 'done').length;
   return (
     <Card>
-      <CardHeader><CardTitle>Run flow</CardTitle><span className="text-xs text-fg-subtle tabular-nums">{done}/{steps.length} steps</span></CardHeader>
-      <Progress value={(done / steps.length) * 100} aria-label="Run progress" />
-      <ol aria-label="Run steps" className="flex flex-wrap items-center gap-1.5">
+      <CardHeader><CardTitle>{t('agents.flow.title')}</CardTitle><span className="text-xs text-fg-subtle tabular-nums">{t('agents.flow.steps', { done, total: steps.length })}</span></CardHeader>
+      <Progress value={(done / steps.length) * 100} aria-label={t('agents.flow.progress')} />
+      <ol aria-label={t('agents.flow.stepsAria')} className="flex flex-wrap items-center gap-1.5">
         {steps.map((st, i) => (
           <li key={st.id} className="flex items-center gap-1.5">
             <span className={cn('flex flex-col rounded-md px-2 py-1 bg-field', FLOW_TONE[st.state])}>
@@ -1391,13 +1399,15 @@ function FlowGate() {
       </ol>
       {!open && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-          <span className="flex-1">The run pauses at the gate. Nothing is written until you let it through.</span>
-          <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>Open the gate</Button>
+          <span className="flex-1">{t('agents.flow.gateNote')}</span>
+          <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>{t('agents.flow.open')}</Button>
         </div>
       )}
     </Card>
   );
 }
+
+const AWAY_LABEL_KEY = { done: 'agents.away.finished', outputs: 'agents.away.outputs', needs: 'agents.away.needs' } as const;
 
 /** "While you were away": the first thing the hub shows after you have been gone a while. */
 function AwaySummary({
@@ -1416,7 +1426,7 @@ function AwaySummary({
         { id: 'outputs', label: t('agents.away.outputs'), value: summary.away.outputs },
         { id: 'needs', label: t('agents.away.needs'), value: summary.away.needs },
       ]
-    : AWAY.stats;
+    : AWAY.stats.map((st) => ({ ...st, label: t(AWAY_LABEL_KEY[st.id as keyof typeof AWAY_LABEL_KEY]) }));
   const lines = live && summary ? summary.away.lines : AWAY.lines;
 
   return (
@@ -1425,7 +1435,7 @@ function AwaySummary({
         <Coffee className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
         <h2 className="flex-1 text-sm font-medium">
           {t('agents.away.title')} <span className="whitespace-nowrap font-normal text-fg-subtle">· {t('agents.away.since', { since })}</span>
-          {!live && <> <Badge variant="outline">Sample</Badge></>}
+          {!live && <> <Badge variant="outline">{t('agents.sample.badge')}</Badge></>}
         </h2>
         <Button size="sm" variant="ghost" onClick={onDismiss}>{t('agents.away.caught')}</Button>
       </header>
@@ -1448,16 +1458,22 @@ function AwaySummary({
 }
 
 const MODE_ICON: Record<AgentMode, LucideIcon> = { briefing: LayoutList, stream: Waves, console: Columns3 };
+const MODE_KEY = {
+  briefing: { label: 'agents.mode.briefing', hint: 'agents.mode.briefingHint' },
+  stream: { label: 'agents.mode.stream', hint: 'agents.mode.streamHint' },
+  console: { label: 'agents.mode.console', hint: 'agents.mode.consoleHint' },
+} as const satisfies Record<AgentMode, { label: string; hint: string }>;
 
 /** Agent Workspace Mode switcher in the Agents header (same setting as Settings → Layout). */
 function AgentModeMenu() {
+  const t = useT();
   const { layout, setLayout } = useShell();
   const Icon = MODE_ICON[layout.agentMode];
   const current = AGENT_MODES.find((m) => m.id === layout.agentMode)!;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm" aria-label={`Agent workspace mode: ${current.label}`}><Icon /> <span className="hidden sm:inline">{current.label}</span></Button>
+        <Button variant="ghost" size="sm" aria-label={t('agents.mode.aria', { mode: t(MODE_KEY[current.id].label) })}><Icon /> <span className="hidden sm:inline">{t(MODE_KEY[current.id].label)}</span></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72 max-w-menu">
         {AGENT_MODES.map((m) => {
@@ -1466,8 +1482,8 @@ function AgentModeMenu() {
             <DropdownMenuItem key={m.id} onSelect={() => setLayout({ ...layout, agentMode: m.id })} className="items-start py-1.5">
               <MIcon className="mt-0.5" />
               <span className="flex-1">
-                <span className="block text-sm">{m.label}</span>
-                <span className="block text-xs text-fg-subtle">{m.hint}</span>
+                <span className="block text-sm">{t(MODE_KEY[m.id].label)}</span>
+                <span className="block text-xs text-fg-subtle">{t(MODE_KEY[m.id].hint)}</span>
               </span>
               {layout.agentMode === m.id && <Check className="text-brand" />}
             </DropdownMenuItem>
@@ -1480,24 +1496,25 @@ function AgentModeMenu() {
 
 /** Minimal Stream: quiet background status dots (one per live task); open them for detail. */
 function BackgroundDots({ onTask, tasks }: { onTask: (id: string) => void; tasks?: AgentTask[] }) {
+  const t = useT();
   const source = tasks ?? TASKS;
-  const live = source.filter((t) => !t.archived && (t.state === 'running' || t.state === 'needs-input' || t.state === 'queued'));
+  const live = source.filter((x) => !x.archived && (x.state === 'running' || x.state === 'needs-input' || x.state === 'queued'));
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button type="button" aria-label={`${live.length} background tasks`} className="inline-flex h-7 items-center gap-1 rounded-full px-2 hover:bg-hover">
-          {live.map((t) => (
-            <span key={t.id} className={cn(t.state === 'running' && 'motion-safe:animate-pulse')}><TaskDot state={t.state} /></span>
+        <button type="button" aria-label={t.plural('agents.bg.aria', live.length)} className="inline-flex h-7 items-center gap-1 rounded-full px-2 hover:bg-hover">
+          {live.map((x) => (
+            <span key={x.id} className={cn(x.state === 'running' && 'motion-safe:animate-pulse')}><TaskDot state={x.state} /></span>
           ))}
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80">
-        <p className="pb-1 text-xs text-fg-subtle">Working in the background</p>
-        {live.map((t) => (
-          <button key={t.id} type="button" onClick={() => onTask(t.id)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover">
-            <TaskDot state={t.state} />
-            <span className="min-w-0 flex-1 truncate text-sm">{t.title}</span>
-            <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{t.elapsed}</span>
+        <p className="pb-1 text-xs text-fg-subtle">{t('agents.bg.title')}</p>
+        {live.map((x) => (
+          <button key={x.id} type="button" onClick={() => onTask(x.id)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover">
+            <TaskDot state={x.state} />
+            <span className="min-w-0 flex-1 truncate text-sm">{x.title}</span>
+            <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{x.elapsed}</span>
           </button>
         ))}
       </PopoverContent>
@@ -1542,6 +1559,7 @@ function StreamView({
   feedItems?: LiveFeedItem[];
   onDecideApproval?: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
 }) {
+  const t = useT();
   const [pending, setPending] = useState<string | null>(null);
   const [harness, setHarness] = useState({ id: '', label: '' });
   const pickHarness = useCallback((id: string, label: string) => setHarness({ id, label }), []);
@@ -1549,17 +1567,17 @@ function StreamView({
   const items: LiveFeedItem[] = live ? (feedItems ?? []).filter((f) => !f.dismissedAt) : FEED;
   return (
     <div className="flex flex-col gap-6">
-      <div role="feed" aria-label="Agent stream" className="flex flex-col gap-6">
+      <div role="feed" aria-label={t('agents.stream.aria')} className="flex flex-col gap-6">
         {items.map((f) => <StreamItem key={f.id} item={f} onTask={onTask} onBrowser={onBrowser} live={live} onDecideApproval={onDecideApproval} />)}
       </div>
       {run && <RunView {...run} />}
       <Composer
-        placeholder="Message the always-on agent…"
+        placeholder={t('agents.stream.placeholder')}
         showModel={false}
         inline={pending !== null && !run ? (
           <HarnessChooser task={pending} value={harness.id} onChange={pickHarness} onCancel={() => setPending(null)} onStart={() => { setRun({ harness: harness.id, label: harness.label, task: pending }); setPending(null); }} />
         ) : undefined}
-        onSend={(t) => (run ? undefined : setPending(t))}
+        onSend={(text) => (run ? undefined : setPending(text))}
       />
     </div>
   );
@@ -1604,12 +1622,12 @@ export function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: Ag
     <div className="flex min-h-0 flex-1 flex-col">
       {isMobile && (
         <div className="border-b border-border p-2">
-          <Segmented label="Console pane" options={[{ id: 'sessions', label: 'Sessions' }, { id: 'run', label: 'Run' }, { id: 'files', label: 'Files' }] as const} value={pane} onChange={setPane} />
+          <Segmented label={t('agents.console.paneAria')} options={[{ id: 'sessions', label: t('agents.console.sessions') }, { id: 'run', label: t('agents.console.run') }, { id: 'files', label: t('agents.console.files') }] as const} value={pane} onChange={setPane} />
         </div>
       )}
       <div className="flex min-h-0 flex-1">
         {show('sessions') && (
-          <Pane title="Sessions" aside={<span className="tabular-nums text-fg-subtle">{taskList.filter((t) => !t.archived).length}</span>} className={cn(isMobile ? 'flex-1' : 'w-64 shrink-0 border-r border-border')}>
+          <Pane title={t('agents.console.sessions')} aside={<span className="tabular-nums text-fg-subtle">{taskList.filter((t) => !t.archived).length}</span>} className={cn(isMobile ? 'flex-1' : 'w-64 shrink-0 border-r border-border')}>
             <ul className="flex flex-col gap-0.5">
               {taskList.filter((t) => !t.archived).map((t) => (
                 <li key={t.id}>
@@ -1627,13 +1645,13 @@ export function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: Ag
           </Pane>
         )}
         {show('run') && (
-          <Pane title={sess ? sess.title : 'Run'} aside={sess && <span className="flex items-center gap-1.5"><TaskDot state={sess.state} /> {taskLabel(sess.state)}</span>} className="flex-1">
+          <Pane title={sess ? sess.title : t('agents.console.run')} aside={sess && <span className="flex items-center gap-1.5"><TaskDot state={sess.state} /> {taskLabel(sess.state)}</span>} className="flex-1">
             {hasRunDetail ? (
             <div className="flex flex-col gap-4 p-1">
               <TreeNode node={RUN_TREE} selected={node} onSelect={setNode} />
               <div className="flex flex-col gap-1">
-                <h3 className="px-1 text-xs font-medium text-fg-muted">Live tool calls</h3>
-                <ol aria-label="Tool calls" className="flex flex-col rounded-md bg-bg font-mono text-xs">
+                <h3 className="px-1 text-xs font-medium text-fg-muted">{t('agents.console.toolCallsHead')}</h3>
+                <ol aria-label={t('agents.console.toolCalls')} className="flex flex-col rounded-md bg-bg font-mono text-xs">
                   {TOOL_LOG.map((l) => (
                     <li key={l.id} className="flex items-center gap-2 border-b border-border px-2 py-1.5 last:border-b-0">
                       <span className="shrink-0 text-fg-subtle tabular-nums">{l.at}</span>
@@ -1654,12 +1672,12 @@ export function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: Ag
           </Pane>
         )}
         {show('files') && (
-          <Pane title="Workspace" className={cn(isMobile ? 'flex-1' : 'w-80 shrink-0 border-l border-border')}>
+          <Pane title={t('agents.console.workspace')} className={cn(isMobile ? 'flex-1' : 'w-80 shrink-0 border-l border-border')}>
             {tasks ? (
               // Live runs have no workspace file listing yet: never show the sample files (or their Download) for a real session.
               <p data-testid="console-no-files" className="px-2 py-6 text-sm text-fg-subtle">{t('agents.console.noFiles')}</p>
             ) : (<>
-            <ul aria-label="Workspace files" className="flex flex-col gap-0.5 pb-2">
+            <ul aria-label={t('agents.console.workspaceFiles')} className="flex flex-col gap-0.5 pb-2">
               {WORKSPACE.map((f) => {
                 const Icon = FILE_ICON[f.kind];
                 const [dir, name] = [f.path.slice(0, f.path.lastIndexOf('/')), f.path.slice(f.path.lastIndexOf('/') + 1)];
@@ -1679,8 +1697,8 @@ export function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: Ag
             </ul>
             <div className="flex flex-col gap-2 border-t border-border pt-2">
               <span className="truncate px-1 font-mono text-xs text-fg-subtle">{current.path}</span>
-              <pre aria-label="File preview" className="overflow-x-auto rounded-md bg-bg p-3 font-mono text-xs whitespace-pre-wrap text-fg-muted">{current.preview}</pre>
-              <Button size="sm" variant="outline" onClick={() => downloadText(current.path.split('/').pop()!, current.preview)}><Download /> Download</Button>
+              <pre aria-label={t('agents.console.filePreview')} className="overflow-x-auto rounded-md bg-bg p-3 font-mono text-xs whitespace-pre-wrap text-fg-muted">{current.preview}</pre>
+              <Button size="sm" variant="outline" onClick={() => downloadText(current.path.split('/').pop()!, current.preview)}><Download /> {t('agents.download')}</Button>
             </div>
             </>)}
           </Pane>
@@ -1689,6 +1707,8 @@ export function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: Ag
     </div>
   );
 }
+
+const SUB_PAGE_KEY = { feed: 'agents.tab.feed', tasks: 'agents.tab.tasks', outputs: 'agents.tab.outputs', access: 'agents.access.page' } as const satisfies Record<AgentTab, string>;
 
 export function AgentsSurface() {
   const t = useT();
@@ -1731,7 +1751,7 @@ export function AgentsSurface() {
   // A failed first read is not "no agent runner": show the real error in place of the sample claim.
   const previewBanner = live || !unfinished
     ? undefined
-    : backend.error ? <span role="alert" className="text-danger">{backend.error}</span> : 'Sample data: the server has no agent runner, scheduler, daily brief or notifications yet, so Approve/Deny here do nothing real. Code tasks are under Tasks.';
+    : backend.error ? <span role="alert" className="text-danger">{backend.error}</span> : t('agents.sample.banner');
 
   const header = (
     <header className="flex items-center gap-3">
@@ -1756,10 +1776,10 @@ export function AgentsSurface() {
     </header>
   );
 
-  const tabBody = (t: AgentTab) => (
+  const tabBody = (which: AgentTab) => (
     <>
       {backend.error && (live || !unfinished) && <p role="alert" className="mb-2 text-sm text-danger">{backend.error}</p>}
-      {t === 'feed' && (
+      {which === 'feed' && (
         <FeedTab
           channels={channels}
           onAddChannel={unfinished ? (c) => setCustomChannels((cs) => (cs.includes(c) ? cs : [...cs, c])) : undefined}
@@ -1773,7 +1793,7 @@ export function AgentsSurface() {
           backend={backend}
         />
       )}
-      {t === 'tasks' && (
+      {which === 'tasks' && (
         <TasksTab
           channels={channels}
           focus={focusTask}
@@ -1787,8 +1807,8 @@ export function AgentsSurface() {
           onFocusRun={onTask}
         />
       )}
-      {t === 'outputs' && <OutputsTab selected={output?.id ?? null} onOpen={(o) => { setOutput(o); openInspector('output'); }} />}
-      {t === 'access' && <AccessTab lean={!unfinished} />}
+      {which === 'outputs' && <OutputsTab selected={output?.id ?? null} onOpen={(o) => { setOutput(o); openInspector('output'); }} />}
+      {which === 'access' && <AccessTab lean={!unfinished} />}
     </>
   );
 
@@ -1797,28 +1817,28 @@ export function AgentsSurface() {
   const pageLinks = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label="Tasks, outputs and access"><MoreHorizontal /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label={t('agents.pages.aria')}><MoreHorizontal /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => go('agents', 'tasks')}><LayoutList /> Tasks</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => go('agents', 'outputs')}><FileText /> Outputs</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => go('agents', 'access')}><KeyRound /> Access & connectors</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => go('agents', 'tasks')}><LayoutList /> {t('agents.tab.tasks')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => go('agents', 'outputs')}><FileText /> {t('agents.tab.outputs')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => go('agents', 'access')}><KeyRound /> {t('agents.access.page')}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
   const subPage = mode !== 'briefing' && tab !== 'feed' && (
     <Column width="composer" className="flex flex-col gap-4 py-6">
       <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents', 'feed')}>
-        <ArrowLeft /> Back to {mode === 'stream' ? 'stream' : 'console'}
+        <ArrowLeft /> {mode === 'stream' ? t('agents.pages.backStream') : t('agents.pages.backConsole')}
       </Button>
-      <h2 className="font-display text-xl capitalize">{tab === 'access' ? 'Access & connectors' : tab}</h2>
+      <h2 className="font-display text-xl capitalize">{t(SUB_PAGE_KEY[tab])}</h2>
       {tabBody(tab)}
     </Column>
   );
 
   if (mode === 'stream') {
     return (
-      <SurfaceLayout title={t('agents.title')} preview={previewBanner} actions={<><BackgroundDots onTask={onTask} tasks={live ? liveRuns : undefined} />{pageLinks}<AgentModeMenu /></>} inspectorTitle="Run" inspector={inspector}>
+      <SurfaceLayout title={t('agents.title')} preview={previewBanner} actions={<><BackgroundDots onTask={onTask} tasks={live ? liveRuns : undefined} />{pageLinks}<AgentModeMenu /></>} inspectorTitle={t('agents.console.run')} inspector={inspector}>
         {subPage || (
           <Column width="prose" className="flex flex-col gap-6 py-8">
             <StreamView onTask={onTask} onBrowser={() => openInspector('desktop')} live={live} feedItems={liveFeedItems} onDecideApproval={backend.decideApproval} />
@@ -1830,14 +1850,14 @@ export function AgentsSurface() {
 
   if (mode === 'console') {
     return (
-      <SurfaceLayout title="Agents · Operator Console" preview={previewBanner} actions={<>{pageLinks}<AgentModeMenu /></>} bare={!subPage} inspectorTitle="Run" inspector={subPage ? inspector : undefined}>
+      <SurfaceLayout title={t('agents.console.title')} preview={previewBanner} actions={<>{pageLinks}<AgentModeMenu /></>} bare={!subPage} inspectorTitle={t('agents.console.run')} inspector={subPage ? inspector : undefined}>
         {subPage || <ConsoleView focus={focusTask} tasks={live ? liveRuns : undefined} />}
       </SurfaceLayout>
     );
   }
 
   return (
-    <SurfaceLayout title={t('agents.title')} preview={previewBanner} actions={unfinished ? <AgentModeMenu /> : undefined} inspectorTitle="Run" inspector={inspector}>
+    <SurfaceLayout title={t('agents.title')} preview={previewBanner} actions={unfinished ? <AgentModeMenu /> : undefined} inspectorTitle={t('agents.console.run')} inspector={inspector}>
       <Column width="composer" className="flex flex-col gap-6 py-8">
         {header}
         <Tabs value={tab} onValueChange={(v) => go('agents', v)}>

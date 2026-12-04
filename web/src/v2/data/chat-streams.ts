@@ -66,6 +66,9 @@ const entries = new Map<string, ChatStreamEntry>();
 const snapshots = new Map<string, ChatStreamSnapshot>();
 const listeners = new Map<string, Set<() => void>>();
 const viewers = new Map<string, number>();
+// #311: chats the server refused to save more of (413). Nothing more is saved or sent in them for the rest of
+// this page's life; the chat view offers a new chat instead. A reload forgets this, and the next save is refused again.
+const tooLong = new Set<string>();
 
 // A reload or tab close aborts every in-flight request; that is not a network failure and must not be written into the chat as one.
 let pageUnloading = false;
@@ -136,6 +139,17 @@ export function getChatStreamSnapshot(chatId: string): ChatStreamSnapshot | null
   return snapshots.get(chatId) ?? null;
 }
 
+/** #311: the server will not save more of this chat; it takes no more messages. */
+export function isChatTooLong(chatId: string): boolean {
+  return tooLong.has(chatId);
+}
+
+function markTooLong(chatId: string): void {
+  if (tooLong.has(chatId)) return;
+  tooLong.add(chatId);
+  notifyListeners(chatId);
+}
+
 export function hasChatStream(chatId: string): boolean {
   return entries.has(chatId);
 }
@@ -186,7 +200,8 @@ export function adoptChatStream(chatId: string, messages: Message[], revision: s
   emitEntry(entry);
 }
 
-/** Shared history save loop with 3-attempt revision-conflict merge. */
+/** Shared history save loop with 3-attempt revision-conflict merge. A chat the server called too long (413) is marked
+ *  so and is not saved again: every later save would send the same transcript and be refused the same way. */
 export async function runTranscriptSave(opts: {
   chatId: string;
   messages: Message[];
@@ -198,10 +213,11 @@ export async function runTranscriptSave(opts: {
 }): Promise<void> {
   let next = entriesFor(opts.messages);
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (opts.isCancelled?.()) return;
+    if (opts.isCancelled?.() || tooLong.has(opts.chatId)) return;
     const result = await saveChatHistory(opts.chatId, next, opts.getRevision());
     if (opts.isCancelled?.()) return;
     if (result.ok) { opts.setRevision(result.revision); opts.onError(null); return; }
+    if ('tooLong' in result) { opts.onError(null); markTooLong(opts.chatId); return; }
     // Another device saved first: merge (nothing either side wrote is dropped) and save that.
     opts.setRevision(result.conflict.revision);
     const merged = mergeTranscripts(result.conflict.history, next);
@@ -310,7 +326,8 @@ export async function startChatStream(opts: {
   ensurePageHideListener();
   const { chatId, home, text, turn = {} } = opts;
   // A stream in flight (its entry registered below, before any await) blocks a second send; the render-time `streaming` is stale here.
-  if (isChatStreaming(chatId)) return;
+  // #311: a chat the server will not save more of takes no more messages.
+  if (isChatStreaming(chatId) || tooLong.has(chatId)) return;
   const existingEntry = entries.get(chatId);
   const before = opts.base ?? existingEntry?.messages ?? opts.fallbackMessages;
   const variantFields = turn.variantOf?.kind === 'answer' ? answersBeforeRegenerate(turn.variantOf.user, turn.variantOf.reply)
@@ -534,7 +551,7 @@ export async function startTaskTurn(opts: {
 }): Promise<void> {
   ensurePageHideListener();
   const { chatId, projectId, text, repository } = opts;
-  if (isChatStreaming(chatId)) return;
+  if (isChatStreaming(chatId) || tooLong.has(chatId)) return;
   const existingEntry = entries.get(chatId);
   const before = opts.base ?? existingEntry?.messages ?? opts.fallbackMessages;
   const replyId = uid();
@@ -575,6 +592,7 @@ export async function startTaskTurn(opts: {
 
 /** Cancel and remove a single chat's stream/entry (used when a chat is deleted mid-stream). */
 export function cancelChatStream(chatId: string): void {
+  tooLong.delete(chatId);
   const entry = entries.get(chatId);
   const hadSnapshot = snapshots.has(chatId);
   if (entry) {
@@ -599,9 +617,10 @@ export function cancelChatStream(chatId: string): void {
 /** Clear all entries and snapshots and abort all active streams (used on sign-out, 401 and account switch). */
 export function clearChatStreams(): void {
   const active = [...entries.entries()];
-  const toNotify = new Set<string>([...entries.keys(), ...snapshots.keys()]);
+  const toNotify = new Set<string>([...entries.keys(), ...snapshots.keys(), ...tooLong]);
   entries.clear();
   snapshots.clear();
+  tooLong.clear();
   for (const [chatId, entry] of active) {
     entry.runToken = null;
     entry.streaming = false;

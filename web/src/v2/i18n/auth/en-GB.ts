@@ -57,5 +57,13 @@ export const EN_GB_AUTH = {
   "auth.accountChanged.title": "Account changed",
   "auth.accountChanged.body": "This tab belongs to another account. You signed in as someone else in another tab, so this tab can no longer be used. Reload to continue with the current account. Anything unsaved here cannot be saved under it.",
   "auth.accountChanged.reload": "Reload",
+  "auth.linkSignedIn.recoveryTitle": "Set a new password?",
+  "auth.linkSignedIn.inviteTitle": "Join with this invitation?",
+  "auth.linkSignedIn.recoveryBody": "This link sets a new password for an account. You’re signed in as {name}. Sign out to use it, or keep {name} signed in and leave the link unused.",
+  "auth.linkSignedIn.inviteBody": "This link creates a new account. You’re signed in as {name}. Sign out to use it, or keep {name} signed in and leave the link unused.",
+  "auth.linkSignedIn.signOut": "Sign out and continue",
+  "auth.linkSignedIn.signingOut": "Signing out…",
+  "auth.linkSignedIn.stay": "Keep me signed in",
+  "auth.linkSignedIn.signOutFailed": "You’re still signed in. Check your connection and try again.",
 };
 export type AuthKey = keyof typeof EN_GB_AUTH;

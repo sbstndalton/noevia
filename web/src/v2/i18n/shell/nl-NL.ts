@@ -105,6 +105,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.panel": "zijpaneel",
   "shell.workspace.loadFailed": "Je chats konden niet worden geladen.",
   "shell.workspace.changeFailed": "De wijziging is niet opgeslagen.",
+  "shell.workspace.moveTooLong": "Deze chat is te lang om te verplaatsen, dus hij blijft waar hij was. Begin daar in plaats daarvan een nieuwe chat.",
   "shell.activeTaskStatusFailed": "De status van codetaken kon nu niet worden geladen.",
   "shell.workspace.listsNotLoaded": "Je chats zijn nog niet geladen, dus deze wijziging is niet opgeslagen.",
   "shell.more.workspace": "Werkruimte",

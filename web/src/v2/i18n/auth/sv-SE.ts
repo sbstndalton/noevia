@@ -58,4 +58,12 @@ export const SV_SE_AUTH: Record<AuthKey, string> = {
   "auth.accountChanged.title": "Kontot har bytts",
   "auth.accountChanged.body": "Den här fliken tillhör ett annat konto. Du loggade in som någon annan i en annan flik, så den här fliken kan inte längre användas. Ladda om för att fortsätta med det aktuella kontot. Det som inte är sparat här kan inte sparas under det kontot.",
   "auth.accountChanged.reload": "Ladda om",
+  "auth.linkSignedIn.recoveryTitle": "Välja ett nytt lösenord?",
+  "auth.linkSignedIn.inviteTitle": "Gå med via den här inbjudan?",
+  "auth.linkSignedIn.recoveryBody": "Den här länken sätter ett nytt lösenord för ett konto. Du är inloggad som {name}. Logga ut för att använda den, eller förbli inloggad som {name} och låt länken vara oanvänd.",
+  "auth.linkSignedIn.inviteBody": "Den här länken skapar ett nytt konto. Du är inloggad som {name}. Logga ut för att använda den, eller förbli inloggad som {name} och låt länken vara oanvänd.",
+  "auth.linkSignedIn.signOut": "Logga ut och fortsätt",
+  "auth.linkSignedIn.signingOut": "Loggar ut…",
+  "auth.linkSignedIn.stay": "Förbli inloggad",
+  "auth.linkSignedIn.signOutFailed": "Du är fortfarande inloggad. Kontrollera anslutningen och försök igen.",
 };

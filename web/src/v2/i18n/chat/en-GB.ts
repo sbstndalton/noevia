@@ -289,6 +289,7 @@ export const EN_GB_CHAT = {
   "chat.engine.hintOpen": "Open the Engine page",
   "chat.loadFailed": "This chat could not be loaded.",
   "chat.saveFailed": "The chat did not save. Your next message saves it again.",
+  "chat.tooLong": "This chat is too long to save more. Start a new chat to keep going.",
   "chat.generationFailed": "Generation failed",
   "chat.taskStarting": "Starting a task…",
   "chat.taskStarted": "Started a task in **{repo}**.",

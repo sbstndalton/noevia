@@ -698,7 +698,12 @@ export const fetchVaultMirrorPreferences = () => getJson<VaultMirrorPreferences>
   .then((r) => ({ enabled: r?.enabled === true, available: r?.available === true }));
 export const saveVaultMirrorPreferences = (prefs: { enabled: boolean }) => putJson<VaultMirrorPreferences>('/api/chat-vault-mirror/preferences', prefs);
 
-export type HistorySave = { ok: true; revision: string | null } | { ok: false; conflict: { history: HistoryEntry[]; revision: string } };
+/** `tooLong` (413, noevia-rs#941): the server will not store more of this chat (its oldest entries could not be
+ *  archived, or the newest one alone is over the cap). Nothing was written, and saving again will not help. */
+export type HistorySave =
+  | { ok: true; revision: string | null }
+  | { ok: false; conflict: { history: HistoryEntry[]; revision: string } }
+  | { ok: false; tooLong: true };
 /** Save a transcript. With a base revision, a concurrent save elsewhere returns the current copy to merge. */
 /** The longest wait a busy (503) history save is retried after, whatever Retry-After asks. */
 export const HISTORY_SAVE_RETRY_CAP_MS = 10_000;
@@ -722,6 +727,7 @@ export async function saveChatHistory(chatId: string, history: HistoryEntry[], b
     await new Promise((resolve) => setTimeout(resolve, historySaveRetryDelay(res.headers.get('Retry-After'))));
     res = await post();
   }
+  if (res.status === 413) return { ok: false, tooLong: true };
   if (res.status === 409) {
     const body = await res.json();
     return { ok: false, conflict: { history: Array.isArray(body.history) ? body.history : [], revision: String(body.revision || '') } };

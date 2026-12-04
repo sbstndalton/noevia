@@ -104,6 +104,7 @@ export const EN_GB_SHELL = {
   "shell.panel": "inspector",
   "shell.workspace.loadFailed": "Could not load your chats.",
   "shell.workspace.changeFailed": "Change did not save.",
+  "shell.workspace.moveTooLong": "This chat is too long to move, so it stays where it was. Start a new chat there instead.",
   "shell.activeTaskStatusFailed": "Code task status could not be loaded right now.",
   "shell.workspace.listsNotLoaded": "Your chats have not loaded, so this change was not saved.",
   "shell.more.workspace": "Workspace",

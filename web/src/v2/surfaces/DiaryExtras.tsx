@@ -10,12 +10,12 @@ import { realUploadApi, useProjectUploads, type UploadApi } from '../data/projec
 import { fetchExtras, setUpExtras } from '../data/diary-api';
 import { deleteProjectFile, deleteProjectImage, fetchToolboxes, saveProjectConfig } from '../../shared/api';
 import { filesAfterRemoval } from '../../shared/project-files';
-import type { Project } from '../../shared/types';
+import { toolboxCopy } from '../../shared/toolbox-copy';
+import { t as sharedT } from '../../shared/i18n';
+import type { Project, Toolbox } from '../../shared/types';
 import { useT } from '../i18n';
 import '../i18n/diary';
 import '../i18n/common';
-
-type ToolBox = { id: string; label: string; description: string };
 
 /**
  * The Diary assistant's extra attachments: files and tool sets it may use besides your Diary, kept apart from your entries and
@@ -135,13 +135,13 @@ function ExtraFiles({ project, reload, api }: { project: Project; reload: () => 
 
 function ExtraTools({ project, reload }: { project: Project; reload: () => Promise<void> }) {
   const t = useT();
-  const [boxes, setBoxes] = useState<ToolBox[] | null>(null);
+  const [boxes, setBoxes] = useState<Toolbox[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     let live = true;
-    fetchToolboxes().then((r) => { if (live) setBoxes(r.toolboxes.filter((b) => !b.connector).map((b) => ({ id: b.id, label: b.label, description: b.description }))); }).catch(() => { if (live) setFailed(true); });
+    fetchToolboxes().then((r) => { if (live) setBoxes(r.toolboxes.filter((b) => !b.connector)); }).catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
   }, []);
   const current = project.toolboxes ?? ['core'];
@@ -161,12 +161,15 @@ function ExtraTools({ project, reload }: { project: Project; reload: () => Promi
       {boxes && boxes.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.ex.noToolSets')}</p>}
       {boxes && boxes.length > 0 && (
         <ul className="flex list-none flex-col gap-2">
-          {boxes.map((b) => (
-            <li key={b.id} className="flex min-w-0 items-start gap-3">
-              <Switch checked={current.includes(b.id)} disabled={busy} aria-label={b.label} onCheckedChange={() => void toggle(b.id)} />
-              <span className="flex min-w-0 flex-col"><span className="break-words text-sm text-fg">{b.label}</span><span className="break-words text-xs text-fg-subtle">{b.description}</span></span>
-            </li>
-          ))}
+          {boxes.map((b) => {
+            const copy = toolboxCopy(sharedT, b);
+            return (
+              <li key={b.id} className="flex min-w-0 items-start gap-3">
+                <Switch checked={current.includes(b.id)} disabled={busy} aria-label={copy.label} onCheckedChange={() => void toggle(b.id)} />
+                <span className="flex min-w-0 flex-col"><span className="break-words text-sm text-fg">{copy.label}</span><span className="break-words text-xs text-fg-subtle">{copy.description}</span></span>
+              </li>
+            );
+          })}
         </ul>
       )}
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}

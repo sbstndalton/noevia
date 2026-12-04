@@ -20,6 +20,7 @@ import {
   getChatStreamSnapshot,
   hasChatStream,
   isChatStreaming,
+  isChatTooLong,
   patchChatStreamReply,
   persistChatStream,
   releaseChatViewer,
@@ -65,6 +66,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const subscribe = useCallback((listener: () => void) => subscribeChatStream(chatId, listener), [chatId]);
   const getSnapshot = useCallback(() => getChatStreamSnapshot(chatId), [chatId]);
   const streamSnap = useSyncExternalStore(subscribe, getSnapshot, () => null);
+  // #311: the server will not save more of this chat, so it takes no more messages.
+  const tooLong = useSyncExternalStore(subscribe, useCallback(() => isChatTooLong(chatId), [chatId]), () => false);
 
   const messages = streamSnap ? streamSnap.messages : messagesState;
   const streaming = streamSnap ? streamSnap.streaming : false;
@@ -272,5 +275,5 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     }, [chatId, setMessages]),
   });
 
-  return { chatId, messages, loading, streaming, saveError, historyFailed, approvalsElsewhere, send, sendTask, rerunTask, stop, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting };
+  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, approvalsElsewhere, send, sendTask, rerunTask, stop, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting };
 }

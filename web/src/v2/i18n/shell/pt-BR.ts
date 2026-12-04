@@ -105,6 +105,7 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.panel": "painel lateral",
   "shell.workspace.loadFailed": "Não foi possível carregar seus chats.",
   "shell.workspace.changeFailed": "A alteração não foi salva.",
+  "shell.workspace.moveTooLong": "Este chat está longo demais para ser movido, então ele ficou onde estava. Comece um novo chat lá.",
   "shell.activeTaskStatusFailed": "Não foi possível carregar o status das tarefas de código agora.",
   "shell.workspace.listsNotLoaded": "Seus chats ainda não foram carregados, então esta alteração não foi salva.",
   "shell.more.workspace": "Espaço de trabalho",

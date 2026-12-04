@@ -26,4 +26,5 @@ export const DE_DE_COMMON: Record<CommonKey, string> = {
   "common.boundary.title": "Etwas ist schiefgelaufen",
   "common.boundary.body": "Diese Seite ist auf ein Problem gestoßen und angehalten. Gespeichertes geht nicht verloren. Lade neu, um weiterzumachen.",
   "common.boundary.reload": "Neu laden",
+  "common.preview": "Vorschau.",
 };

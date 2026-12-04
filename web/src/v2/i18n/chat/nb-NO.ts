@@ -290,6 +290,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.engine.hintOpen": "Åpne Motor-siden",
   "chat.loadFailed": "Denne chatten kunne ikke lastes.",
   "chat.saveFailed": "Chatten ble ikke lagret. Neste melding lagrer den på nytt.",
+  "chat.tooLong": "Denne chatten er for lang til å lagre mer. Start en ny chat for å fortsette.",
   "chat.generationFailed": "Genereringen mislyktes",
   "chat.taskStarting": "Starter en oppgave …",
   "chat.taskStarted": "Startet en oppgave i **{repo}**.",

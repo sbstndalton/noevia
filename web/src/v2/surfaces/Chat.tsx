@@ -13,6 +13,7 @@ import { RouteWhy } from '../components/RouteWhy';
 import { RouteBadge } from '../components/RouteBadge';
 import { RouteFallbackNote } from '../components/RouteFallbackNote';
 import { toolScopeText } from '../../shared/chat-labels';
+import { toolLabel } from '../../shared/tool-copy';
 import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
 import { t as sharedT } from '../../shared/i18n';
 import { statsLine } from '../lib/reply-stats';
@@ -58,8 +59,7 @@ import '../i18n/chat';
 import { useT, type Translate } from '../i18n';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { Badge } from '../components/ui/badge';
-import { sourceChips, webSources } from '../../shared/source-chips';
-import { parseSearchResults } from '../../shared/search-results';
+import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi, type UiEvent } from '../genui/Renderer';
 import type { Message, Project, ToolCallView } from '../../shared/types';
 
@@ -138,13 +138,29 @@ function ProvenanceNotes({ provenance }: { provenance: ToolCallView['provenance'
   );
 }
 
-/** web#307: a web search's result reads as the pages it found, each a link a phone can open; the raw text stays one tap away. Any other
- *  result is the raw text, as before. */
-function ToolResult({ result }: { result: string }) {
+/** web#307: the addresses in a public read's result, as links a phone can open (new tab, no opener, http(s) only, the same rule as the
+ *  Sources row). Each keeps its place in the text and wraps with it; on a phone its hit area grows to 44 px (`phone:tap`) without moving the lines. */
+function LinkedText({ text }: { text: string }) {
+  return (
+    <>
+      {linkParts(text).map((p, i) => p.href
+        ? <a key={i} href={p.href} target="_blank" rel="noopener noreferrer" data-tool-link data-tap="own"
+            className="phone:tap break-all underline underline-offset-2 hover:text-fg">{p.text}</a>
+        : p.text)}
+    </>
+  );
+}
+
+/** web#307: a public read's result shows its addresses as links: a web search's JSON as the pages it found, the raw text (indented) one tap
+ *  away and linked too; any other public result as its text with linked addresses. Every other tool's result stays plain text, since a
+ *  private tool may name internal addresses (the Sources row's rule). */
+function ToolResult({ call, result }: { call: ToolCallView; result: string }) {
   const t = useT();
-  const pages = parseSearchResults(result);
+  const linkable = publicRead(call);
+  const pages = linkable ? parseSearchResults(result) : null;
   const [raw, setRaw] = useState(false);
-  const rawText = <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg">{result}</pre>;
+  const text = linkable ? readableResult(result) : result;
+  const rawText = <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg">{linkable ? <LinkedText text={text} /> : text}</pre>;
   if (!pages) return rawText;
   return (
     <div className="mt-2 flex flex-col gap-1.5">
@@ -185,13 +201,13 @@ export function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide
             <Collapsible>
               <CollapsibleTrigger className="group/tool flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-fg-muted hover:text-fg">
                 <Wrench className="size-3.5 shrink-0" strokeWidth={1.75} />
-                <span className="min-w-0 flex-1 truncate font-mono text-xs">{c.name}{c.target ? ` · ${c.target}` : ''}</span>
+                <span className="min-w-0 flex-1 truncate text-xs" title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${c.target}` : ''}</span>
                 <span className={cn('shrink-0 text-xs', c.status === 'pending' ? 'text-warning' : 'text-fg-subtle')}>{t(TOOL_STATUS[c.status ?? 'done'])}</span>
                 <ChevronRight className="size-3.5 shrink-0 transition-transform duration-fast group-data-[state=open]/tool:rotate-90" />
               </CollapsibleTrigger>
               <CollapsibleContent className="border-t border-border px-2.5 py-2">
                 {c.args && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg-muted">{c.args}</pre>}
-                {c.result && <ToolResult result={c.result} />}
+                {c.result && <ToolResult call={c} result={c.result} />}
               </CollapsibleContent>
             </Collapsible>
             {stoppedInFlightPageSave && (
@@ -671,10 +687,16 @@ export function ChatSurface() {
               </div>
             )}
           </div>
-          {chat.saveError && <p role="status" className="px-4 pb-1 text-center text-xs text-danger">{chat.saveError}</p>}
+          {chat.tooLong ? (
+            // #311: the server will not save more of this chat. Not an error: the chat is kept; the next message goes to a new chat (same project).
+            <div role="status" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 px-4 pb-2 text-center text-sm text-fg-muted">
+              <p>{t('chat.tooLong')}</p>
+              <Button size="sm" variant="secondary" onClick={() => startNewSession(mode)}>{t('chat.startNew')}</Button>
+            </div>
+          ) : chat.saveError && <p role="status" className="px-4 pb-1 text-center text-xs text-danger">{chat.saveError}</p>}
           <Column width="composer" className="pb-4 print:hidden">
-            {/* A chat whose history did not load cannot take a message: inert, so nothing typed here is sent and lost. The error above says why. */}
-            <div inert={chat.historyFailed} className={chat.historyFailed ? 'opacity-50' : undefined}>
+            {/* A chat whose history did not load, or that is too long to save more of, cannot take a message: inert, so nothing typed here is sent and lost. The line above says why. */}
+            <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
               <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
             </div>
           </Column>

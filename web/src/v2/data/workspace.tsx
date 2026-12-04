@@ -45,6 +45,10 @@ export function useWorkspace(): WorkspaceState {
 
 const listKey = (projectId: string | null) => (projectId === null ? 'free' : `project:${projectId}`);
 
+const changeFailed = (e: unknown) => (e instanceof Error ? `${t('shell.workspace.changeFailed')} ${e.message}` : t('shell.workspace.changeFailed'));
+/** 413 (noevia-rs#941): the chat's transcript is over the size cap, so the server will not move it. Trying again will not help. */
+const moveFailed = (e: unknown) => ((e as { status?: unknown } | null)?.status === 413 ? t('shell.workspace.moveTooLong') : changeFailed(e));
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [freeChats, setFreeChats] = useState<ChatMeta[]>([]);
@@ -109,9 +113,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (saved.length !== next.length) await refresh();
   };
 
-  const run = (projectId: string | null, task: () => Promise<void>) =>
+  const run = (projectId: string | null, task: () => Promise<void>, describe: (e: unknown) => string = changeFailed) =>
     enqueueKeyed(queue.current, listKey(projectId), async () => {
-      try { await task(); } catch (e) { setError(e instanceof Error ? `${t('shell.workspace.changeFailed')} ${e.message}` : t('shell.workspace.changeFailed')); throw e; }
+      try { await task(); } catch (e) { setError(describe(e)); throw e; }
     });
 
   // Waits for the first read that succeeds (ours or a newer one that supersedes it); a failed read refuses the write.
@@ -152,10 +156,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  // Nothing moves on screen until the server agrees, so a refused move leaves the chat where it was.
   const moveChat = useCallback((chat: ChatRow, projectId: string | null) => run(chat.projectId, async () => {
     await moveChatToProject(chat.id, projectId);
     await refresh();
-  }), [refresh]);
+  }, moveFailed), [refresh]);
 
   const acceptFrame = useCallback((chat: { id: string; projectId: string | null }, frame: ChatFrame, targetProjectId: string | null) => enqueueKeyed(queue.current, listKey(chat.projectId), async () => {
     await moveChatToProject(chat.id, targetProjectId, frame);

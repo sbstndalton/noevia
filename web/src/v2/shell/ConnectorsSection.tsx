@@ -80,7 +80,7 @@ function ToolPermissions({ tools, busy, onSet }: { tools: ConnTool[]; busy: bool
             </div>
             {g.tools.map((t) => (
               <div key={t.name} className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-1.5">
-                <span className="min-w-0 flex-1 truncate text-sm text-fg">{t.label}</span>
+                <span className="min-w-0 flex-1 truncate text-sm text-fg" title={t.name}>{t.label}</span>
                 <ModeControl tool={t} busy={busy} onChange={(m) => onSet([t.name], m)} />
               </div>
             ))}

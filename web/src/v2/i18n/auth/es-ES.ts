@@ -58,4 +58,12 @@ export const ES_ES_AUTH: Record<AuthKey, string> = {
   "auth.accountChanged.title": "Cuenta cambiada",
   "auth.accountChanged.body": "Esta pestaña pertenece a otra cuenta. Iniciaste sesión como otra persona en otra pestaña, así que esta ya no se puede usar. Recarga para continuar con la cuenta actual. Lo que no esté guardado aquí no se puede guardar en ella.",
   "auth.accountChanged.reload": "Recargar",
+  "auth.linkSignedIn.recoveryTitle": "¿Elegir una contraseña nueva?",
+  "auth.linkSignedIn.inviteTitle": "¿Unirte con esta invitación?",
+  "auth.linkSignedIn.recoveryBody": "Este enlace pone una contraseña nueva a una cuenta. Has iniciado sesión como {name}. Cierra sesión para usarlo, o sigue como {name} y deja el enlace sin usar.",
+  "auth.linkSignedIn.inviteBody": "Este enlace crea una cuenta nueva. Has iniciado sesión como {name}. Cierra sesión para usarlo, o sigue como {name} y deja el enlace sin usar.",
+  "auth.linkSignedIn.signOut": "Cerrar sesión y continuar",
+  "auth.linkSignedIn.signingOut": "Cerrando sesión…",
+  "auth.linkSignedIn.stay": "Mantener la sesión iniciada",
+  "auth.linkSignedIn.signOutFailed": "Sigues con la sesión iniciada. Comprueba tu conexión y vuelve a intentarlo.",
 };

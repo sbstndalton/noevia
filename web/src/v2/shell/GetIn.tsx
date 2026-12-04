@@ -35,6 +35,28 @@ export function AccountChangedScreen() {
   );
 }
 
+/** A recovery or invitation link opened in a browser that is already signed in. The link is for someone signed out: signing out
+ *  keeps it and goes on to its form; staying signed in lets it go. Nothing is sent with the link before the person chooses. */
+export function LinkWhileSignedInScreen({ kind, name, onSignOut, onStay }: { kind: 'invite' | 'recovery'; name: string; onSignOut: () => Promise<void>; onStay: () => void }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const signOut = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setFailed(false);
+    try { await onSignOut(); } catch { setFailed(true); setBusy(false); }
+  };
+  return (
+    <GetInCard title={t(kind === 'recovery' ? 'auth.linkSignedIn.recoveryTitle' : 'auth.linkSignedIn.inviteTitle')} onSubmit={(e) => void signOut(e)}>
+      <p className="text-sm text-fg-muted">{t(kind === 'recovery' ? 'auth.linkSignedIn.recoveryBody' : 'auth.linkSignedIn.inviteBody', { name })}</p>
+      {failed && <p role="alert" className="text-sm text-danger">{t('auth.linkSignedIn.signOutFailed')}</p>}
+      <Button type="submit" variant="brand" disabled={busy}>{busy ? t('auth.linkSignedIn.signingOut') : t('auth.linkSignedIn.signOut')}</Button>
+      <Button type="button" variant="link" size="sm" disabled={busy} onClick={onStay}>{t('auth.linkSignedIn.stay')}</Button>
+    </GetInCard>
+  );
+}
+
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <label className="flex flex-col gap-1.5 text-sm">

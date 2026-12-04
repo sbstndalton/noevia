@@ -8,6 +8,8 @@ import { plainError } from './errors';
 import '../i18n/account';
 import { t, tPlural } from '../i18n';
 import { formatCount } from '../i18n/format';
+import { t as sharedT } from '../../shared/i18n';
+import { toolLabel } from '../../shared/tool-copy';
 
 // ---------- Nextcloud and storage ----------
 
@@ -76,7 +78,10 @@ export const modeWords = (m: ToolMode): string => t(m === 'allow' ? 'account.con
 /** Writes always ask: a write cannot be allowed outright (classic disables that choice and says why). */
 export const modesFor = (write: boolean): ToolMode[] => (write ? ['ask', 'block'] : ['allow', 'ask', 'block']);
 
-export function groupTools(tools: ConnTool[], query = ''): { id: 'read' | 'write'; title: string; tools: ConnTool[] }[] {
+/** Each tool is named from the catalogue by its id (#326), the server's label only for an id this build does not word;
+ *  the search matches that name and the raw id. */
+export function groupTools(all: ConnTool[], query = ''): { id: 'read' | 'write'; title: string; tools: ConnTool[] }[] {
+  const tools = all.map((tool) => ({ ...tool, label: toolLabel(sharedT, tool.name, { label: tool.label }) }));
   const q = query.trim().toLowerCase();
   const hit = (t: ConnTool) => !q || `${t.label} ${t.name}`.toLowerCase().includes(q);
   return [

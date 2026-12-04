@@ -344,6 +344,9 @@ function slotValidate(eff, changed, force) {
 }
 
 const state = {
+  // Recovery links made in Settings > Members that are not used yet, and the passwords set with them (person id → password).
+  recoveryLinks: new Set(),
+  resetPasswords: {},
   signedIn: false,
   freeChats: [
     { id: 'qa-c1', title: 'QA V2 KV offload notes', preview: 'hello', updatedAt: now - 12 * 60000, pinned: true },
@@ -524,6 +527,19 @@ const state = {
 // and every /api/projects/specialist-* route answers 404 (see the check before the project routes), so the stub keeps no project for it.
 state.history['specialist-chat-asst-writer'] = [{ role: 'user', content: 'QA: please tidy my notes.' }, { role: 'assistant', content: 'Synthetic answer: done, the notes are tidier now.', model: 'Synthetic-27B' }];
 
+// QA_TOO_LONG=1 (#311, #324): a saved chat the server will not save more of, or move. Its history saves and moves are refused
+// with 413 and the server's own words (noevia-rs#941 transcript::TOO_LONG); `tooLongSaves` and `tooLongMoves` count them for the checks.
+const TOO_LONG_CHAT = process.env.QA_TOO_LONG === '1' ? 'qa-too-long' : null;
+let tooLongSaves = 0;
+let tooLongMoves = 0;
+if (TOO_LONG_CHAT) {
+  state.freeChats.push({ id: TOO_LONG_CHAT, title: 'QA V2 very long chat', preview: 'long', updatedAt: now - 20 * 60000 });
+  state.history[TOO_LONG_CHAT] = [
+    { role: 'user', content: 'QA: keep a running log of the garden.' },
+    { role: 'assistant', content: 'Synthetic answer: the garden log is up to date.', model: 'Synthetic-27B' },
+  ];
+}
+
 // QA_HARNESSES=1 (#291): a saved chat whose replies keep who answered and the busy notice, as Backend PR2 saves them.
 if (HARNESSES_ON) {
   state.freeChats.push({ id: 'qa-disclosure', title: 'QA V2 saved cloud answer', preview: 'cloud', updatedAt: now - 30 * 60000 });
@@ -591,6 +607,25 @@ function streamReply(res, text, opts = {}) {
     send({ type: 'telemetry', phase: 'streaming', model: 'Synthetic-27B', timeToFirstToken: 0.42 });
   }
   send({ type: 'reasoning', text: opts.md ? 'Plan:\n\n1. **Compare** the two options\n2. Pick `f16` KV\n\n- note one\n- note two' : 'Synthetic reasoning for the QA reply.' });
+  if (opts.web307) {
+    // web#307: a prefetched web search as noevia-rs streams it (crates/chat-turn/src/native/mod.rs prefetch: a "Searching…" status, the
+    // call at index 0, its result: the shortening note, then the search JSON). 'public' adds `public: true` as the gate's own path does (and
+    // as noevia-rs#936 asks of the prefetch), plus a public read with plain text and a private read; 'prefetch' is the shape main sends today.
+    const pub = opts.web307 === 'public';
+    send({ type: 'status', text: 'Searching\u2026', phase: 'searching' });
+    send({ type: 'tool', index: 0, name: 'tavily_search', args: '{"query":"latest Node.js LTS release"}' });
+    send({ type: 'tool_result', index: 0, name: 'tavily_search', ...(pub ? { public: true } : {}), text: '[compacted: empty fields removed and long values shortened.] ' + JSON.stringify({ query: 'latest Node.js LTS release', results: [
+      { url: 'https://www.herodevs.com/blog-posts/node-js-end-of-life-dates-you-should-be-aware-of', title: 'Node.js Versions, EOL Dates and Support Timeline', content: 'Node.js 26 is the Active LTS line.' },
+      { url: 'https://nodejs.org/en/about/previous-releases', title: 'Node.js previous releases', content: 'Release schedule' },
+      { url: 'javascript:alert(1)', title: 'QA not a page' },
+    ] }) });
+    if (pub) {
+      send({ type: 'tool', index: 1, name: 'wikipedia_search', args: '{"q":"Node.js"}' });
+      send({ type: 'tool_result', index: 1, name: 'wikipedia_search', public: true, text: 'Node.js is a JavaScript runtime (https://en.wikipedia.org/wiki/Node.js). Release notes: https://nodejs.org/en/blog/release/v26.0.0-with-a-long-path-segment-that-must-wrap-on-a-phone.' });
+      send({ type: 'tool', index: 2, name: 'diary_read_month', args: '{"month":"2026-11"}' });
+      send({ type: 'tool_result', index: 2, name: 'diary_read_month', text: 'QA entries: http://nas.local/diary/2026-11' });
+    }
+  }
   if (opts.tool) {
     send({ type: 'tool', index: 0, name: 'web_search', args: '{"q":"QA synthetic"}' });
     send({ type: 'tool_result', index: 0, name: 'web_search', text: 'Synthetic search result.', public: true });
@@ -666,15 +701,25 @@ http.createServer(async (req, res) => {
   if (p === '/api/auth/session') return state.signedIn ? json({ user: USER }) : json({ error: 'not signed in' }, 401);
   if (p === '/api/auth/login/password') {
     if (ACCOUNTS[b.username] && b.password === 'qa-v2-password') { USER = ACCOUNTS[b.username]; state.signedIn = true; return json({ user: USER }); }
+    // A person whose password was set with an administrator's recovery link signs in with that password (qa/v2-recovery-link.cjs).
+    const reset = state.people.find((x) => x.username === b.username && state.resetPasswords[x.id] && state.resetPasswords[x.id] === b.password);
+    if (reset) { USER = { ...reset, diaryEnabled: true, onboarded: true }; state.signedIn = true; return json({ user: USER }); }
     return json({ error: 'Wrong username or password.' }, 401);
   }
-  // Get-in links (v2 B5/B6): open /ui-v2.html?invite=qa-invite or ?recovery=qa-recover; any other token is refused as expired.
+  // Get-in links (v2 B5/B6): open /ui-v2.html?invite=qa-invite or ?recovery=qa-recover; any other token is refused as expired. A link made in
+  // Settings > Members (qa-recover-<person id>) works once and sets that person's password.
   if (p === '/api/auth/invitations/accept') {
     if (b.token === 'qa-invite' && b.username && String(b.password || '').length >= 12) { state.signedIn = true; USER.username = b.username; USER.displayName = b.displayName || b.username; return json({ user: USER }); }
     return json({ error: b.token === 'qa-invite' ? 'Choose a password with at least 12 characters.' : 'That invitation is no longer valid.' }, 400);
   }
   if (p === '/api/auth/recovery/complete') {
     if (b.token === 'qa-recover' && String(b.password || '').length >= 12) return json({ ok: true });
+    const made = /^qa-recover-(.+)$/.exec(String(b.token || ''));
+    if (made && state.recoveryLinks.has(b.token) && String(b.password || '').length >= 12) {
+      state.recoveryLinks.delete(b.token);
+      state.resetPasswords[made[1]] = b.password;
+      return json({ ok: true });
+    }
     return json({ error: 'That recovery link is no longer valid.' }, 400);
   }
   if (p === '/api/auth/logout') { state.signedIn = false; return json({ ok: true }); }
@@ -768,6 +813,7 @@ http.createServer(async (req, res) => {
   if ((m = /^\/api\/freechats\/([^/]+)$/.exec(p))) { state.freeChats = state.freeChats.filter((c) => c.id !== m[1]); return json({ ok: true }); }
   if ((m = /^\/api\/chats\/([^/]+)\/move$/.exec(p))) {
     const id = m[1];
+    if (id === TOO_LONG_CHAT) { tooLongMoves++; return json({ error: 'this chat is too long, start a new chat' }, 413); }
     let meta = state.freeChats.find((c) => c.id === id);
     state.freeChats = state.freeChats.filter((c) => c.id !== id);
     for (const pr of state.projects) { meta = meta || pr.chats.find((c) => c.id === id); pr.chats = pr.chats.filter((c) => c.id !== id); }
@@ -777,9 +823,11 @@ http.createServer(async (req, res) => {
   }
   if ((m = /^\/api\/chats\/([^/]+)\/history$/.exec(p))) {
     if (req.method === 'GET') return json({ history: state.history[m[1]] || [], revision: state.revision[m[1]] || 'r0' });
+    if (m[1] === TOO_LONG_CHAT) { tooLongSaves++; return json({ error: 'this chat is too long, start a new chat' }, 413); }
     state.history[m[1]] = b.history; state.revision[m[1]] = `r${Date.now()}`;
     return json({ ok: true, revision: state.revision[m[1]] });
   }
+  if (p === '/api/qa-too-long-saves') return json({ saves: tooLongSaves, moves: tooLongMoves });
   if ((m = /^\/api\/chats\/([^/]+)\/export$/.exec(p))) { res.writeHead(200, { 'content-type': 'text/markdown', 'content-disposition': 'attachment; filename="qa-chat.md"' }); return res.end('# QA chat\n'); }
   if (p === '/api/chats/search') return json({ chats: (url.searchParams.get('q') || '').includes('kv') ? ['qa-c1'] : [], truncated: false });
   // G13/G14 admin routes. A member is refused with 403, as the real server does.
@@ -787,7 +835,7 @@ http.createServer(async (req, res) => {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     if (p === '/api/admin/users' && req.method === 'GET') return json({ users: state.people });
     if (p === '/api/admin/invitations' && req.method === 'POST') return json({ token: `qa-invite-${Date.now()}`, expiresAt: Date.now() + 86400000 });
-    if ((m = /^\/api\/admin\/users\/([^/]+)\/recovery$/.exec(p)) && req.method === 'POST') return json({ token: `qa-recover-${m[1]}`, expiresAt: Date.now() + 3600000 });
+    if ((m = /^\/api\/admin\/users\/([^/]+)\/recovery$/.exec(p)) && req.method === 'POST') { state.recoveryLinks.add(`qa-recover-${m[1]}`); return json({ token: `qa-recover-${m[1]}`, expiresAt: Date.now() + 3600000 }); }
     if ((m = /^\/api\/admin\/users\/([^/]+)\/disabled$/.exec(p)) && req.method === 'PUT') { const u = state.people.find((x) => x.id === m[1]); if (!u) return json({ error: 'No such person.' }, 404); u.disabled = !!b.disabled; return json({ ok: true }); }
     if ((m = /^\/api\/admin\/users\/([^/]+)$/.exec(p)) && req.method === 'DELETE') {
       const u = state.people.find((x) => x.id === m[1]);
@@ -866,6 +914,7 @@ http.createServer(async (req, res) => {
     if (uiKind && UI_FIXTURES[uiKind[1]]) return streamReply(res, `Here is the ${uiKind[1]} preview.`, { ui: { uiId: `ui-${state.chatCalls}-${uiKind[1]}`, spec: UI_FIXTURES[uiKind[1]] } });
     if (HARNESSES_ON && msg.includes('cloud-answer')) return streamReply(res, 'A synthetic reply that a cloud account answered.', { answeredBy: { kind: 'cloud', label: 'QA cloud account' } });
     if (HARNESSES_ON && msg.includes('busy-lane')) return streamReply(res, 'A synthetic reply from the quick lane while the usual one was busy.', { overflow: { busyWith: 'image_gen', label: 'QA quick lane' } });
+    if (msg.includes('web307')) return streamReply(res, 'Node.js 26 is the current LTS line.', { web307: msg.includes('prefetch') ? 'prefetch' : 'public' });
     if (msg.includes('review-events')) return streamReply(res, 'A reply with its routing and scope lines.', { review: true });
     if (msg.includes('markdown')) return streamReply(res, MD_REPLY, { md: true, slow: true });
     if (msg.includes('cut')) return streamReply(res, 'This synthetic reply is cut off before', { cut: true });

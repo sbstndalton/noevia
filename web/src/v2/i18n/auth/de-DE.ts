@@ -58,4 +58,12 @@ export const DE_DE_AUTH: Record<AuthKey, string> = {
   "auth.accountChanged.title": "Konto gewechselt",
   "auth.accountChanged.body": "Dieser Tab gehört zu einem anderen Konto. Du hast dich in einem anderen Tab als jemand anderes angemeldet, deshalb kann dieser Tab nicht mehr benutzt werden. Lade neu, um mit dem aktuellen Konto weiterzumachen. Nicht Gespeichertes kann hier nicht unter diesem Konto gesichert werden.",
   "auth.accountChanged.reload": "Neu laden",
+  "auth.linkSignedIn.recoveryTitle": "Neues Passwort festlegen?",
+  "auth.linkSignedIn.inviteTitle": "Mit dieser Einladung beitreten?",
+  "auth.linkSignedIn.recoveryBody": "Dieser Link legt ein neues Passwort für ein Konto fest. Du bist als {name} angemeldet. Melde dich ab, um ihn zu nutzen, oder bleib als {name} angemeldet und lass den Link ungenutzt.",
+  "auth.linkSignedIn.inviteBody": "Dieser Link erstellt ein neues Konto. Du bist als {name} angemeldet. Melde dich ab, um ihn zu nutzen, oder bleib als {name} angemeldet und lass den Link ungenutzt.",
+  "auth.linkSignedIn.signOut": "Abmelden und weiter",
+  "auth.linkSignedIn.signingOut": "Abmelden…",
+  "auth.linkSignedIn.stay": "Angemeldet bleiben",
+  "auth.linkSignedIn.signOutFailed": "Du bist noch angemeldet. Prüfe deine Verbindung und versuche es erneut.",
 };

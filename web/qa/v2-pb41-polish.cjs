@@ -205,14 +205,14 @@ async function runViewport(browser, opts) {
     check((await sources.locator('a[data-web-source]').allInnerTexts()).join(',') === 'nodejs.org,example.org', `${tag}: R5-3 Sources lists the two sites`);
     check(!(await sources.innerText()).includes('search_tool'), `${tag}: R5-3 no tool name in the Sources row`);
     // web#307: the opened search card lists its pages as links a thumb can open, the raw JSON one tap away.
-    await tap(p.locator('ul[aria-label="Tools used"] button', { hasText: 'search_tool' }).last());
+    await tap(p.locator('ul[aria-label="Tools used"] button', { hasText: 'Search tool' }).last());
     const page = p.locator('a[data-tool-page]').first();
     await page.waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined); // the check below reports a card without links
     const pageLinks = await p.locator('a[data-tool-page]').evaluateAll((els) => els.map((e) => ({ href: e.getAttribute('href'), h: Math.round(e.getBoundingClientRect().height) })));
     check(pageLinks.length === 2 && pageLinks[0].href === 'https://nodejs.org/en/about/previous-releases', `${tag}: web#307 the search card lists 2 page links (${pageLinks.map((x) => x.href).join(', ')})`);
     if (phone) check(pageLinks.length > 0 && pageLinks.every((x) => x.h >= 44), `${tag}: web#307 each page link is a 44 px tap target (${pageLinks.map((x) => x.h).join('/') || 'no links'} px)`);
     if (pageLinks.length) { await page.scrollIntoViewIfNeeded(); await shot(p, `web307-search-card-${tag}`); } // no link to scroll to is already a failed check above
-    await tap(p.locator('ul[aria-label="Tools used"] button', { hasText: 'search_tool' }).last());
+    await tap(p.locator('ul[aria-label="Tools used"] button', { hasText: 'Search tool' }).last());
     const chip = await sources.locator('a[data-web-source]').first().evaluate((el) => { const r = el.getBoundingClientRect(); const a = getComputedStyle(el, '::after'); return { h: r.height, hitH: a.content === 'none' ? r.height : parseFloat(a.height) }; });
     check(chip.h <= 28, `${tag}: R5-3 a source chip stays chip-sized (${chip.h}px)`);
     if (tag.endsWith('390')) check(chip.hitH >= 44, `${tag}: R5-3 a source chip's hit area is at least 44px on a phone (${chip.hitH}px)`);

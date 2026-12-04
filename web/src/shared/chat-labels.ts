@@ -3,6 +3,7 @@
 // read it), and this puts the interface language on it when it is drawn. Pure and free of React.
 import type { MessageKey } from './i18n/core';
 import { toolboxCopy } from './toolbox-copy';
+import { toolLabel } from './tool-copy';
 import { LEGACY_CODE_TASK_SENDER } from './legacy-wire-names';
 
 type Translator = (key: MessageKey, params?: Record<string, string | number>) => string;
@@ -134,8 +135,8 @@ export function pausedNoteText(t: Translator & { plural: (key: string, count: nu
   const count = formatCount(pause.applied);
   if (pause.reason === 'declined') {
     // #666: the person declined a write, so the reply ended with no model text. Tool names are
-    // shown as the card showed them.
-    const tools = (pause.declined || []).join(', ');
+    // shown as the card showed them (#326: the tool's label, never its raw id).
+    const tools = (pause.declined || []).map((name) => toolLabel(t, name)).join(', ');
     // No tool name to show (a malformed event or saved entry): the same facts in general words.
     if (!tools) return pause.applied > 0 ? t.plural('chat.paused.stoppedApplied', pause.applied, { count }) : t('chat.paused.declinedNone');
     return pause.applied > 0 ? t.plural('chat.paused.declinedApplied', pause.applied, { count, tools }) : t('chat.paused.declined', { tools });

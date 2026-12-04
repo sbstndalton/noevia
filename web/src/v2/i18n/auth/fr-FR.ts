@@ -58,4 +58,12 @@ export const FR_FR_AUTH: Record<AuthKey, string> = {
   "auth.accountChanged.title": "Compte changé",
   "auth.accountChanged.body": "Cet onglet appartient à un autre compte. Vous vous êtes connecté sous un autre nom dans un autre onglet, donc celui-ci ne peut plus servir. Rechargez pour continuer avec le compte actuel. Ce qui n’est pas enregistré ici ne peut pas l’être sous ce compte.",
   "auth.accountChanged.reload": "Recharger",
+  "auth.linkSignedIn.recoveryTitle": "Choisir un nouveau mot de passe ?",
+  "auth.linkSignedIn.inviteTitle": "Rejoindre avec cette invitation ?",
+  "auth.linkSignedIn.recoveryBody": "Ce lien définit un nouveau mot de passe pour un compte. Vous êtes connecté en tant que {name}. Déconnectez-vous pour l’utiliser, ou restez connecté en tant que {name} sans utiliser le lien.",
+  "auth.linkSignedIn.inviteBody": "Ce lien crée un nouveau compte. Vous êtes connecté en tant que {name}. Déconnectez-vous pour l’utiliser, ou restez connecté en tant que {name} sans utiliser le lien.",
+  "auth.linkSignedIn.signOut": "Se déconnecter et continuer",
+  "auth.linkSignedIn.signingOut": "Déconnexion…",
+  "auth.linkSignedIn.stay": "Rester connecté",
+  "auth.linkSignedIn.signOutFailed": "Vous êtes toujours connecté. Vérifiez votre connexion et réessayez.",
 };

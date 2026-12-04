@@ -105,6 +105,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.panel": "sidepanel",
   "shell.workspace.loadFailed": "Chattene dine kunne ikke lastes.",
   "shell.workspace.changeFailed": "Endringen ble ikke lagret.",
+  "shell.workspace.moveTooLong": "Denne chatten er for lang til å flyttes, så den blir der den var. Start heller en ny chat der.",
   "shell.activeTaskStatusFailed": "Status for kodeoppgaver kunne ikke lastes akkurat nå.",
   "shell.workspace.listsNotLoaded": "Chattene dine er ikke lastet inn, så endringen ble ikke lagret.",
   "shell.more.workspace": "Arbeidsområde",

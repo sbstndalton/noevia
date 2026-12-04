@@ -1,6 +1,9 @@
 // The composer's tool catalogue (#237). Pure: filtering, ordering and which boxes a turn adds,
 // tested in tests/client/tool-catalogue.test.cjs. The server's /api/toolboxes/permitted is the source
 // of the boxes; nothing here can make an unavailable tool available.
+import type { MessageKey } from './i18n/core';
+import { isInAppBox, toolboxCopy } from './toolbox-copy';
+import { toolLabel } from './tool-copy';
 
 export type ToolPermission = 'allowed' | 'needs-approval' | 'unavailable';
 export interface PermittedTool { name: string; description: string; write: boolean; permission: ToolPermission; reason: string | null; reasonCode?: string | null }
@@ -22,15 +25,18 @@ const words = (q: string) => q.toLowerCase().split(/\s+/).map(w => w.replace(/^[
  * query against the label, name, description or box. Unavailable rows sort after usable ones
  * but stay visible, so the permission boundary is shown rather than hidden.
  */
-export function filterCatalogue(boxes: PermittedBox[], query: string): CatalogueEntry[] {
+export function filterCatalogue(boxes: PermittedBox[], query: string, translate: (key: MessageKey) => string): CatalogueEntry[] {
   const q = words(query);
   const rows: CatalogueEntry[] = [];
   for (const box of boxes) {
     const boxPermission: ToolPermission = box.state === 'available' ? (box.tools.some(t => t.permission === 'allowed') ? 'allowed' : box.tools.some(t => t.permission === 'needs-approval') ? 'needs-approval' : 'unavailable') : 'unavailable';
-    rows.push({ key: `box:${box.id}`, kind: 'box', boxId: box.id, boxLabel: box.label, name: box.id, label: box.label,
+    // #326: rows carry the words a person sees (the box and tool labels); `name` keeps the raw id, so both match.
+    const boxLabel = toolboxCopy(translate, box).label;
+    const inApp = isInAppBox(box);
+    rows.push({ key: `box:${box.id}`, kind: 'box', boxId: box.id, boxLabel, name: box.id, label: boxLabel,
       description: box.description, permission: boxPermission, reason: box.reason, active: box.active });
-    for (const tool of box.tools) rows.push({ key: `tool:${box.id}:${tool.name}`, kind: 'tool', boxId: box.id, boxLabel: box.label,
-      name: tool.name, label: tool.name, description: tool.description, permission: tool.permission, reason: tool.reason, active: box.active });
+    for (const tool of box.tools) rows.push({ key: `tool:${box.id}:${tool.name}`, kind: 'tool', boxId: box.id, boxLabel,
+      name: tool.name, label: toolLabel(translate, tool.name, { inApp }), description: tool.description, permission: tool.permission, reason: tool.reason, active: box.active });
   }
   const hit = (row: CatalogueEntry) => {
     const hay = `${row.label} ${row.name} ${row.description} ${row.boxLabel}`.toLowerCase();

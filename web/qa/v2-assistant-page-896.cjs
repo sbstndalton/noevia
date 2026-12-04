@@ -2,6 +2,7 @@
 // Playwright check + screenshots for noevia-rs#896: an Assistant's page loads without "Could not load chats". The stub answers every
 // /api/projects/specialist-* route with 404 {"error":"no such project"}, as the real server does for an assistant's hidden backing project
 // (sbstndalton/noevia#2446), so the page must make no such request. Light and dark, at 1280x800 and 390x844 (touch).
+// web#319: its Settings' toolbox list shows no "Nextcloud" name.
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
@@ -71,6 +72,17 @@ async function run(browser, { width, height, scheme, touch }) {
   check(await p.locator('main [role="alert"]').count() === 0, `${tag}: no error alert on the Assistant page`);
   check(await p.locator('textarea[aria-label="Message"]').isVisible(), `${tag}: the message box is there`);
   await shot(p, `assistant-${tag}`);
+  // web#319: the settings' toolbox list names built-in boxes from the catalogue ("Files"), never the server's retired "Nextcloud …" label.
+  await p.getByRole('button', { name: 'Settings for Writer' }).click();
+  const tools = p.locator('[role="dialog"] fieldset', { hasText: 'Tools it may use' });
+  await tools.locator('button[role="switch"]').first().waitFor({ state: 'visible', timeout: 10000 });
+  const toolText = await tools.innerText();
+  check(!/Nextcloud/.test(toolText), `${tag}: the assistant toolbox list has no "Nextcloud" (${toolText.replace(/\s+/g, ' ').slice(0, 160)})`);
+  check(await tools.locator('button[role="switch"][aria-label="Files"]').count() === 1, `${tag}: the files box is named "Files"`);
+  await tools.scrollIntoViewIfNeeded();
+  await shot(p, `assistant-settings-tools-${tag}`);
+  await p.keyboard.press('Escape');
+  await p.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 5000 });
   await open.click();
   await p.waitForFunction(() => window.location.hash === '#/chat/specialist-chat-asst-writer', null, { timeout: 5000 }).then(() => pass(`${tag}: the ongoing conversation opens`), () => fail(`${tag}: the ongoing conversation did not open`));
   check(pageErrors.length === 0, `${tag}: 0 pageerrors (${pageErrors.join(' | ') || 'none'})`);

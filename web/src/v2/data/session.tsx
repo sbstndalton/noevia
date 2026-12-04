@@ -7,7 +7,7 @@ import { addressWithoutEntryParams, currentPasskeySupport, entryLinkErrorMessage
 import { passkeyStepDeferred } from '../../shared/passkey-later';
 import { claimDeviceState, clearDeviceState } from '../../shared/account-device-state';
 import { ACCOUNT_CHANGED_EVENT, ACCOUNT_RELOAD_BLOCKED_EVENT, beginSignIn, watchAccountSession } from '../../shared/account-session';
-import { AccountChangedScreen } from '../shell/GetIn';
+import { AccountChangedScreen, LinkWhileSignedInScreen } from '../shell/GetIn';
 import { StartupMark } from '../shell/StartupMark';
 import { signInWithPasskey } from './passkeys';
 import { setCodeActor } from '../../shared/code/api';
@@ -47,7 +47,10 @@ type Phase =
   // Right after a password sign-in (B7): offer a passkey once, unless "Set up later" is still remembered in this browser.
   | { kind: 'passkey-offer'; user: AuthUser }
   // #1643: another tab changed the browser's account. `blocked` once the automatic reload did not happen (the Diary asks before leaving unsaved text).
-  | { kind: 'account-changed'; blocked: boolean };
+  | { kind: 'account-changed'; blocked: boolean }
+  // A recovery or invitation link was opened in a browser that is already signed in: the link is for someone signed out, so the
+  // person chooses between signing out to use it and staying signed in without it. The account is not claimed until they choose.
+  | { kind: 'link-signed-in'; user: AuthUser; link: 'invite' | 'recovery' };
 
 /** What the guided screen is told to show, and how to leave it. `mode` is classic's for the wizard: fresh, resume (administrator) or invited (member); 'passkey' is the one-off passkey offer after a sign-in. */
 export interface GuidedProps {
@@ -95,6 +98,8 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
   phaseKind.current = phase.kind;
   // The invitation or recovery token lives only here: it is read from the address once and the address is cleaned.
   const [link, setLink] = useState<EntryLink>(() => (typeof window === 'undefined' ? null : readEntryLink(window.location.search)));
+  // Read by the effect that runs once: the link the page was opened with, which the session check must not throw away.
+  const openedWithLink = useRef(link);
   const [passkeys] = useState<PasskeySupport>(currentPasskeySupport);
 
   useEffect(() => {
@@ -112,8 +117,8 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
       try {
         const user = await session;
         if (!live) return;
-        if (user) setLink(null);
         if (phaseKind.current === 'account-changed') return;
+        if (user && openedWithLink.current) { setPhase({ kind: 'link-signed-in', user, link: openedWithLink.current.kind }); return; }
         setPhase(user ? nextPhase(user, hasGuided.current) : { kind: 'signed-out' });
       } catch { if (live && phaseKind.current !== 'account-changed') setPhase({ kind: 'signed-out', error: t('auth.session.unreachable') }); }
     })();
@@ -191,6 +196,9 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
 
   const onLeaveLink = useCallback(() => { setLink(null); setPhase({ kind: 'signed-out' }); }, []);
 
+  // A link opened while signed in: staying signed in lets the link go; the person chose that on screen.
+  const stayWithAccount = (user: AuthUser) => { setLink(null); setPhase(nextPhase(user, hasGuided.current)); };
+
   // The server session stays live until logout resolves: a failed logout keeps the app on screen so the
   // person can retry. logout (api.ts) releases the tab's account and device state only on success.
   const signOut = useCallback(async () => {
@@ -210,6 +218,10 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
     setPhase(user ? { kind: 'signed-in', user } : { kind: 'signed-out' });
   };
   if (phase.kind === 'account-changed') return phase.blocked ? <AccountChangedScreen /> : <StartupMark />;
+  if (phase.kind === 'link-signed-in') {
+    // Signing out keeps the link, so the sign-in screen then shows its reset or join form with the same token.
+    return <LinkWhileSignedInScreen kind={phase.link} name={phase.user.displayName || phase.user.username} onSignOut={signOut} onStay={() => stayWithAccount(phase.user)} />;
+  }
   if ((phase.kind === 'setup' || phase.kind === 'onboarding' || phase.kind === 'passkey-offer') && guided) {
     const mode: GuidedProps['mode'] = phase.kind === 'setup' ? 'fresh' : phase.kind === 'passkey-offer' ? 'passkey' : modeForUser(phase.user.role);
     return <>{guided({ mode, user: phase.kind === 'setup' ? undefined : phase.user, publicOrigin: phase.kind === 'setup' ? phase.publicOrigin : undefined, onFinished: () => void finishGuided(), onSignOut: signOut })}</>;

@@ -248,22 +248,22 @@ test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', 
   // The sample parts below show with "Show unfinished features" on (tests/client/v2-unfinished.test.cjs checks the off view).
   // Feed: channel pills, proactive cards, AG-UI approvals, inline harness chooser kept.
   assert.match(agents, /agents\.ch\.everything/);
-  assert.match(agents, /New channel/);
-  assert.match(agents, /Open in Remote Browser/);
-  assert.match(agents, />Approve<\/Button>[\s\S]*>Deny<\/Button>/);
+  assert.match(agents, /t\('agents\.ch\.new'\)/);
+  assert.match(agents, /t\('agents\.openBrowser'\)/);
+  assert.match(agents, />\{t\('agents\.approve'\)\}<\/Button>[\s\S]*>\{t\('agents\.deny'\)\}<\/Button>/);
   assert.match(agents, /<HarnessChooser/);
   // Tasks: filters, statuses with the amber half-dot, quick add.
   for (const f of ['fToday', 'fAll', 'fResolved', 'fArchived']) assert.match(agents, new RegExp(`key: 'agents\\.tasks\\.${f}'`));
   assert.match(agents, /running: 'agents\.state\.running', 'needs-input': 'agents\.state\.needsInput', queued: 'agents\.state\.queued', done: 'agents\.state\.done',\s+failed: 'agents\.state\.failed', cancelled: 'agents\.state\.cancelled'/);
   assert.match(agents, /border-warning">\s*<span className="absolute inset-y-0 left-0 w-1\/2 bg-warning"/);
-  assert.match(agents, /placeholder="Add a task\.\.\."/);
+  assert.match(agents, /placeholder=\{t\('agents\.tasks\.addPlaceholder'\)\}/);
   // Outputs open in the inspector; Access lists the vault as never in model context.
   assert.match(agents, /openInspector\('output'\)/);
-  assert.match(agents, /Never in model context/);
-  assert.match(agents, /Suggested connectors \(MCP\)/);
-  assert.match(agents, /<TabsTrigger value="desktop">Remote browser<\/TabsTrigger>/);
-  assert.match(agents, /You have control/);
-  assert.match(agents, /Snapshot/);
+  assert.match(agents, /t\('agents\.access\.vault'\)/);
+  assert.match(agents, /t\('agents\.access\.suggested'\)/);
+  assert.match(agents, /<TabsTrigger value="desktop">\{t\('agents\.insp\.browser'\)\}<\/TabsTrigger>/);
+  assert.match(agents, /t\('agents\.desktop\.youControl'\)/);
+  assert.match(agents, /t\('agents\.desktop\.snapshot'\)/);
   const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
   assert.match(mock, /CHANNELS = \['server-management', 'school', 'small-business'\]/);
   for (const g of ['Files & docs', 'Mail', 'Calendar', 'Server \/ SSH', 'Encrypted credentials vault', 'Remote browser container']) {
@@ -345,8 +345,8 @@ test('Agent Workspace Mode: three presets, normalized, default Briefing Hub, pic
   assert.match(agents, /if \(mode === 'console'\)[\s\S]*<ConsoleView/);
   assert.match(agents, /setLayout\(\{ \.\.\.layout, agentMode: m\.id \}\)/, 'header switcher writes the same setting');
   assert.match(agents, /<BackgroundDots/);
-  for (const pane of ['Sessions', 'Workspace', 'Live tool calls']) assert.ok(agents.includes(pane), pane);
-  assert.match(agents, /Back to \{mode === 'stream' \? 'stream' : 'console'\}/, 'Tasks/Outputs/Access stay reachable in every mode');
+  for (const pane of ['agents.console.sessions', 'agents.console.workspace', 'agents.console.toolCallsHead']) assert.ok(agents.includes(`t('${pane}')`), pane);
+  assert.match(agents, /mode === 'stream' \? t\('agents\.pages\.backStream'\) : t\('agents\.pages\.backConsole'\)/, 'Tasks/Outputs/Access stay reachable in every mode');
 });
 
 test('Briefing Hub opens with what matters: away summary, approvals first, diff and gate cards', () => {
@@ -354,8 +354,8 @@ test('Briefing Hub opens with what matters: away summary, approvals first, diff 
   assert.match(agents, /agents\.away\.title/);
   assert.match(agents, /aria-label=\{t\('agents\.feed\.needsAria'\)\} role="feed"[\s\S]*aria-label=\{t\('agents\.feed\.updatesAria'\)\} role="feed"/);
   assert.match(agents, /\{item\.diff && <DiffBlock diff=\{item\.diff\} \/>\}/);
-  assert.match(agents, /\{item\.browser && onBrowser && <Button[^>]*>.*Open in Remote Browser/, 'remote browser only where it is needed (and only with the switch on)');
-  assert.match(agents, /Open the gate/);
+  assert.match(agents, /\{item\.browser && onBrowser && <Button[^>]*>.*t\('agents\.openBrowser'\)/, 'remote browser only where it is needed (and only with the switch on)');
+  assert.match(agents, /t\('agents\.flow\.open'\)/);
   const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
   assert.match(mock, /state: 'gate'/);
   assert.match(mock, /diff: VAULT_DIFF/);
@@ -398,8 +398,9 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
   assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approval\.id, decision\)/);
   // Sample cards cannot be answered, and a project page starts a chat inside its project.
-  assert.match(read('surfaces', 'Agents.tsx'), /disabled title="Sample card: no agent is connected yet" onClick=\{\(\) => setSampleDecided\('approved'\)\}/);
-  assert.match(read('surfaces', 'Agents.tsx'), /disabled title="Sample card: no agent is connected yet" onClick=\{\(\) => setSampleDecided\('denied'\)\}/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<Button size="sm" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.approve'\)\}<\/Button>/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<Button size="sm" variant="ghost" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.deny'\)\}<\/Button>/);
+  assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /setSampleDecided/, 'a sample card has no answered state (#328: the dead Approved/Denied/Undo branch is gone)');
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);
   // The open chat's own project wins; a chat that has no row yet is filed where it was started (looked up for the chat open now).
   assert.match(read('surfaces', 'Chat.tsx'), /const started = peekProjectChat\(chatId\);/);

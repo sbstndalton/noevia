@@ -43,7 +43,7 @@ test('after a reload the waiting question shows again and can be approved; the f
     const section = d.q('section[aria-label="Waiting for your answer"]');
     assert.ok(section, 'the waiting section shows');
     assert.match(section.textContent, /waiting for your answer/i);
-    assert.match(section.textContent, /write_file/);
+    assert.match(section.textContent, /Write file/, 'the tool is named in words (#326), its raw id only in a title');
     assert.match(section.textContent, /Needs your approval/);
     const approve = d.byText('button', 'Approve');
     assert.ok(approve, 'Approve is offered');
