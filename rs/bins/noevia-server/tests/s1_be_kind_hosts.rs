@@ -283,6 +283,10 @@ model = /models/chat-gemma.gguf
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_chat_pick_of_unlabelled_draft_model_is_refused_with_409_chat_model_not_chat() {
+    draft_model_refusal().await;
+}
+
+async fn draft_model_refusal() {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
     std::fs::create_dir_all(server_projects::store::user_dir(dir.path(), A).unwrap()).unwrap();
@@ -369,15 +373,12 @@ model = /models/dspark-draft.gguf
             ("NOEVIA_RUST_CHAT_PREPARE", "1".into()),
             ("NOEVIA_RUST_ADMISSION_LATCH", "rust".into()),
             ("NOEVIA_RUST_LOAD_REFUSAL", "rust".into()),
+            ("NOEVIA_RUST_INFERENCE_BUDGET", "1".into()),
             ("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".into()),
         ],
     )
     .await;
-    let _ = noevia_server::model_maint::admission_latch::install(
-        &front.app.config.maint,
-        front.app.config.autotune.as_ref(),
-        false,
-    );
+    ensure_shared_latch();
 
     let (status, body) = write(
         front.addr,
@@ -404,6 +405,190 @@ model = /models/dspark-draft.gguf
         0,
         "engine must not be called for a non-chat draft model"
     );
+}
+
+/// The stand-in engine: `good-chat` is loaded, loads again on request and streams one reply.
+fn engine_reply(r: &Seen) -> (std::time::Duration, String) {
+    if r.path == "/models" || r.path == "/v1/models" {
+        return reply(
+            "200 OK",
+            &json!({"data": [{"id":"good-chat","source":"preset","status":{"value":"loaded","args":["-m","/models/good-chat.gguf"]}}]})
+                .to_string(),
+        );
+    }
+    if r.path == "/models/load" {
+        return reply("200 OK", r#"{"success":true}"#);
+    }
+    if r.path.starts_with("/props") {
+        return reply(
+            "200 OK",
+            r#"{"n_ctx":16384,"default_generation_settings":{"n_ctx":16384},"total_slots":2,"build_info":"qa-stub"}"#,
+        );
+    }
+    if r.path == "/v1/chat/completions" {
+        let sse = "data: {\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"good-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello from the latch test.\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"good-chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        return (
+            std::time::Duration::ZERO,
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}", sse.len()),
+        );
+    }
+    reply("404 Not Found", r#"{"error":"not found"}"#)
+}
+
+/// The stand-in Node: it grants the native turn fence and is off for everything else.
+fn node_reply(r: &Seen) -> (std::time::Duration, String) {
+    if r.path == "/internal/chat/native/turn-fence" {
+        return reply("200 OK", r#"{"token":"0f0e0d0c0b0a09080706050403020100"}"#);
+    }
+    reply(
+        "503 Service Unavailable",
+        r#"{"error":"node off","code":"QA_NODE_OFF"}"#,
+    )
+}
+
+/// noevia-rs#899: the admission latch is process-wide and the first `install` wins. Installed from
+/// one test's front, it kept that test's engine and Node, which end with that test's runtime, and a
+/// later turn in this process found its lease unavailable. So the one latch is installed from its
+/// own engine, Node and data dir, on a thread and runtime that live as long as the process.
+fn ensure_shared_latch() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("shared-latch".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    let dir = tempfile::tempdir().unwrap();
+                    let ini = dir.path().join("models.ini");
+                    std::fs::write(
+                        &ini,
+                        "[good-chat]\nmodel = /models/good-chat.gguf\nctx-size = 16384\n",
+                    )
+                    .unwrap();
+                    let engine = upstream().await;
+                    engine.set(engine_reply);
+                    let node = upstream().await;
+                    node.set(node_reply);
+                    let env = std::collections::HashMap::from([
+                        ("NOEVIA_LEGACY_UPSTREAM", node.base()),
+                        ("PUBLIC_ORIGIN", "http://latch.test".to_owned()),
+                        ("UI_DATA_DIR", dir.path().display().to_string()),
+                        ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_owned()),
+                        ("MODEL_MANAGER_KIND", "llamacpp".to_owned()),
+                        ("INFERENCE_BASE_URL", engine.base()),
+                        ("MODEL_MANAGER_BASE_URL", engine.base()),
+                        ("LLAMACPP_PRESETS_PATH", ini.display().to_string()),
+                        ("NOEVIA_RUST_ADMISSION_LATCH", "rust".to_owned()),
+                        ("NOEVIA_RUST_LOAD_REFUSAL", "rust".to_owned()),
+                        ("NOEVIA_RUST_INFERENCE_BUDGET", "1".to_owned()),
+                    ]);
+                    let config =
+                        noevia_server::config::Config::from_lookup(|k| env.get(k).cloned())
+                            .unwrap();
+                    let _ = noevia_server::model_maint::admission_latch::install(
+                        &config.maint,
+                        config.autotune.as_ref(),
+                        false,
+                    );
+                    tx.send(()).unwrap();
+                    // Keep the engine, Node, settings and data dir alive for the whole process.
+                    let _keep = (dir, engine, node, config);
+                    std::future::pending::<()>().await;
+                });
+            })
+            .unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("shared latch did not start");
+    });
+}
+
+/// noevia-rs#899: a test that installs the latch, run on a runtime that has ended, must not take
+/// the latch down with it: a later native turn in this process still gets its lease and streams.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_after_the_latch_installer_has_ended_still_gets_its_lease() {
+    std::thread::spawn(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(draft_model_refusal());
+    })
+    .join()
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    std::fs::create_dir_all(server_projects::store::user_dir(dir.path(), A).unwrap()).unwrap();
+    let models_dir = dir.path().join("models");
+    std::fs::create_dir_all(&models_dir).unwrap();
+    write_gguf(
+        &models_dir,
+        "good-chat.gguf",
+        &[
+            ("general.architecture", "gemma4"),
+            ("general.type", "model"),
+        ],
+        &[],
+        &[],
+    );
+    let ini_path = dir.path().join("models.ini");
+    std::fs::write(
+        &ini_path,
+        "[good-chat]\nmodel = /models/good-chat.gguf\nctx-size = 16384\n",
+    )
+    .unwrap();
+    let engine = upstream().await;
+    engine.set(engine_reply);
+    let node = upstream().await;
+    node.set(node_reply);
+    let front = front_env(
+        dir.path(),
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", node.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+            ("MODEL_MANAGER_KIND", "llamacpp".into()),
+            ("INFERENCE_BASE_URL", engine.base()),
+            ("MODEL_MANAGER_BASE_URL", engine.base()),
+            ("LLAMACPP_PRESET_PATH", ini_path.display().to_string()),
+            ("LLAMACPP_PRESETS_PATH", ini_path.display().to_string()),
+            ("LLAMACPP_MODELS_PATH", models_dir.display().to_string()),
+            ("NOEVIA_CHAT_EXECUTOR", "native".into()),
+            ("NOEVIA_RUST_CHAT_PREPARE", "1".into()),
+            ("NOEVIA_RUST_ADMISSION_LATCH", "rust".into()),
+            ("NOEVIA_RUST_LOAD_REFUSAL", "rust".into()),
+            ("NOEVIA_RUST_INFERENCE_BUDGET", "1".into()),
+            ("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".into()),
+        ],
+    )
+    .await;
+    write_snapshot(&front, dir.path(), json!({}));
+    ensure_shared_latch();
+    let csrf = format!("Origin: http://{}\r\nX-CSRF-Token: csrf\r\n", front.addr);
+    let body = json!({
+        "chatId": "qa-latch-lifetime",
+        "message": "hello",
+        "history": [],
+        "model": "good-chat"
+    })
+    .to_string();
+    let (status, _, sse) = raw_text(
+        front.addr,
+        "POST",
+        "/api/chat",
+        ADMIN,
+        &csrf,
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, 200, "{sse}");
+    assert!(sse.contains("Hello from the latch test."), "{sse}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

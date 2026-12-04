@@ -242,7 +242,17 @@ pub struct Options {
     pub min_pause_ms: u64,
     pub retry_ms: u64,
     pub recheck_ms: u64,
+    /// noevia-rs#905: a text job whose passes keep losing their ownership proof is yielded
+    /// uncharged at most `deferral_limit - 1` times in a row; the next such pass is charged.
+    pub deferral_limit: u32,
+    /// The first wait before a job yielded that way is claimed again; it doubles per deferral,
+    /// up to five minutes.
+    pub deferral_backoff_ms: u64,
 }
+/// Defaults for `Options::deferral_limit` and `Options::deferral_backoff_ms`: about four
+/// minutes of uncharged deferrals before one pass is charged.
+const DEFERRAL_LIMIT: u32 = 8;
+const DEFERRAL_BACKOFF_MS: u64 = 2000;
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -251,6 +261,8 @@ impl Default for Options {
             min_pause_ms: 50,
             retry_ms: 60_000,
             recheck_ms: 300_000,
+            deferral_limit: DEFERRAL_LIMIT,
+            deferral_backoff_ms: DEFERRAL_BACKOFF_MS,
         }
     }
 }
@@ -271,6 +283,8 @@ impl Options {
             min_pause_ms: clamp(pause, 50.0, 0.0, 60_000.0).round() as u64,
             retry_ms: clamp(retry, 60_000.0, 1000.0, 3_600_000.0).round() as u64,
             recheck_ms: clamp(recheck, 300_000.0, 1000.0, 3_600_000.0).round() as u64,
+            deferral_limit: DEFERRAL_LIMIT,
+            deferral_backoff_ms: DEFERRAL_BACKOFF_MS,
         }
     }
 }
