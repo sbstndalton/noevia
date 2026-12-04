@@ -16,7 +16,7 @@
 //! - The user's directory is never created ([`StoreError::Gone`]: the account was removed).
 //! - What is written is bounded as the client cannot be trusted to ([`crate::history_sanitize`],
 //!   the last [`HISTORY_CAP`] entries, then [`crate::history_bounds`]: 16 KiB per unknown field, 16 per
-//!   entry, 1 MiB per chat, never a known field), as `JSON.stringify({ history }, null, 2)`. A read is
+//!   entry, 1 MiB per chat, then [`crate::history_known`]: a cap per known field, 30 MiB per chat), as `JSON.stringify({ history }, null, 2)`. A read is
 //!   never bounded.
 //! - The revision is the one the history GET answers ([`crate::history::revision_of`]): sha256 hex
 //!   of `JSON.stringify(history)`, `history` read as `.history || []`.
@@ -329,19 +329,24 @@ pub fn bounded(history: &[JValue]) -> Result<Vec<JValue>, Thrown> {
 /// [`bounded`] over a sanitised `next`, for a transcript that holds `stored` now: a field over a bound
 /// that the transcript already holds, byte for byte, stays ([`history_bounds`], "grandfathered"), so a
 /// chat saved before the bounds existed never loses what it has stored. Logs counts only.
-fn bound_against(next: &mut [JValue], existing: Option<&[JValue]>) {
+fn bound_against(next: &mut Vec<JValue>, existing: Option<&[JValue]>) {
     let report = history_bounds::bound(next, existing);
     if report.changed() {
         #[allow(clippy::print_stderr)]
         {
             eprintln!(
-                "[transcript] bounded a save: dropped {} unknown fields ({} bytes), kept {} stored ones over a bound, {} cards stored as text, {} cards dropped, {} answers dropped",
+                "[transcript] bounded a save: dropped {} unknown fields ({} bytes), kept {} stored ones over a bound, {} cards stored as text, {} cards dropped, {} answers dropped; known fields: {} cut, {} dropped, {} stored ones over a cap kept; {} oldest entries dropped ({} bytes) for the chat cap",
                 report.dropped_fields,
                 report.dropped_bytes,
                 report.grandfathered,
                 report.cards_rewritten,
                 report.cards_dropped,
-                report.answers_dropped
+                report.answers_dropped,
+                report.known.cut,
+                report.known.dropped,
+                report.known.grandfathered,
+                report.known.entries_dropped,
+                report.known.entries_dropped_bytes
             );
         }
     }
