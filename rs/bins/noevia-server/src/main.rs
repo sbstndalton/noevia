@@ -587,6 +587,12 @@ async fn server_main() -> ExitCode {
         let _ = stop_wait.wait_for(|s| *s).await;
         tokio::time::sleep(DRAIN).await;
     };
+    // noevia-rs#918 review m2: a detached chat turn whose client has gone is no connection the server counts; the
+    // shutdown waits for it to end and keep its reply too, within the same drain.
+    let server = async {
+        server.await;
+        noevia_server::chat_detach::idle().await;
+    };
     let exit = tokio::select! {
         () = server => ExitCode::SUCCESS,
         _ = drained => ExitCode::SUCCESS,

@@ -27,6 +27,7 @@ pub mod chat_admission;
 pub mod chat_bridges;
 pub mod chat_classify_native;
 pub mod chat_decision_native;
+pub mod chat_detach;
 pub mod chat_edge;
 pub mod chat_framing_native;
 pub mod chat_grants;
@@ -1269,6 +1270,14 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
         && whatwg.as_deref().unwrap_or(&path) == routes::PROJECT_TEXT_SEARCH
     {
         native = Some(routes::Native::Projects);
+    }
+    // noevia-rs#918: the front answers POST /api/chat/stop (chat_detach.rs, no routes-file row): the
+    // explicit Stop of a turn that outlives its client. Only this front runs such turns; Node has no route.
+    if native.is_none()
+        && req.method() == axum::http::Method::POST
+        && whatwg.as_deref().unwrap_or(&path) == chat_detach::STOP_PATH
+    {
+        return chat_detach::serve(&app, req).await;
     }
     // Track R12: the front answers POST /api/admin/secrets/rotate (secrets_rotate_routes.rs, no
     // routes-file row); NOEVIA_RUST_SECRETS_ROTATE is retired, Node no longer rotates.

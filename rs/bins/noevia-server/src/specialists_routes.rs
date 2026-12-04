@@ -1032,7 +1032,7 @@ async fn start_run(
     }
     let turn_bytes = serde_json::to_vec(&Value::Object(turn_body)).unwrap_or_default();
 
-    match crate::chat_prepare_native::try_serve(app, authn, &turn_bytes).await {
+    match crate::chat_prepare_native::try_serve(app, authn, &turn_bytes, None).await {
         crate::chat_prepare_native::Outcome::Response(res)
             if res.status() == StatusCode::OK && crate::chat_wire::is_ndjson(res.headers()) =>
         {

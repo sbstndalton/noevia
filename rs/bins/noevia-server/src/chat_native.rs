@@ -386,10 +386,12 @@ async fn room(tx: &mpsc::UnboundedSender<Bytes>, queued: &Queued) -> bool {
 /// Relays the turn with the hand-off asked for, and runs it natively from the `prepared` frame.
 /// `extra` is what chat_turn.rs sends core (token, user, the gate's lease); `relay` sends it.
 /// `shadow`: the request body, when the turn is also prepared natively in shadow (chat_prepare_shadow.rs).
+/// `detach`: the turn outlives its client (chat_detach.rs, noevia-rs#918).
 pub(crate) async fn serve<F, Fut>(
     app: &Arc<App>,
     identity: server_auth::Identity,
     shadow: Option<Bytes>,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
     relay: F,
 ) -> Option<Response<Body>>
 where
@@ -417,6 +419,7 @@ where
         Arc::clone(&queued),
         approvals,
         shadow,
+        detach,
     ));
     Some(Response::from_parts(parts, Body::new(Wire(rx, queued))))
 }
@@ -440,6 +443,7 @@ pub(crate) struct Staged {
     frame: JValue,
     parsed: Prepared,
     res: Response<Body>,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
 }
 
 pub(crate) fn stage_prepared(
@@ -449,6 +453,7 @@ pub(crate) fn stage_prepared(
     data_dir: PathBuf,
     pre_events: Vec<JValue>,
     frame: JValue,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
 ) -> Option<Staged> {
     let parsed = Prepared::read(&frame).ok()?;
     let user = identity.user.id.clone();
@@ -479,12 +484,20 @@ pub(crate) fn stage_prepared(
         frame,
         parsed,
         res,
+        detach,
     })
 }
 
 impl Staged {
     /// Runs the staged turn ([`chat_turn::native::run`] through [`FrontHost`] and [`Wire`]).
     pub(crate) fn start(self) -> Response<Body> {
+        // noevia-rs#918: the front runs this turn, so it keeps a detached one's reply; settled before the answer goes
+        // out, so it carries the kept header (chat_detach.rs `drain`) and its client is told first.
+        if let Some(d) = &self.detach {
+            if d.keep() {
+                let _ = push(&self.tx, &self.queued, crate::chat_detach::event(true));
+            }
+        }
         tokio::spawn(drive_prepared(
             self.app,
             self.identity,
@@ -498,6 +511,7 @@ impl Staged {
             self.frame,
             self.parsed,
             None,
+            self.detach,
         ));
         self.res
     }
@@ -660,6 +674,7 @@ impl RoutedLocal {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     app: Arc<App>,
     identity: server_auth::Identity,
@@ -668,6 +683,7 @@ async fn drive(
     queued: Arc<Queued>,
     approvals: Arc<dyn Approvals>,
     shadow: Option<Bytes>,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
 ) {
     use http_body_util::BodyExt;
     let user = identity.user.id.clone();
@@ -721,6 +737,12 @@ async fn drive(
     };
     if !frames.handed_off() {
         // Core ran the turn itself (or its stream broke): what it held back goes on, chat_wire.rs judges it.
+        // Not this front's to keep: its client leaving ends it, detached or not, and it is told so (chat_detach.rs).
+        if let Some(d) = &detach {
+            if d.disown() {
+                let _ = push(&tx, &queued, crate::chat_detach::event(false));
+            }
+        }
         let rest = frames.rest();
         if !rest.is_empty() {
             let _ = push(&tx, &queued, Bytes::from(rest));
@@ -757,7 +779,8 @@ async fn drive(
         return failed(&tx);
     };
     drive_prepared(
-        app, identity, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p, shadow,
+        app, identity, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p,
+        shadow, detach,
     )
     .await;
 }
@@ -776,7 +799,15 @@ async fn drive_prepared(
     frame: JValue,
     mut p: Prepared,
     shadow: Option<Bytes>,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
 ) {
+    // noevia-rs#918: the front runs this turn, so it keeps the reply of a detached one (told once: a staged turn
+    // was settled as it started).
+    if let Some(d) = &detach {
+        if d.keep() {
+            let _ = push(&tx, &queued, crate::chat_detach::event(true));
+        }
+    }
     // Track R8 P7a: the same turn prepared natively beside core's frame, compared and logged only.
     // The model decider reads the same turn beside core's pick (NOEVIA_RUST_MODEL_DECIDER; logged only).
     // Row 53: when core's decision model did not choose (not configured, not loaded, unreachable, or late), the
@@ -883,6 +914,7 @@ async fn drive_prepared(
         answers,
         turn_fence: p.turn_fence.clone(),
         approved_at: AtomicI64::new(0),
+        detach: detach.clone(),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -941,6 +973,18 @@ async fn drive_prepared(
         journal.finish().await;
     }
     let left = matches!(ended, native::Ended::Left) || host.left();
+    // noevia-rs#918: a detached turn's client left only by an explicit Stop (chat_detach.rs); otherwise the front
+    // keeps its finished reply, whether or not the client is still there.
+    let client = if left {
+        chat_turn::after::Client::Left
+    } else if detach.is_some() {
+        // Review m5: a detached turn that did not end on `done` keeps its reply so far, marked interrupted.
+        chat_turn::after::Client::Detached {
+            done: matches!(ended, native::Ended::Done),
+        }
+    } else {
+        chat_turn::after::Client::Stayed
+    };
     let keep = Arc::clone(&host);
     let message = p.message.clone();
     // handleChatTurn's finally reads `body.chatId` (the title's chatId: the request's own id when it is
@@ -954,7 +998,7 @@ async fn drive_prepared(
                 turn_chat.as_deref(),
                 record,
                 &message,
-                left,
+                client,
                 crate::identity::now_ms(),
             );
         }
@@ -1344,6 +1388,8 @@ pub(crate) struct FrontHost {
     /// noevia-rs#566: when the held card was approved (ms since the epoch, 0: none). A held call carries it to core
     /// (`turnFence.approvedAt`), which refuses it once that approval expired or the chat's grants were revoked since.
     approved_at: AtomicI64,
+    /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
+    detach: Option<Arc<crate::chat_detach::Detach>>,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -1508,9 +1554,20 @@ impl FrontHost {
             && self.lease_token.lock().is_ok_and(|t| t.is_some())
     }
 
+    /// `left`: the client went away. A kept detached turn's error is not a failed reply either (its reply so far is
+    /// kept, interrupted: chat-turn after.rs `Client::Detached`).
     fn observe(&self, event: &JValue, left: bool) {
+        let kept = self.detach.as_ref().is_some_and(|d| d.kept());
         if let Ok(mut s) = self.saving.lock() {
-            s.observe(event, left);
+            s.observe(event, left || kept);
+        }
+    }
+
+    /// Resolves once a kept detached turn's client has gone (never for any other turn).
+    async fn detached_client_gone(&self) {
+        match self.detach.as_ref().filter(|d| d.kept()) {
+            Some(d) => d.client_gone().await,
+            None => std::future::pending().await,
         }
     }
 
@@ -2560,9 +2617,12 @@ impl Host for FrontHost {
             return "aborted".into();
         }
         // #2936, #2490: the client leaving while the card is open no longer withdraws it at once.
+        // noevia-rs#918 review m1: a kept detached turn whose client has gone has nobody to answer its card, and must
+        // not hold the gate for the card's 5 minutes: the card is withdrawn.
         let answer = tokio::select! {
             d = &mut wait => d.outcome,
             () = closed(&self.tx) => self.wait_after_leaving(&id, wait).await,
+            () = self.detached_client_gone() => "aborted".to_string(),
         };
         if answer == "aborted" {
             self.approvals.cancel(&self.user, &id);
@@ -3706,6 +3766,7 @@ mod tests {
             answers: None,
             turn_fence: None,
             approved_at: AtomicI64::new(0),
+            detach: None,
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
