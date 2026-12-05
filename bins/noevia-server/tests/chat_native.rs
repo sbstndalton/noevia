@@ -2320,8 +2320,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         {
             failures.push(e);
         }
-        if let Err(e) = a_detached_turn_outlives_a_reset_client(&fixture, &cases, &current).await
-        {
+        if let Err(e) = a_detached_turn_outlives_a_reset_client(&fixture, &cases, &current).await {
             failures.push(e);
         }
         // Last: before review m1 its turn held the gate for the card's 5 minutes, which starved every later turn.
