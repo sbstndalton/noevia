@@ -14,6 +14,11 @@
 //!   `[NAME]`) whose body opens a named call (`<tag=…>`, `<tag name=…>`, or a JSON object with `"name"`
 //!   and `"arguments"`/`"parameters"`), or a bare `<tag=name>` call tag.
 //!
+//! Either way a call has its shape: a template marker counts only when a call follows it (a call tag, a JSON
+//! object or list, or `name(`), so prose that names the marker ("the `<tool_call>` tag wraps…") is no call;
+//! and a bare call tag counts only at the start of a line or when its `>` closes it on that line, so prose or
+//! maths like `a<b=c` is none.
+//!
 //! Code is never a call: text inside a fenced block (```` ``` ```` or `~~~`) or an inline code span is
 //! left alone, so an answer that shows the markup in code keeps it.
 //!
@@ -27,6 +32,8 @@ use crate::{tokens, Tok};
 const MAX_DELIMITER: usize = 64;
 /// How far into a JSON body the `"name"` and `"arguments"` keys are looked for.
 const JSON_WINDOW: usize = 512;
+/// How far after a bare call tag's `<` its closing `>` is looked for.
+const BARE_TAG_WINDOW: usize = 128;
 
 /// The opening markers of a tool call as `template` renders one (`<tool_call>`, `[TOOL_CALLS]`, …): the
 /// leading delimiter of the first text the template writes inside a `{% for … in ….tool_calls %}` loop,
@@ -249,18 +256,81 @@ fn json_call(t: &str) -> Shape {
     }
 }
 
-/// Whether the text at `rest` starts a call. `end`: nothing more will come, so an open shape is not one.
-fn call_at(rest: &str, markers: &[String], end: bool) -> Shape {
+/// `name(`: a call written as a function call.
+fn fn_call(t: &str) -> Shape {
+    let b = t.as_bytes();
+    if !b
+        .first()
+        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+    {
+        return Shape::No;
+    }
+    match b
+        .iter()
+        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')))
+    {
+        None => Shape::Open,
+        Some(b'(') => Shape::Whole(0),
+        Some(_) => Shape::No,
+    }
+}
+
+/// What follows a template marker, when it is a call: a call tag, a JSON object (or a list of them), or `name(`.
+fn after_marker(body: &str) -> Shape {
+    let body = body.trim_start();
+    if body.is_empty() {
+        return Shape::Open;
+    }
+    let listed = match body.strip_prefix('[') {
+        Some(rest) if rest.trim_start().is_empty() => Shape::Open,
+        Some(rest) => json_call(rest.trim_start()),
+        None => Shape::No,
+    };
+    call_tag(body, true)
+        .max_with(json_call(body))
+        .max_with(listed)
+        .max_with(fn_call(body))
+}
+
+/// A bare call tag (`<tag=x…`) at `rest`, when it counts as one: at the start of a line, or closed by its `>`
+/// on that line (so `a<b=c` in prose is none).
+fn bare_call(rest: &str, line_start: bool) -> Shape {
+    match call_tag(rest, false) {
+        Shape::Whole(_) if line_start => Shape::Whole(0),
+        Shape::Whole(_) => {
+            for &c in rest.as_bytes().iter().skip(1).take(BARE_TAG_WINDOW) {
+                match c {
+                    b'>' => return Shape::Whole(0),
+                    b'\n' | b'<' => return Shape::No,
+                    _ => {}
+                }
+            }
+            if rest.len() <= BARE_TAG_WINDOW {
+                Shape::Open
+            } else {
+                Shape::No
+            }
+        }
+        other => other,
+    }
+}
+
+/// Whether the text at `rest` starts a call; `line_start`: only blanks precede it on its line. `end`: nothing
+/// more will come, so an open shape is not one.
+fn call_at(rest: &str, markers: &[String], end: bool, line_start: bool) -> Shape {
     let mut open = false;
     for m in markers {
-        if rest.starts_with(m.as_str()) {
-            return Shape::Whole(0);
-        }
-        if m.starts_with(rest) {
+        if let Some(body) = rest.strip_prefix(m.as_str()) {
+            match after_marker(body) {
+                Shape::Whole(_) => return Shape::Whole(0),
+                Shape::Open => open = true,
+                Shape::No => {}
+            }
+        } else if m.starts_with(rest) {
             open = true;
         }
     }
-    match call_tag(rest, false) {
+    match bare_call(rest, line_start) {
         Shape::Whole(_) => return Shape::Whole(0),
         Shape::Open => open = true,
         Shape::No => {}
@@ -316,6 +386,8 @@ struct Scanner {
     pos: usize,
     mid_line: bool,
     prev_newline: bool,
+    /// Something other than blanks stands before `pos` on its line.
+    line_text: bool,
     /// The open fence's character and length.
     fence: Option<(u8, usize)>,
     /// The open inline code span's backtick count.
@@ -352,6 +424,7 @@ impl Scanner {
                             .map_or(b.len(), |p| j + p);
                         self.pos = line_end;
                         self.mid_line = true;
+                        self.line_text = true;
                         continue;
                     }
                 }
@@ -364,6 +437,7 @@ impl Scanner {
                 }
                 self.prev_newline = true;
                 self.mid_line = false;
+                self.line_text = false;
                 self.pos += 1;
                 continue;
             }
@@ -383,14 +457,19 @@ impl Scanner {
                     _ => {}
                 }
                 self.pos += run;
+                self.line_text = true;
                 continue;
             }
             if self.inline.is_none() && (c == b'<' || c == b'[') {
-                match call_at(text.get(i..).unwrap_or_default(), markers, end) {
+                let rest = text.get(i..).unwrap_or_default();
+                match call_at(rest, markers, end, !self.line_text) {
                     Shape::Whole(_) => return Stop::Call(i),
                     Shape::Open => return Stop::Hold(i),
                     Shape::No => {}
                 }
+            }
+            if c != b' ' && c != b'\t' {
+                self.line_text = true;
             }
             self.pos += 1;
         }
@@ -589,7 +668,66 @@ mod tests {
         let json = "{%- for c in message.tool_calls %}{{- '{\"name\": \"' + c.name + '\"}' }}{%- endfor %}";
         assert!(tool_call_markers(json).is_empty());
         assert!(tool_call_markers("{{ messages[0].content }}").is_empty());
-        assert!(has_call("x\n<tool_call>\nlookup", &tool_call_markers(t)));
+        assert!(has_call(
+            "x\n<tool_call>\n{\"name\": \"lookup\", \"arguments\": {}}",
+            &tool_call_markers(t)
+        ));
         assert!(!has_call("x\n```\n<tool_call>\n```", &tool_call_markers(t)));
+    }
+
+    /// noevia-rs#981 item 1: a marker named in prose is no call; a marker followed by a call still is.
+    #[test]
+    fn a_marker_in_prose_is_no_call() {
+        let m = &["<tool_call>", "[TOOL_CALLS]"];
+        for prose in [
+            "The <tool_call> tag wraps each call the model makes.",
+            "Wrap it in <tool_call> and close it.",
+            "Models write [TOOL_CALLS] before their calls.",
+        ] {
+            let pieces: Vec<String> = prose.chars().map(String::from).collect();
+            let refs: Vec<&str> = pieces.iter().map(String::as_str).collect();
+            assert_eq!(through(m, &refs), (prose.to_owned(), false), "{prose}");
+        }
+        assert_eq!(
+            through(
+                m,
+                &[
+                    "Now:\n<tool_",
+                    "call>\n{\"name\": \"search\", \"arguments\": {}}"
+                ]
+            ),
+            ("Now:\n".to_owned(), true)
+        );
+        assert_eq!(
+            through(
+                m,
+                &["ok [TOOL_CALLS] [", "{\"name\": \"s\", \"arguments\": {}}]"]
+            ),
+            ("ok ".to_owned(), true)
+        );
+        assert_eq!(
+            through(m, &["ok <tool_call>lookup(", "x)"]),
+            ("ok ".to_owned(), true)
+        );
+    }
+
+    /// noevia-rs#981 item 2: a bare `<word=letter` in prose or maths is no call; one at a line's start, or closed by
+    /// its `>`, still is.
+    #[test]
+    fn a_bare_tag_in_prose_is_no_call() {
+        for prose in ["a<b=c", "if 0<x=y then", "so a<b=c,\nand d<e=f"] {
+            let pieces: Vec<String> = prose.chars().map(String::from).collect();
+            let refs: Vec<&str> = pieces.iter().map(String::as_str).collect();
+            assert_eq!(through(&[], &refs), (prose.to_owned(), false), "{prose}");
+            assert!(!has_call(prose, &[]), "{prose}");
+        }
+        assert_eq!(
+            through(&[], &["Checking.\n  <func", "tion=web_fetch\n"]),
+            ("Checking.\n  ".to_owned(), true)
+        );
+        assert_eq!(
+            through(&[], &["Checking <function=web", "_fetch> now"]),
+            ("Checking ".to_owned(), true)
+        );
     }
 }
