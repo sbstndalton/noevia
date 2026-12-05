@@ -150,11 +150,14 @@ pub fn refused(user: &str, name: &str) -> Option<String> {
     let blocked = turns()
         .values()
         .any(|(u, off)| (u == user || user.is_empty()) && off.iter().any(|id| offers(id, name)));
-    blocked.then(|| {
-        format!(
-            "ERROR: {name} was not run: Web search is off for this message (the Web chip), so nothing was sent to the web."
-        )
-    })
+    blocked.then(|| refusal(name))
+}
+
+/// The text of [`refused`] for tool `name`.
+fn refusal(name: &str) -> String {
+    format!(
+        "ERROR: {name} was not run: Web search is off for this message (the Web chip), so nothing was sent to the web."
+    )
 }
 
 /// Whether this front refuses core's web calls: core asks it for every MCP call (`NOEVIA_RUST_MCP_CALLS=1`
@@ -210,24 +213,40 @@ fn public_tool(name: &str) -> bool {
             .any(|b| b.get("id").as_str().is_some_and(is_private_data_box) && box_offers(b))
 }
 
-/// `line` when it is a `tool_result` of a [`public_tool`] that does not say whether it is public and was not an applied
-/// write: the event with `public: true` (chat.cjs `...(!applied && isPublicTool(tc.name) ? { public: true } : {})`).
-fn with_public(line: &str) -> Option<String> {
+/// `line` when it is a `tool_result` to add to, else `None`:
+/// - a [`public_tool`]'s result that does not say whether it is public and was not an applied write gets
+///   `public: true` (chat.cjs `...(!applied && isPublicTool(tc.name) ? { public: true } : {})`);
+/// - on a `marked` turn, [`refused`]'s answer to the call gets `notRun: true` and `reason: "webOff"`
+///   (noevia-rs#989), which the client shows as a call the Web chip kept off the web.
+fn with_marks(line: &str, marked: bool) -> Option<String> {
     if !line.contains("tool_result") {
         return None;
     }
     let mut event = wtf16::parse(line.trim_end()).ok()?;
-    if event.get("type").as_str() != Some("tool_result")
-        || event.get("applied") == &JValue::Bool(true)
-        || event.get("public") != &JValue::Undefined
-        || !event.get("name").as_str().is_some_and(public_tool)
-    {
+    if event.get("type").as_str() != Some("tool_result") {
+        return None;
+    }
+    let name = event.get("name").as_str().unwrap_or_default().to_owned();
+    let public = event.get("applied") != &JValue::Bool(true)
+        && event.get("public") == &JValue::Undefined
+        && public_tool(&name);
+    let web_off = marked
+        && event.get("reason") == &JValue::Undefined
+        && event.get("text").as_str() == Some(refusal(&name).as_str());
+    if !public && !web_off {
         return None;
     }
     let JValue::Obj(items) = &mut event else {
         return None;
     };
-    items.push(("public".into(), JValue::Bool(true)));
+    if public {
+        items.push(("public".into(), JValue::Bool(true)));
+    }
+    if web_off {
+        items.retain(|(k, _)| k != "notRun");
+        items.push(("notRun".into(), JValue::Bool(true)));
+        items.push(("reason".into(), JValue::from("webOff".to_owned())));
+    }
     wtf16::stringify(&event)
 }
 
@@ -264,6 +283,7 @@ impl Marked {
             return Bytes::new();
         };
         let off: &[&str] = self.mark.as_ref().map_or(&[], |m| m.off.as_slice());
+        let marked = self.mark.is_some();
         let cut = if all {
             pending.len()
         } else {
@@ -277,7 +297,7 @@ impl Marked {
         for line in ready.split_inclusive(|b| *b == b'\n') {
             match std::str::from_utf8(line)
                 .ok()
-                .and_then(|l| scope_without(l, off).or_else(|| with_public(l).map(Some)))
+                .and_then(|l| scope_without(l, off).or_else(|| with_marks(l, marked).map(Some)))
             {
                 Some(Some(kept)) => {
                     out.extend_from_slice(kept.as_bytes());
@@ -611,6 +631,62 @@ mod tests {
         // Not NDJSON and not marked: the answer as it is.
         let plain = hold(Response::new(Body::from("{}")), None);
         assert!(plain.headers().get(header::CONTENT_TYPE).is_none());
+    }
+
+    fn ndjson(lines: &[String]) -> Response<Body> {
+        let mut res = Response::new(Body::from(lines.join("\n")));
+        res.headers_mut().insert(
+            header::CONTENT_TYPE,
+            "application/x-ndjson".parse().unwrap(),
+        );
+        res
+    }
+
+    async fn events(res: Response<Body>) -> Vec<JValue> {
+        let out = res.into_body().collect().await.unwrap().to_bytes();
+        std::str::from_utf8(&out)
+            .unwrap()
+            .lines()
+            .map(|l| wtf16::parse(l).unwrap())
+            .collect()
+    }
+
+    fn result(index: u32, name: &str, text: &str) -> String {
+        wtf16::stringify(&JValue::obj([
+            ("type", JValue::from("tool_result".to_owned())),
+            ("index", JValue::from(index)),
+            ("name", JValue::from(name.to_owned())),
+            ("text", JValue::from(text.to_owned())),
+        ]))
+        .unwrap()
+    }
+
+    /// noevia-rs#989: on a chip-OFF turn the refused web call's `tool_result` says `notRun` and why; no other
+    /// result does, and a chip-ON (unmarked) turn's results never do.
+    #[tokio::test]
+    async fn a_chip_off_refusal_is_marked_not_run_for_the_web_chip() {
+        let user = format!("{USER}-989");
+        let m = mark(&user, &body(r#""webChip":false"#)).expect("marked");
+        let text = refused(&user, "tavily_search").expect("refused");
+        let lines = vec![
+            result(0, "tavily_search", &text),
+            result(1, "tavily_search", "{\"results\":[]}"),
+            result(2, "read_project_file", "x"),
+        ];
+        let out = events(hold(ndjson(&lines), Some(m))).await;
+        assert_eq!(out[0].get("notRun"), &JValue::Bool(true));
+        assert_eq!(out[0].get("reason").as_str(), Some("webOff"));
+        assert_eq!(out[0].get("text").as_str(), Some(text.as_str()));
+        for (i, e) in out.iter().enumerate().skip(1) {
+            assert_eq!(e.get("notRun"), &JValue::Undefined, "{i}");
+            assert_eq!(e.get("reason"), &JValue::Undefined, "{i}");
+        }
+        // Chip ON: the turn is not marked, so nothing is added (the same text included).
+        let out = events(hold(ndjson(&lines), None)).await;
+        for (i, e) in out.iter().enumerate() {
+            assert_eq!(e.get("notRun"), &JValue::Undefined, "{i}");
+            assert_eq!(e.get("reason"), &JValue::Undefined, "{i}");
+        }
     }
 
     #[test]
