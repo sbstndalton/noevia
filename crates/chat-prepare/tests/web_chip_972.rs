@@ -136,7 +136,11 @@ fn chip_on_still_offers_a_user_servers_web_tools() {
 
 #[test]
 fn an_explicit_mention_of_the_tool_still_offers_it_with_the_chip_off() {
-    let t = offered("manual", "QA 972 please use @fetch_url on the page", Some(false));
+    let t = offered(
+        "manual",
+        "QA 972 please use @fetch_url on the page",
+        Some(false),
+    );
     assert!(has(&t, "fetch_url"), "{t:?}");
     assert!(!has(&t, "web_search"), "only the mentioned tool: {t:?}");
 }
@@ -157,7 +161,12 @@ fn the_list_matches_the_tool_not_its_spelling_or_server() {
     ] {
         assert!(is_web_egress_tool(name), "{name}");
     }
-    for name in ["qa_972_notes", "get_current_time", "project_search", "fetcher_stats"] {
+    for name in [
+        "qa_972_notes",
+        "get_current_time",
+        "project_search",
+        "fetcher_stats",
+    ] {
         assert!(!is_web_egress_tool(name), "{name}");
     }
 }
