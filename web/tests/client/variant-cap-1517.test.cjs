@@ -23,13 +23,13 @@ async function load(names) {
     await server.close();
   }
 }
-const mods = ['/src/variant-cap.ts', '/src/transcript-variants.ts', '/src/chat-save.ts'];
+const mods = ['/src/shared/variant-cap.ts', '/src/shared/transcript-variants.ts', '/src/shared/chat-save.ts'];
 let n = 0;
 const id = () => `m${++n}`;
 const answers = (count) => Array.from({ length: count }, (_, i) => ({ content: `answer ${i}` }));
 
 test('an 11th variant drops the oldest: regenerating over ten stored answers keeps the newest ten', async () => {
-  const { '/src/transcript-variants.ts': tv } = await load(mods);
+  const { '/src/shared/transcript-variants.ts': tv } = await load(mods);
   // Ten answers exist; the tenth is on screen. Regenerate keeps nine of them and the new reply takes slot ten.
   const q = { id: id(), role: 'user', content: 'Q', answers: answers(10), answer: 9 };
   const shown = { id: id(), role: 'assistant', content: 'answer 9' };
@@ -46,7 +46,7 @@ test('an 11th variant drops the oldest: regenerating over ten stored answers kee
 });
 
 test('repeated regenerates never keep more than ten answers', async () => {
-  const { '/src/transcript-variants.ts': tv } = await load(mods);
+  const { '/src/shared/transcript-variants.ts': tv } = await load(mods);
   let q = { id: id(), role: 'user', content: 'Q' };
   let reply = { id: id(), role: 'assistant', content: 'reply 0' };
   for (let i = 1; i <= 25; i++) {
@@ -60,7 +60,7 @@ test('repeated regenerates never keep more than ten answers', async () => {
 });
 
 test('Edit & re-run keeps the newest ten versions too', async () => {
-  const { '/src/transcript-variants.ts': tv } = await load(mods);
+  const { '/src/shared/transcript-variants.ts': tv } = await load(mods);
   let q = { id: id(), role: 'user', content: 'version 0' };
   let tail = [{ id: id(), role: 'assistant', content: 'reply to 0' }];
   for (let i = 1; i <= 12; i++) {
@@ -76,7 +76,7 @@ test('Edit & re-run keeps the newest ten versions too', async () => {
 });
 
 test('the chosen variant survives even when it is the oldest', async () => {
-  const { '/src/variant-cap.ts': cap } = await load(mods);
+  const { '/src/shared/variant-cap.ts': cap } = await load(mods);
   const { list, chosen } = cap.capVariants(answers(11), 0);
   assert.equal(list.length, 10);
   assert.equal(chosen, 0);
@@ -89,7 +89,7 @@ test('the chosen variant survives even when it is the oldest', async () => {
 });
 
 test('merging two tabs past ten answers drops the oldest others and keeps the one on screen', async () => {
-  const { '/src/chat-save.ts': save, '/src/transcript-variants.ts': tv } = await load(mods);
+  const { '/src/shared/chat-save.ts': save, '/src/shared/transcript-variants.ts': tv } = await load(mods);
   const ours = [{ id: 'u1', role: 'user', content: 'Q', answers: answers(8), answer: 0 }, { id: 'r1', role: 'assistant', content: 'answer 0' }];
   // The other tab regenerated: it holds ten answers, none of ours but "answer 0".
   const theirs = Array.from({ length: 10 }, (_, i) => ({ content: i === 0 ? 'answer 0' : `other ${i}` }));

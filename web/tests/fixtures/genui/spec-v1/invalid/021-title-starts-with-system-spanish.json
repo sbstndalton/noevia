@@ -1,0 +1,31 @@
+{
+  "description": "Role words are refused in the nine app languages: \"Sistema\" is the Spanish \"system\".",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "2"
+        ]
+      ],
+      "title": "Sistema de archivos"
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "role_word",
+    "path": "spec.root.title"
+  }
+}

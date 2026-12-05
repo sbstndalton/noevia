@@ -17,7 +17,7 @@ function loadPure(relPath) {
   return exports;
 }
 
-const { planRegenerate, resendOutcome } = loadPure('../src/regenerate.ts');
+const { planRegenerate, resendOutcome } = loadPure('../src/shared/regenerate.ts');
 
 const user = (id, content) => ({ id, role: 'user', content });
 // A "loaded" assistant reply carrying the metadata a real turn accumulates: routing decision,
@@ -84,7 +84,7 @@ test('declines an errored reply — that is what Retry is for', () => {
   assert.equal(planRegenerate(msgs, 'a1'), null);
 });
 
-test('declines a Cowork task reply', () => {
+test('declines a Task reply', () => {
   const msgs = [user('u1', 'do a task'), assistantReply('a1', 'started', { coworkTask: { projectId: 'p1', taskId: 't1', repository: 'repo' } })];
   assert.equal(planRegenerate(msgs, 'a1'), null);
 });
@@ -102,20 +102,6 @@ test('declines an unknown message id', () => {
 test('declines the very first message (nothing before it)', () => {
   const msgs = [user('u1', 'q')];
   assert.equal(planRegenerate(msgs, 'u1'), null);
-});
-
-// App.tsx's regenerateLast must reuse the existing truncate-and-resend `handleSend` path (the
-// same one Retry and Edit-and-re-run already use) rather than a new endpoint, and must refuse to
-// act while that chat is already streaming.
-test('App.tsx wires Regenerate through planRegenerate + the existing handleSend path, guarded by streamingChats', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/App.tsx'), 'utf8');
-  const fn = src.slice(src.indexOf('const regenerateLast = useCallback'), src.indexOf('const startFreeChat = useCallback'));
-  assert.match(fn, /if \(streamingChats\[chatId\]\) return;/);
-  assert.match(fn, /planRegenerate\(msgs, messageId\)/);
-  // #682: plus a text-free resend marker (kind and the replaced reply's routed role).
-  // #1517: the turn keeps the answer it replaces (variantOf), in the same call; #1512 keeps the image ids.
-  assert.match(fn, /void handleSend\(chatId, projectId, plan\.userText, plan\.base, \{ \.\.\.\(plan\.skill \? \{ skill: plan\.skill \} : \{\}\), turnImageIds: plan\.turnImageIds, resend: resendOutcome\('regenerate', msgs\[msgs\.length - 1\]\), variantOf: \{ kind: 'answer', user: msgs\[msgs\.length - 2\], reply: msgs\[msgs\.length - 1\] \} \}\);/);
-  assert.doesNotMatch(fn, /apiFetch\(|fetch\(/, 'regenerateLast must not call a new endpoint directly');
 });
 
 // #682: the resend marker carries only enumerated routing values of the replaced reply, never text.

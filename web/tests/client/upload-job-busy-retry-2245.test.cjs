@@ -5,7 +5,7 @@
 // Synthetic XHR and job poll only; no network.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const ts = require('typescript');
-const source = fs.readFileSync(path.join(__dirname, '../../src/api.ts'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../src/shared/api.ts'), 'utf8');
 const block = source.slice(source.indexOf('function failureWithCode'), source.indexOf('/** Delete one source'));
 const js = ts.transpileModule(block.replace(/export /g, ''), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
@@ -19,7 +19,7 @@ function harness(posts, jobs) {
     send() { const r = posts.shift(); this.status = r.status; this.responseText = JSON.stringify(r.body); this.onload(); }
   }
   const ctx = {
-    WORKSPACE_KEY: 'workspace', invalidateCached() {}, clearRequestCache() {}, accountChangedElsewhere: () => false, AccountChangedError: Error, XMLHttpRequest: XHR, cookie: () => 'synthetic-csrf',
+    WORKSPACE_KEY: 'workspace', invalidateCached() {}, clearRequestCache() {}, accountChangedElsewhere: () => false, AccountChangedError: Error, XMLHttpRequest: XHR, cookie: () => 'synthetic-csrf', csrfToken: () => 'synthetic-csrf',
     setTimeout: (fn, ms) => { delays.push(ms); fn(); }, hasApiMajorMismatchHeader: () => false, API_MAJOR: '1', window: { dispatchEvent() {} },
     getJson: async () => jobs.shift(),
   };

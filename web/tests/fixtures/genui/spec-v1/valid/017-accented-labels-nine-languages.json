@@ -1,0 +1,50 @@
+{
+  "description": "The nine app languages with their own letters (accents, ß, ø, å, ç, ñ) are valid.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "keyvalue",
+      "rows": [
+        {
+          "key": "en",
+          "value": "Size in centimetres"
+        },
+        {
+          "key": "de",
+          "value": "Größe in Zentimetern"
+        },
+        {
+          "key": "es",
+          "value": "Tamaño en centímetros"
+        },
+        {
+          "key": "fr",
+          "value": "Taille en centimètres"
+        },
+        {
+          "key": "it",
+          "value": "Dimensione in centimetri"
+        },
+        {
+          "key": "nb",
+          "value": "Størrelse i centimeter, åpen"
+        },
+        {
+          "key": "nl",
+          "value": "Grootte in centimeters"
+        },
+        {
+          "key": "pt",
+          "value": "Tamanho em centímetros, ação"
+        },
+        {
+          "key": "sv",
+          "value": "Storlek i centimeter, ö"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

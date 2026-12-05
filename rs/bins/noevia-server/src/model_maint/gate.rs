@@ -584,6 +584,8 @@ pub(crate) const PASSED: &str = "passed its limit";
 pub(crate) const NOT_RENEWED: &str = "could not be renewed";
 pub(crate) const ENDED: &str = "was ended by the lease authority";
 const CANNOT_COVER: &str = "cannot cover the next step";
+/// sbstndalton/noevia#2356: the memory watchdog preempted the hold before its forced unload.
+pub(crate) const PREEMPTED: &str = "was preempted by the memory watchdog";
 
 /// Node's `coverageError(why)` text (503, `maintenanceCoverageLost`).
 pub fn coverage_message(why: &str) -> String {
@@ -639,6 +641,9 @@ struct Shared {
     owes_settle: AtomicBool,
     /// `let_go` ran (Node's release is idempotent: `if(released)return`).
     let_go_done: AtomicBool,
+    /// #2356: the memory watchdog preempted this hold ([`Shared::preempt`]): it is lost, whatever its
+    /// kind (the gate's hold too, which otherwise goes on when its token is lost).
+    preempted: AtomicBool,
 }
 
 impl Shared {
@@ -671,6 +676,7 @@ impl Shared {
             settle: None,
             owes_settle: AtomicBool::new(false),
             let_go_done: AtomicBool::new(false),
+            preempted: AtomicBool::new(false),
         })
     }
 
@@ -716,6 +722,37 @@ impl Shared {
             && self
                 .lease_end
                 .is_none_or(|end| now + step + STEP_MARGIN < end)
+    }
+
+    /// #2356: the memory watchdog's preemption, before its forced unload. Synchronous, it never waits:
+    /// the hold is lost as preempted, so every coverage check and write fence refuses from now on, the
+    /// calls in flight end ([`Hold::lost_wait`]) and the work is told why ([`PREEMPTED`]). With Node's
+    /// lifecycle this is Node's `lose()` (the renewer gives the lease back owing the recovery); the
+    /// gate's hold and a plain lease keep excluding until the work lets them go. False for a hold
+    /// already let go, being given back, or lost for another reason.
+    fn preempt(&self) -> bool {
+        let state = self.release.lock().unwrap_or_else(|p| p.into_inner());
+        if *state != ReleaseState::Idle
+            || self.released.load(Ordering::Acquire)
+            || self.lost.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        self.preempted.store(true, Ordering::Release);
+        {
+            let mut why = self.why.lock().unwrap_or_else(|p| p.into_inner());
+            why.get_or_insert(PREEMPTED);
+        }
+        self.lost.store(true, Ordering::Release);
+        drop(state);
+        eprintln!("{}", loss_line(PREEMPTED));
+        self.lost_wake.notify_waiters();
+        if self.node {
+            // Node's lifecycle: the renewer gives the lease back now. Any other hold keeps renewing,
+            // so it excludes until the work lets it go.
+            self.wake.notify_one();
+        }
+        true
     }
 
     /// Node's `lose()` from a coverage check: only while the hold is not being given back.
@@ -1081,6 +1118,35 @@ impl AdmissionFence {
     }
 }
 
+/// sbstndalton/noevia#2356: the holds this front's maintenance work holds, which the memory watchdog
+/// preempts before its forced unload ([`super::Maint::preempt_maintenance`]). Weak: a hold let go is
+/// not kept by it.
+#[derive(Default)]
+pub(crate) struct Preemptible(Mutex<Vec<std::sync::Weak<Shared>>>);
+
+impl Preemptible {
+    pub(super) fn track(&self, hold: &Hold) {
+        let mut holds = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        holds.retain(|w| {
+            w.upgrade()
+                .is_some_and(|s| !s.released.load(Ordering::Acquire))
+        });
+        holds.push(Arc::downgrade(&hold.shared));
+    }
+
+    /// Preempts every hold still held; how many were. Never waits.
+    pub(super) fn preempt(&self) -> usize {
+        let holds: Vec<Arc<Shared>> = self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect();
+        holds.iter().filter(|s| s.preempt()).count()
+    }
+}
+
 /// A maintenance hold. Always bounded by a deadline; `release().await` ends it, `Drop` ends it too.
 pub struct Hold {
     shared: Arc<Shared>,
@@ -1198,6 +1264,9 @@ impl Hold {
     /// end under a call in flight, even if Node stops hearing renewals now. Always true for the gate's
     /// hold, which goes on as it always did.
     pub fn may_start(&self, limit: Duration) -> bool {
+        if self.preempted() {
+            return false;
+        }
         let Some(ttl) = self.shared.lease_ttl else {
             return true;
         };
@@ -1220,7 +1289,9 @@ impl Hold {
         if self.shared.node {
             return self.assert_covered(step).is_ok();
         }
-        !self.shared.released.load(Ordering::Acquire) && self.shared.covers(step, true)
+        !self.shared.released.load(Ordering::Acquire)
+            && !self.preempted()
+            && self.shared.covers(step, true)
     }
 
     /// #2641, Node's `assertCovered(step)` ([`Coverage::node`]): `Err` with Node's coverage error
@@ -1249,6 +1320,12 @@ impl Hold {
         self.shared.node
     }
 
+    /// sbstndalton/noevia#2356: whether the memory watchdog preempted this hold (it is then lost, and
+    /// [`Self::coverage_error`] says so).
+    pub fn preempted(&self) -> bool {
+        self.shared.preempted.load(Ordering::Acquire)
+    }
+
     /// #2641, Node's `dispatchSignal`: resolves once the hold is lost (with [`Coverage::node`]; never
     /// otherwise), so a call in flight ends with [`Self::coverage_error`].
     pub async fn lost_wait(&self) {
@@ -1271,7 +1348,9 @@ impl Hold {
         if self.shared.node {
             return self.covers(step);
         }
-        !self.shared.released.load(Ordering::Acquire) && self.shared.covers(step, false)
+        !self.shared.released.load(Ordering::Acquire)
+            && !self.preempted()
+            && self.shared.covers(step, false)
     }
 
     /// Whether the hold still excludes everyone else: not lost, and for Node's lease, Node's last

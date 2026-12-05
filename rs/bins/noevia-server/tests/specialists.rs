@@ -575,6 +575,19 @@ async fn pages_create_get_list_search_delete() {
         ),
         (1, json!(true))
     );
+    let first = a.json["pages"][0]["id"].clone();
+    let cursor = a.json["cursor"].as_str().unwrap().to_owned();
+    let a = r
+        .a(
+            "GET",
+            &format!("{base}?q=quick&limit=1&cursor={cursor}"),
+            None,
+        )
+        .await;
+    assert_eq!(a.json["pages"].as_array().unwrap().len(), 1);
+    assert_ne!(a.json["pages"][0]["id"], first);
+    assert_eq!(a.json["truncated"], false);
+    assert!(a.json.get("cursor").is_none());
     let a = r.a("GET", &format!("{base}?q=quick&limit=2"), None).await;
     assert_eq!(a.json["truncated"], false);
     for bad in [
@@ -582,6 +595,7 @@ async fn pages_create_get_list_search_delete() {
         "limit=0",
         "limit=x",
         "offset=-1",
+        "cursor=x",
         &format!("q={}", "a".repeat(201)),
     ] {
         let a = r.a("GET", &format!("{base}?{bad}"), None).await;
@@ -618,11 +632,13 @@ async fn page_put_follows_the_revision_rule() {
     let s = r.space("QA").await;
     let page = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     let url = format!("/api/spaces/{s}/pages/{page}");
-    // Updating a page that does not exist is 404; version null creates it.
+    // Updating a page that does not exist (deleted in another tab, #2454) is the edit conflict, so
+    // the editor keeps its draft; version null creates it.
     let a = r
         .a("PUT", &url, Some(json!({"content": "x", "version": "abc"})))
         .await;
-    assert_eq!((a.status, code(&a)), (404, "not_found"));
+    assert_eq!((a.status, code(&a)), (409, "stale_revision"));
+    assert!(a.json.get("version").is_none(), "{}", a.json);
     let a = r
         .a(
             "PUT",

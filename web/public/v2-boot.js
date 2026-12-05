@@ -1,0 +1,36 @@
+// UI v2: runs before the page paints, including when storage is unavailable, so a person who chose light (or a theme, or custom colours)
+// never sees a flash of the dark default. It reads the same per-browser choices the Settings page writes (src/v2/lib/persist.ts keys
+// `noevia.v2.theme` and `noevia.v2.appearance`) and sets the same attributes the app's theme effect sets (src/v2/shell/theme.ts), so
+// React finds the page already right. Anything it cannot read falls back to following the device.
+(() => {
+  const root = document.documentElement;
+  const read = (key) => { try { const raw = localStorage.getItem('noevia.v2.' + key); return raw === null ? null : JSON.parse(raw); } catch { return null; } };
+  const choice = ['system', 'light', 'dark'].includes(read('theme')) ? read('theme') : 'system';
+  const stored = read('appearance');
+  const appearance = stored && typeof stored === 'object' ? stored : {};
+  let systemLight = false;
+  try { systemLight = !!matchMedia('(prefers-color-scheme: light)').matches; } catch { /* no media queries: dark */ }
+  const hex = (v) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(v || '').trim()); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; };
+  const luminance = (rgb) => { const [r, g, b] = rgb.map((c) => { const x = c / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const custom = appearance.custom && typeof appearance.custom === 'object' ? appearance.custom : null;
+  const bg = custom && hex(custom.bg);
+  let theme = choice === 'system' ? (systemLight ? 'light' : 'dark') : choice;
+  if (bg) {
+    theme = luminance(bg) > 0.4 ? 'light' : 'dark';
+    root.dataset.custom = 'on';
+    for (const key of ['bg', 'surface', 'text', 'accent']) if (hex(custom[key])) root.style.setProperty('--' + key, custom[key]);
+  } else if (typeof appearance.preset === 'string' && /^[a-z0-9-]+$/.test(appearance.preset) && appearance.preset !== 'burgundy') {
+    root.dataset.preset = appearance.preset;
+  }
+  root.dataset.theme = theme;
+  for (const [key, attribute] of [['fontUi', 'fontUi'], ['fontDisplay', 'fontDisplay'], ['fontMono', 'fontMono'], ['ambient', 'ambient'], ['radius', 'radius']]) {
+    if (typeof appearance[key] === 'string' && /^[a-z0-9-]+$/.test(appearance[key])) root.dataset[attribute] = appearance[key];
+  }
+  if (appearance.reduceMotion === true) root.dataset.motion = 'reduce';
+  // True black (dark only): tokens.css `[data-oled]` takes the page and surface colours, so picked bg/surface are not set inline.
+  const oled = appearance.trueBlack === true && theme === 'dark';
+  if (oled) { root.dataset.oled = 'on'; root.style.removeProperty('--bg'); root.style.removeProperty('--surface'); }
+  // The browser's own chrome (address bar, installed-app title bar) follows the chosen theme, not only the device's.
+  const chrome = oled ? '#000000' : bg ? custom.bg : theme === 'light' ? '#faf9f5' : '#151515';
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.setAttribute('content', chrome);
+})();

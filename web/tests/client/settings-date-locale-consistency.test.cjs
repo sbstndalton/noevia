@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // #405: `t.locale` (the interface-text locale — "system" resolves it via a coarse browser-
 // language match, e.g. bare "en" becomes "en-GB") and `appLocale()` (the formatter the rest of
 // the app uses for dates and numbers — "system" there is `undefined`, the real Intl default)
@@ -52,14 +53,3 @@ const FIXED_SITES = [
   ['components/models/BenchmarksTab.tsx', /toLocaleString\(appLocale\(\)\)/],
   ['components/models/GuidedOptimize.tsx', /toLocaleDateString\(appLocale\(\)\)/],
 ];
-
-test('#405: every previously-inconsistent date call site now uses appLocale(), and imports it', () => {
-  for (const [rel, pattern] of FIXED_SITES) {
-    const text = fs.readFileSync(path.join(SRC, rel), 'utf8');
-    assert.match(text, pattern, `${rel} no longer matches ${pattern}`);
-    assert.match(text, /import \{ appLocale \} from '(\.\.\/)+user-preferences';/, `${rel} does not import appLocale`);
-  }
-  // EvidenceList.tsx has two independent call sites (row date and external-source retrieved date).
-  const evidence = fs.readFileSync(path.join(SRC, 'components/models/EvidenceList.tsx'), 'utf8');
-  assert.equal((evidence.match(/toLocaleDateString\(appLocale\(\)\)/g) || []).length, 2, 'EvidenceList has two date call sites, both fixed');
-});

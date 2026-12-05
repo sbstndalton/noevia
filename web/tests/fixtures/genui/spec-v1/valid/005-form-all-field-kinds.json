@@ -1,0 +1,63 @@
+{
+  "description": "A form with every field kind and every optional field property.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "form",
+      "id": "f",
+      "fields": [
+        {
+          "id": "title",
+          "kind": "text",
+          "label": "Title",
+          "maxLength": 80,
+          "placeholder": "A short title"
+        },
+        {
+          "id": "notes",
+          "kind": "longtext",
+          "label": "Notes",
+          "maxLength": 1000
+        },
+        {
+          "id": "count",
+          "kind": "number",
+          "label": "How many",
+          "required": true,
+          "min": 1,
+          "max": 10
+        },
+        {
+          "id": "size",
+          "kind": "select",
+          "label": "Size",
+          "options": [
+            {
+              "id": "s",
+              "label": "Small"
+            },
+            {
+              "id": "l",
+              "label": "Large"
+            }
+          ]
+        },
+        {
+          "id": "urgent",
+          "kind": "checkbox",
+          "label": "Urgent"
+        },
+        {
+          "id": "when",
+          "kind": "date",
+          "label": "When"
+        }
+      ],
+      "title": "Order details",
+      "submitLabel": "Send order"
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

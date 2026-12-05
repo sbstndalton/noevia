@@ -513,8 +513,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "chat-egress"
+version = "0.1.0"
+dependencies = [
+ "js-json",
+ "prompt-framing",
+ "provider-egress",
+ "regex",
+]
+
+[[package]]
 name = "chat-graph-pages"
 version = "0.1.0"
+
+[[package]]
+name = "chat-graph-writer"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
 
 [[package]]
 name = "chat-mirror-sched"
@@ -528,6 +546,7 @@ dependencies = [
 name = "chat-prepare"
 version = "0.1.0"
 dependencies = [
+ "chat-egress",
  "chat-turn",
  "chrono",
  "chrono-tz",
@@ -555,6 +574,8 @@ dependencies = [
 name = "chat-turn"
 version = "0.1.0"
 dependencies = [
+ "chat-egress",
+ "chat-template-caps",
  "context-fit",
  "js-json",
  "prompt-framing",
@@ -577,6 +598,7 @@ dependencies = [
  "proptest",
  "sha2",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -610,6 +632,33 @@ checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common",
  "inout",
+]
+
+[[package]]
+name = "cli-runner"
+version = "0.1.0"
+dependencies = [
+ "cli-runner-proto",
+ "rand_core 0.6.4",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cli-runner-proto"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
 ]
 
 [[package]]
@@ -2513,6 +2562,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "toml",
  "tower",
  "unicode-normalization",
 ]
@@ -2567,10 +2617,14 @@ dependencies = [
  "browser-cdp",
  "browser-task",
  "bytes",
+ "chat-egress",
  "chat-mirror-sched",
  "chat-prepare",
  "chat-template-caps",
  "chat-turn",
+ "chat-upstream",
+ "cli-runner",
+ "cli-runner-proto",
  "code-acp",
  "code-engine-relay",
  "code-harness",
@@ -2617,6 +2671,7 @@ dependencies = [
  "project-retrieval",
  "prompt-framing",
  "provider-egress",
+ "provider-slots",
  "rand_core 0.6.4",
  "regex",
  "reqwest",
@@ -3029,6 +3084,14 @@ name = "provider-error"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "provider-slots"
+version = "0.1.0"
+dependencies = [
+ "regex",
  "serde_json",
 ]
 

@@ -24,6 +24,9 @@ fn features_cli_outputs_only_the_compiled_capabilities() {
     assert!(output.stderr.is_empty());
     // Always compiled in: the front strips and re-stamps X-Noevia-Client-Ip (#1578).
     assert!(expected.lines().any(|line| line == "client-address-header"));
+    // noevia#3059: always compiled in: the front checks core's writeFence lease before every
+    // delegated effect (write_fence.rs), so the supervisor may confirm it to Node.
+    assert!(expected.lines().any(|line| line == "rust-write-fence-v1"));
     assert!(expected.lines().any(|line| line == "legacy-root-claim"));
     assert_eq!(
         expected.lines().any(|line| line == "rust-storage-reads"),

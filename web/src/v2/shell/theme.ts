@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { usePref } from '../lib/persist';
+import { segDeviceTones, segTones } from '../lib/seg-tones';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 
@@ -55,10 +56,14 @@ export type Appearance = {
   fontMono: (typeof MONO_FONTS)[number]['id'];
   ambient: (typeof AMBIENTS)[number]['id'];
   radius: (typeof RADII)[number]['id'];
+  /** Forces the reduced-motion look; off follows the system setting (tokens.css `[data-motion="reduce"]`). */
+  reduceMotion: boolean;
+  /** Dark mode only: the page background is pure black (OLED) and surfaces step up from it (tokens.css `[data-oled]`). */
+  trueBlack: boolean;
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default',
+  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: false,
 };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
@@ -102,16 +107,34 @@ export function mix(a: string, b: string, weightA: number): string {
 
 export type ContrastIssue = { label: string; ratio: number; floor: number };
 
-/** Readability problems with a custom palette (floors from OPUS-DESIGN-SPEC §2). */
+/** Share of the text colour in each translucent wash (tokens.css: --field 7% dark / 5.5% light, :root[data-custom] --selected 13%, --elevated 10%). */
+const WASH = { field: { dark: 0.07, light: 0.055 }, selected: 0.13, elevated: 0.1 } as const;
+
+/**
+ * Readability problems with a custom palette (floors from OPUS-DESIGN-SPEC §2). Besides text on the page, every muted-text pair the app really paints
+ * is checked, each over the card (--surface) and, where the chip also sits on the page, over the page too; the worst backdrop is the one reported:
+ *  - muted text (text-fg-muted) on the card, as in cards, rows, hints and the Engine memory note;
+ *  - muted text on the --field wash (outline badges, frame/route chips, #tag chips, pipeline steps, tonal inputs) over the card and over the page;
+ *  - muted text on --elevated (table headers in generated UI, the quick-toggle pills);
+ *  - the role chip: default Badge text (text-fg) on its --selected wash, over the card (Engine > Live roles).
+ */
 export function contrastIssues(c: CustomColors): ContrastIssue[] {
-  const checks: [string, string, string, number][] = [
-    ['Text on background', c.text, c.bg, 7],
-    ['Text on surface', c.text, c.surface, 4.5],
-    ['Muted text', mix(c.text, c.bg, 0.78), c.bg, 4.5],
-    ['Subtle text', mix(c.text, c.bg, 0.64), c.bg, 4.5],
-    ['Accent on background', c.accent, c.bg, 3],
+  const muted = mix(c.text, c.bg, 0.78);
+  const dark = luminance(c.bg) <= 0.4;
+  const field = (base: string) => mix(c.text, base, dark ? WASH.field.dark : WASH.field.light);
+  const worst = (fg: string, bgs: string[]) => Math.min(...bgs.map((bg) => contrast(fg, bg)));
+  const checks: [string, number, number][] = [
+    ['Text on background', contrast(c.text, c.bg), 7],
+    ['Text on surface', contrast(c.text, c.surface), 4.5],
+    ['Muted text', contrast(muted, c.bg), 4.5],
+    ['Muted text on surface', contrast(muted, c.surface), 4.5],
+    ['Muted text on chip', worst(muted, [field(c.surface), field(c.bg)]), 4.5],
+    ['Muted text on raised card', contrast(muted, mix(c.surface, c.text, 1 - WASH.elevated)), 4.5],
+    ['Role chip text', contrast(c.text, mix(c.text, c.surface, WASH.selected)), 4.5],
+    ['Subtle text', contrast(mix(c.text, c.bg, 0.64), c.bg), 4.5],
+    ['Accent on background', contrast(c.accent, c.bg), 3],
   ];
-  return checks.map(([label, fg, bg, floor]) => ({ label, ratio: contrast(fg, bg), floor })).filter((i) => i.ratio < i.floor);
+  return checks.map(([label, ratio, floor]) => ({ label, ratio, floor })).filter((i) => i.ratio < i.floor);
 }
 
 /** The preset's palette as it resolves now, read from tokens.css through a probe element. */
@@ -126,6 +149,28 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark'): Cust
   probe.remove();
   return CUSTOM_KEYS.every((k) => out[k]) ? (out as CustomColors) : null;
 }
+
+/**
+ * What a Theme Studio palette puts on :root: the page mode, whether true black applies, the dark/light text on the accent, and the inline custom
+ * properties (null = not set, so tokens.css decides). Besides the four picked colours it carries the Engine Live bar tones (src/v2/lib/seg-tones.ts):
+ * a mix of arbitrary picks cannot be promised 3:1 by CSS, so they are worked out here. Pure, so tests/client/v2-engine-seg-contrast.test.cjs applies a
+ * battery of palettes through the same path the shell uses.
+ */
+export function customRootState(custom: CustomColors, trueBlack: boolean) {
+  const mode: 'light' | 'dark' = luminance(custom.bg) > 0.4 ? 'light' : 'dark';
+  const oled = trueBlack && mode === 'dark';
+  const accentFg: 'dark' | 'light' = contrast(toHex([17, 17, 17]), custom.accent) >= contrast(toHex([255, 255, 255]), custom.accent) ? 'dark' : 'light';
+  const tones = segTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
+  const devices = segDeviceTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
+  const vars: Record<string, string | null> = {
+    // True black takes the page and surface colours from tokens.css, so the picked bg/surface are not set inline.
+    '--bg': oled ? null : custom.bg, '--surface': oled ? null : custom.surface, '--text': custom.text, '--accent': custom.accent,
+    '--seg-model': tones?.model ?? null, '--seg-kv': tones?.kv ?? null, '--seg-track': tones?.track ?? null,
+    '--seg-dev-3': devices?.[0] ?? null, '--seg-dev-4': devices?.[1] ?? null, '--seg-dev-5': devices?.[2] ?? null, '--seg-dev-6': devices?.[3] ?? null,
+  };
+  return { mode, oled, accentFg, vars };
+}
+const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track', '--seg-dev-3', '--seg-dev-4', '--seg-dev-5', '--seg-dev-6'] as const;
 
 const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dark' =>
   choice === 'system' ? (prefersLight ? 'light' : 'dark') : choice;
@@ -147,29 +192,38 @@ export function useTheme(): {
     const mql = window.matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
       const ds = root.dataset;
-      if (custom) {
-        ds.theme = luminance(custom.bg) > 0.4 ? 'light' : 'dark';
+      const state = custom ? customRootState(custom, appearance.trueBlack) : null;
+      const resolved = state ? state.mode : resolveMode(theme, mql.matches);
+      const oled = appearance.trueBlack && resolved === 'dark';
+      if (oled) ds.oled = 'on'; else delete ds.oled;
+      if (state) {
+        ds.theme = state.mode;
         ds.custom = 'on';
-        ds.accentFg = contrast(toHex([17, 17, 17]), custom.accent) >= contrast(toHex([255, 255, 255]), custom.accent) ? 'dark' : 'light';
+        ds.accentFg = state.accentFg;
         delete ds.preset;
-        for (const k of CUSTOM_KEYS) root.style.setProperty(`--${k}`, custom[k]);
+        for (const [k, v] of Object.entries(state.vars)) if (v === null) root.style.removeProperty(k); else root.style.setProperty(k, v);
       } else {
         ds.theme = resolveMode(theme, mql.matches);
         delete ds.custom;
         delete ds.accentFg;
         if (appearance.preset === 'burgundy') delete ds.preset; else ds.preset = appearance.preset;
         for (const k of CUSTOM_KEYS) root.style.removeProperty(`--${k}`);
+        for (const k of SEG_KEYS) root.style.removeProperty(k);
       }
       ds.fontUi = appearance.fontUi;
       ds.fontDisplay = appearance.fontDisplay;
       ds.fontMono = appearance.fontMono;
       ds.ambient = appearance.ambient;
       ds.radius = appearance.radius;
+      if (appearance.reduceMotion) ds.motion = 'reduce'; else delete ds.motion;
+      // The browser's own chrome (address bar, an installed app's title bar) follows the page background, not only the device setting.
+      const chrome = normalizeColor(getComputedStyle(root).getPropertyValue('--bg'));
+      if (chrome) document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', chrome));
     };
     apply();
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius]);
+  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion, appearance.trueBlack]);
 
   return { theme, setTheme, appearance, setAppearance, mode };
 }

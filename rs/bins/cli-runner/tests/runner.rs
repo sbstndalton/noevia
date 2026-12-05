@@ -1,0 +1,535 @@
+//! The runner binary end to end, with the fake CLIs in `tests/fixtures/bin` (synthetic only).
+//!
+//! Without root these run in the runner's unprivileged test mode (every account's CLI runs as the
+//! test's own uid, through the real `__exec` wrapper). The kernel-isolation test needs root and says
+//! `SKIPPED (needs root)` without it: it is never reported as a pass when it did not run.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use cli_runner_proto::{sign, Answer, Capability, Cli, Event, Op, Refusal, Request};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const A: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+const B: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin")
+}
+
+fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
+}
+
+struct Runner {
+    child: Child,
+    root: PathBuf,
+    log: PathBuf,
+}
+
+impl Runner {
+    fn start(root: &Path) -> Runner {
+        Runner::start_with(root, &[])
+    }
+
+    fn command(root: &Path, log: &Path, extra: &[(&str, &str)]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cli-runner"));
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("CLI_RUNNER_HOMES", root.join("homes"))
+            .env("CLI_RUNNER_RUN_DIR", root.join("run"))
+            .env("CLI_RUNNER_BIN_DIR", fixtures())
+            .env("CLI_RUNNER_MEMINFO", root.join("meminfo"))
+            .env("CLI_RUNNER_CGROUP_DIR", root.join("cg"))
+            // Stray credentials in the runner's own environment must never reach a CLI.
+            .env(
+                "ANTHROPIC_API_KEY",
+                "sk-ant-api03-RUNNER-ENV-SHOULD-NOT-PASS",
+            )
+            .env("GOOGLE_API_KEY", "runner-env-google-key")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(log).unwrap());
+        if !is_root() {
+            cmd.env("CLI_RUNNER_UNPRIVILEGED_TEST", "1");
+        }
+        for (k, v) in extra {
+            cmd.env(k, v);
+        }
+        cmd
+    }
+
+    fn start_with(root: &Path, extra: &[(&str, &str)]) -> Runner {
+        let log = root.join(format!("runner-{}.log", std::process::id()));
+        let child = Runner::command(root, &log, extra).spawn().unwrap();
+        let r = Runner {
+            child,
+            root: root.to_path_buf(),
+            log,
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(r.sock().exists() && r.key_path().exists()) {
+            assert!(
+                Instant::now() < deadline,
+                "the runner did not start: {}",
+                r.log_text()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        r
+    }
+
+    fn sock(&self) -> PathBuf {
+        self.root.join("run/runner.sock")
+    }
+
+    fn key_path(&self) -> PathBuf {
+        self.root.join("run/cap.key")
+    }
+
+    fn key(&self) -> Vec<u8> {
+        std::fs::read(self.key_path()).unwrap()
+    }
+
+    fn log_text(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    fn cap(&self, user: &str, op: Op, cli: Option<Cli>) -> String {
+        let exp = now_ms() + 30_000;
+        sign(
+            &self.key(),
+            &Capability {
+                user_id: user.into(),
+                op,
+                cli,
+                exp,
+            },
+        )
+        .unwrap()
+    }
+
+    /// One request, its answer line, and (for events) every event line until `End`.
+    fn call(&self, req: &Request) -> (Answer, Vec<Event>, String) {
+        let mut s = UnixStream::connect(self.sock()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut line = serde_json::to_vec(req).unwrap();
+        line.push(b'\n');
+        s.write_all(&line).unwrap();
+        let mut r = BufReader::new(s);
+        let mut raw = String::new();
+        r.read_line(&mut raw).unwrap();
+        let answer: Answer = serde_json::from_str(raw.trim_end()).unwrap();
+        let mut events = Vec::new();
+        if req.op == Some(Op::Events) && answer.ok {
+            loop {
+                let mut l = String::new();
+                if r.read_line(&mut l).unwrap_or(0) == 0 {
+                    break;
+                }
+                raw.push_str(&l);
+                let e: Event = serde_json::from_str(l.trim_end()).unwrap();
+                if e == Event::End {
+                    break;
+                }
+                events.push(e);
+            }
+        }
+        (answer, events, raw)
+    }
+
+    fn req(&self, user: &str, op: Op, cli: Option<Cli>) -> Request {
+        Request {
+            cap: self.cap(user, op, cli),
+            op: Some(op),
+            cli,
+            ..Request::default()
+        }
+    }
+
+    fn stop(mut self) -> String {
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_child(&self.child),
+            rustix::process::Signal::TERM,
+        );
+        let _ = self.child.wait();
+        self.log_text()
+    }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn now_ms() -> i64 {
+    cli_runner::now_ms()
+}
+
+/// Signs `user` in to `cli` with the fake: login, wait for its prompt, the good code, all events.
+fn sign_in(r: &Runner, user: &str, cli: Cli) -> (String, Vec<Event>, String) {
+    let (a, _, raw0) = r.call(&r.req(user, Op::Login, Some(cli)));
+    assert!(a.ok, "login: {raw0}");
+    let id = a.login_id.unwrap();
+    let mut transcript = raw0;
+    // Wait for the prompt before answering it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut q = r.req(user, Op::Events, Some(cli));
+        q.login_id = Some(id.clone());
+        let mut s = UnixStream::connect(r.sock()).unwrap();
+        let mut line = serde_json::to_vec(&q).unwrap();
+        line.push(b'\n');
+        s.write_all(&line).unwrap();
+        let got = read_for(&mut s, Duration::from_millis(500));
+        if got.contains("code") && got.contains("> ") || got.contains("code: ") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no prompt: {got}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut input = r.req(user, Op::Input, Some(cli));
+    input.login_id = Some(id.clone());
+    input.d = Some("good-code\n".into());
+    let (a, _, raw) = r.call(&input);
+    assert!(a.ok, "input: {raw}");
+    transcript.push_str(&raw);
+    let mut ev = r.req(user, Op::Events, Some(cli));
+    ev.login_id = Some(id.clone());
+    let (a, events, raw) = r.call(&ev);
+    assert!(a.ok);
+    transcript.push_str(&raw);
+    (id, events, transcript)
+}
+
+/// What arrives on `s` within `d`.
+fn read_for(s: &mut UnixStream, d: Duration) -> String {
+    s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    let end = Instant::now() + d;
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    while Instant::now() < end {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+            Err(_) => {}
+        }
+    }
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+fn token(root: &Path, uid: u32, cli: &str) -> String {
+    std::fs::read_to_string(root.join(format!("homes/{uid}/{cli}/token.canary"))).unwrap()
+}
+
+#[test]
+fn unsigned_forged_expired_and_mismatched_capabilities_are_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let forbidden = |req: Request| {
+        let (a, _, raw) = r.call(&req);
+        assert!(!a.ok, "{raw}");
+        assert_eq!(a.refusal, Some(Refusal::Forbidden), "{raw}");
+    };
+    // Unsigned.
+    forbidden(Request {
+        op: Some(Op::Status),
+        ..Request::default()
+    });
+    // Forged: signed with a key of our own.
+    let forged = sign(
+        &[9u8; 32],
+        &Capability {
+            user_id: A.into(),
+            op: Op::Status,
+            cli: None,
+            exp: now_ms() + 30_000,
+        },
+    )
+    .unwrap();
+    forbidden(Request {
+        cap: forged,
+        op: Some(Op::Status),
+        ..Request::default()
+    });
+    // Expired.
+    let old = sign(
+        &r.key(),
+        &Capability {
+            user_id: A.into(),
+            op: Op::Status,
+            cli: None,
+            exp: now_ms() - 1,
+        },
+    )
+    .unwrap();
+    forbidden(Request {
+        cap: old,
+        op: Some(Op::Status),
+        ..Request::default()
+    });
+    // A status capability used for a wipe, and a claude one for agy.
+    forbidden(Request {
+        cap: r.cap(A, Op::Status, None),
+        op: Some(Op::Wipe),
+        ..Request::default()
+    });
+    forbidden(Request {
+        cap: r.cap(A, Op::Login, Some(Cli::Claude)),
+        op: Some(Op::Login),
+        cli: Some(Cli::Agy),
+        ..Request::default()
+    });
+    // A request line that is not JSON.
+    let mut s = UnixStream::connect(r.sock()).unwrap();
+    s.write_all(b"hello\n").unwrap();
+    let mut got = String::new();
+    BufReader::new(s).read_line(&mut got).unwrap();
+    assert!(got.contains("bad_request"), "{got}");
+    // And the real thing works.
+    let (a, _, _) = r.call(&r.req(A, Op::Status, None));
+    assert!(a.ok);
+    assert_eq!(a.providers.unwrap().len(), 3);
+}
+
+#[test]
+fn a_restarted_runner_has_a_new_key_and_refuses_the_old_one() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let old = r.req(A, Op::Status, None);
+    let old_key = r.key();
+    r.stop();
+    let r2 = Runner::start(t.path());
+    assert_ne!(old_key, r2.key());
+    let (a, _, _) = r2.call(&old);
+    assert_eq!(a.refusal, Some(Refusal::Forbidden));
+}
+
+#[test]
+fn the_canary_never_leaves_the_home_and_the_cli_gets_a_clean_environment() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let (_, events, mut transcript) = sign_in(&r, A, Cli::Claude);
+    let canary = token(t.path(), 20001, "claude");
+    assert_eq!(canary.len(), 24, "the fake wrote its canary");
+    let out: String = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Out { d, .. } => Some(d.clone()),
+            _ => None,
+        })
+        .collect();
+    // The fake printed `sk-ant-oat01-<canary>` to stderr, i.e. into the PTY: redacted.
+    assert!(out.contains("[redacted]"), "{out}");
+    assert!(
+        out.contains("ENVCHECK anthropic=[] google=[] nnp=[1]"),
+        "{out}"
+    );
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::Exit { code: 0, .. })));
+    let status = events.iter().find_map(|e| match e {
+        Event::Status { facts, .. } => Some(facts.clone()),
+        _ => None,
+    });
+    let status = status.expect("a status event after exit");
+    assert_eq!(status.state, "signed_in");
+    assert_eq!(status.plan.as_deref(), Some("Max"));
+    // Refresh and status run `auth status`, which also prints the canary to stderr.
+    for op in [Op::Refresh, Op::Status, Op::Logout] {
+        let (a, _, raw) = r.call(&r.req(A, op, Some(Cli::Claude)));
+        assert!(a.ok, "{raw}");
+        transcript.push_str(&raw);
+    }
+    // /proc/<runner>/environ.
+    let environ = std::fs::read(format!("/proc/{}/environ", r.child.id())).unwrap();
+    let log = r.stop();
+    for (what, text) in [
+        ("socket answers and events", transcript.as_str()),
+        ("runner log", log.as_str()),
+        ("runner environ", &String::from_utf8_lossy(&environ)),
+    ] {
+        assert!(!text.contains(&canary), "the canary is in the {what}");
+    }
+    // The log line shape: an account hash, never the id.
+    assert!(!log.contains(A));
+    assert!(log.contains("\"op\":\"login\""));
+}
+
+#[test]
+fn logout_deletes_the_home_without_reading_it() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    sign_in(&r, A, Cli::Agy);
+    let home = t.path().join("homes/20001/agy");
+    // A file nobody may read and a FIFO a reader would block on.
+    let locked = home.join("locked");
+    std::fs::write(&locked, b"x").unwrap();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let fifo = home.join("fifo");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let (a, _, raw) = r.call(&r.req(A, Op::Logout, Some(Cli::Agy)));
+    assert!(a.ok, "{raw}");
+    assert_eq!(a.providers.unwrap()[0].state, "signed_out");
+    assert!(!home.exists());
+}
+
+#[test]
+fn a_busy_host_refuses_a_new_cli_process() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(
+        t.path().join("meminfo"),
+        "MemTotal: 1000 kB\nMemAvailable: 100 kB\n",
+    )
+    .unwrap();
+    let r = Runner::start(t.path());
+    let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Claude)));
+    assert_eq!(a.refusal, Some(Refusal::Busy), "{raw}");
+    std::fs::write(
+        t.path().join("meminfo"),
+        "MemTotal: 1000 kB\nMemAvailable: 900 kB\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(t.path().join("cg")).unwrap();
+    std::fs::write(t.path().join("cg/memory.current"), "900\n").unwrap();
+    std::fs::write(t.path().join("cg/memory.max"), "1000\n").unwrap();
+    let (a, _, _) = r.call(&r.req(A, Op::Login, Some(Cli::Claude)));
+    assert_eq!(a.refusal, Some(Refusal::Busy));
+    std::fs::write(t.path().join("cg/memory.current"), "100\n").unwrap();
+    let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Claude)));
+    assert!(a.ok, "{raw}");
+}
+
+#[test]
+fn a_sign_in_survives_a_runner_restart() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    sign_in(&r, A, Cli::Claude);
+    sign_in(&r, A, Cli::Agy);
+    r.stop();
+    // A new runner process (a recreated container keeps only the homes volume).
+    let _ = std::fs::remove_dir_all(t.path().join("run"));
+    let r2 = Runner::start(t.path());
+    let (a, _, raw) = r2.call(&r2.req(A, Op::Status, None));
+    let p = a.providers.unwrap();
+    let state = |c: Cli| p.iter().find(|f| f.cli == c).unwrap().state.clone();
+    assert_eq!(state(Cli::Claude), "signed_in", "{raw}");
+    assert_eq!(state(Cli::Agy), "signed_in", "{raw}");
+    // The CLI itself agrees.
+    let (a, _, raw) = r2.call(&r2.req(A, Op::Refresh, Some(Cli::Claude)));
+    assert_eq!(a.providers.unwrap()[0].state, "signed_in", "{raw}");
+    // Another account is not.
+    let (a, _, _) = r2.call(&r2.req(B, Op::Status, Some(Cli::Claude)));
+    assert_eq!(a.providers.unwrap()[0].state, "signed_out");
+}
+
+#[test]
+fn another_accounts_login_is_not_found() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let (a, _, _) = r.call(&r.req(A, Op::Login, Some(Cli::Claude)));
+    let id = a.login_id.unwrap();
+    for op in [Op::Events, Op::Input, Op::Resize, Op::Cancel] {
+        let mut q = r.req(B, op, Some(Cli::Claude));
+        q.login_id = Some(id.clone());
+        q.d = Some("x".into());
+        q.cols = Some(80);
+        q.rows = Some(24);
+        let (a, _, raw) = r.call(&q);
+        assert_eq!(a.refusal, Some(Refusal::NotFound), "{op:?}: {raw}");
+    }
+    // The same id under another cli of the owner is not found either.
+    let mut q = r.req(A, Op::Input, Some(Cli::Agy));
+    q.login_id = Some(id);
+    q.d = Some("x".into());
+    assert_eq!(r.call(&q).0.refusal, Some(Refusal::NotFound));
+}
+
+/// Kernel isolation (plan §E4): account B's process cannot read account A's home. Needs root (the
+/// runner must setuid); without it this test does not run and says so.
+#[test]
+fn another_accounts_process_gets_eacces_on_a_home() {
+    if !is_root() {
+        eprintln!("SKIPPED (needs root): another_accounts_process_gets_eacces_on_a_home");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    // Only the homes may stop B, not the test's own directory.
+    std::fs::set_permissions(
+        t.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let r = Runner::start(t.path());
+    sign_in(&r, A, Cli::Claude);
+    let (b, _, _) = r.call(&r.req(B, Op::Refresh, Some(Cli::Claude)));
+    assert!(b.ok);
+    let a_home = t.path().join("homes/20001");
+    let a_token = a_home.join("claude/token.canary");
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(std::fs::metadata(&a_home).unwrap().uid(), 20001);
+    assert_eq!(std::fs::metadata(&a_home).unwrap().mode() & 0o777, 0o700);
+    for (prog, arg) in [("cat", &a_token), ("ls", &a_home)] {
+        use std::os::unix::process::CommandExt;
+        let out = Command::new(prog)
+            .arg(arg)
+            .uid(20002)
+            .gid(20002)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{prog} as B succeeded");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Permission denied"),
+            "{prog}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// Contract §13: the homes live on the encrypted volume. Unmounted, its mount point is an empty
+/// directory: the runner refuses to start rather than make plain-text homes there.
+#[test]
+fn a_runner_without_its_mounted_homes_volume_refuses_to_start() {
+    let t = tempfile::tempdir().unwrap();
+    let homes = t.path().join("homes");
+    std::fs::create_dir_all(&homes).unwrap();
+    let log = t.path().join("refused.log");
+    let out = Runner::command(
+        t.path(),
+        &log,
+        &[("CLI_RUNNER_HOMES_MARKER", ".noevia-cli-homes")],
+    )
+    .status()
+    .unwrap();
+    assert_eq!(out.code(), Some(1));
+    assert!(std::fs::read_to_string(&log)
+        .unwrap()
+        .contains("not mounted"));
+    assert_eq!(
+        std::fs::read_dir(&homes).unwrap().count(),
+        0,
+        "nothing was made in it"
+    );
+    assert!(!t.path().join("run/cap.key").exists());
+    // Mounted (the marker is there): it starts.
+    std::fs::write(homes.join(".noevia-cli-homes"), b"").unwrap();
+    let r = Runner::start_with(
+        t.path(),
+        &[("CLI_RUNNER_HOMES_MARKER", ".noevia-cli-homes")],
+    );
+    let (a, _, _) = r.call(&r.req(A, Op::Status, None));
+    assert!(a.ok);
+}

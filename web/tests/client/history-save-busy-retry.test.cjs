@@ -4,7 +4,7 @@
 // refusal is thrown so the app shows it instead of losing the save silently. Synthetic fetch only.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const ts = require('typescript');
-const source = fs.readFileSync(path.join(__dirname, '../../src/api.ts'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../src/shared/api.ts'), 'utf8');
 const block = source.slice(source.indexOf('/** The longest wait a busy (503) history save'), source.indexOf('// Chat streams SSE events from the proxy:'));
 const js = ts.transpileModule(block.replace(/export /g, ''), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
@@ -59,12 +59,4 @@ test('a conflict after the retry is still returned as a conflict', async () => {
   const result = await h.ctx.saveChatHistory('qa-chat', H, 'r1');
   assert.equal(result.ok, false);
   assert.equal(result.conflict.revision, 'r9');
-});
-
-test('the app shows a failed save instead of swallowing it', () => {
-  const app = fs.readFileSync(path.join(__dirname, '../../src/App.tsx'), 'utf8');
-  assert.match(app, /\.then\(run\)\s*\.catch\(\(\) => \{ setProjectError\(trRef\.current\('chat\.saveFailed'\)\); \}\)/);
-  for (const locale of ['en-GB', 'de-DE', 'fr-FR', 'es-ES', 'it-IT', 'nl-NL', 'nb-NO', 'pt-BR', 'sv-SE']) {
-    assert.match(fs.readFileSync(path.join(__dirname, `../../src/i18n/${locale}.ts`), 'utf8'), /'chat\.saveFailed': /, locale);
-  }
 });

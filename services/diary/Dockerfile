@@ -15,8 +15,8 @@
 # /out/ bundle, so an overlaid image carries the binaries at the same paths without a pip install.
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS tenant-assertion
 # Merged decode-v1 Rust runtime dependency (noevia-rs#301); checksum verified below.
-ARG NOEVIA_RS_REF=99c4d886aecf7f69801703ec498318c53dfd4194
-ARG NOEVIA_RS_SHA256=18211578c0723f525d13d2c939627ce21b8ebf8a4dead1bb2c3b37ebdd465ab0
+ARG NOEVIA_RS_REF=11bc1817aa2b190455a60d0c4ea97ca0740f1e61
+ARG NOEVIA_RS_SHA256=2d2bb27c0f32fe992fafdec39ae77b4cea51fa935dc03525a03bd14832bda1a6
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
 # The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh

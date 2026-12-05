@@ -5,7 +5,7 @@ import { cn } from '../lib/utils';
  * The Noevia mark: a single-stroke geometric N whose path ("via") climbs into a four-point spark
  * ("new"). Drawn on a 24×24 grid with a 2.5-unit stroke so inner counters stay open at 16 px,
  * 24 px in the rail and 36 px on the empty-state greeting. The N follows `currentColor`; the spark
- * takes the semantic accent (`text-brand`) unless `tone="mono"`, so it reads in both themes.
+ * takes the semantic accent (or the season's colour, src/v2/lib/season.ts) unless `tone="mono"`, so it reads in both themes.
  * Geometry is mirrored in src/v2/assets/favicon.svg — change both together.
  */
 export const NOEVIA_N = 'M4.75 19.25V5.75l12.5 13.5v-5.75';
@@ -25,7 +25,7 @@ export function NoeviaMark({
     >
       {title && <title>{title}</title>}
       <path d={NOEVIA_N} stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />
-      <path d={NOEVIA_SPARK} className={tone === 'duo' ? 'fill-brand' : 'fill-current'} />
+      <path d={NOEVIA_SPARK} className={tone === 'duo' ? 'fill-spark' : 'fill-current'} />
     </svg>
   );
 }

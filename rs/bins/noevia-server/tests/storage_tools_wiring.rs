@@ -151,6 +151,7 @@ mod rate_limit {
     use js_json::JValue;
     use noevia_server::mcp_call::{execute, Backend, Credential, Failed, Request, Session};
     use noevia_server::mcp_discovery_actor::ServerSpec;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     use tool_rate_limit::RateLimit;
 
@@ -158,6 +159,15 @@ mod rate_limit {
 
     /// An in-process server whose in-app answer is always `.0`.
     struct Fake(&'static str);
+
+    /// An in-process server whose storage hook is OFF (`NOEVIA_RUST_STORAGE_TOOLS` unset): it counts every
+    /// in-app hook and server call it is given (noevia#3034).
+    #[derive(Default)]
+    struct HookOff {
+        writes: AtomicUsize,
+        reads: AtomicUsize,
+        calls: AtomicUsize,
+    }
 
     impl Backend for Fake {
         fn now_ms(&self) -> f64 {
@@ -218,6 +228,75 @@ mod rate_limit {
             _: &JValue,
         ) -> Result<JValue, Failed> {
             panic!("the in-process server is not called");
+        }
+    }
+
+    impl Backend for HookOff {
+        fn now_ms(&self) -> f64 {
+            Fake("").now_ms()
+        }
+        fn storage_tools_enabled(&self) -> bool {
+            false
+        }
+        async fn servers(&self) -> Vec<ServerSpec> {
+            Fake("").servers().await
+        }
+        async fn key_headers(&self, _: &str, _: &str) -> Credential<Vec<(String, String)>> {
+            Credential::Absent
+        }
+        async fn oauth_session(&self, _: &str, _: &str, _: Option<&str>) -> Credential<Session> {
+            Credential::Absent
+        }
+        async fn reject(&self, _: &str, _: &str, _: &str) {}
+        async fn directory_headers(&self, _: &str) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn static_token(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn internal_token(
+            &self,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: bool,
+            _: Option<&str>,
+        ) -> Option<String> {
+            Some("qa-synthetic-token".into())
+        }
+        async fn url_public(&self, _: &str) -> bool {
+            true
+        }
+        async fn inapp_write(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: &JValue,
+            _: Option<&str>,
+            _: bool,
+        ) -> Option<JValue> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+        async fn inapp_read(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: &JValue,
+        ) -> Option<JValue> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+        async fn call(
+            &self,
+            _: &ServerSpec,
+            _: &[(String, String)],
+            _: &str,
+            _: &JValue,
+        ) -> Result<JValue, Failed> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            panic!("the downstream tool server is not called during a back-off");
         }
     }
 
@@ -311,5 +390,36 @@ mod rate_limit {
         let project = execute(&Fake(DONE), &limits, &request(QA_B, "project_create_file")).await;
         assert!(project.text.contains("Created"), "{}", project.text);
         assert!(limits.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_storage_call_during_a_back_off_is_refused_at_once_when_the_hook_is_off() {
+        // noevia#3034: the storage hook is off, so nothing claims the call: the back-off answers before the
+        // in-app write hook, the project read (a queued blocking task) or the downstream server is reached.
+        let limits = Mutex::new(RateLimit::default());
+        let earlier = Fake(DONE).now_ms() - 1_000.0;
+        limits.lock().unwrap().hit("noevia\u{0}", None, earlier);
+        let backend = HookOff::default();
+        let out = execute(&backend, &limits, &request(QA_A, "storage_write_file")).await;
+        assert!(out.text.contains("rate limiting"), "{}", out.text);
+        assert_eq!(
+            backend.writes.load(Ordering::SeqCst),
+            0,
+            "the write hook was entered"
+        );
+        assert_eq!(
+            backend.reads.load(Ordering::SeqCst),
+            0,
+            "a project read was queued"
+        );
+        assert_eq!(
+            backend.calls.load(Ordering::SeqCst),
+            0,
+            "the tool server was called"
+        );
+        // A tool the hooks may answer is refused the same way, and the back-off is untouched.
+        let other = execute(&backend, &limits, &request(QA_B, "project_create_file")).await;
+        assert!(other.text.contains("rate limiting"), "{}", other.text);
+        assert_eq!(limits.lock().unwrap().len(), 1);
     }
 }

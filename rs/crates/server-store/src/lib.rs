@@ -382,11 +382,25 @@ impl RustRoutingMode {
 /// `providers.json` (sbstndalton/noevia#2190 round 6) is the same kind of file: the account's private
 /// provider rows, whose only writer is the Rust front (its provider routes, the ChatGPT broker's
 /// row and Node's seal-on-load migration through the project store), under the file's lock.
-pub const SHARED_PROJECT_FILES: &[&str] = &["projects.json", "free-chats.json", "providers.json"];
+///
+/// `provider-model-prefs.json` (noevia-rs#958) holds the account's per-model choices (hidden,
+/// favourite) on its private provider rows, kept apart from `providers.json` because that file
+/// holds the sealed keys; its only writer is the Rust front, under the file's lock.
+pub const SHARED_PROJECT_FILES: &[&str] = &[
+    "projects.json",
+    "free-chats.json",
+    "providers.json",
+    "provider-model-prefs.json",
+];
 
 /// The shared provider rows (`UI_DATA_DIR/shared-providers.json`, administrators'), which the Rust
 /// front alone writes since sbstndalton/noevia#2190 round 6.
 pub const ROOT_PROVIDER_FILE: &str = "shared-providers.json";
+
+/// The administrators' per-model choices on the shared provider rows and on the default (engine)
+/// row (`UI_DATA_DIR/shared-provider-model-prefs.json`, noevia-rs#958): beside
+/// [`ROOT_PROVIDER_FILE`], never inside it, because that file holds the sealed keys.
+pub const ROOT_MODEL_PREFS_FILE: &str = "shared-provider-model-prefs.json";
 
 /// Columns Rust reads or writes, per table, with the core module that creates them. Each must
 /// exist; Node may add others. (`diary_connectors` is optional: core still creates the table at boot
@@ -1288,6 +1302,27 @@ impl WriteTx<'_> {
         Ok(self.conn.execute(
             "INSERT OR REPLACE INTO settings(key,value) VALUES('inference:memory-budget',?1)",
             [value],
+        )?)
+    }
+
+    /// [`WriteTx::set_inference_budget`] only if the row is still exactly `was` (a compare-and-set,
+    /// so a save made since `was` was read is never overwritten). The number of rows written (0: the
+    /// row changed).
+    pub fn set_inference_budget_if(
+        &self,
+        _owner: RustInferenceBudget,
+        was: &str,
+        value: &str,
+    ) -> Result<usize, StoreError> {
+        self.settings_open.store(true, Ordering::SeqCst);
+        let _close = SettingsWindow(self.settings_open);
+        // The settings grant is Insert and Delete only (an UPDATE is refused), so the compare-and-set
+        // is a REPLACE that selects its row only while the old text is still there; the writer's
+        // transaction is IMMEDIATE, so nothing can change the row between the check and the write.
+        Ok(self.conn.execute(
+            "INSERT OR REPLACE INTO settings(key,value) SELECT 'inference:memory-budget', ?1 \
+             WHERE EXISTS (SELECT 1 FROM settings WHERE key='inference:memory-budget' AND value=?2)",
+            [value, was],
         )?)
     }
 

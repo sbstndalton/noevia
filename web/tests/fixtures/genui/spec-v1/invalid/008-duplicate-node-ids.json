@@ -1,0 +1,33 @@
+{
+  "description": "Ids must be unique across the whole card.",
+  "spec": {
+    "v": 1,
+    "nodes": [
+      {
+        "type": "choices",
+        "id": "dup",
+        "mode": "single",
+        "options": [
+          {
+            "id": "a",
+            "label": "Option A"
+          },
+          {
+            "id": "b",
+            "label": "Option B"
+          }
+        ]
+      },
+      {
+        "type": "confirm",
+        "id": "dup",
+        "question": "Shall I continue with the plan?"
+      }
+    ]
+  },
+  "expect": {
+    "valid": false,
+    "code": "duplicate_id",
+    "path": "spec"
+  }
+}

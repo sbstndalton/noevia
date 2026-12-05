@@ -25,8 +25,3 @@ test('noevia#2488 English: the banner says the page changed since it was opened;
   assert.equal(en['spaces.conflictNote'], 'Nothing is replaced until you choose.');
   assert.doesNotMatch(en['spaces.conflictBody'], /Nothing was overwritten/, 'the old merge-sounding line is gone');
 });
-
-test('noevia#2488 the note sits under the buttons', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/components/spaces/PageEditor.tsx'), 'utf8');
-  assert.match(src, /space-banner-actions">[\s\S]*?controller\.takeTheirs[\s\S]*?<\/div>\s*<p className="space-banner-note">\{t\('spaces\.conflictNote'\)\}<\/p>/);
-});

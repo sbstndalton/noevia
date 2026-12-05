@@ -22,6 +22,8 @@ pub struct Route {
     /// Transitional: the front answers the route but a Node executor still does its work
     /// (routes.toml `executor = "node"`); not a completed port.
     pub node_executor: bool,
+    /// The route's GET changes state (routes.toml `get_has_effects`): HEAD is not served as GET.
+    pub get_has_effects: bool,
 }
 
 /// The deployment switches that are on in this process. Sign-in, the account, the front read
@@ -167,7 +169,18 @@ const PROVIDER_TEST: &str = "/api/providers/test";
 /// POST) and one row (PUT, DELETE). `DELETE /api/providers/chatgpt` and `PUT|DELETE
 /// /api/providers/test` are the same handler's, picked by method in [`dispatch_under`].
 pub(crate) const PROVIDERS_LIST: &str = "/api/providers";
+pub(crate) const PROVIDERS_DRIVERS: &str = "/api/providers/drivers";
+pub(crate) const PROVIDERS_STATUS: &str = "/api/providers/status";
+pub(crate) const PROVIDERS_DISCOVER: &str = "/api/providers/discover";
 pub(crate) const PROVIDER_ONE: &str = "/api/providers/{id}";
+/// The 9-slot routes (slot_routes.rs), reached through [`Native::Providers`].
+pub(crate) const PROVIDER_SLOTS: &str = "/api/providers/slots";
+pub(crate) const PROVIDER_SLOT_ONE: &str = "/api/providers/slots/{slot}";
+pub(crate) const PROVIDER_SLOTS_STATUS: &str = "/api/providers/slots/status";
+/// Plan 2026-12-02 §7.5 and §7.4, reached through [`Native::Providers`]: one model's choices
+/// (model_prefs_routes.rs) and the members' machine names (ai_machines_routes.rs).
+pub(crate) const PROVIDER_MODEL_ONE: &str = "/api/providers/{id}/models/{modelId}";
+pub(crate) const AI_MACHINES: &str = "/api/ai/machines";
 
 /// The routes [`Native::McpCredentials`] implements (sbstndalton/noevia#2202; routes.toml gives
 /// Rust exactly the methods mcp_routes.rs answers).
@@ -461,7 +474,19 @@ fn compiled(route: &Route) -> bool {
         && (route.path != CHATGPT_STATUS || cfg!(feature = "rust-chatgpt-status"))
         && (!CHATGPT_OAUTH.contains(&route.path) || cfg!(feature = "rust-chatgpt-status"))
         && (route.path != PROVIDER_MODELS || cfg!(feature = "rust-storage-reads"))
-        && (![PROVIDERS_LIST, PROVIDER_ONE].contains(&route.path)
+        && (![
+            PROVIDERS_LIST,
+            PROVIDER_ONE,
+            PROVIDERS_DRIVERS,
+            PROVIDERS_STATUS,
+            PROVIDERS_DISCOVER,
+            PROVIDER_SLOTS,
+            PROVIDER_SLOT_ONE,
+            PROVIDER_SLOTS_STATUS,
+            PROVIDER_MODEL_ONE,
+            AI_MACHINES,
+        ]
+        .contains(&route.path)
             || cfg!(feature = "rust-storage-reads"))
         && (!MCP_CREDENTIALS.contains(&route.path) || cfg!(feature = "rust-storage-reads"))
         && (!MCP_DIRECTORY.contains(&route.path) || cfg!(feature = "rust-storage-reads"))
@@ -529,7 +554,20 @@ pub fn native_for(route: &Route) -> Option<Native> {
         p if auth && crate::connector_routes::ROUTES.contains(&p) => {
             return Some(Native::Connectors)
         }
-        PROVIDERS_LIST | PROVIDER_ONE if auth => return Some(Native::Providers),
+        PROVIDERS_LIST
+        | PROVIDER_ONE
+        | PROVIDERS_DRIVERS
+        | PROVIDERS_STATUS
+        | PROVIDERS_DISCOVER
+        | PROVIDER_SLOTS
+        | PROVIDER_SLOT_ONE
+        | PROVIDER_SLOTS_STATUS
+        | PROVIDER_MODEL_ONE
+        | AI_MACHINES
+            if auth =>
+        {
+            return Some(Native::Providers)
+        }
         p if auth && MCP_CREDENTIALS.contains(&p) => return Some(Native::McpCredentials),
         p if auth && MCP_DIRECTORY.contains(&p) => return Some(Native::McpDirectory),
         "/api/models/autotune/settings" if auth => return Some(Native::AutotuneSettings),
@@ -621,6 +659,12 @@ fn pattern_matches(pattern: &str, path: &str) -> Option<usize> {
 
 /// The route a request path belongs to: the most specific listed pattern, else (for non-/api
 /// paths) the catch-all. `None` is an unlisted /api path, which Node owns.
+/// Whether HEAD on `path` may be served as GET (sbstndalton/noevia#2398): every route but one
+/// whose GET changes state (noevia-rs#854), where HEAD would spend what GET spends.
+pub fn head_is_get(path: &str) -> bool {
+    !route_for(path).is_some_and(|r| r.get_has_effects)
+}
+
 pub fn route_for(path: &str) -> Option<&'static Route> {
     // The original feature suffix is a namespace, including empty/encoded or
     // slash-containing suffixes; only the public root rejects a trailing slash.
@@ -716,6 +760,21 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
 
 #[cfg(test)]
 mod tests {
+
+    /// noevia-rs#854: HEAD is GET (sbstndalton/noevia#2398) except where GET changes state.
+    #[test]
+    fn head_is_get_except_where_get_has_effects() {
+        let marked: Vec<&str> = ROUTES
+            .iter()
+            .filter(|r| r.get_has_effects)
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(marked, ["/api/mcp-oauth/callback"]);
+        assert!(!head_is_get("/api/mcp-oauth/callback"));
+        for path in ["/api/mcp-oauth/servers", "/api/auth/session", "/about", "/"] {
+            assert!(head_is_get(path), "{path}");
+        }
+    }
     use super::*;
 
     #[test]

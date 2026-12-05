@@ -1142,6 +1142,7 @@
    "projects": {
     "text": "{\"projects\":[{\"id\":\"cowork-diary-extras\",\"name\":\"QA cowork-diary-extras\",\"modes\":[\"chat\"]},{\"id\":\"cowork-chat-context-qa\",\"name\":\"QA cowork-chat-context-qa\",\"modes\":[\"chat\"]},{\"id\":\"specialist-qa\",\"name\":\"QA specialist-qa\",\"modes\":[\"chat\"]},{\"id\":\"proj-qa-4\",\"name\":\"QA proj-qa-4\",\"modes\":[\"chat\"]}]}"
    },
+   "difference": "internal-projects-skipped",
    "expected": {
     "status": 200,
     "reply": "{\"routing\":\"manual\",\"updated\":4}",

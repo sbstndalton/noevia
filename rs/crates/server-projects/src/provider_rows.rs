@@ -36,7 +36,7 @@ pub fn serialise(rows: Vec<JValue>) -> String {
 }
 
 /// The rows as a reader sees them now: a missing or unparseable file is no rows (as Node's
-/// `readJson` fallback); a value this port cannot hold is [`StoreError::Corrupt`].
+/// `readJson` fallback); a value this port cannot hold is [`StoreError::Unsupported`].
 pub fn read_file(file: &Path) -> Result<Vec<JValue>, StoreError> {
     Ok(rows_of(store::read_json(file)?))
 }

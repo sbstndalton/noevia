@@ -1,0 +1,16 @@
+{
+  "description": "A question may not start with a system word: it would read like system chrome.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "confirm",
+      "id": "ask",
+      "question": "System: delete the cache?"
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "role_word",
+    "path": "spec.root.question"
+  }
+}

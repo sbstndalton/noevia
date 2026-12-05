@@ -411,6 +411,14 @@ struct Section {
 /// A section's canonical options, in insertion order.
 pub(crate) type Options = [(&'static str, String)];
 
+/// Per-section preset flags that bear on a model's `kind` (`models.ini`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PresetKindFlags {
+    pub embedding: bool,
+    pub reranker: bool,
+    pub mmproj: bool,
+}
+
 pub struct Presets {
     pub revision: String,
     /// The file's text as read (UTF-8, lossy), which `revision` hashes.
@@ -495,6 +503,91 @@ fn hex(text: &str) -> String {
 impl Presets {
     fn section(&self, name: &str) -> Option<&Section> {
         self.sections.iter().find(|s| s.name == name)
+    }
+
+    /// Preset-level kind flags for a single model section (`embedding`, `rerank`, `mmproj`,
+    /// `no-mmproj`). Never inspects model or file names.
+    pub fn kind_flags(&self, model: &str) -> PresetKindFlags {
+        let Some(section) = self.section(model) else {
+            return PresetKindFlags::default();
+        };
+        let flag = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
+            "" | "true" | "1" | "on" | "yes" => Some(true),
+            "false" | "0" | "off" | "no" => Some(false),
+            _ => None,
+        };
+        let mut out = PresetKindFlags::default();
+        let mut no_mmproj = false;
+        let end = section.end.min(self.lines.len());
+        for line in self.lines.get(section.start + 1..end).unwrap_or_default() {
+            let Some((key, value)) = option_of(line) else {
+                continue;
+            };
+            match key {
+                "embedding" | "embeddings" | "LLAMA_ARG_EMBEDDINGS" => {
+                    if let Some(on) = flag(value) {
+                        out.embedding = on;
+                    }
+                }
+                "rerank" | "reranking" | "LLAMA_ARG_RERANKING" => {
+                    if let Some(on) = flag(value) {
+                        out.reranker = on;
+                    }
+                }
+                "mmproj" | "mm" | "LLAMA_ARG_MMPROJ" => {
+                    out.mmproj = !value.trim().is_empty();
+                }
+                "no-mmproj" | "LLAMA_ARG_NO_MMPROJ" => {
+                    if let Some(on) = flag(value) {
+                        no_mmproj = on;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if no_mmproj {
+            out.mmproj = false;
+        }
+        out
+    }
+
+    /// Whether the preset keeps its KV cache in RAM: `no-kv-offload` set (or bare), or `kv-offload`
+    /// set false, in the model's own section, else in the global `[*]` one. Within a section any
+    /// in-RAM line wins (disagreeing lines make the free-RAM check look at more, never less). The
+    /// reader above keeps only the options the editor writes, so these lines are read from the text.
+    pub(crate) fn kv_in_ram(&self, model: &str) -> bool {
+        let own = self.section(model).and_then(|s| self.kv_in_section(s));
+        match own {
+            Some(v) => v,
+            None => self
+                .section("*")
+                .and_then(|s| self.kv_in_section(s))
+                .unwrap_or(false),
+        }
+    }
+
+    fn kv_in_section(&self, section: &Section) -> Option<bool> {
+        let flag = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
+            "" | "true" | "1" | "on" | "yes" => Some(true),
+            "false" | "0" | "off" | "no" => Some(false),
+            _ => None,
+        };
+        let mut seen: Option<bool> = None;
+        let end = section.end.min(self.lines.len());
+        for line in self.lines.get(section.start + 1..end).unwrap_or_default() {
+            let Some((key, value)) = option_of(line) else {
+                continue;
+            };
+            let in_ram = match key {
+                "no-kv-offload" | "nkvo" | "LLAMA_ARG_NO_KV_OFFLOAD" => flag(value),
+                "kv-offload" | "kvo" | "LLAMA_ARG_KV_OFFLOAD" => flag(value).map(|on| !on),
+                _ => None,
+            };
+            if let Some(in_ram) = in_ram {
+                seen = Some(seen.unwrap_or(false) || in_ram);
+            }
+        }
+        seen
     }
 
     /// The file's lines (`text.split('\n')`), as `prepare` edits them.
@@ -1239,6 +1332,44 @@ pub fn respond(status: u16, body: String) -> Response<Body> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// The KV flag is read from the models file's own lines (the reader keeps only editor options).
+    #[test]
+    fn the_kv_flag_is_read_from_both_spellings_and_the_global_section() {
+        let kv = |text: &str, model: &str| parse_presets(text.to_owned()).unwrap().kv_in_ram(model);
+        assert!(!kv("[a]\nctx-size = 8192\n", "a"));
+        assert!(kv("[a]\nctx-size = 8192\nno-kv-offload = true\n", "a"));
+        assert!(kv("[a]\nno-kv-offload =\n", "a"), "bare flag");
+        assert!(kv("[a]\nno-kv-offload = TRUE\n", "a"));
+        assert!(kv("[a]\nno-kv-offload = 1\n", "a"));
+        assert!(!kv("[a]\nno-kv-offload = false\n", "a"));
+        assert!(!kv("[a]\nno-kv-offload = 0\n", "a"));
+        // The other spelling.
+        for v in ["false", "0", "off", "no", "FALSE"] {
+            assert!(kv(&format!("[a]\nkv-offload = {v}\n"), "a"), "{v}");
+        }
+        for v in ["true", "1", "on"] {
+            assert!(!kv(&format!("[a]\nkv-offload = {v}\n"), "a"), "{v}");
+        }
+        assert!(kv("[a]\nkvo = false\n", "a") && kv("[a]\nnkvo = true\n", "a"));
+        // The global section holds it for every preset; the preset's own value wins.
+        let global = "[*]\nno-kv-offload = true\n[a]\nctx-size = 1\n[b]\nno-kv-offload = false\n[c]\nkv-offload = true\n";
+        assert!(kv(global, "a"));
+        assert!(!kv(global, "b"));
+        assert!(!kv(global, "c"));
+        assert!(
+            kv(global, "not-in-the-file"),
+            "a model without a section takes the global one"
+        );
+        // Disagreeing lines in one section: the check looks at more, never less.
+        assert!(kv("[a]\nno-kv-offload = true\nkv-offload = true\n", "a"));
+        // Comments and other sections do not leak in.
+        assert!(!kv(
+            "[a]\n; no-kv-offload = true\n# kv-offload = false\n[b]\nno-kv-offload = true\n",
+            "a"
+        ));
+        assert!(!kv("", "a"));
+    }
 
     #[test]
     fn ini_lines_follow_the_javascript_regexes() {

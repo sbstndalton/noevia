@@ -93,10 +93,6 @@ class LoggingPipeline:
     def summarize(self, assistant_message: str, budget: Optional[ExchangeBudget] = None) -> str:
         try:
             out = self._aux_call("summarizer", THINKING_MODEL_HINT, budget=budget, assistant_message=assistant_message)
-            if getattr(out, "truncated", False):
-                # services#166: a summary cut at the length cap ends mid-sentence; never save it as the entry.
-                log.warning("summarizer reached its length cap; logging verbatim assistant reply")
-                return assistant_message.strip()
             prose = out.strip()
             if prose.startswith('"') and prose.endswith('"') and len(prose) >= 2:
                 prose = prose[1:-1].strip()

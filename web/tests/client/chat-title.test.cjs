@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
-const result={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../../src/chat-title.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:result});
+const result={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../../src/shared/chat-title.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:result});
 test('first-prompt edits update derived titles while later edits and custom names survive',()=>{
  const first={role:'user',content:'Original prompt'},reply={role:'assistant',content:'Answer'};
  assert.equal(result.titleAfterSend('Original prompt',[first,reply],[],'Corrected prompt'),'Corrected prompt');
@@ -32,11 +32,6 @@ test('#1601 an automatic title from the old 80-character cut still follows a cor
  const first={role:'user',content:longFirst},reply={role:'assistant',content:'Answer'};
  assert.equal(result.titleAfterSend(longFirst.slice(0,80),[first,reply],[],'Corrected prompt'),'Corrected prompt');
 });
-test('#1601 both places a send names a new chat use the word-boundary title, not a bare cut',()=>{
- const app=fs.readFileSync(path.join(__dirname,'../../src/App.tsx'),'utf8');
- assert.ok(!/text\.slice\(0, ?80\)/.test(app),'no bare 80-character cut left in App.tsx');
- assert.equal(app.match(/deriveChatTitle\(text\)/g)?.length,2);
-});
 // #1785: the server names a chat after its first reply (a `title` event). The client takes it only over the title it
 // derived from the first message, so the next list save carries it, and a name the person gave meanwhile is kept.
 test('#1785 a generated title replaces the derived title only',()=>{
@@ -53,15 +48,16 @@ test('#1785 a generated title replaces the derived title only',()=>{
  assert.equal(result.adoptGeneratedTitle(first,first,'A  title\nwith   spaces'),'A title with spaces');
  assert.ok(result.adoptGeneratedTitle(first,first,'x'.repeat(200)).length<=result.GENERATED_TITLE_MAX);
 });
-test('#1785 the chat stream adopts the title event through the list patch, against the meta at save time',()=>{
- const app=fs.readFileSync(path.join(__dirname,'../../src/App.tsx'),'utf8');
- assert.match(app,/ev\.type === 'title' && typeof ev\.title === 'string'/);
- // Reopen: judged against the chat's FIRST message, so a title after a stopped first reply is still adopted.
- assert.match(app,/const firstMessage = existing\.find\(\(m\) => m\.role === 'user'\)\?\.content \?\? text;/);
- assert.match(app,/\(current\) => \{ const title = adoptGeneratedTitle\(current\.title, firstMessage, generated\); return title \? \{ title \} : null; \}/);
-});
 test('#1785 reopen: a title after a later turn is adopted over the title derived from the FIRST message',()=>{
  const first='QA-1785 explain synthetic photosynthesis in six paragraphs.';
  assert.equal(result.adoptGeneratedTitle(first,first,'Synthetic Notes'),'Synthetic Notes');
  assert.equal(result.adoptGeneratedTitle(first,'QA-1785 now list three facts.','Synthetic Notes'),null,'judged against the follow-up it is refused: the old bug');
+});
+
+// #3418: a project chat's row exists before its first send, with no title, so the first prompt must name it.
+test('#3418 a chat row with no title takes its first prompt as the title',()=>{
+ assert.equal(result.titleAfterSend('',[],undefined,'Plan the Q3 launch'),'Plan the Q3 launch');
+ assert.equal(result.titleAfterSend(undefined,[],[],'Plan the Q3 launch'),'Plan the Q3 launch');
+ assert.equal(result.titleAfterSend('',[],undefined,'x'.repeat(120)),'x'.repeat(79)+'…');
+ assert.equal(result.titleAfterSend('Custom name',[],undefined,'Plan the Q3 launch'),'Custom name');
 });

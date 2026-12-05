@@ -415,6 +415,9 @@ struct Pending {
     polling: bool,
     cancelled: bool,
     generation: u64,
+    /// The order this sign-in was inserted in (the cap drops the oldest; the expiry is in whole
+    /// milliseconds and the login id is random, so neither orders two starts of one millisecond, #2704).
+    seq: u64,
 }
 
 /// One catalogue model (core `fetchCatalogue`'s projection).
@@ -471,6 +474,7 @@ impl Cached {
 #[derive(Default)]
 struct Mem {
     pending: HashMap<String, Pending>,
+    pending_seq: u64,
     starts: HashMap<String, Vec<i64>>,
     generations: HashMap<String, u64>,
     epochs: HashMap<String, u64>,
@@ -485,6 +489,22 @@ struct Mem {
 }
 
 impl Mem {
+    /// Drops the account's oldest pending sign-ins until a new one fits under the cap, in insertion
+    /// order (core's Map evicts by insertion order, #2704).
+    fn make_room_for(&mut self, user: &str) {
+        let mut own: Vec<(u64, String)> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.user == user)
+            .map(|(k, p)| (p.seq, k.clone()))
+            .collect();
+        own.sort();
+        while own.len() >= MAX_PENDING_PER_USER {
+            let (_, k) = own.remove(0);
+            self.pending.remove(&k);
+        }
+    }
+
     fn generation(&self, user: &str) -> u64 {
         self.generations.get(user).copied().unwrap_or(0)
     }
@@ -1133,18 +1153,7 @@ impl Broker {
             let mut next = recent;
             next.push(now);
             m.starts.insert(user.to_owned(), next);
-            let mut own: Vec<(i64, String)> = m
-                .pending
-                .iter()
-                .filter(|(_, p)| p.user == user)
-                .map(|(k, p)| (p.expires, k.clone()))
-                .collect();
-            // Oldest first (Map insertion order in core; the expiry is set at insertion).
-            own.sort();
-            while own.len() >= MAX_PENDING_PER_USER {
-                let (_, k) = own.remove(0);
-                m.pending.remove(&k);
-            }
+            m.make_room_for(user);
         }
         let r = self
             .post_json(
@@ -1196,6 +1205,8 @@ impl Broker {
         {
             let mut m = self.mem();
             let generation = m.generation(user);
+            m.pending_seq += 1;
+            let seq = m.pending_seq;
             m.pending.insert(
                 login_id.clone(),
                 Pending {
@@ -1208,6 +1219,7 @@ impl Broker {
                     polling: false,
                     cancelled: false,
                     generation,
+                    seq,
                 },
             );
         }
@@ -2360,7 +2372,35 @@ mod tests {
             polling: true,
             cancelled: false,
             generation,
+            seq: 0,
         }
+    }
+
+    /// #2704: the cap drops the sign-in that was inserted first, even when two starts share one
+    /// millisecond (equal expiry) and a random login id sorts the other way.
+    #[test]
+    fn the_cap_drops_the_oldest_sign_in_by_insertion_order_not_by_expiry_and_id() {
+        let b = broker();
+        let mut m = b.mem();
+        // Same expiry (one millisecond); ids that sort against the insertion order.
+        for (seq, id) in [(1, "zzz"), (2, "mmm"), (3, "aaa")] {
+            let mut p = pending("u", 0);
+            p.expires = 1_000;
+            p.seq = seq;
+            m.pending.insert(id.into(), p);
+        }
+        let mut other = pending("someone-else", 0);
+        other.expires = 1_000;
+        other.seq = 0;
+        m.pending.insert("other".into(), other);
+        m.make_room_for("u");
+        let mut kept: Vec<&str> = m.pending.keys().map(String::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(
+            kept,
+            ["aaa", "mmm", "other"],
+            "the first-inserted (zzz) is dropped"
+        );
     }
 
     #[test]

@@ -118,8 +118,8 @@ async fn session_role_and_missing_configuration_precede_cache_and_loader() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_exact_get_is_owned_head_other_methods_and_other_paths_stay_nodes() {
     let (_d, f, cache, loader) = rig(true).await;
+    // #2398: HEAD is GET's (tests/head_mirrors_get.rs).
     for (method, path) in [
-        ("HEAD", PATH),
         ("POST", PATH),
         ("GET", "/api/model-manager/models/"),
         ("GET", "/api/model-manager/models/delete"),
@@ -295,17 +295,11 @@ async fn native_scan_serves_cold_cached_queried_and_non_get_methods_with_node_of
     assert_eq!(loader.seen().len(), 2);
     assert_eq!(loader.seen()[1].path, "/api/v1/models?filter=a%2Fb&x=1");
 
-    // HEAD /api/model-manager/models clears the native scan cache without calling Node.
-    let (s, _, _) = raw_text(f.addr, "HEAD", PATH, ADMIN, "", b"").await;
-    assert_eq!(s, 200);
-    assert_eq!(loader.seen().len(), 3);
-    let (s, h, _) = raw_text(f.addr, "GET", PATH, ADMIN, "", b"").await;
-    assert_eq!(s, 200);
-    assert!(
-        !h.contains("x-model-scan:"),
-        "HEAD must have cleared cache: {h}"
-    );
-    assert_eq!(loader.seen().len(), 4);
+    // #2398: HEAD is GET's (tests/head_mirrors_get.rs): the cached scan's headers, no body, no loader call, and the cache kept.
+    let (s, h, b) = raw_text(f.addr, "HEAD", PATH, ADMIN, "", b"").await;
+    assert_eq!((s, b.as_str()), (200, ""));
+    assert!(h.contains("x-model-scan: cached"), "{h}");
+    assert_eq!(loader.seen().len(), 2);
 
     // Non-GET write/other methods on /api/model-manager/models clear native cache and skip
     // /internal/auto-roles/invalidate and /internal/model-manager-scan/clear.

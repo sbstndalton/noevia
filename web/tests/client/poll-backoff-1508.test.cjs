@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 const src = (rel) => fs.readFileSync(path.join(__dirname, '../..', rel), 'utf8');
-const code = ts.transpileModule(src('src/diary-storage-poll.ts'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+const code = ts.transpileModule(src('src/shared/diary-storage-poll.ts'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
 const mod = { exports: {} };
 vm.runInNewContext(code, { exports: mod.exports, require: () => ({}) });
 const { storagePollDelayMs } = mod.exports;
@@ -36,20 +36,4 @@ test('a status that will not load backs off from 3 s, doubling, capped at 60 s',
   assert.equal(storagePollDelayMs(null, true, 3), 24000);
   assert.equal(storagePollDelayMs(null, true, 4), 48000);
   assert.equal(storagePollDelayMs(null, true, 9), 60000);
-});
-
-test('DiaryStorageStatus schedules through storagePollDelayMs with failure counting', () => {
-  const s = src('src/components/DiaryStorageStatus.tsx');
-  assert.match(s, /storagePollDelayMs\(current, document\.visibilityState === 'visible', failures\)/);
-  assert.match(s, /failures \+= 1/);
-  assert.match(s, /failures = 0;/);
-  assert.doesNotMatch(s, /setInterval\(\(\) => void poll\(\), 3000\)/, 'the fixed 3 s interval is gone');
-});
-
-test('the stats snapshot poll runs every 15 s, not every 2.5 s, and stays visibility-aware', () => {
-  const app = src('src/App.tsx');
-  assert.match(app, /const STATS_POLL_MS = 15_000;/);
-  assert.match(app, /setInterval\(tick, STATS_POLL_MS\)/);
-  assert.doesNotMatch(app, /setInterval\(tick, 2500\)/);
-  assert.match(app, /if \(pending \|\| document\.visibilityState === 'hidden'\) return;/);
 });

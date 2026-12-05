@@ -1,0 +1,25 @@
+name: Isolated per-job Python virtual environment
+description: >-
+  Creates an isolated per-job Python 3.12 virtual environment under $RUNNER_TEMP/venv,
+  prepends its bin directory to $GITHUB_PATH, reuses PIP_CACHE_DIR=/srv/ghrunner/pip when
+  available, and exports VIRTUAL_ENV and PYTHON to $GITHUB_ENV. Avoids writing to the
+  read-only system Python or racing across concurrent self-hosted runners.
+runs:
+  using: composite
+  steps:
+    - name: Create isolated Python virtual environment
+      shell: bash
+      run: |
+        set -euo pipefail
+        venv="${RUNNER_TEMP:?RUNNER_TEMP must be set}/venv"
+        python3 -m venv "$venv"
+        "$venv/bin/python3" -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
+        printf '%s\n' "$venv/bin" >> "$GITHUB_PATH"
+        {
+          printf 'VIRTUAL_ENV=%s\n' "$venv"
+          printf 'PYTHON=%s\n' "$venv/bin/python3"
+          if [ -z "${PIP_CACHE_DIR:-}" ] && [ -d /srv/ghrunner ] && [ -w /srv/ghrunner ]; then
+            mkdir -p /srv/ghrunner/pip
+            printf 'PIP_CACHE_DIR=/srv/ghrunner/pip\n'
+          fi
+        } >> "$GITHUB_ENV"

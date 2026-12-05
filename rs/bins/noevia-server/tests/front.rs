@@ -342,15 +342,14 @@ async fn every_node_route_reaches_node_and_every_rust_route_does_not() {
     // untuned discovery leaves 8; the inference machines registry leaves 7; the missing-file prune
     // (R3 piece 1) leaves 6; the delete (R3 piece 2) leaves 5; chat ports S5 and S6 move the chat turn's POST and the framing suggestion; 3 real Node rows are left.
     assert!(node_routes >= 3, "{node_routes} node routes");
-    // A rust route's other methods are Node's (Node answers POST /api/ready, HEAD on it, ...).
+    // A rust route's other methods are Node's (Node answers POST /api/ready, ...); #2398: HEAD is GET's (tests/head_mirrors_get.rs).
     for (m, p) in [
         ("GET", "/api/tool-approvals/a/"),
         ("POST", "/api/tool-approvals/a/"),
         ("POST", "/api/models/autotune"),
-        ("HEAD", "/api/models/autotune"),
         ("PATCH", "/api/models/autotune"),
         ("OPTIONS", "/api/models/autotune"),
-        // Port 9: POST and HEAD /api/ready are the refusal table's; the slash spelling is Node's.
+        // Port 9: POST /api/ready is the refusal table's; the slash spelling is Node's.
         ("POST", "/api/ready/"),
         // The model wildcard's substantive handlers stay Node's beside the residual fallback.
         ("POST", "/api/models/pull"),
@@ -367,7 +366,6 @@ async fn every_node_route_reaches_node_and_every_rust_route_does_not() {
     for (m, p) in [
         ("GET", "/api/tool-approvals/a"),
         ("POST", "/api/ready"),
-        ("HEAD", "/api/ready"),
         ("GET", "/api/projects"),
         ("DELETE", "/api/projects/p1/config"),
     ] {
@@ -527,6 +525,63 @@ async fn headers_cookies_and_forwarded_for() {
     );
 }
 
+/// noevia-rs#679: a cookie-session write the front forwards to Node (whose originValid accepts one
+/// without an Origin) is refused by the front, before Node is contacted, when it carries neither an
+/// Origin nor `Sec-Fetch-Site: same-origin`. With either header, or with a bearer token instead of
+/// the cookie, it is forwarded as before.
+#[tokio::test]
+async fn a_forwarded_cookie_write_without_origin_or_fetch_site_never_reaches_node() {
+    let (up, up_addr) = start_upstream().await;
+    let dist = dist_dir("csrf-679");
+    let front = start_front(up_addr, &dist, false).await;
+    let session = ("cookie", "cowork_session=s1; cowork_csrf=t1");
+    let csrf = ("x-csrf-token", "t1");
+    // Node's routes: Settings → model manager, and a browser task's start.
+    for path in ["/api/model-manager", "/api/projects/p1/browser"] {
+        for refused in [
+            vec![session, csrf],
+            vec![session, csrf, ("sec-fetch-site", "cross-site")],
+            vec![session, csrf, ("sec-fetch-site", "")],
+        ] {
+            up.hits.lock().unwrap().clear();
+            let (res, _c) = call(front, "POST", path, &refused, b"{}").await;
+            assert_eq!(res.status(), 403, "{path} {refused:?}");
+            assert!(res.headers().get("x-upstream").is_none());
+            assert!(
+                text(res).await.contains("invalid CSRF token"),
+                "{path} {refused:?}"
+            );
+            assert!(
+                up.hits.lock().unwrap().is_empty(),
+                "{path}: Node was contacted: {:?}",
+                up.hits.lock().unwrap()
+            );
+        }
+        for forwarded in [
+            vec![session, csrf, ("origin", "http://front.test")],
+            vec![session, csrf, ("sec-fetch-site", "same-origin")],
+            vec![("authorization", "Bearer qa-device-token")],
+        ] {
+            up.hits.lock().unwrap().clear();
+            let (res, _c) = call(front, "POST", path, &forwarded, b"{}").await;
+            assert_eq!(
+                res.headers().get("x-upstream").map(|v| v.as_bytes()),
+                Some(b"1".as_slice()),
+                "{path} {forwarded:?}"
+            );
+            assert_eq!(
+                up.hits.lock().unwrap().as_slice(),
+                [format!("POST {path}")],
+                "{path} {forwarded:?}"
+            );
+        }
+        // A read with the cookie alone is forwarded.
+        up.hits.lock().unwrap().clear();
+        let (res, _c) = call(front, "GET", "/api/model-manager", &[session], b"").await;
+        assert!(res.headers().get("x-upstream").is_some());
+    }
+}
+
 #[tokio::test]
 async fn request_body_cap() {
     // POST /api/chat is the front's relay since chat port S5 (its cap is Core's 413; tests/chat_turn.rs):
@@ -657,6 +712,13 @@ async fn ready_reports_node_readiness_and_the_served_version() {
     ] {
         assert_eq!(h[k], v, "{k}");
     }
+    assert!(
+        !h["permissions-policy"]
+            .to_str()
+            .unwrap()
+            .contains("bluetooth"),
+        "native permissions-policy must not contain bluetooth"
+    );
     std::fs::remove_file(dist.join("version.json")).unwrap();
     let front = start_front(up_addr, &dist, false).await;
     let (res, _c) = call(front, "GET", "/api/ready", &[], b"").await;
@@ -855,8 +917,10 @@ async fn static_bundle_like_static_files_cjs() {
     let (res, _c) = call(front, "GET", "/.well-known/webauthn", &[], b"").await;
     assert_eq!(res.status(), 503);
     assert!(res.headers().get("x-upstream").is_none());
+    // #2398: HEAD is GET's (tests/head_mirrors_get.rs): the same fail-closed answer, never Node's.
     let (res, _c) = call(front, "HEAD", "/.well-known/webauthn", &[], b"").await;
-    assert!(res.headers().get("x-upstream").is_some());
+    assert_eq!(res.status(), 503);
+    assert!(res.headers().get("x-upstream").is_none());
 
     // A changed file is picked up (cache keyed on mtime and size).
     std::fs::write(dist.join("theme.js"), "t2()").unwrap();

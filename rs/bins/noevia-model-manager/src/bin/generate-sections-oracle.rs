@@ -131,6 +131,28 @@ fn synthetic_size(name: &str) -> Option<u64> {
         _ => None,
     }
 }
+/// noevia-rs#282: the oracle's `"services"` label is the commit the source is checked out at (CI checks out
+/// the commit the fixture names), never a copy of it here.
+fn services_label(source: &Path) -> Result<String, Error> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(source)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !out.status.success() {
+        return Err(format!(
+            "{} is not in a git checkout: the oracle is labelled with the services commit it reads",
+            source.display()
+        )
+        .into());
+    }
+    let label = String::from_utf8(out.stdout)?.trim().to_owned();
+    if label.len() != 40 || !label.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("unexpected services HEAD {label:?}").into());
+    }
+    Ok(label)
+}
 fn main() -> Result<(), Error> {
     let mut args = std::env::args_os().skip(1);
     let source = PathBuf::from(args.next().ok_or("actual app path")?);
@@ -138,6 +160,7 @@ fn main() -> Result<(), Error> {
     if args.next().is_some() {
         return Err("unexpected arguments".into());
     }
+    let services = services_label(&source)?;
     let mut child = Command::new(std::env::var_os("PYTHON").unwrap_or_else(|| "python3".into()))
         .args(["-c", LOADER])
         .arg(&source)
@@ -433,9 +456,48 @@ fn main() -> Result<(), Error> {
         );
     }
     let bytes = serde_json::to_vec_pretty(
-        &json!({"services":"0efed4e7cfb1f44aa7d4e5fb02252500ac03137a","sources":sources,"cases":fixtures,"http":http}),
+        &json!({"services":services,"sources":sources,"cases":fixtures,"http":http}),
     )?;
     std::fs::write(&output, &bytes)?;
     println!("{} {:x}", output.display(), Sha256::digest(&bytes));
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_label_is_the_checked_out_head() {
+        let root = std::env::temp_dir().join(format!("qa-sections-label-{}", std::process::id()));
+        let app = root.join("model-manager/app");
+        std::fs::create_dir_all(&app).unwrap();
+        assert!(services_label(&app).is_err(), "no checkout, no label");
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=qa", "-c", "user.email=qa@example.invalid"])
+                .args(args)
+                .stdout(Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(app.join("api.py"), "# synthetic\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "synthetic"]);
+        let head = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let head = String::from_utf8(head.stdout).unwrap().trim().to_owned();
+        assert_eq!(services_label(&app).unwrap(), head);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

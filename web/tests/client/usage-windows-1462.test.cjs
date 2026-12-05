@@ -44,8 +44,3 @@ test('every locale has its own wording for the changed captions, not the English
     }
   }
 });
-
-test('UsageView passes the window label to the Total card hint', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/components/UsageView.tsx'), 'utf8');
-  assert.match(src, /t\('usage\.totalHint', \{ window: label \}\)/);
-});

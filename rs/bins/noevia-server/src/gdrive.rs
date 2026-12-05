@@ -287,6 +287,54 @@ pub fn owns_backup(admin: bool, user: &str, backup: &BackupFacts, personal_file:
     }
 }
 
+/// What an administrator whose Drive is not the backup slot is told about it (#867, web#189): the
+/// slot holds a saved connection nobody owns (`unclaimed`: the off-site backup keeps using it, and an
+/// administrator claims it in one step by connecting from the off-site backup settings), or it cannot
+/// be opened or decrypted (`unreadable`). Nothing else about the slot: no token, email or owner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BackupNotice {
+    pub unclaimed: bool,
+    pub unreadable: bool,
+}
+
+impl BackupNotice {
+    /// Read from the backup slot's state and recorded owner.
+    pub fn of(state: &str, owner: Option<&str>) -> BackupNotice {
+        BackupNotice {
+            unclaimed: state == "connected" && owner.is_none_or(str::is_empty),
+            unreadable: state == "error",
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        self.unclaimed || self.unreadable
+    }
+}
+
+/// May `user` be given a token from the backup slot: only a settled (`connected`) saved connection whose
+/// recorded owner is `user`. Never a pending sign-in (the slot still holds the previous connection) and
+/// never an owner-less or another administrator's connection (#3420).
+pub fn backup_token_allowed(state: &str, owner: Option<&str>, user: &str) -> bool {
+    state == "connected" && owner.is_some_and(|o| !o.is_empty() && o == user)
+}
+
+/// Whether `user` may end or change what the backup slot holds on disk: nothing is saved yet, or the saved
+/// connection's recorded owner is `user`. A pending sign-in counts for nothing here: it gives its administrator
+/// the slot (`owns_backup`) only to finish or cancel that sign-in, never to revoke or reconfigure another
+/// administrator's saved connection (#804). A record with no refresh token is no connection.
+fn manages_saved(saved: &Saved, user: &str) -> bool {
+    match saved {
+        Saved::Missing => true,
+        Saved::Record(r) => {
+            !r.get("refreshToken").truthy()
+                || r.get("owner")
+                    .as_str()
+                    .is_some_and(|o| !o.is_empty() && o == user)
+        }
+        Saved::Broken => false,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Slot {
     Backup,
@@ -757,6 +805,11 @@ impl Drive {
 
     // ── whose Drive ──
 
+    /// [`manages_saved`] for the backup slot as it is on disk now.
+    pub fn may_manage_backup(&self, user: &str) -> bool {
+        manages_saved(&self.read_saved(&Slot::Backup).saved, user)
+    }
+
     pub fn backup_facts(&self) -> BackupFacts {
         let usable = self.off.drive_usable();
         let s = self.state(&Slot::Backup);
@@ -765,6 +818,16 @@ impl Drive {
             state: s.state.to_owned(),
             owner: s.owner,
         }
+    }
+
+    /// [`BackupNotice`] for an administrator's Connectors page. Only with a backup folder set up (no
+    /// off-site backup, no slot to speak of); a slot whose key file is gone reads as unreadable.
+    pub fn backup_notice(&self) -> BackupNotice {
+        if !self.off.use_dir() {
+            return BackupNotice::default();
+        }
+        let s = self.state(&Slot::Backup);
+        BackupNotice::of(s.state, s.owner.as_deref())
     }
 
     /// `forUser(user)`: the slot this account's tools and Connectors page use, and whether it is the
@@ -1219,31 +1282,55 @@ impl Drive {
     // ── disconnect ──
 
     /// Revokes the token at Google (best effort), then deletes the file. A sign-in that landed
-    /// while the revoke was in flight is left alone.
-    pub async fn disconnect(self: &Arc<Self>, slot: Slot) -> Result<DriveState, Fail> {
+    /// while the revoke was in flight is left alone. `by`: the account asking (Connectors); for the backup
+    /// slot an account that is not the saved connection's owner only ends its own pending sign-in (#804).
+    /// `None`: the server itself or the off-site backup settings, which apply their own rule.
+    pub async fn disconnect(
+        self: &Arc<Self>,
+        slot: Slot,
+        by: Option<&str>,
+    ) -> Result<DriveState, Fail> {
         let me = Arc::clone(self);
-        match tokio::spawn(async move { me.disconnect_task(slot).await }).await {
+        let by = by.map(str::to_owned);
+        match tokio::spawn(async move { me.disconnect_task(slot, by.as_deref()).await }).await {
             Ok(r) => Ok(r),
             Err(_) => Err(Fail::new("Google Drive could not be reached.", 502)),
         }
     }
 
-    async fn disconnect_task(&self, slot: Slot) -> DriveState {
-        let (saved, seen) = {
+    async fn disconnect_task(&self, slot: Slot, by: Option<&str>) -> DriveState {
+        let ended = {
             let _fence = self.fence();
-            self.with_slot(&slot, |m| {
-                m.generation += 1;
-                m.pending = None;
-                m.poll_error = None;
-                m.access = None;
-            });
-            match self.read_saved(&slot).saved {
-                Saved::Record(r) => (
-                    r.get("refreshToken").as_str().map(str::to_owned),
-                    Some(generation_of(&r)),
-                ),
-                _ => (None, None),
+            let file = self.read_saved(&slot).saved;
+            if slot == Slot::Backup && by.is_some_and(|u| !manages_saved(&file, u)) {
+                // Another administrator's saved connection: only this account's own pending sign-in ends.
+                self.with_slot(&slot, |m| {
+                    if m.pending.as_ref().is_some_and(|p| p.owner.as_deref() == by) {
+                        m.generation += 1;
+                        m.pending = None;
+                        m.poll_error = None;
+                    }
+                });
+                None
+            } else {
+                self.with_slot(&slot, |m| {
+                    m.generation += 1;
+                    m.pending = None;
+                    m.poll_error = None;
+                    m.access = None;
+                });
+                Some(match file {
+                    Saved::Record(r) => (
+                        r.get("refreshToken").as_str().map(str::to_owned),
+                        Some(generation_of(&r)),
+                    ),
+                    _ => (None, None),
+                })
             }
+        };
+        let Some((saved, seen)) = ended else {
+            self.publish();
+            return self.state(&slot);
         };
         if let Some(token) = saved {
             let url = format!("{}/revoke", self.settings.oauth_base);
@@ -1271,10 +1358,41 @@ impl Drive {
         }
         let slot = Slot::User(user.to_owned());
         if slot.file(&self.data_dir).exists() {
-            let _ = self.disconnect(slot.clone()).await;
+            let _ = self.disconnect(slot.clone(), None).await;
         }
         self.mem().remove(&slot.key());
+        // noevia#2213: the backup slot is this account's too when it is the recorded owner. Another
+        // administrator could already disconnect or reconnect it from Off-site backup (those routes
+        // need only the Admin role); what this changes is that the deleted account's id is no longer
+        // kept in the record or published. The slot stays ownerless (owns_backup is false for every
+        // user) until an administrator signs in again.
+        self.release_backup_owner(user);
         self.publish();
+    }
+
+    /// The deleted account no longer owns the backup connection: the owner is dropped from the
+    /// saved record (the connection and its folder stay, so the off-site backup keeps running) and
+    /// the slot follows the ownerless rule of [`owns_backup`]: nobody's Drive in chat or Connectors,
+    /// claimed by an administrator connecting again from the backup settings. Under the fence, like
+    /// every other rewrite of a slot's file. Returns whether the owner was cleared.
+    fn release_backup_owner(&self, user: &str) -> bool {
+        let _fence = self.fence();
+        let SavedFile {
+            saved: Saved::Record(JValue::Obj(mut pairs)),
+        } = self.read_saved(&Slot::Backup)
+        else {
+            return false;
+        };
+        if pairs
+            .iter()
+            .find(|(k, _)| k == "owner")
+            .and_then(|(_, v)| v.as_str())
+            != Some(user)
+        {
+            return false;
+        }
+        pairs.retain(|(k, _)| k != "owner");
+        self.save(&Slot::Backup, &JValue::Obj(pairs)).is_ok()
     }
 
     // ── secrets.key rotation ──
@@ -1420,16 +1538,65 @@ impl Drive {
         slot: &Slot,
         rejected: Option<&str>,
     ) -> Result<(Zeroizing<String>, i64, String), Fail> {
+        self.token_of(slot, rejected, None).await
+    }
+
+    /// [`Drive::token`] from a saved connection whose recorded owner is `owner`, when one is given.
+    async fn token_of(
+        self: &Arc<Self>,
+        slot: &Slot,
+        rejected: Option<&str>,
+        owner: Option<&str>,
+    ) -> Result<(Zeroizing<String>, i64, String), Fail> {
         let me = Arc::clone(self);
-        let (slot, rejected) = (slot.clone(), rejected.map(str::to_owned));
-        match tokio::spawn(async move { me.token_task(&slot, rejected.as_deref()).await }).await {
+        let (slot, rejected, owner) = (
+            slot.clone(),
+            rejected.map(str::to_owned),
+            owner.map(str::to_owned),
+        );
+        match tokio::spawn(async move {
+            me.token_task(&slot, rejected.as_deref(), owner.as_deref())
+                .await
+        })
+        .await
+        {
             Ok(r) => r,
             Err(_) => Err(Fail::new(UNREACHABLE, 502).coded("transient")),
         }
     }
 
-    fn sign_in_of(&self, slot: &Slot) -> Result<(String, String), Fail> {
+    /// [`Drive::token`] for a request made on an account's behalf (chat tools, the internal session
+    /// operation). The backup slot gives a token only while it is a settled connection whose recorded
+    /// owner is `user`: a pending sign-in makes `owns_backup` give the slot to the administrator who is
+    /// signing in while it still holds another administrator's saved connection, and the owner can
+    /// change between choosing the slot and asking for the token (#3420): every read of the saved record,
+    /// the one under the slot lock and the commit's included, checks it is still `user`'s (#804). The off-site
+    /// backup itself calls [`Drive::token`] and keeps using the saved connection meanwhile.
+    pub async fn token_for_user(
+        self: &Arc<Self>,
+        user: &str,
+        slot: &Slot,
+        rejected: Option<&str>,
+    ) -> Result<(Zeroizing<String>, i64, String), Fail> {
+        if *slot != Slot::Backup {
+            return self.token(slot, rejected).await;
+        }
+        let s = self.state(slot);
+        if !backup_token_allowed(s.state, s.owner.as_deref(), user) {
+            return Err(Fail::new(NOT_CONNECTED, 409).coded("disconnected"));
+        }
+        self.token_of(slot, rejected, Some(user)).await
+    }
+
+    /// The saved sign-in's refresh token and generation; with `owner`, only a record whose recorded owner
+    /// is `owner` (any other reads as disconnected).
+    fn sign_in_of(&self, slot: &Slot, owner: Option<&str>) -> Result<(String, String), Fail> {
         match self.read_saved(slot).saved {
+            Saved::Record(r)
+                if owner.is_some_and(|o| r.get("owner").as_str() != Some(o) || o.is_empty()) =>
+            {
+                Err(Fail::new(NOT_CONNECTED, 409).coded("disconnected"))
+            }
             Saved::Record(r) if r.get("refreshToken").truthy() => Ok((
                 r.get("refreshToken").as_str().unwrap_or("").to_owned(),
                 generation_of(&r),
@@ -1443,15 +1610,16 @@ impl Drive {
         self: &Arc<Self>,
         slot: &Slot,
         rejected: Option<&str>,
+        owner: Option<&str>,
     ) -> Result<(Zeroizing<String>, i64, String), Fail> {
-        let (_, generation) = self.sign_in_of(slot)?;
+        let (_, generation) = self.sign_in_of(slot, owner)?;
         if let Some((t, until)) = self.cached(slot, &generation, rejected) {
             return Ok((Zeroizing::new(t), until, generation));
         }
         let lock = self.lock_for(slot);
         let _flight = lock.lock().await;
         // A waiter uses a refresh that landed while it waited.
-        let (refresh_token, generation) = self.sign_in_of(slot)?;
+        let (refresh_token, generation) = self.sign_in_of(slot, owner)?;
         if let Some((t, until)) = self.cached(slot, &generation, rejected) {
             return Ok((Zeroizing::new(t), until, generation));
         }
@@ -1489,7 +1657,7 @@ impl Drive {
         let kept = {
             let _fence = self.fence();
             let still = self
-                .sign_in_of(slot)
+                .sign_in_of(slot, owner)
                 .map(|(_, g)| g == generation)
                 .unwrap_or(false)
                 && self.with_slot(slot, |m| m.generation) == epoch;
@@ -1698,6 +1866,44 @@ pub fn of(app: &App) -> Option<Arc<Drive>> {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backup_notice_flags_only_an_ownerless_or_unreadable_slot() {
+        let n = |unclaimed, unreadable| BackupNotice {
+            unclaimed,
+            unreadable,
+        };
+        assert_eq!(BackupNotice::of("connected", None), n(true, false));
+        assert_eq!(BackupNotice::of("connected", Some("")), n(true, false));
+        assert_eq!(BackupNotice::of("connected", Some("u1")), n(false, false));
+        assert_eq!(BackupNotice::of("error", None), n(false, true));
+        for state in ["pending", "disconnected", "not-configured"] {
+            assert!(!BackupNotice::of(state, None).any(), "{state}");
+        }
+    }
+
+    #[test]
+    fn the_backup_token_is_the_saved_connections_owners_alone() {
+        // (state, owner, user, allowed)
+        let cases = [
+            ("connected", Some("a"), "a", true),
+            // #3420: another administrator's sign-in is pending; the slot still holds a's connection.
+            ("pending", Some("c"), "c", false),
+            ("pending", Some("a"), "a", false),
+            ("connected", Some("a"), "c", false),
+            ("connected", None, "a", false),
+            ("connected", Some(""), "", false),
+            ("error", Some("a"), "a", false),
+            ("disconnected", None, "a", false),
+        ];
+        for (state, owner, user, want) in cases {
+            assert_eq!(
+                backup_token_allowed(state, owner, user),
+                want,
+                "{state} {owner:?} {user}"
+            );
+        }
+    }
 
     #[test]
     fn the_ownership_rule_matches_the_shared_cases() {

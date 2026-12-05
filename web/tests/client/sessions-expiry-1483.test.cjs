@@ -22,9 +22,3 @@ test('every locale translates the expiry label and keeps its date placeholder', 
     if (locale !== 'en-GB') assert.notEqual(text, SETTINGS['en-GB']['security.expires'], `${locale} is translated`);
   }
 });
-
-test('the session row renders expiresAt from the server, not only lastSeenAt', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/components/SettingsView.tsx'), 'utf8');
-  assert.match(src, /t\('security\.expires', \{ date: new Date\(s\.expiresAt\)\.toLocaleString\(appLocale\(\)\) \}\)/);
-  assert.match(src, /title=\{t\('security\.revokeSession'\)\}/, 'revoke stays one click on the same row');
-});

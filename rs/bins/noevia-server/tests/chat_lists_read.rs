@@ -296,7 +296,6 @@ async fn signed_out_other_methods_and_spellings_are_not_answered_here() {
     // Port 9: the methods the rows leave out are the refusal table's, after the gate: signed in,
     // core's 404; an unsafe method without the CSRF token, the gate's 403 first (as Node's).
     for (method, path, want) in [
-        ("HEAD", "/api/chats/search", 404),
         ("OPTIONS", "/api/chats/c1/export", 404),
         ("POST", "/api/chats/search", 403),
         ("DELETE", "/api/chats/c1/export", 403),

@@ -1,0 +1,144 @@
+'use strict';
+// #282 slice A: touch and accessibility fixes from PB39 smoke.
+// One test per item that fails on origin/main and passes after:
+// - Item 10: sidebar chat row actions button is visible/focusable without hover at mobile width and has 44px phone hit area;
+// - Item 11: user-turn edit control has a visible label and matching aria-label;
+// - Item 9: sidebar chat rows are anchors with an href (#/chat/<id>);
+// - Item 4: Settings dialog has an h1 heading/title as its accessible name;
+// - Item 2: Web chip has an accessible name, aria-pressed state, and container-based label (@xs:inline).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const WS = {
+  projects: [],
+  freeChats: [{ id: 'chat-282a', title: 'Touch & a11y chat', updatedAt: Date.now() - 60000, createdAt: Date.now() - 120000 }],
+};
+
+async function mountRail(d) {
+  const { Rail } = await d.ssr('/src/v2/shell/Rail.tsx');
+  const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+  const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
+  const { AgentsAvailabilityProvider } = await d.ssr('/src/v2/data/agents-availability.tsx');
+  const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+  const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
+  const { DEFAULT_LAYOUT } = await d.ssr('/src/v2/shell/layout-model.ts');
+  const E = d.React.createElement;
+  await d.mount(
+    E(TooltipProvider, null,
+      E(UnfinishedProvider, null,
+        E(WorkspaceProvider, null,
+          E(ActiveTasksProvider, null,
+            E(AgentsAvailabilityProvider, null,
+              E(Rail, { surface: 'chat', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {} })))))),
+  );
+  await d.waitFor(() => d.q('a[href="#/chat/chat-282a"]') || [...d.qa('button')].find((b) => /Touch & a11y chat/.test(b.textContent)), { what: 'sidebar chat row' });
+}
+
+test('item 10: sidebar row actions button is visible without hover on touch/mobile, shows on group-focus-within, and has 44px phone hit area', async () => {
+  const handler = (rel) => (rel === '/api/workspace' ? WS : undefined);
+  await withDom(server, { role: 'member', hash: '#/chat', handler }, async (d) => {
+    await mountRail(d);
+    const btn = d.q('button[aria-label="Touch & a11y chat actions"]');
+    assert.ok(btn, 'actions button exists');
+    const cls = btn.className.split(/\s+/);
+    assert.ok(cls.includes('max-md:opacity-100'), 'visible at mobile width without hover');
+    assert.ok(cls.includes('[@media(hover:none)]:opacity-100'), 'visible on touch devices without hover');
+    assert.ok(cls.includes('group-focus-within:opacity-100'), 'visible when row receives keyboard focus');
+    assert.ok(cls.includes('focus-visible:opacity-100'), 'visible when button itself receives keyboard focus');
+    assert.ok(cls.includes('phone:min-h-touch') && cls.includes('phone:min-w-touch'), '44px hit area via phone: convention');
+  });
+});
+
+test('item 9: sidebar chat rows are anchors with href="#/chat/<id>" and separate from the actions button', async () => {
+  const handler = (rel) => (rel === '/api/workspace' ? WS : undefined);
+  await withDom(server, { role: 'member', hash: '#/chat', handler }, async (d) => {
+    await mountRail(d);
+    const link = d.q('a[href="#/chat/chat-282a"]');
+    assert.ok(link, 'chat row is an anchor with href="#/chat/chat-282a"');
+    assert.match(link.textContent, /Touch & a11y chat/);
+    const linkCls = link.className.split(/\s+/);
+    assert.ok(linkCls.includes('text-fg-muted'), 'row anchor carries neutral text-fg-muted class');
+    assert.ok(linkCls.includes('no-underline'), 'row anchor carries no-underline');
+    assert.equal(linkCls.includes('text-brand'), false, 'row anchor does not carry brand link class');
+    const actionsBtn = d.q('button[aria-label="Touch & a11y chat actions"]');
+    assert.ok(actionsBtn, 'actions button exists');
+    assert.equal(link.contains(actionsBtn), false, 'actions button is not nested inside the anchor');
+  });
+});
+
+test('item 11: user-turn Edit and re-run control has a visible label and matching aria-label', async () => {
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return WS;
+    if (rel === '/api/chats/chat-282a/history' || rel === '/api/chats/chat-282a') {
+      return {
+        id: 'chat-282a',
+        title: 'Touch & a11y chat',
+        history: [
+          { id: 'm1', role: 'user', content: 'Hello there', createdAt: 1 },
+          { id: 'm2', role: 'assistant', content: 'Hi!', createdAt: 2 },
+        ],
+      };
+    }
+    return undefined;
+  };
+  await withDom(server, { role: 'member', hash: '#/chat/chat-282a', handler }, async (d) => {
+    const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+    const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
+    const E = d.React.createElement;
+    await d.mount(
+      E(TooltipProvider, null,
+        E(UnfinishedProvider, null,
+          E(WorkspaceProvider, null, E(ChatSurface)))),
+    );
+    await d.waitFor(() => d.q('[data-role="user"]'), { what: 'user message turn' });
+    const editBtn = d.q('[data-role="user"] button[aria-label="Edit and re-run"]');
+    assert.ok(editBtn, 'user turn has Edit and re-run button');
+    assert.ok(editBtn.textContent.trim().length > 0, 'edit button has a visible text label');
+    assert.equal(editBtn.textContent.trim(), 'Edit and re-run');
+  });
+});
+
+test('item 4: Settings dialog has an h1 heading that serves as its accessible name', async () => {
+  await withDom(server, { role: 'member', handler: () => json({}, 404) }, async (d) => {
+    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
+    const Host = () => d.React.createElement(SettingsDialog, { open: true, category: 'Appearance', onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    await d.mount(d.React.createElement(Host));
+    await d.settle();
+    const dialog = d.q('[role="dialog"]');
+    assert.ok(dialog, 'Settings dialog is open');
+    const h1 = dialog.querySelector('h1');
+    assert.ok(h1, 'Settings dialog has an h1 heading');
+    assert.equal(h1.textContent.trim(), 'Appearance');
+    assert.equal(dialog.getAttribute('aria-labelledby'), h1.id, 'dialog aria-labelledby points to the h1 DialogTitle');
+  });
+});
+
+test('item 2: Web chip has accessible name, aria-pressed state, and container-query visible label', async () => {
+  await withDom(server, { role: 'member', hash: '#/chat', handler: () => undefined }, async (d) => {
+    const { Composer } = await d.ssr('/src/v2/components/Composer.tsx');
+    const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+    const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
+    const E = d.React.createElement;
+    await d.mount(E(TooltipProvider, null, E(UnfinishedProvider, null, E(Composer, { onSend() {}, webChat: { chatId: 'a11y-chat', home: null } }))));
+    await d.settle();
+    const webBtn = d.q('button[aria-pressed][aria-label^="Web search"]');
+    assert.ok(webBtn, 'Web chip has aria-pressed and accessible name');
+    assert.equal(webBtn.getAttribute('aria-pressed'), 'false');
+    const labelSpan = webBtn.querySelector('span');
+    assert.ok(labelSpan, 'Web chip has a label span');
+    assert.equal(labelSpan.textContent.trim(), 'Web');
+    assert.ok(labelSpan.className.split(/\s+/).includes('@xs:inline'), 'Web chip label uses @container (@xs:inline) rather than sm:inline');
+    await d.click(webBtn);
+    assert.equal(webBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(webBtn.getAttribute('aria-label'), 'Web search on');
+  });
+});

@@ -23,8 +23,8 @@ use axum::http::Method;
 use base64::Engine;
 use js_json::JValue;
 use noevia_server::mcp_internal_server::{
-    catalogue, full_catalogue, router, HttpRelay, Ports, Relayed, ReplayGuard, Reply, Server,
-    RELAY_PATH,
+    catalogue, diary_month_text, diary_months_text, full_catalogue, router, HttpRelay, Ports,
+    Relayed, ReplayGuard, Reply, Server, RELAY_PATH, TOOL_RESULT_CAP,
 };
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
@@ -163,6 +163,9 @@ struct Stub {
     diary_write: bool,
     storage: bool,
     inapp: Option<JValue>,
+    /// noevia-rs#920: the sidecar answers the front's own Diary client reads, by path (`None`: left to core).
+    diary: Vec<(&'static str, JValue)>,
+    diary_asked: Mutex<Vec<(String, String)>>,
     relayed: Mutex<Vec<(String, Option<String>)>>,
     answer: Mutex<Option<(u16, Vec<u8>)>>,
     unknown: bool,
@@ -191,6 +194,16 @@ impl Ports for Stub {
         assert_eq!(uid, "qa-u1", "identity comes from the token");
         let _ = (pid, name);
         self.inapp.clone()
+    }
+    async fn diary_read(&self, uid: &str, path: &str) -> Option<JValue> {
+        self.diary_asked
+            .lock()
+            .unwrap()
+            .push((uid.to_owned(), path.to_owned()));
+        self.diary
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map(|(_, v)| v.clone())
     }
     async fn relay(&self, raw: Bytes, authorization: Option<String>) -> Relayed {
         if self.replaying {
@@ -521,6 +534,141 @@ async fn calls_go_to_their_owner_once_per_token() {
         let after = s.ports.relayed.lock().unwrap().len();
         assert_eq!(after - before, usize::from(!stub_inapp), "{name}");
     }
+}
+
+/// A synthetic QA month in the PB44 r2 shape (noevia-rs#920): 16 Nov holds a long filler entry and repeats, then
+/// 23 Nov, then 24 Nov (05:07, 05:09) is the newest, under the sidecar's own day headings (daily files carry
+/// `## Weekday, Month D, YYYY`; an editor file gets `# YYYY-MM-DD`), oldest day first as the sidecar writes it.
+fn qa_month() -> String {
+    let long = "QA-diary5 base long exchange, part three. ".repeat(220);
+    format!(
+        "## Monday, November 16, 2026\n\n### 12:57\nQA repeat one.\n\n### 12:59\nQA repeat two.\n\n### 13:00\n{long}\n\n# 2026-11-23\n\n### 18:49\nQA: the 23 Nov entry.\n\n## Tuesday, November 24, 2026\n\n### 05:07\nQA synthetic diary check one.\n\n### 05:09\nQA: the test robot watered the QA plant."
+    )
+}
+
+#[test]
+fn the_newest_day_comes_first_and_is_named_920() {
+    let log = qa_month();
+    assert!(log.encode_utf16().count() > TOOL_RESULT_CAP);
+    // Before: core's clip (`s.slice(0, cap) + '\n…[truncated]'`) of the oldest-first month keeps 16 Nov only.
+    let core: String = log.chars().take(TOOL_RESULT_CAP).collect();
+    assert!(!core.contains("November 24") && !core.contains("2026-11-23"));
+    // After: the first line names the days newest first and the newest day; the 24 Nov block comes first.
+    let text = diary_month_text("2026-11", &log);
+    assert!(text.encode_utf16().count() <= TOOL_RESULT_CAP);
+    assert!(
+        text.starts_with("[2026-11: days with entries, newest first: 2026-11-24, 2026-11-23, 2026-11-16. The newest entry is on 2026-11-24."),
+        "{}",
+        &text[..300]
+    );
+    assert!(text.contains("Older days are left out to fit one read."));
+    let first_day = text.find("## Tuesday, November 24, 2026").unwrap();
+    assert!(first_day < text.find("# 2026-11-23").unwrap());
+    assert!(
+        text.find("# 2026-11-23").unwrap() < text.find("## Monday, November 16, 2026").unwrap()
+    );
+    // Within the day, entries keep their time order.
+    assert!(text.find("05:07").unwrap() < text.find("05:09").unwrap());
+    // A month that fits keeps all its text, newest day first, nothing said to be left out.
+    let short = "## Monday, November 16, 2026\n\n### 13:00\nold\n\n## Tuesday, November 24, 2026\n\n### 05:09\nnew";
+    let text = diary_month_text("2026-11", short);
+    assert_eq!(
+        text,
+        "[2026-11: days with entries, newest first: 2026-11-24, 2026-11-16. The newest entry is on 2026-11-24. Days are listed newest first below; within a day, entries are in time order.]\n\n## Tuesday, November 24, 2026\n\n### 05:09\nnew\n\n## Monday, November 16, 2026\n\n### 13:00\nold"
+    );
+    // None is core's wording; a log without a day heading is kept whole when it fits, else its newest end.
+    assert_eq!(diary_month_text("2026-12", ""), "(no entries in 2026-12)");
+    assert_eq!(diary_month_text("2026-11", "free text"), "free text");
+    let astral = format!("{}{}", "\u{1F33F}".repeat(5000), "end");
+    let text = diary_month_text("2026-11", &astral);
+    assert!(text.encode_utf16().count() <= TOOL_RESULT_CAP && text.ends_with("end"));
+}
+
+#[test]
+fn the_month_list_names_the_newest_month_first_920() {
+    let months = js_json::parse(
+        r#"[{"id":"2026-09","label":"September 2026"},{"id":"2026-10"},{"id":"2026-11"},"2026-08"]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        diary_months_text(&months),
+        "Months with entries, newest first: 2026-11, 2026-10, 2026-09, 2026-08. The newest month is 2026-11."
+    );
+    assert_eq!(
+        diary_months_text(&JValue::Arr(Vec::new())),
+        "The diary has no entries yet."
+    );
+}
+
+fn result_text(r: &Reply) -> String {
+    let JValue::Arr(content) = body(r).get("result").get("content").clone() else {
+        panic!("no content")
+    };
+    content[0].get("text").as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn the_front_reads_the_diary_for_the_tokens_account_920() {
+    let s = server(Stub {
+        diary: vec![
+            (
+                "/api/day?month=2026-11",
+                JValue::obj([
+                    ("month", JValue::from("2026-11")),
+                    ("log", JValue::from(qa_month())),
+                ]),
+            ),
+            (
+                "/api/months",
+                js_json::parse(r#"{"months":[{"id":"2026-10"},{"id":"2026-11"}]}"#).unwrap(),
+            ),
+        ],
+        ..Stub::default()
+    });
+    let r = post(
+        &s,
+        &call(
+            "diary_read_month",
+            r#"{"month":" 2026-11 ","userId":"qa-u2"}"#,
+        ),
+        Some(&mint(&user(None))),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(result_text(&r).contains("The newest entry is on 2026-11-24."));
+    assert_eq!(body(&r).get("result").get("isError"), &JValue::Undefined);
+    let r = post(
+        &s,
+        &call("diary_list_months", "{}"),
+        Some(&mint(&user(None))),
+    )
+    .await;
+    assert_eq!(
+        result_text(&r),
+        "Months with entries, newest first: 2026-11, 2026-10. The newest month is 2026-11."
+    );
+    // The account is the token's, never the arguments'; nothing went to core.
+    assert_eq!(
+        s.ports.diary_asked.lock().unwrap().clone(),
+        vec![
+            ("qa-u1".to_owned(), "/api/day?month=2026-11".to_owned()),
+            ("qa-u1".to_owned(), "/api/months".to_owned())
+        ]
+    );
+    assert!(s.ports.relayed.lock().unwrap().is_empty());
+    // A month core would refuse, or a read the front cannot make, is core's to answer.
+    let s = server(Stub::default());
+    for (name, args) in [
+        ("diary_read_month", r#"{"month":"Nov 2026"}"#),
+        ("diary_read_month", r#"{"month":202611}"#),
+        ("diary_read_month", r#"{"month":"2026-11"}"#),
+        ("diary_list_months", "{}"),
+        ("diary_read_today", "{}"),
+    ] {
+        post(&s, &call(name, args), Some(&mint(&user(None)))).await;
+    }
+    assert_eq!(s.ports.relayed.lock().unwrap().len(), 5);
+    assert_eq!(s.ports.diary_asked.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

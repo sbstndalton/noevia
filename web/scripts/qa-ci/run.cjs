@@ -12,8 +12,8 @@
 // A failed script is run once more if there is time; a pass on the second try is printed as such ("ONLY ON THE 2ND TRY"), a
 // real failure fails twice.
 //
-// Environment (the workflow sets these; see the header of qa/ui-batch-harness.cjs for what the scripts read):
-//   QA_DIST            built client the scripts serve              QA_CORE_SERVER   noevia-core's server/ directory
+// Environment (the workflow sets these; qa/v2-smoke.cjs shows what a script reads):
+//   QA_DIST            built client the scripts serve (npm run build: dist/ with ui-v2.html and index.html)
 //   PLAYWRIGHT_MODULE  the pinned playwright package               QA_CHROME_PATH   the browser binary
 //   QA_APP_ROOT        the checkout under test (default: this one)
 //   QA_SCRIPTS         optional list (space/comma separated) to run instead of the default set; skip.txt is then ignored
@@ -73,7 +73,7 @@ if (requested.length) {
   skipped = all.filter((n) => skips.has(n)).map((n) => [n, skips.get(n)]);
 }
 if (!toRun.length) die('nothing to run');
-for (const v of ['QA_DIST', 'QA_CORE_SERVER', 'PLAYWRIGHT_MODULE', 'QA_CHROME_PATH']) if (!process.env[v]) die(`${v} is not set`);
+for (const v of ['QA_DIST', 'PLAYWRIGHT_MODULE', 'QA_CHROME_PATH']) if (!process.env[v]) die(`${v} is not set`);
 if (!fs.existsSync(path.join(process.env.QA_DIST, 'index.html'))) die(`QA_DIST has no index.html: ${process.env.QA_DIST}`);
 
 fs.rmSync(SHOTS_ROOT, { recursive: true, force: true });

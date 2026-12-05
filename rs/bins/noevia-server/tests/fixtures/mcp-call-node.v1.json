@@ -1541,7 +1541,7 @@
      },
      "rounds": [],
      "broker": [],
-     "text": "ERROR: other_search needs UNSET_TOKEN, which is not configured on this deployment."
+     "text": "ERROR: other_search is not set up on this server yet: an administrator must add its access key."
     }
    ]
   },
@@ -3284,7 +3284,7 @@
      },
      "rounds": [],
      "broker": [],
-     "text": "ERROR: this tool needs your Nextcloud account. Connect Nextcloud in Settings → Storage, then try again. (If it is already connected, the administrator has not listed its address in MCP_NEXTCLOUD_ORIGINS.)"
+     "text": "ERROR: this tool needs your storage account. Connect it in Settings → Integrations → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools."
     },
     {
      "at": 1800001318501,
@@ -3308,7 +3308,7 @@
      },
      "rounds": [],
      "broker": [],
-     "text": "ERROR: this tool needs your Nextcloud account. Connect Nextcloud in Settings → Storage, then try again. (If it is already connected, the administrator has not listed its address in MCP_NEXTCLOUD_ORIGINS.)"
+     "text": "ERROR: this tool needs your storage account. Connect it in Settings → Integrations → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools."
     },
     {
      "at": 1800001318501,
@@ -3332,7 +3332,7 @@
      },
      "rounds": [],
      "broker": [],
-     "text": "ERROR: this tool needs your Nextcloud account. Connect Nextcloud in Settings → Storage, then try again. (If it is already connected, the administrator has not listed its address in MCP_NEXTCLOUD_ORIGINS.)"
+     "text": "ERROR: this tool needs your storage account. Connect it in Settings → Integrations → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools."
     },
     {
      "at": 1800001318501,
@@ -3356,7 +3356,7 @@
      },
      "rounds": [],
      "broker": [],
-     "text": "ERROR: this tool needs your Nextcloud account. Connect Nextcloud in Settings → Storage, then try again. (If it is already connected, the administrator has not listed its address in MCP_NEXTCLOUD_ORIGINS.)"
+     "text": "ERROR: this tool needs your storage account. Connect it in Settings → Integrations → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools."
     },
     {
      "at": 1800001318501,

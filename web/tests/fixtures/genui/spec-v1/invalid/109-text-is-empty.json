@@ -1,0 +1,9 @@
+{
+  "description": "An empty text is not valid JSON.",
+  "spec_text": "",
+  "expect": {
+    "valid": false,
+    "code": "bad_json",
+    "path": "spec"
+  }
+}

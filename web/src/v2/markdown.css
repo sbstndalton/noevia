@@ -1,6 +1,6 @@
 /*
- * Markdown in chat replies and in the Thinking panel. The renderer is the legacy MarkdownPreview
- * (src/components/DiaryModal.tsx), so it emits the same class names; these rules restyle them from
+ * Markdown in chat replies and in the Thinking panel. The renderer is MarkdownPreview
+ * (src/shared/markdown-preview.tsx), so it emits its class names; these rules restyle them from
  * the v2 tokens only (no literals).
  */
 @layer components {
@@ -18,9 +18,14 @@
   .markdown-preview strong { font-weight: var(--font-weight-heading); color: var(--text); }
   .markdown-preview :not(pre) > code {
     font-family: var(--font-mono); font-size: 0.88em; padding: 0.1em 0.35em; border-radius: var(--radius-sm);
-    background: var(--surface); box-shadow: 0 0 0 1px var(--border);
+    background: var(--surface);
   }
   .markdown-preview a { color: var(--accent); text-underline-offset: 2px; }
+  /* A link to another Diary file ([[name]] or a relative Markdown link): a button that reads as a link. One with no file behind it reads as plain text with a dotted line. */
+  .markdown-preview .diary-markdown-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; background: none; border: 0; padding: 0; font: inherit; text-align: inherit; }
+  .markdown-preview .diary-markdown-link:hover { text-decoration-thickness: 2px; }
+  .markdown-preview .diary-markdown-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+  .markdown-preview .diary-markdown-link-missing { color: var(--text-muted); text-decoration: underline dotted; text-underline-offset: 2px; }
   .markdown-preview hr { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
   .markdown-preview blockquote { margin: 0.8em 0; padding-inline-start: 1em; border-inline-start: 3px solid var(--border-strong); color: var(--text-muted); }
   /* Right-to-left paragraphs and headings align to their own start edge even in a left-to-right reply. */
@@ -37,8 +42,8 @@
   .markdown-preview .md-task-box { accent-color: var(--accent); }
   .markdown-preview .md-task-done .md-task-label { color: var(--text-subtle); }
 
-  .md-code { margin: 0.8em 0; overflow: hidden; border-radius: var(--radius-md); background: var(--surface); box-shadow: 0 0 0 1px var(--border); }
-  .md-code-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--border); }
+  .md-code { margin: 0.8em 0; overflow: hidden; border-radius: var(--radius-md); background: var(--surface); }
+  .md-code-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 12px; background: var(--field); }
   .md-code-bar span { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-subtle); }
   .md-code-bar button {
     min-height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: none; cursor: pointer;
@@ -49,7 +54,7 @@
   .md-code code { font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.6; }
 
   .md-table-frame { margin: 0.8em 0; border-radius: var(--radius-md); }
-  .md-table-wrap { overflow-x: auto; border-radius: var(--radius-md); box-shadow: 0 0 0 1px var(--border); }
+  .md-table-wrap { overflow-x: auto; border-radius: var(--radius-md); background: var(--surface); }
   .md-table-wrap:focus { outline: none; }
   .md-table-frame:has(> .md-table-wrap:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
   .md-table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); line-height: 20px; }

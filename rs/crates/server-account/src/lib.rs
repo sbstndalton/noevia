@@ -351,7 +351,10 @@ impl Account {
             let origin_ok = self
                 .writer
                 .read(|r| self.auth.origin_valid(r, &req.creds))?;
-            if !origin_ok || !self.auth.csrf_valid(&req.creds, &authn) {
+            if !origin_ok
+                || !self.auth.csrf_valid(&req.creds, &authn)
+                || !server_auth::identity::fetch_site_valid(&req.creds, &authn)
+            {
                 return Ok(Reply::error(403, "invalid CSRF token").into());
             }
         }

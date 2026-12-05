@@ -394,6 +394,7 @@ mod tests {
             creds: Creds {
                 cookie: Some("cowork_session=synthetic-session; cowork_csrf=synthetic-csrf".into()),
                 csrf: Some("synthetic-csrf".into()),
+                sec_fetch_site: None,
                 origin: Some(ORIGIN.into()),
                 method: "PUT".into(),
                 authorization: None,

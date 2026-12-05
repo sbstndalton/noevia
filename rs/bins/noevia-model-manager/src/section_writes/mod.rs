@@ -63,6 +63,9 @@ pub struct SectionWrites {
     #[cfg(feature = "native-safe-defaults")]
     safe_models: std::sync::OnceLock<PathBuf>,
     lock: Arc<tokio::sync::Mutex<()>>,
+    /// noevia-rs#862: the web front's write fence, `(epoch, generation)`: a models.ini write of that
+    /// epoch fenced below it is refused. Raised and checked under `lock`.
+    fence: std::sync::Mutex<Option<(String, u64)>>,
 }
 
 fn json_string(s: &str) -> String {
@@ -434,6 +437,7 @@ impl SectionWrites {
             #[cfg(feature = "native-safe-defaults")]
             safe_models: std::sync::OnceLock::new(),
             lock: Arc::new(tokio::sync::Mutex::new(())),
+            fence: std::sync::Mutex::new(None),
         }
     }
 
@@ -733,6 +737,34 @@ pub fn section_body(name: &str, body: &Json) -> Result<SectionBody, Outcome> {
 }
 
 impl SectionWrites {
+    /// `POST /api/v1/models-ini/fence` (the caller holds [`Self::lock`], so a write already under
+    /// way came before it): from now on a write of this epoch fenced below `generation` is refused.
+    /// Another epoch (a restarted web front) replaces the record.
+    pub fn raise_fence(&self, fence: Fence) -> Outcome {
+        let mut current = self
+            .fence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = match current.as_ref() {
+            Some((epoch, g)) if *epoch == fence.epoch => (*g).max(fence.generation),
+            _ => fence.generation,
+        };
+        *current = Some((fence.epoch, generation));
+        Outcome::Json(200, b"{\"ok\":true}".to_vec())
+    }
+
+    /// Whether `fence` is below the raised fence of its epoch.
+    fn fenced_out(&self, fence: Option<&Fence>) -> bool {
+        let Some(f) = fence else {
+            return false;
+        };
+        self.fence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|(epoch, floor)| *epoch == f.epoch && f.generation < *floor)
+    }
+
     /// `PUT /api/v1/sections/{name}` (the caller holds [`Self::lock`]).
     pub fn save_section(&self, name: &str, body: &Json, parsed: &SectionBody) -> Outcome {
         let Ok((bytes, revision)) = current(&self.ini) else {
@@ -760,7 +792,20 @@ impl SectionWrites {
     }
 
     /// `PUT /api/v1/models-ini`, after the text checks (the caller holds the lock).
-    pub fn replace_models_ini(&self, text: &str, base: Option<&Json>, backup: bool) -> Outcome {
+    /// `fence`: a fenced maintenance write's token (noevia-rs#862); refused below the raised fence.
+    pub fn replace_models_ini(
+        &self,
+        text: &str,
+        base: Option<&Json>,
+        backup: bool,
+        fence: Option<&Fence>,
+    ) -> Outcome {
+        if self.fenced_out(fence) {
+            return detail(
+                409,
+                "this maintenance write was preempted; models.ini was not changed",
+            );
+        }
         let Ok((_, revision)) = current(&self.ini) else {
             return Outcome::Failed;
         };
@@ -1000,8 +1045,36 @@ impl SectionWrites {
     }
 }
 
-/// `replace_models_ini`'s checks on the body, before the lock.
-pub fn models_ini_body(body: &Json) -> Result<(String, bool), Outcome> {
+/// noevia-rs#862: a fenced models.ini write's token: the web front's process (`epoch`) and the
+/// fence generation it read before its own check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fence {
+    pub epoch: String,
+    pub generation: u64,
+}
+
+/// `{"epoch": a non-empty string of at most 128 bytes, "generation": an integer >= 0}`.
+pub fn fence_body(body: &Json) -> Result<Fence, Outcome> {
+    let malformed = || {
+        detail(
+            400,
+            "fence must be {\"epoch\": string, \"generation\": integer >= 0}",
+        )
+    };
+    let epoch = match body.get("epoch") {
+        Some(Json::Str(s)) if !s.is_empty() && s.len() <= 128 => s.clone(),
+        _ => return Err(malformed()),
+    };
+    let generation = match body.get("generation") {
+        Some(Json::Int(n)) => n.to_string().parse::<u64>().map_err(|_| malformed())?,
+        _ => return Err(malformed()),
+    };
+    Ok(Fence { epoch, generation })
+}
+
+/// `replace_models_ini`'s checks on the body, before the lock: the text, `backup`, and the
+/// optional `fence` (noevia-rs#862).
+pub fn models_ini_body(body: &Json) -> Result<(String, bool, Option<Fence>), Outcome> {
     let text = match body.get("text") {
         Some(Json::Str(s)) if !cfg::strip(s).is_empty() => s.clone(),
         _ => return Err(detail(400, "text is required")),
@@ -1020,7 +1093,11 @@ pub fn models_ini_body(body: &Json) -> Result<(String, bool), Outcome> {
         Err(ParseError::Invalid) => return Err(detail(400, "models.ini text does not parse")),
     }
     let backup = !matches!(body.get("backup"), Some(Json::Bool(false)));
-    Ok((text, backup))
+    let fence = match body.get("fence") {
+        None | Some(Json::Null) => None,
+        Some(f) => Some(fence_body(f)?),
+    };
+    Ok((text, backup, fence))
 }
 
 /// `rename_section`'s check on the new name, before the lock.

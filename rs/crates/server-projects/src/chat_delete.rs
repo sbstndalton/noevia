@@ -40,7 +40,7 @@
 use crate::chats::{self, FREE_CHATS_FILE, TOMBSTONES_FILE};
 use crate::context_window;
 use crate::free_chats;
-use crate::history::{history_file, safe_chat_id};
+use crate::history::{archive_file, history_file, safe_chat_id};
 use crate::journal::{self, Origin};
 use crate::js;
 use crate::partial;
@@ -387,6 +387,10 @@ fn remove_files(
     };
     // workspace.cjs historyPath(id): the reduced id; an id that reduces to nothing has none.
     let had_transcript = !safe.is_empty() && gone(history_file(dir, &safe));
+    // The entries the chat cap archived (#763) go with the chat.
+    if !safe.is_empty() {
+        gone(archive_file(dir, &safe));
+    }
     fault(Step::TranscriptRemoved)?;
     for id in &ids {
         gone(context_window::state_file(dir, id));
@@ -533,7 +537,8 @@ pub fn reap_deleted(ctx: Ctx<'_>, limit: usize) -> usize {
             continue;
         }
         let safe = safe_chat_id(id);
-        let possible = (!safe.is_empty() && exists(history_file(&dir, &safe)))
+        let possible = (!safe.is_empty()
+            && (exists(history_file(&dir, &safe)) || exists(archive_file(&dir, &safe))))
             || forms.iter().any(|raw| {
                 exists(context_window::state_file(&dir, raw))
                     || exists(brain_file(&dir, raw))
@@ -837,6 +842,23 @@ mod tests {
             assert!(!f.exists(), "{}", f.display());
         }
         assert_eq!(journal_ops(root.path()).last().unwrap().0, "qac9");
+    }
+
+    #[test]
+    fn the_entries_a_chat_archived_go_with_the_chat() {
+        let (root, dir) = setup();
+        seed_free(root.path(), &dir);
+        for id in ["qa-c1", "qa-c2"] {
+            std::fs::write(archive_file(&dir, id), "{\"role\":\"user\"}\n").unwrap();
+        }
+        assert!(del(root.path(), "qa-c1", Kind::Free).unwrap().deleted);
+        assert!(!archive_file(&dir, "qa-c1").exists());
+        assert!(archive_file(&dir, "qa-c2").exists());
+        // A delete that crashed before the files went: the sweep finds the archive alone.
+        std::fs::write(archive_file(&dir, "qa-c1"), "{}\n").unwrap();
+        let again = del(root.path(), "qa-c1", Kind::Free).unwrap();
+        assert!(again.swept, "{again:?}");
+        assert!(!archive_file(&dir, "qa-c1").exists());
     }
 
     #[test]

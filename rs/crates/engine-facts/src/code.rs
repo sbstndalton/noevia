@@ -97,7 +97,11 @@ pub struct CodeEnv {
 impl std::fmt::Debug for CodeEnv {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CodeEnv")
-            .field("engine_url", &self.engine_url)
+            // A `http://user:pass@host` engine address must not reach a log through Debug (#2796).
+            .field(
+                "engine_url",
+                &self.engine_url.clone().map(provider::without_userinfo),
+            )
             .field(
                 "engine_api_key",
                 &self.engine_api_key.as_ref().map(|_| "<redacted>"),

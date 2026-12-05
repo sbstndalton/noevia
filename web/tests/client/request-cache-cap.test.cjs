@@ -6,7 +6,7 @@ const path = require('node:path');
 async function withCache(fn) {
   const { createServer } = require('./vite-ssr-server.cjs');
   const server = await createServer({ configFile: false, root: path.resolve(__dirname, '../..'), server: { middlewareMode: true }, appType: 'custom' });
-  try { return await fn(await server.ssrLoadModule('/src/request-cache.ts')); }
+  try { return await fn(await server.ssrLoadModule('/src/shared/request-cache.ts')); }
   finally { await server.close(); }
 }
 

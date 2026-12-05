@@ -197,20 +197,32 @@ fn private_rows(file: &File, defaults: &Defaults) -> Result<Vec<JValue>, Unholda
 /// providers.cjs `getProvider(id)` over workspace.cjs's merged view, with the row's effective
 /// capabilities in place of its stored ones. Never `None` in Node's merged view (the default row is
 /// always first), kept as an `Option` for its `|| null`.
+/// Whether a provider row is usable for chat, model, and reasoning readers.
+///
+/// When `ai_providers` is `false`, `enabled: false` is ignored so behaviour equals pre-S2.
+pub fn is_provider_enabled(raw: &JValue, ai_providers: bool) -> bool {
+    !ai_providers || !matches!(raw.get("enabled"), JValue::Bool(false))
+}
+
 pub fn provider(
     defaults: &Defaults,
     shared: &File,
     private: &File,
     id: &JValue,
+    ai_providers: bool,
 ) -> Result<Option<JValue>, Unholdable> {
     let default_id = JValue::Str(defaults.id.clone());
     let mut view = vec![defaults.row()];
     view.extend(
-        shared_rows(shared)?
-            .into_iter()
-            .filter(|p| !strict_eq(p.get("id"), &default_id)),
+        shared_rows(shared)?.into_iter().filter(|p| {
+            !strict_eq(p.get("id"), &default_id) && is_provider_enabled(p, ai_providers)
+        }),
     );
-    view.extend(private_rows(private, defaults)?);
+    view.extend(
+        private_rows(private, defaults)?
+            .into_iter()
+            .filter(|p| is_provider_enabled(p, ai_providers)),
+    );
     let normalized = if id.as_str() == Some("lemonade") {
         &default_id
     } else {

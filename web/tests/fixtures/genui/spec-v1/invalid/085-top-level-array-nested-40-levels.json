@@ -1,0 +1,9 @@
+{
+  "description": "A top-level list nested 40 levels deep is refused as too deep, before the \"must be an object\" rule.",
+  "spec_text": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+  "expect": {
+    "valid": false,
+    "code": "too_deep",
+    "path": "spec"
+  }
+}

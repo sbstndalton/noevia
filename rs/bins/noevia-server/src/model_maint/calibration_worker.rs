@@ -33,6 +33,9 @@ pub(super) fn test_changed() {
 
 const PAD: &str = "This is synthetic padding for a context allocation validation.\n";
 /// What a run that lost its exclusion records (the lease ended or Node stopped confirming it).
+/// What a run the memory watchdog preempted records (sbstndalton/noevia#2356): its lease was lost before
+/// the watchdog's forced unload, so nothing it measured after that is kept.
+pub const PREEMPTED_RUN: &str = "Calibration stopped because the memory watchdog had to unload models to free memory; nothing more was written.";
 pub const LEASE_LOST: &str = "Calibration stopped because its maintenance hold ended; other clients may have used the engine.";
 /// Added to a run's worst case before asking Node for a lease that long.
 const RUN_MARGIN: Duration = Duration::from_secs(15 * 60);
@@ -1803,11 +1806,21 @@ impl Worker {
     }
 
     async fn current_revision(&self) -> Option<String> {
-        let ini = self.maint.ini.clone()?;
-        tokio::task::spawn_blocking(move || ini.snapshot().ok().map(|s| s.revision))
-            .await
-            .ok()
-            .flatten()
+        self.read_revision().await.ok().flatten()
+    }
+
+    /// models.ini's revision: `Ok(None)` when this host has no models.ini store, `Err` when the file
+    /// could not be read (#2794). An unreadable file is not "someone else changed it": a recovery
+    /// that cannot read it retries instead of skipping its restore (core's `presets.snapshot()`
+    /// throws, so `requireRecovery` retries the repair).
+    async fn read_revision(&self) -> Result<Option<String>, ()> {
+        let Some(ini) = self.maint.ini.clone() else {
+            return Ok(None);
+        };
+        match tokio::task::spawn_blocking(move || ini.snapshot().map(|s| s.revision)).await {
+            Ok(Ok(revision)) => Ok(Some(revision)),
+            _ => Err(()),
+        }
     }
 
     /// The step's body: `Ok((status, reason, cause))` for `finish`, or the throw.
@@ -2517,9 +2530,13 @@ impl Worker {
         let permit = Arc::new(AtomicBool::new(true));
         let inner = Arc::clone(&self.inner);
         let live = Arc::clone(&permit);
+        // #2356: results (evidence, history, the profile) are written only while the run's own hold
+        // still fences them, so a preemption during the outcome writes nothing more.
+        let fence = hold.write_fence();
         let allowed: super::ini::WriteAllowed = Arc::new(move || {
             live.load(Ordering::Acquire)
                 && Instant::now() < until
+                && fence()
                 && inner
                     .lock()
                     .is_ok_and(|i| i.active && i.job_object == object)
@@ -2559,7 +2576,11 @@ impl Worker {
         let budget = self.job_get("promptBudgetSeconds");
         if let Err(e) = outcome {
             let lost = self.lease_lost();
-            let e = if lost {
+            // #2356: a hold the memory watchdog preempted ends the run as preempted, and says so.
+            let preempted = lost && hold.preempted();
+            let e = if preempted {
+                Thrown::Fatal(PREEMPTED_RUN.into())
+            } else if lost {
                 Thrown::Fatal(LEASE_LOST.into())
             } else {
                 e
@@ -2581,7 +2602,9 @@ impl Worker {
             self.job_set(
                 "phase",
                 JValue::Str(
-                    if lost {
+                    if preempted {
+                        "Preempted"
+                    } else if lost {
                         "Interrupted"
                     } else if cancelled {
                         "Cancelled"
@@ -2958,7 +2981,10 @@ impl Worker {
             return true;
         };
         let desired = super::ini::sha(&text);
-        if self.current_revision().await.as_deref() == Some(revision.as_str()) {
+        let Ok(current) = self.read_revision().await else {
+            return false; // unreadable models.ini: retry (#2794), never skip the owed restore
+        };
+        if current.as_deref() == Some(revision.as_str()) {
             let Some(ini) = self.maint.ini.clone() else {
                 return false;
             };
@@ -2979,11 +3005,12 @@ impl Worker {
             if !hold.excluded() {
                 return false;
             }
-            if !restored
-                && self.current_revision().await.as_deref()
-                    == Some(resolver.candidate.base_revision.as_str())
-            {
-                return false;
+            if !restored {
+                match self.read_revision().await {
+                    Ok(now)
+                        if now.as_deref() != Some(resolver.candidate.base_revision.as_str()) => {}
+                    _ => return false,
+                }
             }
         }
         let settled = self
@@ -2999,9 +3026,12 @@ impl Worker {
             .is_ok_and(|r| r.ok)
             && hold.excluded();
         if settled {
+            let Ok(now) = self.read_revision().await else {
+                return false; // what is on disk is unknown: retry rather than record "not restored"
+            };
             self.job_set(
                 "restored",
-                JValue::Bool(self.current_revision().await.as_deref() == Some(desired.as_str())),
+                JValue::Bool(now.as_deref() == Some(desired.as_str())),
             );
         }
         settled
@@ -6398,6 +6428,68 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&ini).unwrap(), INI);
     }
 
+    /// sbstndalton/noevia#2356 lease loss, calibration: the memory watchdog preempts the running
+    /// calibration before its forced unload (it never waits for the hold). The run sees its exclusion
+    /// lost at once and ends as preempted: no history, no evidence, and its profile write is put back
+    /// by the recovery under a fresh hold. `gated`: the inference gate's hold; otherwise Node's lease.
+    async fn preempted_mid_run(gated: bool) {
+        let d = tempfile::tempdir().unwrap();
+        let ini = d.path().join("models.ini");
+        std::fs::write(&ini, INI).unwrap();
+        std::fs::write(d.path().join("synthetic.gguf"), b"GGUF synthetic").unwrap();
+        let props = Arc::new(TestGate::default());
+        let (port, _) = synthetic_engine_with(
+            ini.clone(),
+            Synth {
+                props: Some(Arc::clone(&props)),
+                ..Synth::default()
+            },
+        )
+        .await;
+        let w = if gated {
+            worker(d.path(), port)
+        } else {
+            let (lease, _) = lease_stub(None, Arc::new(AtomicBool::new(false))).await;
+            worker_with(d.path(), port, Some(lease))
+        };
+        w.launch("synthetic", plan(16_384.0, 120.0)).await.unwrap();
+        delta_wait(|| props.entered.load(Ordering::Acquire)).await;
+        assert!(
+            w.maint.preempt_maintenance(),
+            "the running calibration held the engine"
+        );
+        delta_wait(|| w.lease_lost()).await;
+        props.release.notify_one();
+        let job = settled(&w).await;
+        assert_eq!(job.get("status").as_str(), Some("interrupted"), "{job:?}");
+        assert_eq!(job.get("phase").as_str(), Some("Preempted"), "{job:?}");
+        assert!(
+            job.get("error")
+                .as_str()
+                .is_some_and(|e| e.starts_with(PREEMPTED_RUN)),
+            "{job:?}"
+        );
+        readmitted(&w).await;
+        assert_eq!(w.job().get("restored"), &JValue::Bool(true));
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), INI);
+        assert!(
+            !matches!(w.history("synthetic"), JValue::Arr(h) if !h.is_empty()),
+            "{:?}",
+            w.history("synthetic")
+        );
+        assert_eq!(evidence_count(&w).await, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_calibration_on_nodes_lease_preempted_by_the_memory_watchdog_ends_as_preempted() {
+        preempted_mid_run(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_calibration_on_the_gates_hold_preempted_by_the_memory_watchdog_ends_as_preempted() {
+        preempted_mid_run(true).await;
+    }
+
     /// P3-4: with nothing to recover, the file is not read back over what memory holds.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn recovery_with_nothing_to_recover_keeps_the_state_in_memory() {
@@ -6819,6 +6911,112 @@ mod tests {
         assert_eq!(deps.restore_apply("apply:b").await, Some(true));
         assert_eq!(std::fs::read_to_string(&ini).unwrap(), operator);
         assert_eq!(reloads(&seen), 3);
+        deps.cover_with(None);
+        if let Ok(hold) = Arc::try_unwrap(hold) {
+            hold.release().await;
+        }
+    }
+
+    /// #2794: a recovery that cannot read models.ini (the file briefly not a regular file, an IO
+    /// error) must not count that as "someone else changed it": the owed restore is retried, never
+    /// dropped, and chat stays closed until the original profile is back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_recovery_that_cannot_read_models_ini_retries_the_owed_restore() {
+        let d = tempfile::tempdir().unwrap();
+        let ini = d.path().join("models.ini");
+        std::fs::write(&ini, INI).unwrap();
+        std::fs::write(d.path().join("synthetic.gguf"), b"GGUF synthetic").unwrap();
+        let (port, _engine) = synthetic_engine(ini.clone(), false).await;
+        let ended = Arc::new(AtomicBool::new(false));
+        let (lease, _) = lease_stub(None, Arc::clone(&ended)).await;
+        let w = worker_with(d.path(), port, Some(lease));
+        let (end, fired) = (Arc::clone(&ended), Arc::new(AtomicBool::new(false)));
+        let hook: super::super::calibration::AfterCommit = Arc::new(move |h| {
+            if fired.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            end.store(true, Ordering::Release);
+            tokio::task::block_in_place(|| {
+                let deadline = std::time::Instant::now() + WATCHDOG;
+                while h.excluded() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+        });
+        super::super::calibration::AFTER_COMMIT
+            .lock()
+            .unwrap()
+            .push((ini.clone(), hook));
+        w.launch("synthetic", plan(16_384.0, 120.0)).await.unwrap();
+        let job = settled_or_recovering(&w).await;
+        assert_eq!(job.get("error").as_str(), Some(LEASE_LOST), "{job:?}");
+        // models.ini cannot be read when the recovery starts: a directory stands in for the file.
+        let kept = d.path().join("models.ini.kept");
+        std::fs::rename(&ini, &kept).unwrap();
+        std::fs::create_dir(&ini).unwrap();
+        ended.store(false, Ordering::Release);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(
+            w.maint.local_held(),
+            "chat stays closed while the restore is owed"
+        );
+        assert!(
+            w.job_get("pendingRestore").truthy(),
+            "the owed restore is kept"
+        );
+        std::fs::remove_dir(&ini).unwrap();
+        std::fs::rename(&kept, &ini).unwrap();
+        readmitted(&w).await;
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), INI);
+        assert_eq!(w.job().get("restored"), &JValue::Bool(true));
+        super::super::calibration::AFTER_COMMIT
+            .lock()
+            .unwrap()
+            .retain(|(p, _)| p != &ini);
+    }
+
+    /// #2794 (native auto-tune runner): an owed `apply:` restore whose models.ini cannot be read is
+    /// reported as not restored (so it is retried), not as restored after a bare router re-read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_owed_apply_restore_with_an_unreadable_models_ini_is_retried() {
+        let d = tempfile::tempdir().unwrap();
+        let ini = d.path().join("models.ini");
+        let lost = format!("{INI}# the lost write\n");
+        std::fs::write(&ini, &lost).unwrap();
+        std::fs::write(d.path().join("synthetic.gguf"), b"GGUF synthetic").unwrap();
+        let (port, _seen) = synthetic_engine(ini.clone(), false).await;
+        let (lease, _) = lease_stub(None, Arc::new(AtomicBool::new(false))).await;
+        let w = worker_with(d.path(), port, Some(lease));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let facts: super::super::autotune_deps::ReadFacts =
+            Arc::new(|| Box::pin(async { (0.0, None) }));
+        let deps = super::super::autotune_deps::FrontDeps::new(
+            Arc::clone(&w.maint),
+            d.path().join("native-autotune-synthetic.json"),
+            facts,
+            tx,
+            &|_: &str| None,
+        );
+        deps.owe_apply_restore("apply:u", &super::super::ini::sha(&lost), INI);
+        let hold = Arc::new(
+            w.maint
+                .acquire_for_run("synthetic repair", Duration::from_secs(600))
+                .await
+                .unwrap(),
+        );
+        deps.cover_with(Some(Arc::clone(&hold)));
+        let kept = d.path().join("models.ini.kept");
+        std::fs::rename(&ini, &kept).unwrap();
+        std::fs::create_dir(&ini).unwrap();
+        assert_eq!(
+            deps.restore_apply("apply:u").await,
+            Some(false),
+            "unreadable: retry"
+        );
+        std::fs::remove_dir(&ini).unwrap();
+        std::fs::rename(&kept, &ini).unwrap();
+        assert_eq!(deps.restore_apply("apply:u").await, Some(true));
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), INI);
         deps.cover_with(None);
         if let Ok(hold) = Arc::try_unwrap(hold) {
             hold.release().await;

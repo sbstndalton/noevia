@@ -802,7 +802,17 @@ impl Maint {
         if !hold.may_start(super::calibration::PRESET_STEP) {
             return thrown(Some(503), "");
         }
-        if let Err(e) = ini.commit_reconciled(&candidate, true).await {
+        // #2356: fenced on the hold, so a preemption after the check writes nothing: the web writer
+        // checks again right before its rename, and the model-loader refuses a write whose fence
+        // the preemption raised (noevia-rs#862).
+        let fence = hold.write_fence();
+        if let Err(e) = ini
+            .commit_reconciled_if(&candidate, true, std::sync::Arc::clone(&fence))
+            .await
+        {
+            if !fence() {
+                return thrown(Some(503), "");
+            }
             // A settled Model Loader outcome carries its own message (Node's `publicMessage`);
             // nothing was reloaded. Any other failure is answered as Node's thrown error.
             if e.status >= 500 && e.public() {

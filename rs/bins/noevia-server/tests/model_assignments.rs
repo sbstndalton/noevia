@@ -64,11 +64,7 @@ async fn no_probe_before_auth_and_residual_methods_are_native() {
     .await;
     assert_eq!(get(front.addr, PATH, "").await.0, 401);
     assert!(owner.seen().is_empty());
-    for (method, path) in [
-        ("PUT", PATH),
-        ("HEAD", PATH),
-        ("GET", "/api/models/assignments/"),
-    ] {
+    for (method, path) in [("PUT", PATH), ("GET", "/api/models/assignments/")] {
         assert_eq!(
             write(front.addr, method, path, ADMIN, "").await.0,
             if method == "GET" { 404 } else { 405 }

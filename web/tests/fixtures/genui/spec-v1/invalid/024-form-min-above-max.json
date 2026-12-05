@@ -1,0 +1,24 @@
+{
+  "description": "A number field with min above max.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "form",
+      "id": "f",
+      "fields": [
+        {
+          "id": "n",
+          "kind": "number",
+          "label": "Count",
+          "min": 5,
+          "max": 1
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_field_range",
+    "path": "spec.root.fields[0]"
+  }
+}

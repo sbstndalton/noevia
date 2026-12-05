@@ -53,6 +53,21 @@ pub fn parse_native_switch(raw: Option<&str>) -> Result<bool, String> {
     }
 }
 
+/// noevia-rs#675: the one startup line for [`NATIVE_SWITCH`], printed once by main, so a flip is
+/// provable from the log: on (`1`), or set but not exactly `1` (empty or `0`, which the strict parser
+/// reads as off) as a warning. Unset prints nothing. The value itself is never printed.
+pub fn startup_note(raw: Option<&str>) -> Option<String> {
+    match raw {
+        None => None,
+        Some("1") => Some(format!(
+            "noevia-server: native auto roles on ({NATIVE_SWITCH}=1): GET/PUT /api/auto-roles and role cleanup run here, not through Node's /internal/auto-roles bridge"
+        )),
+        Some(_) => Some(format!(
+            "noevia-server: warning: {NATIVE_SWITCH} is set but is not 1; native auto roles stay off (Node's bridge)"
+        )),
+    }
+}
+
 /// In-process state of the single native writer. Lookups never hold the map across I/O;
 /// distinct users have distinct commit mutexes. Generations are checked after file reads
 /// and again at publication, so a late prepared write cannot restore an older snapshot.
@@ -1387,4 +1402,33 @@ mod reclamation_tests {
 /// because the MCP broker that defines the same set is feature-gated.
 fn js_ws(c: char) -> bool {
     matches!(c, '\u{9}'..='\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod startup_note_tests {
+    use super::*;
+
+    /// noevia-rs#675: one line when the switch is on, one warning when it is set but not exactly 1,
+    /// nothing when unset; never the value.
+    #[test]
+    fn the_switch_has_one_startup_line_and_warns_when_not_exactly_one() {
+        assert_eq!(startup_note(None), None);
+        let on = startup_note(Some("1")).expect("a line when on");
+        assert!(
+            on.contains(NATIVE_SWITCH) && !on.contains("warning"),
+            "{on}"
+        );
+        for raw in ["", "0"] {
+            let warn = startup_note(Some(raw)).expect("a warning when set but not 1");
+            assert!(
+                warn.contains("warning") && warn.contains(NATIVE_SWITCH),
+                "{warn}"
+            );
+            assert_eq!(parse_native_switch(Some(raw)), Ok(false));
+        }
+        let secretish = "qa-value-not-printed";
+        let warn = startup_note(Some(secretish)).expect("a warning");
+        assert!(!warn.contains(secretish), "{warn}");
+    }
 }

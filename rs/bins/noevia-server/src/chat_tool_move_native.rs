@@ -113,16 +113,54 @@ async fn lookup(router: Option<&Router>, model: &str) -> (bool, Duration) {
     let Some(router) = router else {
         return (true, UNKNOWN_TTL);
     };
+    verdict(template(router, model).await.as_deref())
+}
+
+/// The engine's `/props` `chat_template` for `model` (`None`: not text, or no answer).
+async fn template(router: &Router, model: &str) -> Option<String> {
     let q = format!(
         "/props?model={}&autoload=false",
         crate::gdrive::encode_uri_component(model)
     );
     let reply = router.get(&q, None, PROPS_TIMEOUT).await.ok();
-    let template = reply.filter(|r| r.ok).and_then(|r| r.body).and_then(|b| {
+    reply.filter(|r| r.ok).and_then(|r| r.body).and_then(|b| {
         b.get("chat_template")
             .and_then(|t| t.as_str().map(str::to_owned))
+    })
+}
+
+/// noevia-rs#948: the tool-call markers of `model`'s chat template (chat-template-caps `markup`), from the same
+/// `/props` as the verdict and kept as long (an unknown template: none, for [`UNKNOWN_TTL`]); at most
+/// [`MAX_MODELS`], oldest written first out.
+pub async fn markers(router: Option<&Router>, model: &str) -> Vec<String> {
+    type Cache = Mutex<Vec<(String, Vec<String>, Instant)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Cache::default);
+    let hit = cache.lock().ok().and_then(|c| {
+        c.iter()
+            .find(|(m, _, until)| m == model && Instant::now() < *until)
+            .map(|(_, v, _)| v.clone())
     });
-    verdict(template.as_deref())
+    if let Some(v) = hit {
+        return v;
+    }
+    let Some(router) = router else {
+        return Vec::new();
+    };
+    let found = template(router, model).await;
+    let ttl = if found.is_some() { TTL } else { UNKNOWN_TTL };
+    let v = found
+        .as_deref()
+        .map(chat_template_caps::markup::tool_call_markers)
+        .unwrap_or_default();
+    if let Ok(mut c) = cache.lock() {
+        c.retain(|(m, _, _)| m != model);
+        c.push((model.to_owned(), v.clone(), Instant::now() + ttl));
+        while c.len() > MAX_MODELS {
+            c.remove(0);
+        }
+    }
+    v
 }
 
 /// The verdict for a `/props` `chat_template` (`None`: not text, or no answer).

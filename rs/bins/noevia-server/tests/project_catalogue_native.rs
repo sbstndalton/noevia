@@ -1,8 +1,8 @@
-//! Track R14 step 4 with `NOEVIA_RUST_PROJECT_CATALOGUE=1` (project_catalogue.rs): the project routes
-//! take the toolbox catalogue from the front's own composition (the chat facts plus its discovery),
-//! never from the `project-catalogue.json` core publishes, which here holds decoy ids. The switch is
-//! read once per process: every test in this binary sets it before the front starts. Synthetic,
-//! QA-named data only; no Node (an unreachable upstream).
+//! Track R14 step 4 (project_catalogue.rs): the project routes take the toolbox catalogue from the
+//! front's own composition (the chat facts plus its discovery), never from the
+//! `project-catalogue.json` core publishes, which here holds decoy ids. There is no switch
+//! (noevia-rs#690: with the old `NOEVIA_RUST_PROJECT_CATALOGUE` unset, core's stale file dropped every
+//! MCP selection). Synthetic, QA-named data only; no Node (an unreachable upstream).
 #![cfg(feature = "rust-storage-reads")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 #[path = "mcp_support/mod.rs"]
@@ -33,7 +33,6 @@ fn decoy(dir: &std::path::Path) {
 }
 
 async fn rig(with_facts: bool) -> (tempfile::TempDir, Front) {
-    std::env::set_var("NOEVIA_RUST_PROJECT_CATALOGUE", "1");
     let d = tempfile::tempdir().unwrap();
     let _db = seed(d.path());
     let f = front_env(
@@ -126,6 +125,48 @@ async fn create_and_configuration_use_the_fronts_catalogue_not_the_file() {
     let (s, v) = write(f.addr, "POST", &config, ADMIN, r#"{"icon":"book"}"#).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(by_name(d.path(), "QA plain")["icon"], json!("book"));
+}
+
+/// noevia-rs#690: no catalogue switch set and a stale core file that lists only the built-in boxes (core
+/// publishes MCP boxes only once its own discovery refreshed): a create and a configuration that
+/// select a discovered directory MCP box keep it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_box_is_kept_without_a_switch_beside_a_stale_core_file() {
+    assert!(std::env::var_os("NOEVIA_RUST_PROJECT_CATALOGUE").is_none());
+    let (d, f) = rig(false).await;
+    std::fs::write(
+        d.path().join("project-catalogue.json"),
+        r#"{"version":1,"selectable":["core"],"defaults":["core"],"icons":["folder","book"],"known":["core","gdrive"]}"#,
+    )
+    .unwrap();
+    let mut inputs = facts();
+    inputs["boxes"].as_array_mut().unwrap().push(json!({"id": "dir-url-qa", "label": "QA directory", "description": "d", "source": "mcp", "inApp": true, "server": "dir-url-qa", "tools": [tool("qa_dir_read")]}));
+    write_snapshot(&f, d.path(), inputs);
+    let (s, v) = write(
+        f.addr,
+        "POST",
+        "/api/projects",
+        ADMIN,
+        r#"{"name":"QA directory box","toolboxes":["core","dir-url-qa"]}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let p = by_name(d.path(), "QA directory box");
+    assert_eq!(p["toolboxes"], json!(["core", "dir-url-qa"]));
+    let config = format!("/api/projects/{}/config", p["id"].as_str().unwrap());
+    let (s, v) = write(
+        f.addr,
+        "POST",
+        &config,
+        ADMIN,
+        r#"{"toolboxes":["dir-url-qa"]}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        by_name(d.path(), "QA directory box")["toolboxes"],
+        json!(["dir-url-qa"])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

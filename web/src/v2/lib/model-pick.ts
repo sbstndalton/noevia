@@ -1,0 +1,64 @@
+import type { InstalledModel, Project, Provider } from '../../shared/types';
+import type { MachineModel } from '../../shared/api';
+import { machineModelRows } from '../../shared/model-popup-machines';
+import '../i18n/chat';
+import { t } from '../i18n';
+
+// C13 Choose the model for one chat (a project's): where the model comes from and what can be chosen. Pure, no React. Classic's ModelPopup.tsx decides the same
+// things; the sentences here are for a person who has never seen a server. A free chat holds no model of its own in classic either (the routing default
+// answers it), so everything here is for a chat inside a project.
+
+export type ModelSource = 'local' | 'chatgpt' | 'hosted';
+
+/** The provider a project uses; the legacy 'lemonade' name and no provider at all both mean the built-in local one. */
+export function activeProviderId(project: Pick<Project, 'provider'> | null, providers: Provider[]): string {
+  const fallback = providers.find((p) => p.isDefault)?.id || 'default';
+  return !project || !project.provider || project.provider === 'lemonade' ? fallback : project.provider;
+}
+
+/** Where the chosen provider's models come from: this server's own, the person's ChatGPT account, or a hosted service with no list (the model is a name its documentation gives). */
+export function modelSource(provider: Provider | undefined): ModelSource {
+  if (provider?.kind === 'chatgpt-oauth') return 'chatgpt';
+  return !provider || provider.managed || provider.isDefault ? 'local' : 'hosted';
+}
+
+/** The name of a provider for a person: the built-in engine uses the engine host name when known, else "This server". */
+export const providerName = (p: Provider, engineHost?: string | null) => (p.isDefault || /^lemonade$/i.test(p.label) ? (engineHost?.trim() || t('chat.model.thisServer')) : p.label);
+
+/** Models other machines serve, shown after this machine's own (the server decides which names route to a machine, so this shows what it sent). */
+export const machineModels = (rows: unknown): MachineModel[] => machineModelRows(rows);
+
+/** Context profile Low or High is offered when the model that will answer has a long-context profile. Local models only. */
+export function contextChoiceOffered(args: { source: ModelSource; auto: boolean; project: Pick<Project, 'model'>; roles: (string | undefined)[]; installed: InstalledModel[] }): boolean {
+  if (args.source !== 'local') return false;
+  const byName = new Map(args.installed.map((m) => [m.name, m]));
+  const answering = args.auto ? args.roles : [args.project.model];
+  return answering.some((name) => !!name && !!byName.get(name)?.longVariant);
+}
+
+/** The model picker's words. Getters: each is read when a screen draws, in the language in force then. */
+export const PICK_WORDS = {
+  get provider() { return t('chat.model.provider'); },
+  get providerHint() { return t('chat.model.providerHint'); },
+  get modelId() { return t('chat.model.modelId'); },
+  get modelIdHint() { return t('chat.model.modelIdHint'); },
+  get set() { return t('chat.model.set'); },
+  get context() { return t('chat.model.contextTitle'); },
+  get contextLow() { return t('chat.model.contextLow'); },
+  get contextHigh() { return t('chat.model.contextHigh'); },
+  get contextHint() { return t('chat.model.contextHint'); },
+  get contextHintAuto() { return t('chat.model.contextHintAuto'); },
+  get machine() { return t('chat.model.machine'); },
+  get failed() { return t('chat.model.saveFailed'); },
+  get accountLoadFailed() { return t('chat.model.accountLoadFailed'); },
+} as const;
+
+/** The line after "Refresh the list": plain words for what the server did. */
+export function refreshWords(outcome: 'wait' | 'empty' | 'updated' | 'failed'): string {
+  switch (outcome) {
+    case 'updated': return t('chat.model.refreshUpdated');
+    case 'wait': return t('chat.model.refreshWait');
+    case 'empty': return t('chat.model.refreshEmpty');
+    default: return t('chat.model.refreshFailed');
+  }
+}

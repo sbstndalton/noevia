@@ -1,0 +1,9 @@
+{
+  "description": "The same key written the same way twice in one object (\"title\", \"title\"). This case is given as raw JSON text.",
+  "spec_text": "{\"v\":1,\"root\":{\"type\":\"keyvalue\",\"title\":\"a\",\"title\":\"b\",\"rows\":[{\"key\":\"k\",\"value\":\"v\"}]}}",
+  "expect": {
+    "valid": false,
+    "code": "duplicate_key",
+    "path": "spec.root"
+  }
+}

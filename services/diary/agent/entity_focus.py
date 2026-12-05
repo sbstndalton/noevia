@@ -314,33 +314,18 @@ _TIME_WORDS = (r"(?:week|weekend|morning|afternoon|evening|night|day|month|year|
 _NOT_TIME = r"\b(?!\s+" + _TIME_WORDS + r"\b)"
 _REFERS_BACK = re.compile(r"\b(?:that|those|these)" + _NOT_TIME, re.I)
 _WEAK_BACK = re.compile(r"\b(?:it|this)" + _NOT_TIME, re.I)
-_META = re.compile(r"\b(?:written|write|wrote|recorded|record|records|noted|logged|sure|true|correct|"
+_META = re.compile(r"\b(?:written|write|wrote|recorded|record|records|noted|logged|sure|true|correct|right|"
                    r"infer|inferred|inferring|guess|guessed|guessing|assume|assumed|assuming|source|sources|"
-                   r"made\s+up|make\s+up|making\s+up|come\s+from|came\s+from|mention|mentioned|confirm|confirmed|"
-                   r"certain)\b", re.I)
-# services#184: a conjunction "that" opens a clause ("Is it true that it rained?", "I think that we should go") and
-# refers to nothing. It is told from a demonstrative ("Is that true?", "Is that the entry?") by what follows it: a
-# subject pronoun that starts a clause, or a determiner right after a verb or adjective of belief or saying. The
-# common verbs get / know / say / right and the words entry / diary are not source words: they were removed from
-# _META, because "Do you know if it will rain?" and "Can I get it done today?" are general questions.
-_SUBJECT = r"(?:he|she|they|we|i|you|there|it(?=\s+\w))\b"
-_CONJ_THAT = re.compile(r"\bthat\s+(?=" + _SUBJECT + r")|"
-                        r"\b(?:true|sure|certain|fact|say|says|said|think|thinks|thought|know|knows|knew|hope|hoped|"
-                        r"believe|believed|heard|means|meant)\s+that\s+(?=(?:the|a|an|my|our|his|her|their|its|your)\b)", re.I)
-# "it" in "It is true that ..." / "Is it true that ..." stands for the clause, not for the previous answer.
-_EXPLETIVE_IT = re.compile(r"\b(?:it\s+(?:is|was|seems?|seemed)|(?:is|was)\s+it)\s+(?:(?:not|so|very|quite|really)\s+)?\w+"
-                           r"\s+that\b(?=\s+(?:" + _SUBJECT + r"|(?:the|a|an|my|our|his|her|their|its|your)\b))", re.I)
+                   r"diary|entry|entries|made\s+up|make\s+up|making\s+up|come\s+from|came\s+from|get|got|"
+                   r"know|knew|say|said|mention|mentioned|confirm|confirmed|certain)\b", re.I)
 
 
 def refers_back(message: str) -> bool:
     """The message is worded as a follow-up to the previous exchange: an opener such as "and" or "what
     about", a personal pronoun, or a demonstrative such as "that" or "it" that is not a time phrase."""
     text = _norm(message)
-    if _FOLLOW_UP.search(text):
-        return True
-    # services#184: a conjunction "that" and an expletive "it" refer to nothing; drop them before the cues.
-    text = _CONJ_THAT.sub(lambda m: m.group(0).replace("that", " "), _EXPLETIVE_IT.sub(" ", text))
-    return bool(_REFERS_BACK.search(text) or (_WEAK_BACK.search(text) and _META.search(text)))
+    return bool(_FOLLOW_UP.search(text) or _REFERS_BACK.search(text)
+                or (_WEAK_BACK.search(text) and _META.search(text)))
 
 
 def carried_entities(message: str, earlier: Sequence[str]) -> List[Entity]:

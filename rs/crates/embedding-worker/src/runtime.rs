@@ -299,6 +299,8 @@ pub fn start_with_documents(
     let token = zeroize::Zeroizing::new(token);
     let (stop, mut rx) = watch::channel(false);
     let handle = tokio::runtime::Handle::current();
+    let deferral_limit = options.deferral_limit.max(1);
+    let deferral_backoff = Duration::from_millis(options.deferral_backoff_ms);
     let mut worker = Worker::new(options);
     let control = worker.control();
     let background_control = control.clone();
@@ -356,6 +358,7 @@ pub fn start_with_documents(
                 use server_projects::outbox::{self,JobDiagnostic,JobOperation};
                 let mut recovered=BTreeSet::new();
                 let mut pending=std::collections::BTreeMap::<String,RagCompletion>::new();
+                let mut deferrals=Deferrals::new(deferral_limit,deferral_backoff);
                 loop {
                     if *outbox_rx.borrow() {break;}
                     pending.retain(|_,completion|completion.apply().is_err());
@@ -370,7 +373,9 @@ pub fn start_with_documents(
                                 Err(_)=>{eprintln!("[index-outbox] operation=scan reason=unavailable");continue;}
                             };
                             if outbox::path(&dir).exists() {recovered.insert(user.clone());}
+                            deferrals.retain_pending(&user,&rows);
                             for row in rows {
+                                if deferrals.waiting(&user,&row,tokio::time::Instant::now()) {continue;}
                                 if *outbox_rx.borrow() || !host.http.outbox_ready(&core,&token,&start).await.unwrap_or(false) {break;}
                                 match outbox::claim_rag(&dir,&row,now() as i64) {
                                     Ok(true)=>{},Ok(false)=>continue,
@@ -381,7 +386,8 @@ pub fn start_with_documents(
                                         break;
                                     }
                                 }
-                                let attempt=host.run_rag(&user,&row,&mut outbox_rx).await;
+                                let mut attempt=host.run_rag(&user,&row,&mut outbox_rx).await;
+                                if let Some(warning)=deferrals.settle(&user,&row,&mut attempt,tokio::time::Instant::now()) {eprintln!("{}",warning.warning());}
                                 let status=if *outbox_rx.borrow() {Ok(())} else {host.store.mark_index_source(&user,&row,attempt.result.is_ok() && !attempt.deferred,attempt.prepared)};
                                 let completion=RagCompletion::from_attempt(dir.clone(),row,attempt,status);
                                 if completion.apply().is_err() {pending.insert(user.clone(),completion);break;}
@@ -492,6 +498,100 @@ struct RagAttempt {
     result: Result<(), server_projects::outbox::JobDiagnostic>,
     prepared: bool,
     deferred: bool,
+    /// Why a pass that lost its ownership proof was yielded uncharged; `Deferrals` decides
+    /// whether it stays uncharged.
+    suspended: Option<server_projects::outbox::JobDiagnostic>,
+}
+
+/// noevia-rs#905: the uncharged deferral of #669 is bounded. A row whose passes keep losing
+/// their ownership proof (Core refusing it, or a proof that never answers within its 250 ms
+/// window) waits a doubling backoff before it is claimed again, and its warning is logged once.
+/// After `limit` such passes in a row, the last one is charged as a failed attempt, so the
+/// outbox's MAX_ATTEMPTS ends the row instead of a scan every two seconds forever.
+struct Deferrals {
+    limit: u32,
+    backoff: Duration,
+    rows: std::collections::HashMap<(String, String, i64), Deferred>,
+}
+struct Deferred {
+    count: u32,
+    until: tokio::time::Instant,
+    warned: bool,
+}
+const DEFERRAL_BACKOFF_CAP: Duration = Duration::from_secs(300);
+impl Deferrals {
+    fn new(limit: u32, backoff: Duration) -> Self {
+        Self {
+            limit: limit.max(1),
+            backoff,
+            rows: std::collections::HashMap::new(),
+        }
+    }
+    fn key(user: &str, row: &server_projects::outbox::IndexClaim) -> (String, String, i64) {
+        (user.to_owned(), row.key.clone(), row.generation)
+    }
+    /// A row still waiting out its backoff is not claimed.
+    fn waiting(
+        &self,
+        user: &str,
+        row: &server_projects::outbox::IndexClaim,
+        now: tokio::time::Instant,
+    ) -> bool {
+        self.rows
+            .get(&Self::key(user, row))
+            .is_some_and(|d| d.until > now)
+    }
+    /// Forget this user's rows that are no longer pending (finished elsewhere, replaced or removed).
+    fn retain_pending(&mut self, user: &str, rows: &[server_projects::outbox::IndexClaim]) {
+        let live: BTreeSet<(&str, i64)> = rows
+            .iter()
+            .map(|r| (r.key.as_str(), r.generation))
+            .collect();
+        self.rows.retain(|(u, key, generation), _| {
+            u != user || live.contains(&(key.as_str(), *generation))
+        });
+    }
+    /// Applies the bound to a finished pass. Returns the warning to log: only the first
+    /// uncharged deferral of a row is logged (a charged pass is logged as its failure).
+    fn settle(
+        &mut self,
+        user: &str,
+        row: &server_projects::outbox::IndexClaim,
+        attempt: &mut RagAttempt,
+        now: tokio::time::Instant,
+    ) -> Option<server_projects::outbox::JobDiagnostic> {
+        let key = Self::key(user, row);
+        let Some(error) = attempt.suspended.take() else {
+            if !attempt.deferred {
+                self.rows.remove(&key);
+            }
+            return None;
+        };
+        let entry = self.rows.entry(key).or_insert(Deferred {
+            count: 0,
+            until: now,
+            warned: false,
+        });
+        entry.count += 1;
+        if entry.count >= self.limit {
+            entry.count = 0;
+            entry.until = now;
+            attempt.deferred = false;
+            attempt.result = Err(error);
+            return None;
+        }
+        let doubling = 1u32 << (entry.count - 1).min(16);
+        entry.until = now
+            + self
+                .backoff
+                .saturating_mul(doubling)
+                .min(DEFERRAL_BACKOFF_CAP);
+        if entry.warned {
+            return None;
+        }
+        entry.warned = true;
+        Some(error)
+    }
 }
 impl NativeHost {
     async fn run_rag(
@@ -505,7 +605,9 @@ impl NativeHost {
             result: Ok(()),
             prepared: false,
             deferred: false,
+            suspended: None,
         };
+        let ctl = Control::default();
         let result:Result<(),Error>=async {
             // Match Node: require an active workspace and a current tenant-local
             // source, then notify before fallible text eligibility/preparation.
@@ -515,7 +617,6 @@ impl NativeHost {
                     eprintln!("{}",Error::new(row,Op::Notify,&error).warning());
                 }
             }
-            let ctl=Control::default();
             crate::fill::Embed::authorize(&self.http,&ctl).await.map_err(|e|Error::new(row,Op::Prepare,&e))?;
             let preparation=self.store.index_source(user,row,&ctl);
             let source=preparation.map_err(|e|Error::new(row,Op::Prepare,&e))?;
@@ -539,7 +640,16 @@ impl NativeHost {
                 tokio::select! {_=tokio::time::sleep(Duration::from_millis(50))=>{},_=stop.changed()=>{ctl.stop();attempt.deferred=true;return Ok(());}}
             }
         }.await;
-        attempt.result = result;
+        // noevia-rs#669: a pass whose ownership proof failed (Core refused it, or the publication
+        // probe missed its 250 ms window on a loaded host) is suspended. Like a foreground stop it
+        // yields the job uncharged instead of failing it, so a missed proof on a file's last text
+        // attempt cannot leave that file unindexed for good. `Deferrals` bounds this (#905).
+        if result.is_err() && ctl.suspended() && !ctl.stopped() {
+            attempt.deferred = true;
+            attempt.suspended = result.err();
+        } else {
+            attempt.result = result;
+        }
         attempt
     }
 }
@@ -635,6 +745,7 @@ mod rag_completion_tests {
                 result: Ok(()),
                 prepared: true,
                 deferred: false,
+                suspended: None,
             },
             Err("private credential https://secret.invalid/token".repeat(1000)),
         );
@@ -669,6 +780,7 @@ mod rag_completion_tests {
                 result: Ok(()),
                 prepared: true,
                 deferred: false,
+                suspended: None,
             },
             Ok(()),
         );
@@ -685,6 +797,139 @@ mod rag_completion_tests {
             .unwrap();
         completion.apply().unwrap();
         assert!(outbox::jobs(dir.path()).unwrap().is_empty());
+    }
+}
+
+/// noevia-rs#905: the bound on uncharged deferrals, its backoff and its once-per-row warning.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod deferral_tests {
+    use super::*;
+    use server_projects::outbox::{self, Job, JobDiagnostic, JobOperation};
+    fn claim(dir: &std::path::Path, file: &str) -> outbox::IndexClaim {
+        outbox::enqueue(
+            dir,
+            &[Job {
+                kind: "index",
+                project: "p",
+                file: Some(file),
+                payload: None,
+            }],
+            1,
+        )
+        .unwrap();
+        outbox::pending_rag(dir, false)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.file.as_deref() == Some(file))
+            .unwrap()
+    }
+    fn suspended(row: &outbox::IndexClaim) -> RagAttempt {
+        RagAttempt {
+            result: Ok(()),
+            prepared: true,
+            deferred: true,
+            suspended: Some(JobDiagnostic::new(
+                row,
+                JobOperation::Prepare,
+                "publication ownership proof timed out",
+            )),
+        }
+    }
+    #[test]
+    fn a_row_that_keeps_losing_its_proof_is_charged_after_the_limit_and_warned_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let row = claim(dir.path(), "a.md");
+        let backoff = Duration::from_secs(2);
+        let mut deferrals = Deferrals::new(4, backoff);
+        let now = tokio::time::Instant::now();
+        let mut warnings = 0;
+        for pass in 1..=12u32 {
+            let mut attempt = suspended(&row);
+            warnings += usize::from(deferrals.settle("u", &row, &mut attempt, now).is_some());
+            if pass % 4 == 0 {
+                assert!(!attempt.deferred, "pass {pass} is charged");
+                assert_eq!(
+                    attempt.result.as_ref().unwrap_err().reason,
+                    "ownership unavailable"
+                );
+                assert!(
+                    !deferrals.waiting("u", &row, now),
+                    "a charged row is not held back"
+                );
+            } else {
+                assert!(attempt.deferred, "pass {pass} stays uncharged");
+                assert!(attempt.result.is_ok());
+                // The wait doubles with each deferral in a row: 2 s, 4 s, 8 s.
+                let wait = backoff * (1 << ((pass % 4) - 1));
+                assert!(deferrals.waiting("u", &row, now + wait - Duration::from_millis(1)));
+                assert!(!deferrals.waiting("u", &row, now + wait));
+            }
+        }
+        assert_eq!(warnings, 1, "the deferral warning is logged once per row");
+        // Another row has its own count, wait and warning.
+        let other = claim(dir.path(), "b.md");
+        assert!(!deferrals.waiting("u", &other, now));
+        assert!(deferrals
+            .settle("u", &other, &mut suspended(&other), now)
+            .is_some());
+    }
+    #[test]
+    fn a_pass_that_ends_clears_the_count_and_a_stop_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let row = claim(dir.path(), "a.md");
+        let mut deferrals = Deferrals::new(3, Duration::ZERO);
+        let now = tokio::time::Instant::now();
+        assert!(deferrals
+            .settle("u", &row, &mut suspended(&row), now)
+            .is_some());
+        // A foreground stop defers without a suspension: the count is kept.
+        let mut stopped = RagAttempt {
+            result: Ok(()),
+            prepared: false,
+            deferred: true,
+            suspended: None,
+        };
+        assert!(deferrals.settle("u", &row, &mut stopped, now).is_none());
+        let mut second = suspended(&row);
+        deferrals.settle("u", &row, &mut second, now);
+        assert!(second.deferred);
+        let mut third = suspended(&row);
+        deferrals.settle("u", &row, &mut third, now);
+        assert!(
+            !third.deferred,
+            "the third suspended pass in a row is charged"
+        );
+        // A pass that ends forgets the row: its next loss counts from one and warns again.
+        let mut done = RagAttempt {
+            result: Ok(()),
+            prepared: true,
+            deferred: false,
+            suspended: None,
+        };
+        assert!(deferrals.settle("u", &row, &mut done, now).is_none());
+        assert!(deferrals.rows.is_empty());
+        let mut again = suspended(&row);
+        assert!(deferrals.settle("u", &row, &mut again, now).is_some());
+        assert!(again.deferred);
+    }
+    #[test]
+    fn rows_no_longer_pending_are_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = claim(dir.path(), "a.md");
+        let b = claim(dir.path(), "b.md");
+        let mut deferrals = Deferrals::new(8, Duration::from_secs(60));
+        let now = tokio::time::Instant::now();
+        deferrals.settle("u", &a, &mut suspended(&a), now);
+        deferrals.settle("u", &b, &mut suspended(&b), now);
+        deferrals.settle("v", &a, &mut suspended(&a), now);
+        deferrals.retain_pending("u", std::slice::from_ref(&b));
+        assert!(!deferrals.waiting("u", &a, now));
+        assert!(deferrals.waiting("u", &b, now));
+        assert!(
+            deferrals.waiting("v", &a, now),
+            "another user's rows are kept"
+        );
     }
 }
 

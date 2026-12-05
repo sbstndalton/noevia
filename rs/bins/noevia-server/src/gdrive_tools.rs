@@ -34,8 +34,8 @@ pub const MAX_READ: usize = 64 * 1024;
 const JSON_CAP: usize = 8 * 1024 * 1024;
 const FIELDS: &str = "id,name,mimeType,size,modifiedTime,createdTime,webViewLink,trashed,version";
 const UNREACHABLE: &str = "Google Drive could not be reached.";
-const NOT_CONNECTED: &str =
-    "ERROR: Google Drive is not connected for this account. Connect it in Settings → Connectors.";
+pub(crate) const NOT_CONNECTED: &str =
+    "ERROR: Google Drive is not connected for this account. Connect it in Settings → Integrations.";
 /// core `describeTarget`'s refusal of an id that is not Drive's.
 const NOT_A_FILE_ID_TAIL: &str = " is not a Google Drive file id. The Google Drive tools only change files in the connected Google Drive; to change a file uploaded to this project, use the project file tools (project_append_file or project_replace_text)";
 /// The longest chat or exchange key taken (Node's are ids).
@@ -247,6 +247,33 @@ fn textual(mime: &JValue) -> Result<bool, Fail> {
     Ok(t.starts_with("text/")
         || t.strip_prefix("application/")
             .is_some_and(|rest| APPS.iter().any(|a| rest.starts_with(a))))
+}
+
+fn is_textual_extension(name: &str) -> bool {
+    let ext = name
+        .rsplit('/')
+        .next()
+        .unwrap_or(name)
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some("md" | "markdown" | "txt" | "csv" | "json" | "yml" | "yaml" | "log" | "html" | "htm")
+    )
+}
+
+/// Shared helper: `true` if `mime` is textual, or `mime` is empty/`application/octet-stream`
+/// and `name` has a textual extension.
+fn is_textual_file(mime: &JValue, name: &str) -> Result<bool, Fail> {
+    if textual(mime)? {
+        return Ok(true);
+    }
+    let t = if mime.truthy() {
+        s(mime)?
+    } else {
+        String::new()
+    };
+    Ok((t.is_empty() || t == "application/octet-stream") && is_textual_extension(name))
 }
 
 /// `` `${f[k]}` `` when `f[k]` is truthy (an array may be truthy and still write as `""`).
@@ -528,19 +555,21 @@ async fn run<B: Backend>(
             if meta.is_nullish() {
                 return Err(THROWN);
             }
+            let name = s(meta.get("name"))?;
             let mime = meta.get("mimeType");
             let export = export_of(mime)?;
-            if export.is_none() && !textual(mime)? {
+            let is_mime_textual = textual(mime)?;
+            if export.is_none() && !is_textual_file(mime, &name)? {
                 let kind = if mime.truthy() {
                     s(mime)?
                 } else {
                     "a binary file".into()
                 };
                 return Err(fail(format!(
-                    "{} is {kind}; only text files and Google Docs, Sheets and Slides can be read.",
-                    s(meta.get("name"))?
+                    "{name} is {kind}; only text files and Google Docs, Sheets and Slides can be read."
                 )));
             }
+            let octet_stream_text = export.is_none() && !is_mime_textual;
             let id = s(meta.get("id"))?;
             let (url, headers) = match export {
                 Some(as_type) => (
@@ -572,8 +601,25 @@ async fn run<B: Backend>(
             if !(200..300).contains(&r.status) && r.status != 206 {
                 return Err(fail(format!("Google Drive answered {}.", r.status)));
             }
-            let text = String::from_utf8_lossy(&r.body);
-            let shaped = drive_tools::shape_read(&s(meta.get("name"))?, &text, r.capped, cap);
+            let text = if octet_stream_text {
+                if r.capped || r.body.len() > MAX_READ {
+                    return Err(fail(format!(
+                        "{name} exceeds the {MAX_READ}-byte text verification cap."
+                    )));
+                }
+                if r.body.contains(&0) {
+                    return Err(fail(format!(
+                        "{name} is binary data and cannot be read as text."
+                    )));
+                }
+                let valid = std::str::from_utf8(&r.body).map_err(|_| {
+                    fail(format!("{name} is binary data and cannot be read as text."))
+                })?;
+                std::borrow::Cow::Borrowed(valid)
+            } else {
+                String::from_utf8_lossy(&r.body)
+            };
+            let shaped = drive_tools::shape_read(&name, &text, r.capped, cap);
             remember(
                 state,
                 user,
@@ -643,11 +689,11 @@ async fn run<B: Backend>(
             if meta.is_nullish() {
                 return Err(THROWN);
             }
+            let name = s(meta.get("name"))?;
             let mime = meta.get("mimeType");
-            if export_of(mime)?.is_some() || !textual(mime)? {
+            if export_of(mime)?.is_some() || !is_textual_file(mime, &name)? {
                 return Err(fail(format!(
-                    "{} is not a plain text file, so noevia will not overwrite it.",
-                    s(meta.get("name"))?
+                    "{name} is not a plain text file, so noevia will not overwrite it."
                 )));
             }
             if let Some(expect) = expect {
@@ -666,7 +712,17 @@ async fn run<B: Backend>(
                 enc(&s(meta.get("id"))?)?,
                 enc(FIELDS)?
             );
-            let content_type = format!("{}; charset=UTF-8", s(mime)?);
+            let mime_str = if mime.truthy() {
+                s(mime)?
+            } else {
+                String::new()
+            };
+            // Intentionally differs from Node (which relabels non-textual MIME to text/plain): keep application/octet-stream.
+            let content_type = if mime_str.is_empty() {
+                "text/plain; charset=UTF-8".to_string()
+            } else {
+                format!("{mime_str}; charset=UTF-8")
+            };
             let f = call(b, user, "PATCH", url, Some(&content_type), Some(content)).await?;
             if f.is_nullish() {
                 return Err(THROWN);
@@ -843,7 +899,7 @@ impl Backend for AppBackend {
     }
     async fn token(&self, user: &User, rejected: Option<&str>) -> Result<Session, Refusal> {
         let slot = self.slot(user).map_err(|e| refusal_of(&e))?;
-        match self.drive.token(&slot, rejected).await {
+        match self.drive.token_for_user(&user.id, &slot, rejected).await {
             Ok((access, _, generation)) => Ok(Session {
                 access: access.to_string(),
                 generation,

@@ -3,7 +3,7 @@
 // the built dist, so a release always ships a fresh favicon and manifest
 // icons even though Cloudflare (and browsers) cache /icon.svg,
 // /apple-touch-icon.png, /icon-192.png and /icon-512.png by extension for
-// hours, and those files live outside the hashed /assets/ bundle so their
+// hours, and those files live outside the hashed /v2-assets/ bundle so their
 // filenames never change on their own. See issue #311: after 20a24c2 shipped
 // the new leaf mark, the JS bundle updated immediately (hashed filename) but
 // the favicon stayed cached because its URL never changed.
@@ -42,10 +42,10 @@ function stampFile(relPath) {
 }
 
 // version.json: fetched at runtime with `cache: 'no-store'` by
-// src/stale-shell-guard.ts to detect a stale cached app shell (issue #311)
-// regardless of any HTTP or platform cache on index.html/the JS bundle
+// src/shared/stale-shell-guard.ts to detect a stale cached app shell (issue #311)
+// regardless of any HTTP or platform cache on index.html/ui-v2.html/the JS bundle
 // themselves. Must stay in sync with the __NOEVIA_BUILD__ define in
-// vite.config.ts, which uses the same STAMP_VERSION/package.json version.
+// vite.v2.config.ts, which uses the same STAMP_VERSION/package.json version.
 function writeVersionJson() {
   fs.writeFileSync(path.join(distDir, 'version.json'), JSON.stringify({ version }) + '\n');
 }
@@ -56,7 +56,7 @@ function main() {
     process.exit(1);
   }
   const changed = [];
-  for (const rel of ['index.html', 'manifest.webmanifest']) {
+  for (const rel of ['index.html', 'ui-v2.html', 'manifest.webmanifest']) {
     if (stampFile(rel)) changed.push(rel);
   }
   writeVersionJson();

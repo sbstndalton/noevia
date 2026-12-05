@@ -1,11 +1,14 @@
 //! One running engine: a `sh -c` process in its own process group, its health check, and the stop
 //! sequence (stop command, SIGTERM then SIGKILL of the group, docker removal verified by name).
+//! Each running backend is recorded in the logdir until its group is gone, so a router restarted
+//! after a SIGKILL can stop it (noevia#2444).
 
 use crate::config::Model;
+use crate::procs::{self, Owned, StuckGroup};
 use nix::sys::signal::{killpg, Signal};
 use nix::unistd::Pid;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::{Child, Command};
@@ -39,6 +42,7 @@ pub struct Backend {
     child: Child,
     pgid: Option<Pid>,
     log: std::fs::File,
+    logdir: PathBuf,
 }
 
 fn log_line(log: &mut std::fs::File, line: &str) {
@@ -88,11 +92,23 @@ impl Backend {
             .id()
             .and_then(|id| i32::try_from(id).ok())
             .map(Pid::from_raw);
+        if let Some(pgid) = pgid {
+            procs::record(
+                logdir,
+                Owned {
+                    model: model.name.clone(),
+                    pgid: pgid.as_raw(),
+                    start: procs::stat(pgid.as_raw()).map(|(_, start)| start),
+                    boot: procs::boot_id(),
+                },
+            );
+        }
         Ok(Backend {
             model: model.clone(),
             child,
             pgid,
             log,
+            logdir: logdir.to_path_buf(),
         })
     }
 
@@ -206,13 +222,19 @@ impl Backend {
                     break;
                 }
                 if Instant::now() >= deadline {
-                    report.group_left = Some(pgid.as_raw());
+                    let left = StuckGroup::snapshot(pgid.as_raw());
+                    if left.alive() {
+                        report.group_left = Some(left);
+                    }
                     break;
                 }
                 sleep(Duration::from_millis(100)).await;
             }
         }
         report.exited = self.exited();
+        if let (Some(pgid), None) = (self.pgid, &report.group_left) {
+            procs::forget(&self.logdir, pgid.as_raw());
+        }
         report.containers_left = remove_containers(docker, &self.model.containers).await;
         report.stop_s = round2(t0.elapsed());
         log_line(&mut self.log, &format!("stopped {}", report.to_json()));
@@ -228,7 +250,7 @@ pub struct StopReport {
     pub exited: Option<String>,
     pub containers_left: Vec<String>,
     /// The process group, if a member was still alive 10 s after the last SIGKILL.
-    pub group_left: Option<i32>,
+    pub group_left: Option<StuckGroup>,
     pub stop_s: f64,
 }
 
@@ -238,7 +260,7 @@ impl StopReport {
             "cmd_rc": self.stop_cmd_rc,
             "signals": self.signals,
             "containers_left": self.containers_left,
-            "group_left": self.group_left,
+            "group_left": self.group_left.as_ref().map(|g| g.pgid),
             "s": self.stop_s,
         })
     }

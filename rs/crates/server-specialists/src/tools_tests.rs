@@ -85,7 +85,10 @@ impl Rig {
         )
     }
     fn pages(&self, space: &str) -> usize {
-        self.store.list_pages(space, None, None, 0).unwrap().total
+        self.store
+            .list_pages(space, None, None, 0, None)
+            .unwrap()
+            .total
     }
 }
 
