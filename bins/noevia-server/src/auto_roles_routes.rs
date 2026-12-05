@@ -591,7 +591,7 @@ fn commit_roles(
 
 /// The PUT body as the per-account PUT reads and checks it: the role strings of a JSON object, with
 /// `fast` and `smart` required. Shared by the default's PUT (noevia-rs#991).
-async fn put_body(body: Body) -> Result<JValue, Response<Body>> {
+async fn put_body(body: Body) -> Result<JValue, Box<Response<Body>>> {
     let bytes = match tokio::time::timeout(
         std::time::Duration::from_secs(10),
         axum::body::to_bytes(body, 1024 * 1024),
@@ -600,25 +600,29 @@ async fn put_body(body: Body) -> Result<JValue, Response<Body>> {
     {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(e)) => {
-            return Err(if e.into_inner().is::<http_body_util::LengthLimitError>() {
-                reply::error(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Request exceeds size limit",
-                    true,
-                )
-            } else {
-                bad("invalid JSON")
-            })
+            return Err(Box::new(
+                if e.into_inner().is::<http_body_util::LengthLimitError>() {
+                    reply::error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "Request exceeds size limit",
+                        true,
+                    )
+                } else {
+                    bad("invalid JSON")
+                },
+            ))
         }
-        _ => return Err(bad("invalid JSON")),
+        _ => return Err(Box::new(bad("invalid JSON"))),
     };
-    let body = input(&bytes).map_err(bad)?;
+    let body = input(&bytes).map_err(|e| Box::new(bad(e)))?;
     if ["fast", "smart"].iter().any(|k| {
         body.get(k)
             .as_str()
             .is_none_or(|s| s.trim_matches(js_ws).is_empty())
     }) {
-        return Err(bad("both fast and smart model names are required"));
+        return Err(Box::new(bad(
+            "both fast and smart model names are required",
+        )));
     }
     Ok(body)
 }
@@ -632,7 +636,7 @@ async fn put(
 ) -> Response<Body> {
     let body = match put_body(body).await {
         Ok(body) => body,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let (app, data_dir, user) = (Arc::clone(app), data_dir.to_path_buf(), user.to_owned());
     // A client disconnect cannot cancel a partially committed save or its final fence.
@@ -1070,7 +1074,7 @@ async fn serve_default(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
     }
     let body = match put_body(body).await {
         Ok(body) => body,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let app = Arc::clone(app);
     // A client disconnect cannot cancel a write that has started.
@@ -1596,7 +1600,7 @@ mod startup_note_tests {
     }
 
     fn j(text: &str) -> JValue {
-        wtf16::parse(text).unwrap()
+        wtf16::parse(text).expect("synthetic")
     }
 
     /// noevia-rs#991: synthetic model names only.
@@ -1604,7 +1608,7 @@ mod startup_note_tests {
     fn an_account_without_roles_gets_the_default() {
         let default = j(r#"{"fast":"d-fast","smart":"d-smart","code":"d-code"}"#);
         assert_eq!(
-            wtf16::stringify(&merge_roles(JValue::Null, &default)).unwrap(),
+            wtf16::stringify(&merge_roles(JValue::Null, &default)).expect("synthetic"),
             r#"{"fast":"d-fast","smart":"d-smart","code":"d-code"}"#
         );
     }
@@ -1615,12 +1619,12 @@ mod startup_note_tests {
         // The account's keys keep their order; an empty role is no role and is filled in place.
         let account = j(r#"{"smart":"a-smart","code":"","fast":"a-fast"}"#);
         assert_eq!(
-            wtf16::stringify(&merge_roles(account, &default)).unwrap(),
+            wtf16::stringify(&merge_roles(account, &default)).expect("synthetic"),
             r#"{"smart":"a-smart","code":"d-code","fast":"a-fast"}"#
         );
         let account = j(r#"{"fast":"a-fast","smart":"a-smart"}"#);
         assert_eq!(
-            wtf16::stringify(&merge_roles(account, &default)).unwrap(),
+            wtf16::stringify(&merge_roles(account, &default)).expect("synthetic"),
             r#"{"fast":"a-fast","smart":"a-smart","code":"d-code"}"#
         );
     }
@@ -1641,32 +1645,33 @@ mod startup_note_tests {
 
     #[test]
     fn the_effective_roles_read_the_default_beside_the_account_and_never_write() {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().expect("synthetic");
         let user = root
             .path()
             .join("users")
             .join("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
-        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&user).expect("synthetic");
         // No default: no roles stays `null` (today's last-loaded fallback).
         assert_eq!(read_effective_roles(&user), JValue::Null);
         std::fs::write(
             root.path().join(server_store::ROOT_DEFAULT_ROLES_FILE),
             r#"{"fast":"d-fast","smart":"d-smart"}"#,
         )
-        .unwrap();
+        .expect("synthetic");
         assert_eq!(
-            wtf16::stringify(&read_effective_roles(&user)).unwrap(),
+            wtf16::stringify(&read_effective_roles(&user)).expect("synthetic"),
             r#"{"fast":"d-fast","smart":"d-smart"}"#
         );
         assert!(!user.join(FILE).exists());
-        std::fs::write(user.join(FILE), r#"{"fast":"a-fast","smart":"a-smart"}"#).unwrap();
+        std::fs::write(user.join(FILE), r#"{"fast":"a-fast","smart":"a-smart"}"#)
+            .expect("synthetic");
         assert_eq!(
-            wtf16::stringify(&read_effective_roles(&user)).unwrap(),
+            wtf16::stringify(&read_effective_roles(&user)).expect("synthetic"),
             r#"{"fast":"a-fast","smart":"a-smart"}"#
         );
         // A directory that is not an account's reads no default.
         let elsewhere = root.path().join("other");
-        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(&elsewhere).expect("synthetic");
         assert_eq!(read_effective_roles(&elsewhere), JValue::Null);
     }
 
@@ -1675,7 +1680,7 @@ mod startup_note_tests {
         let default = j(r#"{"fast":"d-fast","smart":"d-smart","code":"d-code"}"#);
         let account = j(r#"{"fast":"a-fast","smart":"a-smart"}"#);
         assert_eq!(
-            wtf16::stringify(&effective(&account, &default)).unwrap(),
+            wtf16::stringify(&effective(&account, &default)).expect("synthetic"),
             r#"{"fast":{"model":"a-fast","source":"account"},"smart":{"model":"a-smart","source":"account"},"vision":{"model":null,"source":"fallback"},"code":{"model":"d-code","source":"default"},"creative":{"model":null,"source":"fallback"}}"#
         );
         let p = Published::default();
