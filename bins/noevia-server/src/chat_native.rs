@@ -1902,18 +1902,16 @@ impl Host for FrontHost {
         }
         // noevia#3551: a model whose projector cannot fit is refused before any lease, so the gate never unloads
         // the resident model for a load that cannot succeed.
-        if self.engine_native() {
-            if let Some(router) = self.app.config.maint.router.as_ref() {
-                let fit =
-                    crate::model_files_fit::preflight(&self.app.config.sizing, router, model).await;
-                if fit.is_mismatch() {
-                    return Err(GateRefusal {
-                        text: crate::model_files_fit::MISMATCH_TEXT.into(),
-                        code: Some(crate::model_files_fit::MISMATCH_CODE.into()),
-                        retryable: Some(false),
-                    });
-                }
-            }
+        if self.engine_native()
+            && crate::model_files_fit::preflight(&self.app.config.sizing, model)
+                .await
+                .is_mismatch()
+        {
+            return Err(GateRefusal {
+                text: crate::model_files_fit::MISMATCH_TEXT.into(),
+                code: Some(crate::model_files_fit::MISMATCH_CODE.into()),
+                retryable: Some(false),
+            });
         }
         let admission = self.app.config.research.admission();
         let cancel = model_stream::Cancel::new();

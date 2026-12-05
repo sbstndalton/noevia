@@ -1,5 +1,5 @@
-//! noevia#3551 part 2: a model whose projector cannot fit is refused BEFORE any gate lease is taken, so the
-//! gate never unloads the resident model for a load that cannot succeed. `POST /api/models/load` over a scripted
+//! noevia#3551 part 2: a manual load of a model whose projector cannot fit is refused BEFORE any gate lease is
+//! taken, so the gate never unloads the resident model for a load that cannot succeed. `POST /api/models/load` over a scripted
 //! router and gate on ephemeral ports (never a live port); synthetic QA-named files only.
 #![allow(
     clippy::unwrap_used,
@@ -7,62 +7,11 @@
     clippy::indexing_slicing,
     clippy::panic
 )]
+mod gguf_fixture;
 mod maint_support;
 use maint_support::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
-
-mod gg {
-    fn s(t: &str) -> Vec<u8> {
-        let mut o = (t.len() as u64).to_le_bytes().to_vec();
-        o.extend_from_slice(t.as_bytes());
-        o
-    }
-    fn kv_str(k: &str, v: &str) -> Vec<u8> {
-        let mut o = s(k);
-        o.extend(8u32.to_le_bytes());
-        o.extend(s(v));
-        o
-    }
-    fn kv_u32(k: &str, v: u32) -> Vec<u8> {
-        let mut o = s(k);
-        o.extend(4u32.to_le_bytes());
-        o.extend(v.to_le_bytes());
-        o
-    }
-    fn file(kvs: &[Vec<u8>], infos: &[Vec<u8>]) -> Vec<u8> {
-        let mut o = b"GGUF".to_vec();
-        o.extend(3u32.to_le_bytes());
-        o.extend((infos.len() as u64).to_le_bytes());
-        o.extend((kvs.len() as u64).to_le_bytes());
-        kvs.iter().for_each(|k| o.extend(k));
-        infos.iter().for_each(|i| o.extend(i));
-        o
-    }
-    pub fn text(embd: u32) -> Vec<u8> {
-        file(
-            &[
-                kv_str("general.architecture", "qwen35"),
-                kv_u32("qwen35.embedding_length", embd),
-            ],
-            &[],
-        )
-    }
-    pub fn projector(out: u64) -> Vec<u8> {
-        let mut info = s("mm.1.bias");
-        info.extend(1u32.to_le_bytes());
-        info.extend(out.to_le_bytes());
-        info.extend(0u32.to_le_bytes());
-        info.extend(0u64.to_le_bytes());
-        file(
-            &[
-                kv_str("general.architecture", "clip"),
-                kv_str("clip.projector_type", "qwen3vl_merger"),
-            ],
-            &[info],
-        )
-    }
-}
 
 fn scripted_core() -> Handler {
     Arc::new(|req: &Req| {
@@ -137,17 +86,23 @@ struct Ran {
 
 /// Load `target` while `qa-resident` is resident; `mmproj` is the preset line of the target (None: no projector).
 async fn load_with(mmproj: Option<&str>, target: &str) -> Ran {
-    load_with_args(mmproj, target, &[]).await
+    load_with_args(mmproj, target, &[], "").await
 }
 
-async fn load_with_args(mmproj: Option<&str>, target: &str, extra: &[&str]) -> Ran {
+/// `extra`: more router launch arguments of the target; `preset_extra`: more lines of its preset section.
+async fn load_with_args(
+    mmproj: Option<&str>,
+    target: &str,
+    extra: &[&str],
+    preset_extra: &str,
+) -> Ran {
     let d = tempfile::tempdir().unwrap();
     let _db = seed_database(d.path());
     let models = d.path().join("models");
     std::fs::create_dir_all(&models).unwrap();
-    std::fs::write(models.join("text.gguf"), gg::text(2560)).unwrap();
-    std::fs::write(models.join("bad.gguf"), gg::projector(2048)).unwrap();
-    std::fs::write(models.join("good.gguf"), gg::projector(2560)).unwrap();
+    std::fs::write(models.join("text.gguf"), gguf_fixture::text(2560)).unwrap();
+    std::fs::write(models.join("bad.gguf"), gguf_fixture::projector(2048)).unwrap();
+    std::fs::write(models.join("good.gguf"), gguf_fixture::projector(2560)).unwrap();
     let ini = d.path().join("models.ini");
     let line = mmproj
         .map(|m| format!("mmproj = {m}\n"))
@@ -155,14 +110,14 @@ async fn load_with_args(mmproj: Option<&str>, target: &str, extra: &[&str]) -> R
     std::fs::write(
         &ini,
         format!(
-            "version = 1\n[qa-resident]\nmodel = /models/text.gguf\n[qa-vision]\nmodel = /models/text.gguf\n{line}"
+            "version = 1\n[qa-resident]\nmodel = /models/text.gguf\n[qa-vision]\nmodel = /models/text.gguf\n{line}{preset_extra}"
         ),
     )
     .unwrap();
     let args = |name: &str| -> Vec<String> {
         if name == "qa-vision" {
             let mut a = vec!["--model".to_owned(), "/models/text.gguf".to_owned()];
-            if let Some(m) = mmproj {
+            if let (Some(m), "") = (mmproj, preset_extra) {
                 a.extend(["--mmproj".to_owned(), m.to_owned()]);
             }
             a.extend(extra.iter().map(|e| (*e).to_owned()));
@@ -259,7 +214,22 @@ async fn a_projector_the_front_cannot_see_loads_as_before() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_mmproj_loads_text_only_even_with_a_mismatched_projector() {
     // The engine loads text-only under --no-mmproj, so there is nothing to refuse.
-    let r = load_with_args(Some("/models/bad.gguf"), "qa-vision", &["--no-mmproj"]).await;
+    let r = load_with_args(Some("/models/bad.gguf"), "qa-vision", &["--no-mmproj"], "").await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    assert_eq!(r.gate_leases, 1);
+    assert_eq!(r.loads, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preset_that_turns_the_projector_off_loads_text_only() {
+    // The preset names a projector that does not fit but turns it off: the router runs it text-only.
+    let r = load_with_args(
+        Some("/models/bad.gguf"),
+        "qa-vision",
+        &[],
+        "no-mmproj = true\n",
+    )
+    .await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     assert_eq!(r.gate_leases, 1);
     assert_eq!(r.loads, 1);

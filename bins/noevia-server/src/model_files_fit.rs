@@ -414,10 +414,12 @@ fn forget(model: &str) {
 /// `args` are the router's launch arguments for the row; the preset supplies what they lack.
 pub(crate) fn fit_of(sizing: &Sizing, row: &Row) -> Fit {
     let model = row.name.as_str();
+    // The engine loads text-only under --no-mmproj: nothing to fit.
+    let text_only = row.args.iter().any(|a| a == "--no-mmproj");
     let mmproj = flag_value(&row.args, ["--mmproj", "-mm"])
         .map(str::to_owned)
         .or_else(|| row.preset_mmproj.clone());
-    let Some(mmproj) = mmproj else {
+    let (false, Some(mmproj)) = (text_only, mmproj) else {
         forget(model);
         return Fit::Ok;
     };
@@ -476,53 +478,64 @@ pub(crate) async fn fits(sizing: &std::sync::Arc<Sizing>, rows: Vec<Row>) -> Has
     .unwrap_or_default()
 }
 
-/// The refusal text a turn or a manual load shows when [`preflight`] finds a mismatch.
-pub(crate) const MISMATCH_TEXT: &str = "This model's projector file does not match it, so it cannot load. Pick another model; the current one stays loaded.";
+/// The refusal a turn or a manual load gives when a model's projector cannot fit its text model.
+pub(crate) const MISMATCH_TEXT: &str = "This model's projector file does not fit its text model, so it cannot load. Pick another model; the one already loaded stays loaded.";
 /// The refusal code for the same.
 pub(crate) const MISMATCH_CODE: &str = "model_files_mismatch";
 
-/// noevia#3551 part 2: the fit of `model`'s files, asked BEFORE any gate lease is taken (a lease makes the
-/// gate unload the resident model, and a load that then fails leaves nothing loaded). A model the router
-/// already runs (loaded, sleeping, loading) is not checked: it plainly loaded once. Anything the front
-/// cannot tell (no router answer, file not visible) is Unknown, which never refuses.
-pub(crate) async fn preflight(
-    sizing: &std::sync::Arc<Sizing>,
-    router: &crate::model_maint::router::Router,
-    model: &str,
-) -> Fit {
-    let args = match router.models(None).await {
-        Ok(listing) if listing.ok => {
-            let row = crate::model_maint::router::rows(&listing.body).and_then(|rows| {
-                rows.iter()
-                    .find(|m| m.get("id").and_then(serde_json::Value::as_str) == Some(model))
-            });
-            let status = row.and_then(|m| m.get("status"));
-            let value = status
-                .and_then(|s| s.get("value"))
-                .and_then(serde_json::Value::as_str);
-            if matches!(value, Some("loaded" | "sleeping" | "loading")) {
-                return Fit::Ok;
-            }
-            status
-                .and_then(|s| s.get("args"))
-                .and_then(serde_json::Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .map(|x| x.as_str().unwrap_or_default().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
-        _ => Vec::new(),
-    };
-    // The engine loads text-only under --no-mmproj: nothing to fit (review of #786, item 8).
-    if args.iter().any(|a| a == "--no-mmproj") {
-        return Fit::Ok;
+impl Row {
+    /// The fit row of one router listing row: its launch arguments, and the files its preset section
+    /// names (a preset that turns the projector off names none).
+    pub(crate) fn of(
+        row: &prompt_framing::json::Value,
+        presets: Option<&crate::model_sizing::Presets>,
+    ) -> Option<Self> {
+        let name = crate::model_state_routes::id_of(row)?;
+        let (preset_model, preset_mmproj) = presets
+            .map(|p| {
+                let (m, mm) = p.files(&name);
+                (m, mm.filter(|_| p.kind_flags(&name).mmproj))
+            })
+            .unwrap_or_default();
+        Some(Self {
+            args: crate::model_state_routes::args_of(row),
+            name,
+            preset_model,
+            preset_mmproj,
+        })
     }
-    fits(sizing, vec![(model.to_owned(), args)])
-        .await
-        .remove(model)
-        .unwrap_or(Fit::Unknown("the files could not be checked"))
+}
+
+/// noevia#3551 part 2: the fit of `model`'s files, asked BEFORE a turn takes a gate lease for it (the
+/// lease makes the gate unload the resident model, and a load that then fails leaves nothing loaded).
+/// A model the router already runs (loaded, sleeping, loading) is not checked: it plainly loads. Anything
+/// the front cannot tell (no listing, not a preset, a file not visible) is Unknown, which never refuses.
+/// A mismatch found here is cached, so the next turn falls back from the model like the list found it.
+pub(crate) async fn preflight(sizing: &std::sync::Arc<Sizing>, model: &str) -> Fit {
+    const UNTOLD: Fit = Fit::Unknown("the files could not be checked");
+    let listing = sizing.listing().await;
+    let sizing = std::sync::Arc::clone(sizing);
+    let model = model.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let Some(row) = crate::model_state_routes::data_rows(&listing).and_then(|rows| {
+            rows.iter()
+                .find(|r| crate::model_state_routes::id_of(r).as_deref() == Some(model.as_str()))
+        }) else {
+            return UNTOLD;
+        };
+        if crate::model_state_routes::resident(row) {
+            return Fit::Ok;
+        }
+        if crate::model_state_routes::string_at(row, "source").as_deref() != Some("preset") {
+            return UNTOLD;
+        }
+        let presets = sizing
+            .presets_path()
+            .and_then(|p| crate::model_sizing::read_presets(p).ok());
+        Row::of(row, presets.as_ref()).map_or(UNTOLD, |r| fit_of(&sizing, &r))
+    })
+    .await
+    .unwrap_or(UNTOLD)
 }
 
 #[cfg(test)]

@@ -7,6 +7,8 @@
     clippy::panic
 )]
 
+mod gguf_fixture;
+
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -3127,6 +3129,48 @@ async fn a_model_with_a_mismatched_projector_is_replaced_like_a_gone_one() {
     // Auto roles keep their own note for a model the catalogue no longer serves.
     assert!(sse.contains(r#""why":"model_gone""#), "{sse}");
     assert_eq!(streamed_model(&f), "good");
+    assert!(f.node.hits.lock().unwrap().is_empty());
+}
+
+/// noevia#3551 part 2: a chat that picks a model the list never checked, whose projector cannot fit its
+/// text model, is refused before any gate lease, with a clear error and code; the resident model is never
+/// unloaded for it. The refusal caches the verdict, so the next turn falls back like a listed mismatch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picked_model_whose_projector_cannot_fit_is_refused_before_any_lease() {
+    let models = tempfile::tempdir().unwrap();
+    std::fs::write(models.path().join("text.gguf"), gguf_fixture::text(2560)).unwrap();
+    std::fs::write(models.path().join("bad.gguf"), gguf_fixture::projector(2048)).unwrap();
+    let ini = models.path().join("models.ini");
+    std::fs::write(
+        &ini,
+        "[good]\nmodel = /models/text.gguf\n[qa-vision]\nmodel = /models/text.gguf\nmmproj = /models/bad.gguf\n",
+    )
+    .unwrap();
+    let (ini, dir) = (
+        ini.display().to_string(),
+        models.path().display().to_string(),
+    );
+    let f = per_chat_front_env(
+        true,
+        &[
+            ("LLAMACPP_PRESET_PATH", ini.as_str()),
+            ("LLAMACPP_MODELS_PATH", dir.as_str()),
+        ],
+    )
+    .await;
+    f.engine.presets.lock().unwrap().push("qa-vision".to_owned());
+    let (st, sse) = per_chat_turn(&f, None, r#"{"model":"qa-vision"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains("model_files_mismatch"), "{sse}");
+    assert!(sse.contains("the one already loaded stays loaded"), "{sse}");
+    // Nothing was loaded (a load is what evicts the resident model) and nothing was streamed.
+    assert!(f.engine.load_requests.lock().unwrap().is_empty(), "{sse}");
+    assert_eq!(streamed_model(&f), "", "{sse}");
+    // The next turn: the chat's saved model is replaced like a listed mismatch, by the resident model.
+    let (st, sse) = per_chat_turn(&f, None, r#"{"model":"qa-vision"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(streamed_model(&f), "good", "{sse}");
+    assert!(f.engine.load_requests.lock().unwrap().is_empty(), "{sse}");
     assert!(f.node.hits.lock().unwrap().is_empty());
 }
 

@@ -37,7 +37,6 @@ const SYSTEM_MODEL_LOAD_REASON: &str =
 const SIDECAR_MODEL_LOAD_REASON: &str = "A running sidecar (embedding or reranking) manages this model — it is not loaded or unloaded here";
 const MISSING_MODEL_FILE_REASON: &str =
     "This preset points at a model file that is not in the models folder — it cannot be loaded";
-const PROJECTOR_MISMATCH_REASON: &str = "This model's projector file does not fit its text model (different embedding sizes) - it cannot be loaded until its preset points at the right projector";
 const LOAD_UNCHECKED: &str = "The load could not be checked against the inference memory budget.";
 const START_WAIT: Duration = Duration::from_secs(120);
 const READY_WAIT: Duration = Duration::from_secs(120);
@@ -121,7 +120,14 @@ pub async fn run(app: &Arc<App>, verb: Verb, raw: &str) -> Answer {
             if row.is_some_and(|m| {
                 m.get("loadProblem").as_str() == Some(crate::model_files_fit::PROJECTOR_MISMATCH)
             }) {
-                return refuse(409, PROJECTOR_MISMATCH_REASON);
+                return answer(
+                    409,
+                    &[
+                        ("error", json!(crate::model_files_fit::MISMATCH_TEXT)),
+                        ("code", json!(crate::model_files_fit::MISMATCH_CODE)),
+                        ("retryable", json!(false)),
+                    ],
+                );
             }
             // noevia#3575: the model type is one the engine cannot run (also when Core, not this front,
             // makes the budget decision): refused before the router is touched.
@@ -281,22 +287,6 @@ async fn load(app: &Arc<App>, router: &Router, name: &str) -> Answer {
         crate::model_maint::node_lease::LoadDecision::Unavailable => {
             return refuse(503, LOAD_UNCHECKED)
         }
-    }
-    // noevia#3551: files that cannot fit are refused before any lease (the lease is what unloads the resident model).
-    if crate::model_files_fit::preflight(&app.config.sizing, router, name)
-        .await
-        .is_mismatch()
-    {
-        return refused(
-            409,
-            &Some(json!({
-                "error": crate::model_files_fit::MISMATCH_TEXT,
-                "code": crate::model_files_fit::MISMATCH_CODE,
-                "retryable": false,
-            })),
-            &[],
-        )
-        .unwrap_or_else(|| failed(Verb::Load, 409));
     }
     // noevia#2115: the gate's queue; leaving it (this future dropped) starts no switch.
     let lease = match maint.gate.as_ref() {
