@@ -123,14 +123,20 @@ async fn run_config(work: Config) -> Response<Body> {
     let named = if over { None } else { model_of(&bytes) };
     // #3516: the named model's kind from its metadata (its listing row, else its service
     // assignment or the installed list's last answer), never its name.
-    let kind = match (&named, app.config.rust_stats.as_ref()) {
-        (Some(model), Some(engine)) => {
-            let listing = engine.listing().await;
+    let kind = match &named {
+        Some(model) => {
+            let listing = match app.config.rust_stats.as_ref() {
+                Some(engine) => Some(engine.listing().await),
+                None => None,
+            };
             let sizing = Arc::clone(&app.config.sizing);
             let sources = crate::model_header_kind::SidecarSources::from_app(&app);
             let model = model.clone();
             tokio::task::spawn_blocking(move || {
-                let rows = crate::model_state_routes::data_rows(&listing).unwrap_or(&[]);
+                let rows = listing
+                    .as_ref()
+                    .and_then(crate::model_state_routes::data_rows)
+                    .unwrap_or(&[]);
                 let kinds = crate::model_state_routes::RowKinds::read(&sizing, &sources, rows);
                 match rows
                     .iter()
@@ -144,7 +150,7 @@ async fn run_config(work: Config) -> Response<Body> {
             .ok()
             .flatten()
         }
-        _ => None,
+        None => None,
     };
     let roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
     // Track R14 step 4 (project_catalogue.rs): composed only for a patch that reads it (icon,
