@@ -26,6 +26,11 @@
 //! Without the front's tool calls ([`enforced`] false) core runs every call itself and nothing here can stop
 //! one: a turn with `webChip: false` is refused before it is relayed ([`unenforceable`]), and every other
 //! marked turn (an older client that sends no chip) logs that it is relayed unguarded.
+//!
+//! noevia-rs#976: every NDJSON answer relayed this way also gets `public: true` on a tool result of a positively public
+//! tool ([`public_tool`]: offered by a search or Wikipedia box of the curated manifest and by no private-data box, as
+//! chat-prepare `is_public_tool_name` reads the turn's boxes), unless it was an applied write or already says. Core's
+//! answer for such a turn (a routing mode's cloud route, any other defer) is what the client's Sources row reads.
 use axum::body::{Body, Bytes};
 use axum::http::{header, Response, StatusCode};
 use chat_prepare::offer::web_egress_off;
@@ -170,20 +175,60 @@ pub fn unenforceable() -> Response<Body> {
     crate::reply::error(StatusCode::CONFLICT, UNENFORCEABLE, true)
 }
 
-/// Core's answer `res` with `mark` held until its body is done with. NDJSON events pass through with the
-/// ruled-out boxes taken out of each `tools_scope`.
+/// Core's answer `res` with `mark` (if any) held until its body is done with. NDJSON events pass through with the
+/// ruled-out boxes taken out of each `tools_scope`, and a public tool's result marked public (noevia-rs#976).
 pub fn hold(res: Response<Body>, mark: Option<Mark>) -> Response<Body> {
-    let Some(mark) = mark else {
+    let ndjson = crate::chat_wire::is_ndjson(res.headers());
+    if !ndjson && mark.is_none() {
         return res;
-    };
-    let scope = crate::chat_wire::is_ndjson(res.headers());
-    if scope {
-        let mut res = res;
+    }
+    let mut res = res;
+    if ndjson {
         // The events may change length.
         res.headers_mut().remove(header::CONTENT_LENGTH);
-        return res.map(|body| Body::new(Marked::new(body, mark, true)));
     }
-    res.map(|body| Body::new(Marked::new(body, mark, false)))
+    res.map(|body| Body::new(Marked::new(body, mark, ndjson)))
+}
+
+/// tools-mode.cjs `isPublicToolName` over the curated boxes: offered by a search or Wikipedia box and by no
+/// private-data box (the core reader is never public).
+fn public_tool(name: &str) -> bool {
+    use chat_prepare::tools_mode::{is_private_data_box, HEALTH_PUBLIC_BOXES, PRIVATE_CORE_TOOLS};
+    let box_offers = |b: &JValue| match b.get("tools") {
+        JValue::Arr(tools) => tools.iter().any(|t| t.as_str() == Some(name)),
+        _ => false,
+    };
+    !PRIVATE_CORE_TOOLS.contains(&name)
+        && BOXES.iter().any(|b| {
+            b.get("id")
+                .as_str()
+                .is_some_and(|id| HEALTH_PUBLIC_BOXES.contains(&id))
+                && box_offers(b)
+        })
+        && !BOXES
+            .iter()
+            .any(|b| b.get("id").as_str().is_some_and(is_private_data_box) && box_offers(b))
+}
+
+/// `line` when it is a `tool_result` of a [`public_tool`] that does not say whether it is public and was not an applied
+/// write: the event with `public: true` (chat.cjs `...(!applied && isPublicTool(tc.name) ? { public: true } : {})`).
+fn with_public(line: &str) -> Option<String> {
+    if !line.contains("tool_result") {
+        return None;
+    }
+    let mut event = wtf16::parse(line.trim_end()).ok()?;
+    if event.get("type").as_str() != Some("tool_result")
+        || event.get("applied") == &JValue::Bool(true)
+        || event.get("public") != &JValue::Undefined
+        || !event.get("name").as_str().is_some_and(public_tool)
+    {
+        return None;
+    }
+    let JValue::Obj(items) = &mut event else {
+        return None;
+    };
+    items.push(("public".into(), JValue::Bool(true)));
+    wtf16::stringify(&event)
 }
 
 struct Marked {
@@ -195,10 +240,10 @@ struct Marked {
 }
 
 impl Marked {
-    fn new(body: Body, mark: Mark, ndjson: bool) -> Marked {
+    fn new(body: Body, mark: Option<Mark>, ndjson: bool) -> Marked {
         Marked {
             body,
-            mark: Some(mark),
+            mark,
             pending: ndjson.then(Vec::new),
             done: false,
         }
@@ -213,11 +258,12 @@ impl Marked {
     }
 
     /// The complete lines of `pending` (with `all`, the rest too), each `tools_scope` without the ruled-out
-    /// boxes.
+    /// boxes and each public tool's result marked public.
     fn lines(&mut self, all: bool) -> Bytes {
-        let (Some(pending), Some(mark)) = (self.pending.as_mut(), self.mark.as_ref()) else {
+        let Some(pending) = self.pending.as_mut() else {
             return Bytes::new();
         };
+        let off: &[&str] = self.mark.as_ref().map_or(&[], |m| m.off.as_slice());
         let cut = if all {
             pending.len()
         } else {
@@ -231,7 +277,7 @@ impl Marked {
         for line in ready.split_inclusive(|b| *b == b'\n') {
             match std::str::from_utf8(line)
                 .ok()
-                .and_then(|l| scope_without(l, &mark.off))
+                .and_then(|l| scope_without(l, off).or_else(|| with_public(l).map(Some)))
             {
                 Some(Some(kept)) => {
                     out.extend_from_slice(kept.as_bytes());
@@ -528,6 +574,43 @@ mod tests {
         assert!(offers("web-search", "tavily_search"));
         assert!(offers("web-crawl", "tavily_crawl"));
         assert!(!offers("web-search", "tavily_crawl"));
+    }
+
+    /// noevia-rs#976: a relayed answer (marked or not) gets `public: true` on a public tool's result only.
+    #[tokio::test]
+    async fn a_relayed_public_tool_result_is_marked_public() {
+        let lines = [
+            r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"{\"results\":[]}"}"#,
+            r#"{"type":"tool_result","index":1,"name":"tavily_search","text":"x","public":true}"#,
+            r#"{"type":"tool_result","index":2,"name":"tavily_search","text":"x","applied":true}"#,
+            r#"{"type":"tool_result","index":3,"name":"tavily_crawl","text":"x"}"#,
+            r#"{"type":"tool_result","index":4,"name":"read_project_file","text":"x"}"#,
+            r#"{"type":"done"}"#,
+        ];
+        let mut res = Response::new(Body::from(lines.join("\n")));
+        res.headers_mut().insert(
+            header::CONTENT_TYPE,
+            "application/x-ndjson".parse().unwrap(),
+        );
+        let out = hold(res, None)
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let out: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+        assert_eq!(
+            out[0],
+            r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"{\"results\":[]}","public":true}"#
+        );
+        assert_eq!(
+            out[1..],
+            lines[1..],
+            "already public, an applied write, not a search box, the core reader"
+        );
+        // Not NDJSON and not marked: the answer as it is.
+        let plain = hold(Response::new(Body::from("{}")), None);
+        assert!(plain.headers().get(header::CONTENT_TYPE).is_none());
     }
 
     #[test]

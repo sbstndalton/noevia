@@ -1060,16 +1060,29 @@ async fn start_run(
             drop(reservation);
             res
         }
+        // noevia-web#337: a turn the native preparation leaves to core is not run. A run is driven from the native
+        // NDJSON answer (specialist_runs `drive_run`), and the relay to core that a home chat falls back to needs
+        // what only `/api/chat` holds (the admission lease, the per-start loopback secret, core's hand-off back to
+        // the native executor); core keeps no run of its own to cancel, interrupt or resume. So the person gets a
+        // plain answer, and the defer reason goes to the log only.
         crate::chat_prepare_native::Outcome::Defer(reason) => {
             drop(reservation);
+            eprintln!(
+                "specialist run: {}",
+                crate::chat_prepare_native::deferred_line(reason)
+            );
             failure(
                 StatusCode::SERVICE_UNAVAILABLE,
-                &format!("Native chat executor deferred: {reason}"),
-                "unavailable",
+                RUN_NOT_SERVED,
+                "not_served",
             )
         }
     }
 }
+
+/// What a run start answers when its turn cannot be served here (noevia-web#337).
+pub const RUN_NOT_SERVED: &str =
+    "This assistant can't answer with your current settings yet (for example a routing mode that sends this message to the cloud). Your home chat can.";
 
 async fn list_runs(app: &Arc<App>, store: Store, user_id: &str, spec_id: String) -> Response<Body> {
     if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {

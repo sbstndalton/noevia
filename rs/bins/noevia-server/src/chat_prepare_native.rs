@@ -1155,6 +1155,202 @@ fn settings_rows(app: &App) -> Option<(JValue, JValue)> {
     ))
 }
 
+/// What routing modes decided for a turn served here: the route kept local, routing-modes' codes-only log entry
+/// (`routingModes.log`, core's `recordDecision('routing', entry)`) and the `[routing]` line.
+struct Routed {
+    target: chat_prepare::modes::RouteTarget,
+    log: JValue,
+    line: String,
+}
+
+/// Why [`route_modes`] did not route the turn here.
+enum RouteExit {
+    /// Core's: the reason code.
+    Defer(&'static str),
+    /// chat.cjs's refusal, and the log entry and line it writes first (the cancelled route), if any.
+    Refused(chat_prepare::roles::Refusal, Option<(JValue, String)>),
+}
+
+/// What [`route_modes`] answers its seams with, read before it runs.
+struct ModesSeams<'a> {
+    /// `routingModes.settings(project)`, see [`routing_settings`].
+    settings: JValue,
+    /// `getProject(listProjectId)?.chats`.
+    project_chats: &'a JValue,
+    /// `freeChats()`.
+    free_chats: &'a JValue,
+    /// `getProvider(settings.cloud.providerId)`; `None` when this build cannot read provider rows.
+    row: Option<&'a JValue>,
+    /// `autoRoles()`.
+    roles: &'a JValue,
+}
+
+/// chat.cjs's routing modes for one turn (chat-prepare `Modes`). `Ok(None)`: no mode applies.
+fn route_modes(
+    turn: chat_prepare::modes::ModesTurn<'_>,
+    seams: &ModesSeams<'_>,
+) -> Result<Option<Routed>, RouteExit> {
+    use chat_prepare::modes::{Modes, PreText, Reply, Seam, Step};
+    use chat_prepare::roles::Halt;
+    let mut modes = Modes::new(turn);
+    let mut reply = Reply::Start;
+    let mut log: Option<JValue> = None;
+    let mut line: Option<String> = None;
+    loop {
+        let seam = match modes.step(reply) {
+            Step::Ask(seam) => seam,
+            Step::Done(Ok(decided)) => {
+                return match (decided.target, decided.aborted, log, line) {
+                    (None, false, None, None) => Ok(None),
+                    (Some(target), false, Some(log), Some(line)) if target.route == "local" => {
+                        Ok(Some(Routed { target, log, line }))
+                    }
+                    _ => Err(RouteExit::Defer("routing-modes")),
+                };
+            }
+            Step::Done(Err(Halt::Refused(r))) => {
+                return Err(RouteExit::Refused(r, log.zip(line)));
+            }
+            Step::Done(Err(_)) => return Err(RouteExit::Defer("routing-modes")),
+        };
+        let value = |v: &JValue| Reply::Value(Ok(v.clone()));
+        reply = match seam {
+            Seam::Enabled => Reply::Value(Ok(JValue::Bool(true))),
+            Seam::Settings => value(&seams.settings),
+            Seam::ChatList(Some(_)) => value(seams.project_chats),
+            Seam::ChatList(None) => value(seams.free_chats),
+            Seam::Provider(_) => match seams.row {
+                Some(row) => value(row),
+                None => return Err(RouteExit::Defer("routing-cloud-row")),
+            },
+            Seam::AutoRoles => value(seams.roles),
+            Seam::PreRule(PreText::Message(text) | PreText::Attachments(text)) => {
+                Reply::Value(Ok(chat_prepare::pre_rules::pre_rule(&text, true)
+                    .map_or(JValue::Null, JValue::from)))
+            }
+            // The text sent (the system message and the replay) is built later here. Its rule is asked last, and
+            // only a turn the earlier rules let through reads it: answered "no flag", a turn whose route then needs
+            // it (that goes on to the sensitivity check) goes to core below; any other route is the same whatever
+            // the rule says (hard local, force local, no cloud provider, cloud mode).
+            Seam::PreRule(PreText::Sent) => Reply::Value(Ok(JValue::Null)),
+            Seam::Sensitivity => return Err(RouteExit::Defer("routing-check")),
+            Seam::Log(entry) => {
+                if entry.get("route").as_str() == Some("cloud") {
+                    return Err(RouteExit::Defer("routing-cloud"));
+                }
+                log = Some(entry);
+                Reply::Done
+            }
+            Seam::Line(l) => {
+                line = Some(l);
+                Reply::Done
+            }
+            // Nothing has aborted the turn while it is prepared.
+            Seam::Aborted => Reply::Value(Ok(JValue::Bool(false))),
+            // The routing question (its card, the choice and a remembered answer) is core's.
+            Seam::OpenStream
+            | Seam::ChoiceId
+            | Seam::OpenChoice(_)
+            | Seam::Send(_)
+            | Seam::AwaitChoice(_)
+            | Seam::SetChatFlags { .. } => return Err(RouteExit::Defer("routing-ask")),
+        };
+    }
+}
+
+/// index.cjs `routingModes.settings(project)`: the account's setting with the project's override
+/// (routing-modes.cjs `withProjectOverride`), its mode then the one in force (`effectiveMode`: one an
+/// administrator no longer allows reads as local).
+fn routing_settings(
+    setting: &server_routing_mode::Setting,
+    project: Option<&JValue>,
+    allowed: &[String],
+) -> JValue {
+    let (mode, when) = match project.and_then(|p| project_override(p.get("routingMode"))) {
+        Some((mode, when)) => (Some(mode.to_owned()), when.to_owned()),
+        None => (setting.mode.clone(), setting.sensitive.clone()),
+    };
+    let mode = mode.map_or(JValue::Null, |m| {
+        JValue::from(if allowed.contains(&m) {
+            m.as_str()
+        } else {
+            "local"
+        })
+    });
+    let [fast, smart, code] = &setting.models;
+    JValue::obj([
+        ("mode", mode),
+        ("whenSensitive", JValue::from(when.as_str())),
+        (
+            "cloud",
+            JValue::obj([
+                ("providerId", JValue::from(setting.provider.as_str())),
+                ("fast", JValue::from(fast.as_str())),
+                ("smart", JValue::from(smart.as_str())),
+                ("code", JValue::from(code.as_str())),
+            ]),
+        ),
+    ])
+}
+
+/// routing-modes.cjs `projectOverride(raw)` (not strict): the project's mode and sensitive handling, or `None`
+/// for a missing or malformed one (as the account).
+fn project_override(raw: &JValue) -> Option<(&str, &str)> {
+    if !matches!(raw, JValue::Obj(_)) {
+        return None;
+    }
+    let mode = raw
+        .get("mode")
+        .as_str()
+        .filter(|m| ["local", "cloud", "hybrid"].contains(m))?;
+    let when = match raw.get("whenSensitive") {
+        JValue::Undefined => "ask",
+        w => w.as_str().filter(|w| ["ask", "local"].contains(w))?,
+    };
+    Some((mode, when))
+}
+
+/// `mappedHistory` as routing modes reads it (`hasDiaryContent`: each entry's role and tool name).
+fn modes_history(mapped: &[chat_prepare::Entry]) -> JValue {
+    JValue::Arr(
+        mapped
+            .iter()
+            .map(|e| {
+                let mut o = vec![("role".to_owned(), JValue::from(e.role.as_str()))];
+                if let Some(n) = &e.name {
+                    o.push(("name".to_owned(), JValue::from(n.as_str())));
+                }
+                JValue::Obj(o)
+            })
+            .collect(),
+    )
+}
+
+/// `getProvider(id)` for the routing setting's cloud provider: the row (`null` when there is none), or
+/// `None` when this build cannot read provider rows. Only read for a provider other than the default.
+#[cfg(feature = "rust-storage-reads")]
+fn cloud_row(app: &App, data_dir: &Path, user: &str, id: &str, default_id: &str) -> Option<JValue> {
+    if id.is_empty() || id == default_id {
+        return Some(JValue::Null);
+    }
+    Some(
+        crate::chat_provider::row_of(data_dir, user, id, default_id, app.config.ai_providers)
+            .unwrap_or(JValue::Null),
+    )
+}
+
+/// A build without provider-row reads: a routing setting that names a cloud provider goes to core.
+#[cfg(not(feature = "rust-storage-reads"))]
+fn cloud_row(
+    _app: &App,
+    _data_dir: &Path,
+    _user: &str,
+    id: &str,
+    default_id: &str,
+) -> Option<JValue> {
+    (id.is_empty() || id == default_id).then_some(JValue::Null)
+}
+
 fn json_error(status: StatusCode, error: &str) -> Response<Body> {
     let body = wtf16::stringify(&JValue::obj([("error", JValue::Str(error.to_owned()))]))
         .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned());
@@ -1840,30 +2036,75 @@ async fn serve(
             }
         }
     };
-    // #778 routing modes (chat.cjs: `wantsAuto && routingModes.enabled() && settings.mode`): with no mode
-    // in force core does nothing at all; any mode runs resolveRoute (a log, maybe the sensitivity check or
-    // a route card), which is not ported, so the turn goes to core. A project override (routingMode) of
-    // any shape and a settings file that cannot be read defer too (fail closed; core would read the
-    // malformed ones as "not chosen").
+    // #778 routing modes (chat.cjs:957-1027, noevia-web#337): an Automatic turn with a mode in force is routed by
+    // chat-prepare's `Modes` (resolveRoute in chat.cjs's order, every seam answered below in [`route_modes`]). A
+    // route kept local is served here, with core's codes-only `routing` decision-log entry, its `[routing]` line
+    // and the meta event's `routing`; core's refusals (a cloud mode with no cloud provider, nothing local to keep
+    // it on) are answered here. A cloud route, the sensitivity check (a decision call core would make again) and
+    // the routing question still go to core, each with its own reason; a setting that cannot be read defers
+    // (`routing-modes-read`, fail closed: core would read it as "not chosen").
+    let mut routed: Option<Routed> = None;
     if routing_modes && wants_auto {
-        if !project_for_prep
-            .map_or(&JValue::Null, |p| p.get("routingMode"))
-            .is_nullish()
-        {
-            return Outcome::Defer("routing-modes");
-        }
         let dd = data_dir.clone();
         let uid = authn.user.id.clone();
-        let setting = tokio::task::spawn_blocking(move || {
+        let a = Arc::clone(app);
+        let default_id = dep.id.clone();
+        let read = tokio::task::spawn_blocking(move || {
             let root = server_routing_mode::storage::Root::open(&dd).ok()?;
-            root.read(&uid, &std::sync::atomic::AtomicBool::new(false))
-                .ok()
+            let setting = root
+                .read(&uid, &std::sync::atomic::AtomicBool::new(false))
+                .ok()?;
+            let allowed = a
+                .writes
+                .writer()
+                .ok()?
+                .read(server_routing_mode::allowed)
+                .ok()?;
+            let row = cloud_row(&a, &dd, &uid, &setting.provider, &default_id);
+            Some((setting, allowed, row))
         })
         .await;
-        match setting {
-            Ok(Some(s)) if s.mode.is_none() => {}
-            Ok(Some(_)) => return Outcome::Defer("routing-modes"),
-            _ => return Outcome::Defer("routing-modes-read"),
+        let Ok(Some((setting, allowed, row))) = read else {
+            return Outcome::Defer("routing-modes-read");
+        };
+        let project_json = project_for_prep.unwrap_or(&JValue::Null);
+        let attachments = chat_prepare::modes::attachment_names(project_json).ok();
+        let history_json = modes_history(&history::map_history(body.get("history"), HISTORY_CAP));
+        let turn = chat_prepare::modes::ModesTurn {
+            wants_auto,
+            project: project_json,
+            list_project: explicit_project,
+            chat_id: raw_chat_id,
+            space_id: space,
+            message,
+            attachments: attachments.as_deref(),
+            history: &history_json,
+            compact_only: compact,
+            default_provider_id: &dep.id,
+            diary_project_id: retrieval::DIARY_EXTRAS_PROJECT,
+            user: true,
+            open_choice: true,
+        };
+        let seams = ModesSeams {
+            settings: routing_settings(&setting, project_for_prep, &allowed),
+            project_chats: project_json.get("chats"),
+            free_chats: &free_chats,
+            row: row.as_ref(),
+            roles: &roles,
+        };
+        match route_modes(turn, &seams) {
+            Ok(r) => routed = r,
+            Err(RouteExit::Defer(reason)) => return Outcome::Defer(reason),
+            Err(RouteExit::Refused(refusal, logged)) => {
+                // chat.cjs logs the cancelled route before its 409; a new project chat's refusal is core's
+                // (try_serve), which logs it itself.
+                if let (Some((entry, line)), false) = (logged, new_project_chat) {
+                    println!("{line}");
+                    crate::chat_framing_native::decision_log(&data_dir, "routing", &entry);
+                }
+                let status = StatusCode::from_u16(refusal.status).unwrap_or(StatusCode::CONFLICT);
+                return Outcome::Response(json_error(status, &refusal.error));
+            }
         }
     }
     let mut routed_role: Option<Role> = None;
@@ -1879,6 +2120,12 @@ async fn serve(
     let mut source_inputs: Option<(Option<JValue>, bool, Role)> = None;
     // Lines core writes to stdout on this turn's path ([tools] move), written once the turn is served.
     let mut pending_lines: Vec<String> = Vec::new();
+    // chat.cjs writes the routing entry and its `[routing]` line before the route is classified.
+    let route_target = routed.map(|r| {
+        decision_logs.push(("routing", r.log));
+        pending_lines.push(r.line);
+        r.target
+    });
 
     // #3505: the roles that fell back to a served model this turn (the stored roles stay as saved).
     let mut fallbacks: Vec<Fallback> = Vec::new();
@@ -2610,6 +2857,10 @@ async fn serve(
         }
         if let Some(r) = role_str {
             meta.push(("route".to_string(), JValue::Str(r.to_owned())));
+        }
+        // chat.cjs: `routing: { route, reason, detail? }` (a route kept local; a cloud route is core's).
+        if let Some(t) = &route_target {
+            meta.push(("routing".to_string(), t.meta_routing()));
         }
         if let Some(d) = &routing_decision {
             meta.push(("routingDecision".to_string(), d.clone()));
