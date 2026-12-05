@@ -23,6 +23,14 @@ pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
 pub const PER_CHAT_MODEL: &str = "NOEVIA_FEATURE_PER_CHAT_MODEL";
 pub const AI_PROVIDERS: &str = "NOEVIA_FEATURE_AI_PROVIDERS";
 pub const AI_SLOTS: &str = "NOEVIA_FEATURE_AI_SLOTS";
+/// The `cliSignIn` flag (subscription sign-in slice 1, see [`Config::cli_sign_in`]): not one of the
+/// pinned 23-flag catalog (that catalog and the front/core feature wire are fixed to noevia-core's
+/// registry), so like `aiProviders` it is this operator switch only.
+pub const CLI_SIGN_IN: &str = "NOEVIA_FEATURE_CLI_SIGN_IN";
+/// The CLI runner's Unix socket (cli_provider_routes.rs); unset: the routes answer 503.
+pub const CLI_RUNNER_SOCKET: &str = "NOEVIA_CLI_RUNNER_SOCKET";
+/// The runner's capability key file (default: `cap.key` beside the socket).
+pub const CLI_RUNNER_KEY_FILE: &str = "NOEVIA_CLI_RUNNER_KEY_FILE";
 pub const PROVIDER_STATUS_INTERVAL_SECS: &str = "NOEVIA_PROVIDER_STATUS_INTERVAL_SECS";
 
 #[derive(Debug, Clone)]
@@ -78,6 +86,11 @@ pub struct Config {
     /// 9-slot configuration. Parsed and published as `flags.aiSlots` only (9-slot PR1); needs
     /// `aiProviders`, which gates `/api/providers/slots*`.
     pub ai_slots: bool,
+    /// `NOEVIA_FEATURE_CLI_SIGN_IN` (the `cliSignIn` flag, default off): `/api/cli-providers/*`
+    /// (cli_provider_routes.rs); off, every method there is 404 after the session gate.
+    pub cli_sign_in: bool,
+    /// The CLI runner's socket and key file (`NOEVIA_CLI_RUNNER_SOCKET`, `NOEVIA_CLI_RUNNER_KEY_FILE`).
+    pub cli_runner: Option<crate::cli_provider_routes::RunnerPaths>,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
@@ -757,6 +770,13 @@ impl Config {
         let ai_slots = server_features::parse_env(get(AI_SLOTS).as_deref())
             .map_err(|e| format!("{AI_SLOTS}: {e}"))?
             .unwrap_or(false);
+        let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
+            .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
+            .unwrap_or(false);
+        let cli_runner = crate::cli_provider_routes::RunnerPaths::from_env(
+            get(CLI_RUNNER_SOCKET),
+            get(CLI_RUNNER_KEY_FILE),
+        );
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -778,6 +798,8 @@ impl Config {
             per_chat_model,
             ai_providers,
             ai_slots,
+            cli_sign_in,
+            cli_runner,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,

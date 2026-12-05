@@ -51,6 +51,7 @@ pub mod chat_wire;
 pub mod chatgpt_oauth_routes;
 #[cfg(feature = "rust-chatgpt-status")]
 pub mod chatgpt_status_routes;
+pub mod cli_provider_routes;
 pub mod code_egress;
 pub mod code_facts;
 pub mod code_net;
@@ -1248,6 +1249,13 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             })
     {
         native = None;
+    }
+    // Subscription sign-in slice 1: every method under /api/cli-providers (cli_provider_routes.rs,
+    // no routes-file row, like chat/stop below): the front answers it whole (gate, then the
+    // `cliSignIn` 404, then its own 404s and 405s); Node never had these routes.
+    if native.is_none() && cli_provider_routes::owns(whatwg.as_deref().unwrap_or(&path)) {
+        let p = whatwg.clone().unwrap_or_else(|| path.clone());
+        return cli_provider_routes::serve(&app, req, p).await;
     }
     // noevia-rs#918: the front answers POST /api/chat/stop (chat_detach.rs, no routes-file row): the
     // explicit Stop of a turn that outlives its client. Only this front runs such turns; Node has no route.

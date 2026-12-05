@@ -37,6 +37,10 @@ jobs:
       NOEVIA_LAYA_REFERENCE: ${{ github.workspace }}/.ci-laya/laya
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Subscription sign-in (plan 2026-12-04 §E1): no code names a CLI credential file or store
+      # outside bins/cli-runner/src/home.rs, which may only create, chown and remove directories.
+      - name: No CLI credential access (guard and its fixtures)
+        run: bash tools/ci/test-no-cli-credential-access.sh
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         with:
           components: clippy, rustfmt
