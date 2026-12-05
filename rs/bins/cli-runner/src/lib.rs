@@ -1,0 +1,1091 @@
+//! The CLI runner (subscription sign-in slice 1; plan 2026-12-04 §D, contract
+//! `2026-12-04-cli-runner-contract.md`): the unmodified official CLIs, each account's in its own
+//! uid and home, behind a Unix socket that only answers requests carrying a capability web signed
+//! under this start's key.
+//!
+//! What it never does: read, copy, log or forward a CLI's credentials; run its own OAuth; call a
+//! provider's API. Status comes only from each CLI's own status and version commands. PTY bytes and
+//! stdin are never logged; the log line is `{u: <account hash, 12 hex>, cli, op, exit, ms, bytes}`.
+
+pub mod admission;
+pub mod config;
+pub mod home;
+pub mod login;
+pub mod redact;
+pub mod spawn;
+pub mod state;
+
+use admission::Gate;
+use cli_runner_proto::{
+    Answer, Capability, Cli, Event, Facts, Op, Refusal, Request, KEY_LEN, MAX_INPUT_BYTES,
+    MAX_REQUEST_LINE,
+};
+use config::Config;
+use login::{Decoder, InputError, Login};
+use state::{account_hash, Known, State};
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::io::Write as _;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+
+/// A refresh repeated within this many ms answers the cached status (contract §3).
+const REFRESH_EVERY_MS: i64 = 10_000;
+/// Idle signed-in rows are re-read this often (contract §9).
+const RECHECK_MS: i64 = 30 * 60 * 1000;
+/// A status or version command's limit.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
+/// A logout command's limit.
+const LOGOUT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The most a status command may print.
+const STATUS_MAX: usize = 64 * 1024;
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn log(
+    user_hash: &str,
+    cli: Option<Cli>,
+    op: &str,
+    exit: Option<i32>,
+    started: Instant,
+    bytes: usize,
+) {
+    let line = serde_json::json!({
+        "u": user_hash.get(..12).unwrap_or(user_hash),
+        "cli": cli.map(Cli::as_str),
+        "op": op,
+        "exit": exit,
+        "ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "bytes": bytes,
+    });
+    eprintln!("{line}");
+}
+
+struct Inner {
+    cfg: Config,
+    key: [u8; KEY_LEN],
+    state: Mutex<State>,
+    gate: Gate,
+    logins: Mutex<HashMap<String, Arc<Login>>>,
+    last_refresh: Mutex<HashMap<(u32, Cli), i64>>,
+    in_flight: Mutex<HashSet<(u32, Cli)>>,
+    /// A CLI's version, read once (`--version` is the same for every account).
+    versions: Mutex<HashMap<Cli, String>>,
+}
+
+/// A running runner (tests stop it with [`Handle::shutdown`]; the binary runs until killed).
+pub struct Handle {
+    pub socket: PathBuf,
+    pub key_file: PathBuf,
+    inner: Arc<Inner>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Handle {
+    /// Kills every login's process group and stops serving.
+    pub fn shutdown(self) {
+        if let Ok(logins) = self.inner.logins.lock() {
+            for l in logins.values() {
+                spawn::kill_group(l.pid);
+            }
+        }
+        for t in self.tasks {
+            t.abort();
+        }
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
+    use rand_core::RngCore;
+    let mut b = [0u8; N];
+    rand_core::OsRng
+        .try_fill_bytes(&mut b)
+        .map_err(|_| std::io::Error::other("no randomness"))?;
+    Ok(b)
+}
+
+fn write_key(cfg: &Config, key: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = cfg.key_file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = cfg.key_file.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(key)?;
+        f.sync_all()?;
+    }
+    if cfg.privileged {
+        if let Some(uid) = cfg.peer_uid {
+            std::os::unix::fs::lchown(&tmp, Some(uid), Some(uid))?;
+        }
+    }
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o400))?;
+    std::fs::rename(&tmp, &cfg.key_file)
+}
+
+/// Starts serving: homes root, state, a fresh key, the socket. Then the background re-check.
+pub async fn start(cfg: Config) -> std::io::Result<Handle> {
+    if let Some(marker) = &cfg.homes_marker {
+        if !cfg.homes.join(marker).is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the homes volume is not mounted (its marker is missing)",
+            ));
+        }
+    }
+    home::ensure_root(&cfg.homes, &cfg.state_dir)?;
+    let state = State::open(&cfg.state_dir, cfg.uid_base)?;
+    let key = random_bytes::<KEY_LEN>()?;
+    write_key(&cfg, &key)?;
+    if let Some(dir) = cfg.socket.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let _ = std::fs::remove_file(&cfg.socket);
+    let listener = UnixListener::bind(&cfg.socket)?;
+    if cfg.privileged {
+        if let Some(uid) = cfg.peer_uid {
+            std::os::unix::fs::lchown(&cfg.socket, Some(uid), Some(uid))?;
+        }
+    }
+    std::fs::set_permissions(&cfg.socket, std::fs::Permissions::from_mode(0o600))?;
+    let inner = Arc::new(Inner {
+        gate: Gate::new(cfg.admission.clone()),
+        cfg,
+        key,
+        state: Mutex::new(state),
+        logins: Mutex::new(HashMap::new()),
+        last_refresh: Mutex::new(HashMap::new()),
+        in_flight: Mutex::new(HashSet::new()),
+        versions: Mutex::new(HashMap::new()),
+    });
+    let socket = inner.cfg.socket.clone();
+    let key_file = inner.cfg.key_file.clone();
+    let accept = {
+        let inner = Arc::clone(&inner);
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
+                let inner = Arc::clone(&inner);
+                tokio::spawn(async move { inner.connection(stream).await });
+            }
+        })
+    };
+    // The version of each CLI is the same for every account: read once at start, as the reserved
+    // probe uid (`uid_base` itself, never an account's). Never for agy, which unpacks ~1 GB on
+    // each launch (contract §2: its version is read on refresh).
+    let probe = {
+        let inner = Arc::clone(&inner);
+        tokio::spawn(async move {
+            for cli in [Cli::Claude, Cli::Freebuff] {
+                inner.probe_version(cli).await;
+            }
+        })
+    };
+    let upkeep = {
+        let inner = Arc::clone(&inner);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                inner.purge_logins();
+                inner.recheck().await;
+            }
+        })
+    };
+    Ok(Handle {
+        socket,
+        key_file,
+        inner,
+        tasks: vec![accept, probe, upkeep],
+    })
+}
+
+async fn write_line<T: serde::Serialize>(w: &mut (impl AsyncWriteExt + Unpin), v: &T) -> bool {
+    let Ok(mut s) = serde_json::to_vec(v) else {
+        return false;
+    };
+    s.push(b'\n');
+    w.write_all(&s).await.is_ok() && w.flush().await.is_ok()
+}
+
+fn is_executable(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// `claude auth status`: `{loggedIn, email, subscriptionType}` and nothing else is read.
+fn parse_claude_status(code: Option<i32>, stdout: &[u8]) -> Known {
+    let text = String::from_utf8_lossy(stdout);
+    let doc = text.find('{').and_then(|start| {
+        let end = text.rfind('}')?;
+        serde_json::from_str::<serde_json::Value>(text.get(start..=end)?).ok()
+    });
+    let mut k = Known::default();
+    match doc
+        .as_ref()
+        .and_then(|d| d.get("loggedIn"))
+        .and_then(serde_json::Value::as_bool)
+    {
+        Some(true) => {
+            k.state = "signed_in".into();
+            k.email = doc
+                .as_ref()
+                .and_then(|d| d.get("email"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|e| e.len() <= 320)
+                .map(str::to_owned);
+            k.plan = doc
+                .as_ref()
+                .and_then(|d| d.get("subscriptionType"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|p| {
+                    !p.is_empty()
+                        && p.len() <= 40
+                        && p.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b' '
+                        })
+                })
+                .map(|p| {
+                    let mut c = p.chars();
+                    c.next()
+                        .map(|f| f.to_uppercase().chain(c).collect())
+                        .unwrap_or_default()
+                });
+        }
+        Some(false) => k.state = "signed_out".into(),
+        None if code == Some(0) => k.state = "needs_attention".into(),
+        None => k.state = "signed_out".into(),
+    }
+    k
+}
+
+/// `<cli> --version`: the first word that looks like a version.
+fn parse_version(stdout: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(stdout)
+        .split_whitespace()
+        .map(|w| w.trim_start_matches('v'))
+        .find(|w| {
+            w.len() <= 32
+                && w.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && w.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'+')
+        })
+        .map(str::to_owned)
+}
+
+fn login_id() -> std::io::Result<String> {
+    let b = random_bytes::<16>()?;
+    Ok(format!(
+        "lg_{}",
+        b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+    ))
+}
+
+impl Inner {
+    async fn connection(self: Arc<Self>, stream: UnixStream) {
+        // Only web (or root) may talk to the runner; never an account's CLI.
+        if let Ok(cred) = stream.peer_cred() {
+            let uid = cred.uid();
+            let allowed =
+                !self.cfg.privileged || uid == 0 || self.cfg.peer_uid.is_some_and(|p| p == uid);
+            if !allowed || (self.cfg.privileged && uid >= self.cfg.uid_base) {
+                return;
+            }
+        }
+        let (read, mut write) = stream.into_split();
+        let mut reader =
+            BufReader::new(read.take(u64::try_from(MAX_REQUEST_LINE).unwrap_or(65536)));
+        let mut line = String::new();
+        let got = tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line)).await;
+        if !matches!(got, Ok(Ok(n)) if n > 0) {
+            return;
+        }
+        let Ok(req) = serde_json::from_str::<Request>(line.trim_end()) else {
+            write_line(&mut write, &Answer::refused(Refusal::BadRequest)).await;
+            return;
+        };
+        let cap = match cli_runner_proto::verify(&self.key, &req.cap, now_ms()) {
+            Ok(c) if Some(c.op) == req.op && c.cli == req.cli => c,
+            _ => {
+                write_line(&mut write, &Answer::refused(Refusal::Forbidden)).await;
+                return;
+            }
+        };
+        let started = Instant::now();
+        let hash = account_hash(&cap.user_id);
+        if cap.op == Op::Events {
+            self.events(&mut write, &hash, &cap, &req).await;
+            log(&hash, cap.cli, "events", None, started, 0);
+            return;
+        }
+        let bytes = req.d.as_ref().map_or(0, String::len);
+        let answer = self.dispatch(&hash, &cap, req).await;
+        log(&hash, cap.cli, op_name(cap.op), None, started, bytes);
+        write_line(&mut write, &answer).await;
+    }
+
+    async fn dispatch(self: &Arc<Self>, hash: &str, cap: &Capability, req: Request) -> Answer {
+        match (cap.op, cap.cli) {
+            (Op::Status, cli) => {
+                let clis: Vec<Cli> = cli.map_or_else(|| Cli::ALL.to_vec(), |c| vec![c]);
+                let providers = clis.into_iter().map(|c| self.facts(hash, c)).collect();
+                Answer {
+                    providers: Some(providers),
+                    ..Answer::ok()
+                }
+            }
+            (Op::Refresh, Some(cli)) => self.refresh_answer(hash, cli).await,
+            (Op::Login, Some(cli)) => self.login(hash, cli).await,
+            (Op::Input, Some(cli)) => {
+                let Some(d) = req.d else {
+                    return Answer::refused(Refusal::BadRequest);
+                };
+                if d.len() > MAX_INPUT_BYTES {
+                    return Answer::refused(Refusal::TooLarge);
+                }
+                let Some(l) = self.find(hash, cli, req.login_id.as_deref()) else {
+                    return Answer::refused(Refusal::NotFound);
+                };
+                let res = tokio::task::spawn_blocking(move || l.input(d.as_bytes())).await;
+                match res {
+                    Ok(Ok(())) => Answer::ok(),
+                    Ok(Err(InputError::Ended)) => Answer::refused(Refusal::LoginEnded),
+                    _ => Answer::refused(Refusal::LoginEnded),
+                }
+            }
+            (Op::Resize, Some(cli)) => {
+                let (Some(cols), Some(rows)) = (req.cols, req.rows) else {
+                    return Answer::refused(Refusal::BadRequest);
+                };
+                if !(20..=400).contains(&cols) || !(5..=200).contains(&rows) {
+                    return Answer::refused(Refusal::BadRequest);
+                }
+                let Some(l) = self.find(hash, cli, req.login_id.as_deref()) else {
+                    return Answer::refused(Refusal::NotFound);
+                };
+                match l.resize(cols, rows) {
+                    Ok(()) => Answer::ok(),
+                    Err(_) => Answer::refused(Refusal::LoginEnded),
+                }
+            }
+            (Op::Cancel, Some(cli)) => {
+                let Some(id) = req.login_id.as_deref() else {
+                    return Answer::refused(Refusal::BadRequest);
+                };
+                let found = self.logins.lock().ok().and_then(|m| m.get(id).cloned());
+                match found {
+                    // Unknown or finished: done (idempotent).
+                    None => Answer::ok(),
+                    Some(l) if l.owner == hash && l.cli == cli => {
+                        l.cancel();
+                        Answer::ok()
+                    }
+                    Some(_) => Answer::refused(Refusal::NotFound),
+                }
+            }
+            (Op::Logout, Some(cli)) => self.logout(hash, cli).await,
+            (Op::Wipe, None) => self.wipe(hash).await,
+            _ => Answer::refused(Refusal::BadRequest),
+        }
+    }
+
+    fn find(&self, hash: &str, cli: Cli, id: Option<&str>) -> Option<Arc<Login>> {
+        let id = id?;
+        let l = self.logins.lock().ok()?.get(id).cloned()?;
+        (l.owner == hash && l.cli == cli).then_some(l)
+    }
+
+    fn live_login(&self, hash: &str, cli: Cli) -> Option<Arc<Login>> {
+        self.logins
+            .lock()
+            .ok()?
+            .values()
+            .find(|l| l.owner == hash && l.cli == cli && !l.is_finished())
+            .cloned()
+    }
+
+    fn uid_of(&self, hash: &str) -> Option<u32> {
+        self.state.lock().ok()?.uid_of(hash)
+    }
+
+    fn uid_for(&self, hash: &str) -> Option<u32> {
+        self.state.lock().ok()?.uid_for(hash).ok()
+    }
+
+    fn known(&self, uid: u32, cli: Cli) -> Option<Known> {
+        self.state.lock().ok()?.known(uid, cli).cloned()
+    }
+
+    fn set_known(&self, uid: u32, cli: Cli, k: Known) {
+        if let Ok(mut s) = self.state.lock() {
+            if s.set_known(uid, cli, k).is_err() {
+                eprintln!("cli-runner: the status could not be saved");
+            }
+        }
+    }
+
+    /// The cached status of one cli for one account (never starts a CLI for agy or freebuff; for
+    /// claude with no reading yet, one refresh starts in the background).
+    fn facts(self: &Arc<Self>, hash: &str, cli: Cli) -> Facts {
+        let installed = is_executable(&self.cfg.bin(cli));
+        let login_id = self.live_login(hash, cli).map(|l| l.id.clone());
+        let global_version = self.versions.lock().ok().and_then(|v| v.get(&cli).cloned());
+        let mut f = Facts {
+            cli,
+            installed,
+            version: global_version,
+            state: "not_installed".into(),
+            plan: None,
+            email: None,
+            checked_at: None,
+            login_id,
+        };
+        if !installed {
+            f.version = None;
+            return f;
+        }
+        let uid = self.uid_of(hash);
+        match uid.and_then(|u| self.known(u, cli)) {
+            Some(k) => {
+                f.state = k.state;
+                f.version = k.version.or(f.version);
+                f.plan = k.plan;
+                f.email = k.email;
+                f.checked_at = k.checked_at;
+            }
+            None => {
+                f.state = match (cli, uid) {
+                    (Cli::Claude, Some(u)) => {
+                        self.refresh_in_background(u, cli);
+                        "checking".into()
+                    }
+                    // No home yet: never signed in here.
+                    (Cli::Claude, None) => "signed_out".into(),
+                    _ => "unknown".into(),
+                };
+            }
+        }
+        if cli == Cli::Agy {
+            f.plan = None;
+        }
+        f
+    }
+
+    fn refresh_in_background(self: &Arc<Self>, uid: u32, cli: Cli) {
+        let fresh = self
+            .in_flight
+            .lock()
+            .map(|mut s| s.insert((uid, cli)))
+            .unwrap_or(false);
+        if !fresh {
+            return;
+        }
+        let me = Arc::clone(self);
+        tokio::spawn(async move {
+            let _ = me.refresh(uid, cli).await;
+            if let Ok(mut s) = me.in_flight.lock() {
+                s.remove(&(uid, cli));
+            }
+        });
+    }
+
+    async fn refresh_answer(self: &Arc<Self>, hash: &str, cli: Cli) -> Answer {
+        if !is_executable(&self.cfg.bin(cli)) {
+            return Answer {
+                providers: Some(vec![self.facts(hash, cli)]),
+                ..Answer::ok()
+            };
+        }
+        let Some(uid) = self.uid_for(hash) else {
+            return Answer::refused(Refusal::Internal);
+        };
+        let now = now_ms();
+        let recent = self
+            .last_refresh
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&(uid, cli)).copied())
+            .is_some_and(|t| now - t < REFRESH_EVERY_MS);
+        if !recent {
+            if let Ok(mut m) = self.last_refresh.lock() {
+                m.insert((uid, cli), now);
+            }
+            if self.refresh(uid, cli).await.is_err() {
+                return Answer::refused(Refusal::Busy);
+            }
+        }
+        Answer {
+            providers: Some(vec![self.facts(hash, cli)]),
+            ..Answer::ok()
+        }
+    }
+
+    /// Re-reads one cli's status from its own commands and keeps it. `Err` only when admission
+    /// refused.
+    async fn refresh(self: &Arc<Self>, uid: u32, cli: Cli) -> Result<(), ()> {
+        let Ok(_permit) = self.gate.admit(cli) else {
+            return Err(());
+        };
+        let owner = self.cfg.privileged.then_some(uid);
+        let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, cli.as_str(), owner) else {
+            return Ok(());
+        };
+        let version = match self
+            .run_capture(cli, uid, &dir, &["--version"], STATUS_TIMEOUT)
+            .await
+        {
+            Some((Some(0), out)) => parse_version(&out),
+            _ => None,
+        };
+        if let (Some(v), Ok(mut m)) = (&version, self.versions.lock()) {
+            m.insert(cli, v.clone());
+        }
+        let mut k = match cli {
+            Cli::Claude => match self
+                .run_capture(cli, uid, &dir, &["auth", "status"], STATUS_TIMEOUT)
+                .await
+            {
+                Some((code, out)) => parse_claude_status(code, &out),
+                None => Known {
+                    state: "unavailable".into(),
+                    ..Known::default()
+                },
+            },
+            // agy has no cheap status command: its state stays what the last login or logout said.
+            _ => self.known(uid, cli).unwrap_or(Known {
+                state: "unknown".into(),
+                ..Known::default()
+            }),
+        };
+        k.version = version.or(k.version);
+        k.checked_at = Some(now_ms());
+        self.set_known(uid, cli, k);
+        Ok(())
+    }
+
+    async fn probe_version(&self, cli: Cli) {
+        if !is_executable(&self.cfg.bin(cli)) {
+            return;
+        }
+        let Ok(_permit) = self.gate.admit(cli) else {
+            return;
+        };
+        let uid = self.cfg.uid_base;
+        let owner = self.cfg.privileged.then_some(uid);
+        let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, cli.as_str(), owner) else {
+            return;
+        };
+        if let Some((Some(0), out)) = self
+            .run_capture(cli, uid, &dir, &["--version"], STATUS_TIMEOUT)
+            .await
+        {
+            if let (Some(v), Ok(mut m)) = (parse_version(&out), self.versions.lock()) {
+                m.insert(cli, v);
+            }
+        }
+    }
+
+    /// Runs a non-interactive CLI command as the account and returns its exit code and stdout
+    /// (stderr is discarded: it is never shown, logged or kept). `None`: it could not start or ran
+    /// too long.
+    async fn run_capture(
+        &self,
+        cli: Cli,
+        uid: u32,
+        dir: &Path,
+        args: &[&str],
+        limit: Duration,
+    ) -> Option<(Option<i32>, Vec<u8>)> {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let mut std_cmd = spawn::command(&self.cfg, cli, uid, dir, &args, false);
+        std_cmd
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = tokio::process::Command::from(std_cmd)
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let pid = child.id();
+        let mut stdout = child.stdout.take()?;
+        let run = async {
+            let mut out = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match stdout.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if out.len() < STATUS_MAX {
+                            out.extend_from_slice(buf.get(..n).unwrap_or_default());
+                        }
+                    }
+                }
+            }
+            let status = child.wait().await.ok();
+            (status.and_then(|s| s.code()), out)
+        };
+        let res = tokio::time::timeout(limit, run).await.ok();
+        if let Some(pid) = pid {
+            // Too long: the CLI and its group; done: whatever it left behind in its group.
+            if res.is_none() {
+                spawn::kill_group(pid);
+            } else {
+                spawn::kill_leftovers(pid);
+            }
+        }
+        res
+    }
+
+    async fn login(self: &Arc<Self>, hash: &str, cli: Cli) -> Answer {
+        if cli == Cli::Freebuff {
+            return Answer::refused(Refusal::TerminalOnly);
+        }
+        if !is_executable(&self.cfg.bin(cli)) {
+            return Answer::refused(Refusal::NotInstalled);
+        }
+        if let Some(l) = self.live_login(hash, cli) {
+            return Answer {
+                ok: false,
+                refusal: Some(Refusal::LoginInProgress),
+                login_id: Some(l.id.clone()),
+                ..Answer::default()
+            };
+        }
+        let Some(uid) = self.uid_for(hash) else {
+            return Answer::refused(Refusal::Internal);
+        };
+        let owner = self.cfg.privileged.then_some(uid);
+        let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, cli.as_str(), owner) else {
+            return Answer::refused(Refusal::Internal);
+        };
+        let Ok(permit) = self.gate.admit(cli) else {
+            return Answer::refused(Refusal::Busy);
+        };
+        let args: Vec<OsString> = match cli {
+            Cli::Claude => vec!["auth".into(), "login".into()],
+            Cli::Agy => vec![
+                "acp".into(),
+                "--gemini-dir".into(),
+                dir.clone().into_os_string(),
+                "--app-data-dir".into(),
+                "antigravity-acp".into(),
+                "--login".into(),
+            ],
+            Cli::Freebuff => return Answer::refused(Refusal::TerminalOnly),
+        };
+        let Ok((master, slave)) = spawn::open_pty(100, 30) else {
+            return Answer::refused(Refusal::Internal);
+        };
+        let mut cmd = spawn::command(&self.cfg, cli, uid, &dir, &args, true);
+        if spawn::on_pty(&mut cmd, slave).is_err() {
+            return Answer::refused(Refusal::Internal);
+        }
+        let Ok(mut child) = cmd.spawn() else {
+            return Answer::refused(Refusal::Internal);
+        };
+        // The slave's copies went with `cmd`; drop it so the master sees the end when the CLI exits.
+        drop(cmd);
+        let pid = child.id();
+        let (Ok(reader), Ok(writer)) = (master.try_clone(), master.try_clone()) else {
+            spawn::kill_group(pid);
+            let _ = child.wait();
+            return Answer::refused(Refusal::Internal);
+        };
+        drop(master);
+        let Ok(id) = login_id() else {
+            spawn::kill_group(pid);
+            let _ = child.wait();
+            return Answer::refused(Refusal::Internal);
+        };
+        let expires_at = now_ms() + self.cfg.login_ttl_ms;
+        let l = Arc::new(Login::new(
+            id.clone(),
+            hash.to_owned(),
+            uid,
+            cli,
+            expires_at,
+            pid,
+            std::fs::File::from(writer),
+        ));
+        if let Ok(mut m) = self.logins.lock() {
+            m.insert(id.clone(), Arc::clone(&l));
+        }
+        // PTY reads on a thread (blocking), handed to the pump.
+        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut f = std::fs::File::from(reader);
+            let mut buf = [0u8; 4096];
+            loop {
+                match f.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx
+                            .blocking_send(buf.get(..n).unwrap_or_default().to_vec())
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<i32>();
+        std::thread::spawn(move || {
+            use std::os::unix::process::ExitStatusExt;
+            let code = match child.wait() {
+                Ok(s) => s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)),
+                Err(_) => -1,
+            };
+            let _ = exit_tx.send(code);
+        });
+        let me = Arc::clone(self);
+        let pumped = Arc::clone(&l);
+        tokio::spawn(async move {
+            me.pump(pumped, rx, exit_rx, permit).await;
+        });
+        Answer {
+            login_id: Some(id),
+            expires_at: Some(expires_at),
+            ..Answer::ok()
+        }
+    }
+
+    async fn pump(
+        self: Arc<Self>,
+        l: Arc<Login>,
+        mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+        mut exit_rx: tokio::sync::oneshot::Receiver<i32>,
+        permit: admission::Permit,
+    ) {
+        let started = Instant::now();
+        let mut dec = Decoder::default();
+        let mut bytes = 0usize;
+        let expiry = tokio::time::Instant::now()
+            + Duration::from_millis(u64::try_from((l.expires_at - now_ms()).max(0)).unwrap_or(0));
+        let mut code: Option<i32> = None;
+        let mut drain_until: Option<tokio::time::Instant> = None;
+        let mut reader_open = true;
+        loop {
+            if !reader_open && code.is_some() {
+                break;
+            }
+            if drain_until.is_some_and(|d| tokio::time::Instant::now() >= d) {
+                break;
+            }
+            tokio::select! {
+                c = rx.recv(), if reader_open => match c {
+                    Some(b) => {
+                        bytes += b.len();
+                        dec.feed(&b);
+                        let (text, urls) = dec.take(false);
+                        l.output(&text, urls);
+                    }
+                    None => reader_open = false,
+                },
+                c = &mut exit_rx, if code.is_none() => {
+                    code = Some(c.unwrap_or(-1));
+                    l.reaped.store(true, std::sync::atomic::Ordering::SeqCst);
+                    // Read what is still in the PTY, briefly; a leftover process holding it is killed.
+                    drain_until = Some(tokio::time::Instant::now() + Duration::from_millis(300));
+                },
+                () = tokio::time::sleep(Duration::from_millis(100)), if dec.has_pending() => {
+                    let (text, urls) = dec.take(true);
+                    l.output(&text, urls);
+                },
+                () = tokio::time::sleep_until(expiry), if code.is_none() && !l.timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
+                    l.timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+                    spawn::kill_group(l.pid);
+                },
+                () = tokio::time::sleep(Duration::from_millis(50)), if drain_until.is_some() => {},
+            }
+        }
+        let (text, urls) = dec.take(true);
+        l.output(&text, urls);
+        if code.is_some() {
+            spawn::kill_leftovers(l.pid);
+        } else {
+            spawn::kill_group(l.pid);
+        }
+        let code = code.unwrap_or(-1);
+        let reason = l.exited(code);
+        drop(permit);
+        // The status the CLI itself reports now.
+        if l.cli == Cli::Agy && reason == cli_runner_proto::ExitReason::Done {
+            let mut k = self.known(l.uid, l.cli).unwrap_or_default();
+            k.state = "signed_in".into();
+            k.checked_at = Some(now_ms());
+            self.set_known(l.uid, l.cli, k);
+        } else if l.cli == Cli::Claude {
+            let _ = self.refresh(l.uid, l.cli).await;
+        }
+        let mut facts = self.facts(&l.owner, l.cli);
+        facts.login_id = None;
+        l.status(facts);
+        log(&l.owner, Some(l.cli), "login", Some(code), started, bytes);
+    }
+
+    async fn events(
+        &self,
+        w: &mut (impl AsyncWriteExt + Unpin),
+        hash: &str,
+        cap: &Capability,
+        req: &Request,
+    ) {
+        let Some(cli) = cap.cli else {
+            write_line(w, &Answer::refused(Refusal::BadRequest)).await;
+            return;
+        };
+        let Some(l) = self.find(hash, cli, req.login_id.as_deref()) else {
+            write_line(w, &Answer::refused(Refusal::NotFound)).await;
+            return;
+        };
+        if !write_line(w, &Answer::ok()).await {
+            return;
+        }
+        let mut tick = l.subscribe();
+        let first = l.attach(req.after);
+        for e in &first.events {
+            if !write_line(w, e).await {
+                return;
+            }
+        }
+        let mut cursor = first.cursor;
+        let mut done = first.done;
+        while !done {
+            if tick.changed().await.is_err() {
+                break;
+            }
+            let next = l.since(cursor);
+            for e in &next.events {
+                if !write_line(w, e).await {
+                    return;
+                }
+            }
+            cursor = next.cursor;
+            done = next.done;
+        }
+        write_line(w, &Event::End).await;
+    }
+
+    async fn logout(self: &Arc<Self>, hash: &str, cli: Cli) -> Answer {
+        if let Some(l) = self.live_login(hash, cli) {
+            l.cancel();
+        }
+        if let Some(uid) = self.uid_of(hash) {
+            self.cli_logout(uid, cli).await;
+            if home::remove_cli_home(&self.cfg.homes, uid, cli.as_str()).is_err() {
+                return Answer::refused(Refusal::Internal);
+            }
+            let mut k = self.known(uid, cli).unwrap_or_default();
+            k.state = "signed_out".into();
+            k.plan = None;
+            k.email = None;
+            k.checked_at = Some(now_ms());
+            self.set_known(uid, cli, k);
+        }
+        let mut f = self.facts(hash, cli);
+        if f.installed {
+            f.state = "signed_out".into();
+        }
+        Answer {
+            providers: Some(vec![f]),
+            ..Answer::ok()
+        }
+    }
+
+    /// The CLI's own logout, best effort (the home is deleted after it either way).
+    async fn cli_logout(&self, uid: u32, cli: Cli) {
+        let dir = home::cli_dir(&self.cfg.homes, uid, cli.as_str());
+        if !dir.is_dir() || !is_executable(&self.cfg.bin(cli)) {
+            return;
+        }
+        let Ok(_permit) = self.gate.admit(cli) else {
+            return;
+        };
+        match cli {
+            Cli::Claude => {
+                let _ = self
+                    .run_capture(cli, uid, &dir, &["auth", "logout"], LOGOUT_TIMEOUT)
+                    .await;
+            }
+            Cli::Agy => self.agy_logout(uid, &dir).await,
+            Cli::Freebuff => {}
+        }
+    }
+
+    /// ACP `initialize`, then `logout` (as T3 does). Only the JSON-RPC answers are read.
+    async fn agy_logout(&self, uid: u32, dir: &Path) {
+        let args: Vec<OsString> = vec![
+            "acp".into(),
+            "--gemini-dir".into(),
+            dir.as_os_str().to_owned(),
+            "--app-data-dir".into(),
+            "antigravity-acp".into(),
+        ];
+        let mut std_cmd = spawn::command(&self.cfg, Cli::Agy, uid, dir, &args, false);
+        std_cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let Ok(mut child) = tokio::process::Command::from(std_cmd)
+            .kill_on_drop(true)
+            .spawn()
+        else {
+            return;
+        };
+        let pid = child.id();
+        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return;
+        };
+        let talk = async {
+            let init = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}});
+            let out = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"logout","params":{}});
+            if !write_line(&mut stdin, &init).await || !write_line(&mut stdin, &out).await {
+                return;
+            }
+            let mut lines = BufReader::new(stdout.take(1024 * 1024)).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let id = serde_json::from_str::<serde_json::Value>(&line)
+                    .ok()
+                    .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64));
+                if id == Some(2) {
+                    break;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(LOGOUT_TIMEOUT, talk).await;
+        if let Some(pid) = pid {
+            spawn::kill_group(pid);
+        }
+        let _ = child.wait().await;
+        if let Some(pid) = pid {
+            spawn::kill_leftovers(pid);
+        }
+    }
+
+    async fn wipe(self: &Arc<Self>, hash: &str) -> Answer {
+        let mine: Vec<Arc<Login>> = self
+            .logins
+            .lock()
+            .map(|m| m.values().filter(|l| l.owner == hash).cloned().collect())
+            .unwrap_or_default();
+        for l in &mine {
+            l.cancel();
+        }
+        if let Some(uid) = self.uid_of(hash) {
+            for cli in Cli::ALL {
+                self.cli_logout(uid, cli).await;
+            }
+            if home::remove_account(&self.cfg.homes, uid).is_err() {
+                return Answer::refused(Refusal::Internal);
+            }
+        }
+        if let Ok(mut s) = self.state.lock() {
+            if s.retire(hash).is_err() {
+                return Answer::refused(Refusal::Internal);
+            }
+        }
+        Answer::ok()
+    }
+
+    /// Finished logins are kept for reattach until they expire, then forgotten.
+    fn purge_logins(&self) {
+        let now = now_ms();
+        if let Ok(mut m) = self.logins.lock() {
+            m.retain(|_, l| !l.is_finished() || l.expires_at > now);
+        }
+    }
+
+    /// Contract §9: an idle signed-in claude row is re-read every 30 minutes.
+    async fn recheck(self: &Arc<Self>) {
+        let due: Vec<(u32, Cli)> = match self.state.lock() {
+            Ok(s) => s
+                .signed_in()
+                .into_iter()
+                .filter(|(_, cli, at)| *cli == Cli::Claude && now_ms() - at > RECHECK_MS)
+                .map(|(u, c, _)| (u, c))
+                .collect(),
+            Err(_) => return,
+        };
+        for (uid, cli) in due {
+            let busy = self
+                .logins
+                .lock()
+                .map(|m| {
+                    m.values()
+                        .any(|l| l.uid == uid && l.cli == cli && !l.is_finished())
+                })
+                .unwrap_or(true);
+            if !busy {
+                let _ = self.refresh(uid, cli).await;
+            }
+        }
+    }
+}
+
+fn op_name(op: Op) -> &'static str {
+    match op {
+        Op::Status => "status",
+        Op::Refresh => "refresh",
+        Op::Login => "login",
+        Op::Events => "events",
+        Op::Input => "input",
+        Op::Resize => "resize",
+        Op::Cancel => "cancel",
+        Op::Logout => "logout",
+        Op::Wipe => "wipe",
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_status_reads_only_its_three_fields() {
+        let k = parse_claude_status(
+            Some(0),
+            br#"{"loggedIn":true,"authMethod":"claude.ai","email":"s@example.com","subscriptionType":"max","orgId":"x"}"#,
+        );
+        assert_eq!(k.state, "signed_in");
+        assert_eq!(k.email.as_deref(), Some("s@example.com"));
+        assert_eq!(k.plan.as_deref(), Some("Max"));
+        assert_eq!(
+            parse_claude_status(Some(1), br#"{"loggedIn":false}"#).state,
+            "signed_out"
+        );
+        assert_eq!(
+            parse_claude_status(Some(1), b"Not logged in").state,
+            "signed_out"
+        );
+        assert_eq!(
+            parse_claude_status(Some(0), b"???").state,
+            "needs_attention"
+        );
+        assert_eq!(
+            parse_version(b"2.1.40 (Claude Code)\n").as_deref(),
+            Some("2.1.40")
+        );
+        assert_eq!(parse_version(b"agy v1.4.2").as_deref(), Some("1.4.2"));
+        assert_eq!(parse_version(b"nothing"), None);
+    }
+}

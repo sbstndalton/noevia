@@ -162,6 +162,8 @@ code-verify = { path = "../../crates/code-verify" }
 role-engine = { path = "../../crates/role-engine" }
 server-auth = { path = "../../crates/server-auth" }
 server-account = { path = "../../crates/server-account" }
+# Subscription sign-in slice 1: the runner protocol (cli_provider_routes.rs).
+cli-runner-proto = { path = "../../crates/cli-runner-proto" }
 url = "2.5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 # Agents S1 (agents_runner.rs, agents_routes.rs; NOEVIA_AGENTS_FEED): the feed/run/audit store.
@@ -189,6 +191,8 @@ egress-issuer = { path = "../../crates/egress-issuer", features = ["testing"] }
 rustls = { version = "=0.23.45", default-features = false, features = ["std", "ring", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 tenant-assertion = { path = "../../crates/tenant-assertion" }
+# tests/cli_providers.rs: the real runner in process, with its fake CLIs.
+cli-runner = { path = "../cli-runner" }
 tempfile = "3"
 http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1", features = ["http1", "client", "server"] }
