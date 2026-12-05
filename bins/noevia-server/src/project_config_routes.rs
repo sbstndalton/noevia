@@ -121,13 +121,29 @@ async fn run_config(work: Config) -> Response<Body> {
     // The engine's word on the model the patch names (a model of another provider is never judged,
     // but that is known only with the stored project, so the listing is read for any named model).
     let named = if over { None } else { model_of(&bytes) };
-    let labels = match (&named, app.config.rust_stats.as_ref()) {
-        (Some(model), Some(engine)) => match engine.listing().await {
-            server_stats::compose::Read::Done { ok: true, body } => {
-                crate::model_kind::labels_of(&body, model)
-            }
-            _ => None,
-        },
+    // #3516: the named model's kind from its metadata (its listing row, else its service
+    // assignment or the installed list's last answer), never its name.
+    let kind = match (&named, app.config.rust_stats.as_ref()) {
+        (Some(model), Some(engine)) => {
+            let listing = engine.listing().await;
+            let sizing = Arc::clone(&app.config.sizing);
+            let sources = crate::model_header_kind::SidecarSources::from_app(&app);
+            let model = model.clone();
+            tokio::task::spawn_blocking(move || {
+                let rows = crate::model_state_routes::data_rows(&listing).unwrap_or(&[]);
+                let kinds = crate::model_state_routes::RowKinds::read(&sizing, &sources, rows);
+                match rows
+                    .iter()
+                    .find(|r| crate::model_state_routes::id_of(r).as_deref() == Some(&model))
+                {
+                    Some(row) => Some(kinds.kind(row, None)),
+                    None => kinds.kind_by_name(&model),
+                }
+            })
+            .await
+            .ok()
+            .flatten()
+        }
         _ => None,
     };
     let roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
@@ -151,7 +167,8 @@ async fn run_config(work: Config) -> Response<Body> {
             .unwrap_or_else(|| "default".into());
         let known = |id: &str| provider_registered(&data_dir, &user, id, ai_providers);
         let chat = |name: &str| {
-            crate::model_kind::is_chat_generation_model(&roles, name, labels.as_deref())
+            kind.is_none_or(|k| k.is_chat_capable())
+                && crate::model_kind::is_chat_generation_model(&roles, name, None)
         };
         let env = server_projects::config::Env {
             catalogue: catalogue.as_ref(),
