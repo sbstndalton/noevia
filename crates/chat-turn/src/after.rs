@@ -6,8 +6,9 @@
 //! this turn carried (`transcripts.appendIfLast`, the Rust store); when the store did not take it
 //! (no user message to follow, or a failure), the partial file keeps it, unmarked, as the only
 //! copy. A detached turn (noevia-rs#918: its client asked the front to keep the reply) that ran to
-//! its end is appended the same way, as the finished reply, not marked interrupted. Otherwise the
-//! partial is cleared. A chat deleted while the turn ran has its state removed.
+//! its end is appended the same way, as the finished reply, not marked interrupted; one ended by an
+//! explicit Stop (noevia-rs#974) keeps its reply so far marked `stopped`, as the client marks a reply it
+//! stopped itself. Otherwise the partial is cleared. A chat deleted while the turn ran has its state removed.
 
 use js_json::JValue;
 
@@ -44,6 +45,9 @@ pub enum Client {
     /// The client asked the front to keep the reply (noevia-rs#918): the finished reply when the turn ended on
     /// `done`, else the reply so far marked interrupted, as for [`Client::Left`].
     Detached { done: bool },
+    /// The client stopped its kept detached turn (`POST /api/chat/stop`, noevia-rs#974): the reply so far marked
+    /// `stopped`, not interrupted (the shape the web client saves for its own Stop).
+    Stopped,
 }
 
 /// The record and what it saw.
@@ -88,6 +92,10 @@ impl Saving {
         if client != Client::Stayed {
             let entry = match client {
                 Client::Detached { done: true } => self.record.assistant_entry(),
+                Client::Stopped => self
+                    .record
+                    .stopped_entry()
+                    .or_else(|| self.record.assistant_entry()),
                 _ => self
                     .record
                     .partial_entry()
@@ -186,5 +194,52 @@ mod tests {
         assert_eq!(finished.get("interrupted"), &JValue::Undefined);
         let left = kept(Client::Left, false);
         assert_eq!(left.get("interrupted"), &JValue::Bool(true));
+        assert_eq!(left.get("stopped"), &JValue::Undefined);
+        assert_eq!(failed.get("stopped"), &JValue::Undefined);
+    }
+
+    /// noevia-rs#974: a kept turn ended by `POST /api/chat/stop` keeps its reply so far marked `stopped`, never
+    /// `interrupted`; one whose client only left keeps it interrupted.
+    #[test]
+    fn an_explicit_stop_keeps_the_reply_so_far_as_stopped() {
+        let stopped = kept(Client::Stopped, false);
+        assert_eq!(stopped.get("content").as_str(), Some("QA partial words"));
+        assert_eq!(stopped.get("stopped"), &JValue::Bool(true));
+        assert_eq!(stopped.get("interrupted"), &JValue::Undefined);
+        let left = kept(Client::Left, false);
+        assert_eq!(left.get("content").as_str(), Some("QA partial words"));
+        assert_eq!(left.get("interrupted"), &JValue::Bool(true));
+        assert_eq!(left.get("stopped"), &JValue::Undefined);
+    }
+
+    /// noevia-rs#974: stopped before any answer, the thinking is kept under the Stopped placeholder, as for an
+    /// interrupted reply.
+    #[test]
+    fn an_explicit_stop_before_the_answer_keeps_the_thinking() {
+        let mut saving = Saving::new(TurnRecord::at(1));
+        let thinking = JValue::obj([
+            ("type", JValue::from("reasoning")),
+            ("text", JValue::from("QA thinking")),
+        ]);
+        saving.observe(&thinking, false);
+        let store = Store::default();
+        saving.finish(
+            &store,
+            Some("qa-chat"),
+            true,
+            "QA message",
+            Client::Stopped,
+            1,
+        );
+        let appended = store.appended.borrow();
+        let entry = &appended[0];
+        assert_eq!(entry.get("content").as_str(), Some(""));
+        assert_eq!(
+            entry.get("model").as_str(),
+            Some(crate::record::STOPPED_SENDER)
+        );
+        assert_eq!(entry.get("reasoning").as_str(), Some("QA thinking"));
+        assert_eq!(entry.get("stopped"), &JValue::Bool(true));
+        assert_eq!(entry.get("interrupted"), &JValue::Undefined);
     }
 }

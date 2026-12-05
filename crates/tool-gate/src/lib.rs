@@ -32,6 +32,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod intent;
 pub mod re;
 
 use prompt_framing::js::{is_js_space, trim, units};
@@ -160,6 +161,7 @@ pub struct Patterns {
     search: Re,
     diary: Re,
     diary_word: Re,
+    diary_follow: Re,
     iso: Re,
     named: Re,
     drive: Re,
@@ -230,6 +232,91 @@ impl Patterns {
             first_letters,
         );
         let diary_word = Re::new(bounded(vec![lit("diary"), lit("journal")]), first_letters);
+        // noevia-rs#920: a follow-up that asks for Diary content without naming the Diary ("And what
+        // did I write the time before that?", "What about the week before?", "List the dates you
+        // found"). It only forces a read where a Diary tool is already offered (a Diary chat or a
+        // carried Diary), and the client never sends the earlier turns' Diary reads back (#1700), so
+        // without a read the model answers from its own earlier prose.
+        // /\b(did\s+I\s+(?:write|note|log|record)|what\s+I\s+(?:wrote|noted|logged|recorded)
+        //   |(?:time|entry|entries|day|week|month|one)\s+before|(?:previous|earlier|older|prior)\s+(?:entry|entries|one|day|week)
+        //   |(?:list|which|what)\s+(?:the\s+)?dates|summari[sz]e\s+(?:both|them|those|these|that\s+day|the\s+entries)
+        //   |(?:both|all)\s+(?:entries|days))\b/i
+        let diary_follow = Re::new(
+            bounded(vec![
+                // Writing verbs only: "what did I say / mention earlier in this chat?" asks about the chat.
+                P::Cat(vec![
+                    words("did I"),
+                    ws1(),
+                    P::Alt(vec![lit("write"), lit("note"), lit("log"), lit("record")]),
+                ]),
+                P::Cat(vec![
+                    words("what I"),
+                    ws1(),
+                    P::Alt(vec![
+                        lit("wrote"),
+                        lit("noted"),
+                        lit("logged"),
+                        lit("recorded"),
+                    ]),
+                ]),
+                P::Cat(vec![
+                    P::Alt(vec![
+                        lit("time"),
+                        lit("entry"),
+                        lit("entries"),
+                        lit("day"),
+                        lit("week"),
+                        lit("month"),
+                        lit("one"),
+                    ]),
+                    ws1(),
+                    lit("before"),
+                ]),
+                P::Cat(vec![
+                    P::Alt(vec![
+                        lit("previous"),
+                        lit("earlier"),
+                        lit("older"),
+                        lit("prior"),
+                    ]),
+                    ws1(),
+                    P::Alt(vec![
+                        lit("entry"),
+                        lit("entries"),
+                        lit("one"),
+                        lit("day"),
+                        lit("week"),
+                    ]),
+                ]),
+                P::Cat(vec![
+                    P::Alt(vec![lit("list"), lit("which"), lit("what")]),
+                    ws1(),
+                    P::Opt(Box::new(P::Cat(vec![lit("the"), ws1()]))),
+                    lit("dates"),
+                ]),
+                // PB44 r2 Q3 "Summarise both in one sentence.": the entries, not the last reply's wording.
+                P::Cat(vec![
+                    lit("summari"),
+                    P::Alt(vec![lit("s"), lit("z")]),
+                    lit("e"),
+                    ws1(),
+                    P::Alt(vec![
+                        lit("both"),
+                        lit("them"),
+                        lit("those"),
+                        lit("these"),
+                        words("that day"),
+                        words("the entries"),
+                    ]),
+                ]),
+                P::Cat(vec![
+                    P::Alt(vec![lit("both"), lit("all")]),
+                    ws1(),
+                    P::Alt(vec![lit("entries"), lit("days")]),
+                ]),
+            ]),
+            first_letters,
+        );
         // /\b(20\d{2})-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?\b/
         let iso = Re::new(
             P::Cat(vec![
@@ -354,6 +441,7 @@ impl Patterns {
             search,
             diary,
             diary_word,
+            diary_follow,
             iso,
             named,
             drive,
@@ -809,7 +897,16 @@ pub fn rule(
     if pats.url.test(message, work)? {
         kinds.push("url");
     }
-    if pats.diary.test(message, work)? || pats.diary_word.test(message, work)? {
+    // noevia-rs#933: a request for new writing names the Diary, a journal or a date only as its topic
+    // or a tag, unless it also says the Diary is the user's own ("a poem about what I wrote in my diary").
+    let mine = pats.diary.test(message, work)?;
+    work.charge(message.len())?;
+    let creative = !mine && intent::creative_request(message);
+    if !creative
+        && (mine
+            || pats.diary_word.test(message, work)?
+            || pats.diary_follow.test(message, work)?)
+    {
         kinds.push("diary");
     }
     if pats.search.test(message, work)? {
@@ -819,7 +916,7 @@ pub fn rule(
         Some(c) => group(&c, 1).is_some() || group(&c, 3).is_some() || group(&c, 4).is_some(),
         None => false,
     };
-    if pats.iso.test(message, work)? || named_date {
+    if !creative && (pats.iso.test(message, work)? || named_date) {
         kinds.push("diary");
     }
     if pats.drive.test(message, work)? {

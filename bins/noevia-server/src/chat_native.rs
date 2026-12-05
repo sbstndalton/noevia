@@ -1009,7 +1009,13 @@ async fn drive_prepared(
     // noevia-rs#918: a detached turn's client left only by an explicit Stop (chat_detach.rs); otherwise the front
     // keeps its finished reply, whether or not the client is still there.
     let client = if left {
-        chat_turn::after::Client::Left
+        // noevia-rs#974: an explicit Stop keeps the reply so far as the client's own Stop does (`stopped`), not as
+        // interrupted.
+        if detach.as_ref().is_some_and(|d| d.stopped()) {
+            chat_turn::after::Client::Stopped
+        } else {
+            chat_turn::after::Client::Left
+        }
     } else if detach.is_some() {
         // Review m5: a detached turn that did not end on `done` keeps its reply so far, marked interrupted.
         chat_turn::after::Client::Detached {
