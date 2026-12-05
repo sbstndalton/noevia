@@ -6,6 +6,8 @@ pub mod account_routes;
 pub mod admin_user_routes;
 pub mod agents_routes;
 pub mod agents_runner;
+#[cfg(feature = "rust-storage-reads")]
+pub mod ai_machines_routes;
 pub mod approval_registry;
 pub mod approval_revocation;
 pub mod auto_roles_routes;
@@ -145,6 +147,8 @@ pub mod model_kind;
 pub mod model_maint;
 pub mod model_manager_routes;
 pub mod model_manager_scan;
+#[cfg(feature = "rust-storage-reads")]
+pub mod model_prefs_routes;
 pub mod model_pull_post;
 pub mod model_pull_routes;
 pub mod model_routes;

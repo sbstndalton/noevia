@@ -177,6 +177,10 @@ pub(crate) const PROVIDER_ONE: &str = "/api/providers/{id}";
 pub(crate) const PROVIDER_SLOTS: &str = "/api/providers/slots";
 pub(crate) const PROVIDER_SLOT_ONE: &str = "/api/providers/slots/{slot}";
 pub(crate) const PROVIDER_SLOTS_STATUS: &str = "/api/providers/slots/status";
+/// Plan 2026-12-02 §7.5 and §7.4, reached through [`Native::Providers`]: one model's choices
+/// (model_prefs_routes.rs) and the members' machine names (ai_machines_routes.rs).
+pub(crate) const PROVIDER_MODEL_ONE: &str = "/api/providers/{id}/models/{modelId}";
+pub(crate) const AI_MACHINES: &str = "/api/ai/machines";
 
 /// The routes [`Native::McpCredentials`] implements (sbstndalton/noevia#2202; routes.toml gives
 /// Rust exactly the methods mcp_routes.rs answers).
@@ -479,6 +483,8 @@ fn compiled(route: &Route) -> bool {
             PROVIDER_SLOTS,
             PROVIDER_SLOT_ONE,
             PROVIDER_SLOTS_STATUS,
+            PROVIDER_MODEL_ONE,
+            AI_MACHINES,
         ]
         .contains(&route.path)
             || cfg!(feature = "rust-storage-reads"))
@@ -556,6 +562,8 @@ pub fn native_for(route: &Route) -> Option<Native> {
         | PROVIDER_SLOTS
         | PROVIDER_SLOT_ONE
         | PROVIDER_SLOTS_STATUS
+        | PROVIDER_MODEL_ONE
+        | AI_MACHINES
             if auth =>
         {
             return Some(Native::Providers)

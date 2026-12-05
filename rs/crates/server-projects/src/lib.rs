@@ -99,6 +99,7 @@ pub mod outbox;
 pub mod partial;
 pub mod project_documents;
 pub mod project_storage;
+pub mod provider_model_prefs;
 pub mod provider_rows;
 pub mod research_jobs;
 pub mod research_report;

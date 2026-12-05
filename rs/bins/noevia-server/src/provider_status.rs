@@ -11,7 +11,7 @@ use crate::provider_routes::{self, ViewRow};
 use crate::provider_test_routes::{self, or_empty, probe_models_endpoint, ProbeModelsError};
 use crate::App;
 use js_json::JValue;
-use server_projects::provider_rows;
+use server_projects::{provider_model_prefs, provider_rows};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +24,8 @@ static POLLER_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub struct ModelStatus {
     pub id: String,
     pub kind: &'static str,
+    /// Plan 7.2: the engine reported that this model failed to load; the plain sentence why.
+    pub failed_reason: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,10 +45,15 @@ impl CachedStatus {
             .models
             .iter()
             .map(|m| {
-                JValue::obj([
+                let mut fields = vec![
                     ("id", JValue::Str(m.id.clone())),
                     ("kind", JValue::Str(m.kind.into())),
-                ])
+                ];
+                if let Some(reason) = &m.failed_reason {
+                    fields.push(("failed", JValue::Bool(true)));
+                    fields.push(("failedReason", JValue::Str(reason.clone())));
+                }
+                JValue::obj(fields)
             })
             .collect();
         let mut items = vec![
@@ -138,12 +145,59 @@ pub(crate) fn extract_models(body: &JValue, is_engine: bool) -> Vec<ModelStatus>
             non_engine_model_kind(item)
         };
         seen.push(id.clone());
-        out.push(ModelStatus { id, kind });
+        let failed_reason = load_failure(item);
+        out.push(ModelStatus {
+            id,
+            kind,
+            failed_reason,
+        });
         if out.len() >= provider_test_routes::MODELS_MAX {
             break;
         }
     }
     out
+}
+
+/// Plan 7.2: the engine's own load state for one listed model. A router-mode engine lists each
+/// model with `status: {value, failed, exit_code}`; `failed` set means its last load ended with the
+/// child process gone. The answer is one plain sentence (never the engine's log text), or none.
+fn load_failure(item: &JValue) -> Option<String> {
+    let status = item.get("status");
+    if !status.get("failed").truthy() {
+        return None;
+    }
+    Some(match status.get("exit_code").as_num() {
+        Some(code) if code.is_finite() && code.fract() == 0.0 && code.abs() < 1e9 => {
+            format!("The engine stopped while loading it (exit code {code}).")
+        }
+        _ => "The engine could not load it.".to_owned(),
+    })
+}
+
+/// Plan 7.5: the stored per-model choices of one row (its map in the model-prefs store,
+/// `{<model id>: {hidden?, favourite?}}`, never a field of the row itself) on each model of a status
+/// entry, both always present (false when unset).
+pub(crate) fn with_model_prefs(entry: JValue, prefs: &JValue) -> JValue {
+    let JValue::Obj(mut items) = entry else {
+        return entry;
+    };
+    for (key, value) in &mut items {
+        if key != "models" {
+            continue;
+        }
+        let JValue::Arr(models) = value else { continue };
+        for model in models.iter_mut() {
+            let id = or_empty(model.get("id"));
+            let pref = prefs.get(&id);
+            if let JValue::Obj(fields) = model {
+                for flag in ["hidden", "favourite"] {
+                    let on = matches!(pref.get(flag), JValue::Bool(true));
+                    fields.push((flag.to_owned(), JValue::Bool(on)));
+                }
+            }
+        }
+    }
+    JValue::Obj(items)
 }
 
 /// An upstream-reported version, as shown to the UI: control characters dropped, trimmed, and at
@@ -275,11 +329,17 @@ pub async fn status_for_caller(
                 !provider_routes::is_chatgpt(&r.raw) || (chatgpt && !provider_routes::is_shared(r))
             })
             .collect::<Vec<_>>();
-        (dep.id, list)
+        // Plan 7.5: the choices, from their own files (never the key files): the shared store for
+        // shared rows and the default row, the account's for its private rows.
+        let shared_prefs = provider_model_prefs::read_shared(&data_dir);
+        let user_prefs = server_projects::store::user_dir(&data_dir, &user_owned)
+            .map(|dir| provider_model_prefs::read_user(&dir))
+            .unwrap_or_default();
+        (dep.id, list, shared_prefs, user_prefs)
     })
     .await;
 
-    let Ok((default_id, rows)) = rows else {
+    let Ok((default_id, rows, shared_prefs, user_prefs)) = rows else {
         return JValue::obj([("providers", JValue::Arr(Vec::new()))]);
     };
 
@@ -310,14 +370,19 @@ pub async fn status_for_caller(
         }
         let shared = is_default || provider_routes::is_shared(&row);
         let owner_key = if shared { None } else { Some(user) };
+        let prefs = if is_default || row.from_shared_file {
+            provider_model_prefs::for_provider(&shared_prefs, &id)
+        } else {
+            provider_model_prefs::for_provider(&user_prefs, &id)
+        };
         if let Some(cached) = app.provider_status.get(owner_key, &id) {
-            out.push(cached.to_json());
+            out.push(with_model_prefs(cached.to_json(), prefs));
             continue;
         }
         let owner_admin = if shared { true } else { admin };
         let probed = probe_row(app, Some(user), owner_admin, &row, is_default).await;
         app.provider_status.insert(owner_key, &id, probed.clone());
-        out.push(probed.to_json());
+        out.push(with_model_prefs(probed.to_json(), prefs));
     }
     JValue::obj([("providers", JValue::Arr(out))])
 }
