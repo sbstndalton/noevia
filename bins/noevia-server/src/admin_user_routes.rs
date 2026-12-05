@@ -265,12 +265,17 @@ pub async fn cleanup(app: &Arc<App>, data_dir: &std::path::Path, id: &str) -> Le
             diary.sidecar().delete_tenant(id, SIDECAR_DEADLINE).await;
         }
     };
-    let (folder, (), (), (), ()) = tokio::join!(folder, drive, mcp, chatgpt, diary);
+    // Subscription sign-in slice 1: the account's CLI sign-ins and homes (the runner's `wipe`).
+    let cli = async {
+        if app.config.cli_runner.is_some() {
+            retry(|| crate::cli_provider_routes::wipe(app, id)).await;
+        }
+    };
+    let (folder, (), (), (), (), ()) = tokio::join!(folder, drive, mcp, chatgpt, diary, cli);
     Left { folder: !folder }
 }
 
 /// Asks again (twice more, after 200 ms and 1 s) when a broker could not do it.
-#[cfg(any(feature = "rust-storage-reads", feature = "rust-chatgpt-status"))]
 async fn retry<F, Fut, E>(mut call: F)
 where
     F: FnMut() -> Fut,
