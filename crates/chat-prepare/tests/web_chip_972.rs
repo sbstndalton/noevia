@@ -119,9 +119,10 @@ fn chip_off_never_offers_a_user_servers_web_tools() {
 }
 
 #[test]
-fn an_older_client_without_the_pick_is_chip_off_too() {
+fn a_missing_chip_keeps_todays_behaviour() {
+    // An older client that sends no `webChip`: the native offer keeps the #924 reading (unchanged).
     let t = offered("manual", WEB_Q, None);
-    assert!(!has(&t, "web_search") && !has(&t, "fetch_url"), "{t:?}");
+    assert!(has(&t, "web_search") && has(&t, "fetch_url"), "{t:?}");
 }
 
 #[test]
@@ -138,4 +139,25 @@ fn an_explicit_mention_of_the_tool_still_offers_it_with_the_chip_off() {
     let t = offered("manual", "QA 972 please use @fetch_url on the page", Some(false));
     assert!(has(&t, "fetch_url"), "{t:?}");
     assert!(!has(&t, "web_search"), "only the mentioned tool: {t:?}");
+}
+
+#[test]
+fn the_list_matches_the_tool_not_its_spelling_or_server() {
+    use chat_prepare::tools_mode::is_web_egress_tool;
+    for name in [
+        "web_search",
+        "Web-Search",
+        "webSearch",
+        "fetch_url",
+        "fetchUrl",
+        "fetch",
+        "browse",
+        "brave_web_search",
+        "firecrawl_scrape",
+    ] {
+        assert!(is_web_egress_tool(name), "{name}");
+    }
+    for name in ["qa_972_notes", "get_current_time", "project_search", "fetcher_stats"] {
+        assert!(!is_web_egress_tool(name), "{name}");
+    }
 }
