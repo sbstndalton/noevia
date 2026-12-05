@@ -267,27 +267,6 @@ fn json_call(t: &str) -> Shape {
     }
 }
 
-/// `name(`: a call written as a function call (a name of at most [`MAX_DELIMITER`] bytes).
-fn fn_call(t: &str) -> Shape {
-    let b = t.as_bytes();
-    if !b
-        .first()
-        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
-    {
-        return Shape::No;
-    }
-    match b
-        .iter()
-        .take(MAX_DELIMITER + 1)
-        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')))
-    {
-        Some(b'(') => Shape::Whole(0),
-        Some(_) => Shape::No,
-        None if b.len() > MAX_DELIMITER => Shape::No,
-        None => Shape::Open,
-    }
-}
-
 /// The count of leading spaces and tabs in `b`, read up to one past [`MAX_DELIMITER`].
 fn blanks(b: &[u8]) -> usize {
     b.iter()
