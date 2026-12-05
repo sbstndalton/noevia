@@ -575,6 +575,7 @@ name = "chat-turn"
 version = "0.1.0"
 dependencies = [
  "chat-egress",
+ "chat-template-caps",
  "context-fit",
  "js-json",
  "prompt-framing",

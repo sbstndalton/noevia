@@ -2000,6 +2000,15 @@ impl Host for FrontHost {
         r.is_none_or(|(s, v)| s != 200 || v.get("allowed") != &JValue::Bool(false))
     }
 
+    /// noevia-rs#948: this machine's engine's template, read by the front; a turn whose engine core answers for has
+    /// no template here, and its check goes by structure alone.
+    async fn tool_call_markers(&self, model: &str) -> Vec<String> {
+        if !self.engine_native() {
+            return Vec::new();
+        }
+        crate::chat_tool_move_native::markers(self.app.config.maint.router.as_ref(), model).await
+    }
+
     async fn request(&self, request: &EngineRequest) -> Result<Answer<EngineBody>, String> {
         self.end_hold();
         let answer = with_lease_renewal(

@@ -43,12 +43,26 @@
 //! client never parses it and reports that the connection ended. Such an event is checked as it
 //! streams, with the same fixed state, so whether it completes the turn is known when it ends,
 //! whatever its key order.
+//!
+//! noevia-rs#948: every turn's answer text passes the tool-call check here, the one place both a
+//! Core-relayed turn and a native one reach the client (and so what the client saves). A `delta` event's
+//! text goes through chat-template-caps' `markup::Guard` by structure (this wire knows no template): a
+//! tail that may still become a call is held to the next `delta`, and from a call on, nothing more of
+//! that step's answer goes out. A step ends at the next `preamble`, `tool`, `tool_pending`,
+//! `tool_result`, `paused`, `done` or `error` event, which first lets out what was held; a `preamble`'s
+//! own text is cut at a call the same way. When a step that ends the turn (`done`) had its answer cut
+//! and showed nothing, the reply gets the final-answer fallback note instead of an empty answer. Only
+//! `delta` and `preamble` lines of at most 64 KiB are parsed (any other event is only recognised by its
+//! leading `type`, with no copy), so the check stays within the holdback budget's bounds; a longer one, or a
+//! line that streams past the hold, goes out as it comes.
 use axum::{
     body::Body,
     http::{header, HeaderMap, HeaderValue, Response},
 };
 use bytes::Bytes;
+use chat_template_caps::markup::Guard;
 use http_body::{Body as HttpBody, Frame};
+use js_json::{wtf16, JValue};
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -966,6 +980,153 @@ pub struct EventWire {
     /// The event streaming through, checked as it goes.
     json: Json,
     done: bool,
+    /// noevia-rs#948: the current step's answer text through the tool-call check (module docs).
+    markup: Markup,
+}
+
+/// The longest `delta` or `preamble` line the check parses; a longer one goes out unchecked, so the check never
+/// holds a copy the holdback budget does not cover beyond this.
+const MAX_CHECKED_LINE: usize = 64 * 1024;
+
+/// The events that end a step's answer text (module docs).
+const STEP_ENDS: [&str; 7] = [
+    "preamble",
+    "tool",
+    "tool_pending",
+    "tool_result",
+    "paused",
+    "done",
+    "error",
+];
+
+/// noevia-rs#948: one step's answer text through the tool-call check (module docs).
+#[derive(Default)]
+struct Markup {
+    guard: Guard,
+    /// A call was cut in this step.
+    cut: bool,
+}
+
+/// An event's `type`, read from the start of its line (`{"type":"…"`, as every turn writes it).
+fn event_type(line: &[u8]) -> Option<&str> {
+    let rest = line.strip_prefix(b"{\"type\":\"")?;
+    let end = rest.iter().position(|b| *b == b'"')?;
+    std::str::from_utf8(rest.get(..end)?).ok()
+}
+
+/// `data: <the event>\n\n`.
+fn event_frame(event: &JValue) -> Option<Bytes> {
+    Some(Bytes::from(format!(
+        "data: {}\n\n",
+        wtf16::stringify(event)?
+    )))
+}
+
+/// The event with its `text` replaced.
+fn with_text(event: JValue, text: String) -> Option<Bytes> {
+    let JValue::Obj(mut items) = event else {
+        return None;
+    };
+    wtf16::set(&mut items, "text", JValue::Str(text));
+    event_frame(&JValue::Obj(items))
+}
+
+fn delta_frame(text: String) -> Option<Bytes> {
+    event_frame(&JValue::Obj(vec![
+        ("type".to_owned(), JValue::Str("delta".to_owned())),
+        ("text".to_owned(), JValue::Str(text)),
+    ]))
+}
+
+/// What the check makes of one event line.
+enum Marked {
+    /// It goes out as it is.
+    Same,
+    /// These frames go out first, then the line as it is.
+    Before(Vec<Bytes>),
+    /// These frames go out instead of the line.
+    Instead(Vec<Bytes>),
+}
+
+impl Marked {
+    fn from(before: Vec<Bytes>) -> Marked {
+        if before.is_empty() {
+            Marked::Same
+        } else {
+            Marked::Before(before)
+        }
+    }
+}
+
+impl Markup {
+    /// The check of the event `line`. Only a `delta` or `preamble` of at most [`MAX_CHECKED_LINE`] bytes is
+    /// parsed (its text is read); any other step end only ends the step, and nothing of the line is copied.
+    fn check(&mut self, line: &[u8]) -> Marked {
+        let Some(kind) = event_type(line) else {
+            return Marked::Same;
+        };
+        let texted = kind == "delta" || kind == "preamble";
+        if !texted && !STEP_ENDS.contains(&kind) {
+            return Marked::Same;
+        }
+        if !texted || line.len() > MAX_CHECKED_LINE {
+            return if kind == "delta" {
+                Marked::Same
+            } else {
+                Marked::from(self.end_step(kind == "done"))
+            };
+        }
+        let Some(event) = std::str::from_utf8(line)
+            .ok()
+            .and_then(|l| wtf16::parse(l).ok())
+        else {
+            return Marked::Same;
+        };
+        let Some(text) = event.get("text").as_str().map(str::to_owned) else {
+            return if kind == "delta" {
+                Marked::Same
+            } else {
+                Marked::from(self.end_step(false))
+            };
+        };
+        if kind == "delta" {
+            let shown = self.guard.push(&text);
+            self.cut |= self.guard.cut();
+            if shown == text {
+                return Marked::Same;
+            }
+            return Marked::Instead(if shown.is_empty() {
+                Vec::new()
+            } else {
+                with_text(event, shown).into_iter().collect()
+            });
+        }
+        // A preamble is answer text the turn moved to narration: a call in it is cut the same way.
+        let mut out = self.end_step(false);
+        let mut g = Guard::default();
+        let mut kept = g.push(&text);
+        kept.push_str(&g.finish());
+        if kept == text {
+            return Marked::from(out);
+        }
+        out.extend(with_text(event, kept));
+        Marked::Instead(out)
+    }
+
+    /// The step ends: what was held goes out, and a cut step that ends the turn with nothing shown gets the
+    /// fallback note.
+    fn end_step(&mut self, ends_turn: bool) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        let tail = self.guard.finish();
+        if !tail.is_empty() {
+            out.extend(delta_frame(tail));
+        }
+        if ends_turn && self.cut && self.guard.shown().trim().is_empty() {
+            out.extend(delta_frame(chat_turn::helpers::fallback_text::<&str>(&[])));
+        }
+        *self = Markup::default();
+        out
+    }
 }
 
 impl EventWire {
@@ -989,6 +1150,7 @@ impl EventWire {
                 bytes: 0,
             }),
             done: false,
+            markup: Markup::default(),
         }
     }
 
@@ -1031,6 +1193,20 @@ impl EventWire {
                     return false;
                 };
                 self.complete |= completes;
+                match self.markup.check(&line) {
+                    Marked::Same => {}
+                    Marked::Before(frames) => {
+                        for f in frames {
+                            self.send(f);
+                        }
+                    }
+                    Marked::Instead(frames) => {
+                        for f in frames {
+                            self.send(f);
+                        }
+                        return true;
+                    }
+                }
                 // One reserved copy of the frame; when the budget cannot cover it, the line itself
                 // between its frame's two static ends (no copy at all).
                 let len = line.len() + 8;
@@ -1087,7 +1263,23 @@ impl EventWire {
                         return false;
                     };
                     self.complete |= completes;
-                    self.send(frame);
+                    let checked = frame
+                        .get(6..frame.len().saturating_sub(2))
+                        .map_or(Marked::Same, |l| self.markup.check(l));
+                    match checked {
+                        Marked::Same => self.send(frame),
+                        Marked::Before(frames) => {
+                            for f in frames {
+                                self.send(f);
+                            }
+                            self.send(frame);
+                        }
+                        Marked::Instead(frames) => {
+                            for f in frames {
+                                self.send(f);
+                            }
+                        }
+                    }
                     return true;
                 }
                 // The held start and the line's end, checked where they are.
