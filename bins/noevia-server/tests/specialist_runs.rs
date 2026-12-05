@@ -308,6 +308,11 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(&[]).await
+}
+
+/// [`rig`] with more environment.
+async fn rig_with(extra: &[(&'static str, &str)]) -> Rig {
     let engine = mock_engine().await;
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
@@ -341,6 +346,10 @@ async fn rig() -> Rig {
         ("NOEVIA_RUST_TURN_FENCE", "1".to_string()),
         ("NOEVIA_RUST_CHAT_FENCE", "1".to_string()),
     ]);
+    let mut env = env;
+    for &(k, v) in extra {
+        env.insert(k, v.to_owned());
+    }
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     {
         use server_account::feature_context::{
@@ -361,7 +370,7 @@ async fn rig() -> Rig {
             })
             .unwrap();
         let facts = BootFacts {
-            env: [None; 23],
+            env: app.config.feature_context_env,
             restart: [false, false],
             browser: BrowserFact::Available,
             code: false,
@@ -2105,4 +2114,114 @@ async fn resume_client_disconnect_mid_decide_rolls_back_and_allows_retry() {
     let all = parse_sse(&sse.body);
     assert!(all.iter().any(|(_, v)| v["type"] == "TOOL_CALL_RESULT"));
     assert_eq!(all.last().unwrap().1["type"], "RUN_FINISHED");
+}
+
+/// noevia-web#337: the account's home directory in the rig, with Automatic roles saved and routing mode `setting`.
+fn routing_account(r: &Rig, setting: &str) -> std::path::PathBuf {
+    let home = r._dir.path().join("users").join(USER_A);
+    std::fs::write(
+        home.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    std::fs::write(home.join("routing-mode.json"), setting).unwrap();
+    home
+}
+
+/// noevia-web#337: an assistant of an account with a routing mode answers. Before, every such run was refused
+/// with "Native chat executor deferred: routing-modes" (the native preparation deferred every routing-mode turn,
+/// and a run has no core to fall back to). `local`, and `hybrid` with no cloud provider set up (kept local).
+#[tokio::test]
+async fn an_assistant_of_a_routing_mode_account_answers() {
+    let r = rig_with(&[("NOEVIA_FEATURE_ROUTING_MODES", "1")]).await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    for setting in [
+        r#"{"mode":"local"}"#,
+        r#"{"mode":"hybrid","whenSensitive":"ask"}"#,
+    ] {
+        routing_account(&r, setting);
+        let start = send(
+            r.addr,
+            "POST",
+            &format!("/api/specialists/{spec_id}/runs"),
+            COOKIE_A,
+            Some(&json!({ "message": "Introduce yourself in one sentence." })),
+            Csrf::Valid,
+            &[],
+        )
+        .await;
+        assert_eq!(start.status, 201, "{setting}: {}", start.body);
+        let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+        let sse = send(
+            r.addr,
+            "GET",
+            &format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+            COOKIE_A,
+            None,
+            Csrf::Valid,
+            &[],
+        )
+        .await;
+        let frames = parse_sse(&sse.body);
+        let text: String = frames
+            .iter()
+            .filter(|(_, ev)| ev["type"] == "TEXT_MESSAGE_CONTENT")
+            .filter_map(|(_, ev)| ev["delta"].as_str())
+            .collect();
+        assert!(
+            text.contains("Hello from specialist."),
+            "{setting}: {frames:?}"
+        );
+        assert_eq!(
+            frames.last().unwrap().1["type"],
+            "RUN_FINISHED",
+            "{setting}: {frames:?}"
+        );
+    }
+}
+
+/// noevia-web#337: a run whose turn still goes to core (here: a hybrid route the sensitivity check must clear) is
+/// refused with words for the person, never "Native chat executor deferred".
+#[tokio::test]
+async fn a_run_the_front_cannot_serve_says_so_plainly() {
+    let r = rig_with(&[("NOEVIA_FEATURE_ROUTING_MODES", "1")]).await;
+    let home = routing_account(
+        &r,
+        r#"{"mode":"hybrid","whenSensitive":"ask","cloud":{"providerId":"qa-cloud","smart":"qa-cloud-model"}}"#,
+    );
+    std::fs::write(
+        home.join("providers.json"),
+        r#"{"providers":[{"id":"qa-cloud","label":"QA cloud","baseUrl":"http://127.0.0.1:9/v1"}]}"#,
+    )
+    .unwrap();
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "Introduce yourself in one sentence." })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 503, "{}", start.body);
+    assert_eq!(start.json["code"], "not_served", "{}", start.body);
+    assert_eq!(
+        start.json["error"],
+        noevia_server::specialists_routes::RUN_NOT_SERVED
+    );
+    assert!(!start.body.contains("deferred"), "{}", start.body);
+    // Nothing was started: a run after it is not refused as a conflict.
+    let list = send(
+        r.addr,
+        "GET",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(list.json["activeRunId"], Value::Null, "{}", list.body);
 }
