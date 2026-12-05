@@ -7,6 +7,9 @@
 # names do not matter for the match ({id} == {chatId}); {*} is a computed segment, {*?} an
 # optional suffix or query. A path kept for a non-web caller sets client = false.
 #
+# HEAD is served as GET on every route (sbstndalton/noevia#2398) except one marked
+# get_has_effects = true, whose GET changes state: there HEAD stays a method the route does not answer.
+#
 # M1: bins/noevia-server (the Rust front) reads this file at build time. A route with
 # owner = "rust" is answered natively, for the listed `methods` (all methods when absent); every
 # other request is proxied to Node (bins/noevia-server/src/legacy_proxy.rs). Its tests fail when a
@@ -272,6 +275,32 @@ owner = "rust"
 # path answers its own 405 with Allow. The web client does not call it yet, so client = false.
 [[route]]
 path = "/api/specialists/{id}/events"
+owner = "rust"
+client = false
+
+# AG-UI runs API PR A: per-run lifecycle and live SSE tail for a coworker.
+[[route]]
+path = "/api/specialists/{id}/runs"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}/events"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}/cancel"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}/interrupt"
 owner = "rust"
 client = false
 
@@ -566,6 +595,8 @@ path = "/api/mcp-oauth/callback"
 owner = "rust"
 methods = ["GET"]
 client = false
+# Its GET spends the one-time sign-in code: HEAD is not served as GET here (noevia-rs#854).
+get_has_effects = true
 
 [[route]]
 path = "/api/mcp-oauth/servers"
@@ -858,7 +889,9 @@ methods = ["DELETE"]
 # Code mode (track R7, bins/noevia-server code_routes.rs; core's routes/code.cjs is gone, core#420):
 # every method of these paths is the front's. GET reads the panel or a task (task_routes.rs); POST
 # starts a task, answers an approval card or cancels one; any other method gets core's 405 "method
-# not allowed", after the flag (404), administrator (403) and project (404) checks.
+# not allowed", after the flag (404), administrator (403) and project (404) checks. A member may GET
+# their own project's panel and tasks from a browser session (read-only, noevia-rs#865; a device token
+# never reads Code); every POST stays administrator-only.
 [[route]]
 path = "/api/projects/{projectId}/code"
 owner = "rust"
@@ -1060,6 +1093,36 @@ owner = "rust"
 methods = ["POST", "PUT", "DELETE"]
 
 [[route]]
+# S2a (aiProviders): provider driver registry.
+path = "/api/providers/drivers"
+owner = "rust"
+
+[[route]]
+# S2a (aiProviders): provider status poller view.
+path = "/api/providers/status"
+owner = "rust"
+
+[[route]]
+# S2b (aiProviders): admin-only local provider discovery.
+path = "/api/providers/discover"
+owner = "rust"
+
+[[route]]
+# 9-slot PR1 (aiProviders): the slot set (GET, PUT, DELETE; slot_routes.rs answers 404/405).
+path = "/api/providers/slots"
+owner = "rust"
+
+[[route]]
+# 9-slot PR1 (aiProviders): one slot (PUT, DELETE).
+path = "/api/providers/slots/{slot}"
+owner = "rust"
+
+[[route]]
+# 9-slot PR1 (aiProviders): slot status from engine facts (GET).
+path = "/api/providers/slots/status"
+owner = "rust"
+
+[[route]]
 # sbstndalton/noevia#2190 round 6 (rust-providers): edit and remove one row.
 path = "/api/providers/{id}"
 owner = "rust"
@@ -1070,6 +1133,20 @@ methods = ["PUT", "DELETE"]
 # method (Node answered 405 for the others); a ChatGPT row's list is the token broker's.
 path = "/api/providers/{providerId}/models{*?}"
 owner = "rust"
+
+[[route]]
+# Plan 2026-12-02 §7.5 (aiProviders): one model's hidden/favourite choices on a provider row, every
+# method (the handler answers its own 405). The web names it once its UI lands.
+path = "/api/providers/{id}/models/{modelId}"
+owner = "rust"
+client = false
+
+[[route]]
+# Plan 2026-12-02 §7.4 (aiProviders): the machines' names for any signed-in account, never an
+# address; every method (the handler answers its own 405). The web names it once its UI lands.
+path = "/api/ai/machines"
+owner = "rust"
+client = false
 
 [[route]]
 path = "/api/ready"

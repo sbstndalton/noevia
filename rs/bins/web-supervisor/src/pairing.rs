@@ -403,6 +403,9 @@ fn probe_file(core: &dyn CoreView, script: &str, rel: &str) -> String {
 pub struct Paired {
     /// The front strips client copies of X-Noevia-Client-Ip, so Node may believe it.
     pub client_ip_confirmed: bool,
+    /// noevia#3059: the front checks core's `writeFence` lease before every delegated effect
+    /// (`rust-write-fence-v1`), so Node may delegate approved writes to it.
+    pub write_fence_confirmed: bool,
     /// The front's absolute path when it advertises legacy-root-claim.
     pub legacy_claim_bin: Option<String>,
     /// Core's DAV listener generation ("none", "v1").
@@ -445,6 +448,11 @@ pub fn check(
     let client_ip_confirmed = features.has("client-address-header");
     if !client_ip_confirmed {
         warn("web-supervisor: this noevia-server has no client-address-header; Node ignores X-Noevia-Client-Ip and sees every client as the front".to_owned());
+    }
+    // noevia#3059: an older front ignores the lease and runs the write; Node then delegates none.
+    let write_fence_confirmed = features.has("rust-write-fence-v1");
+    if !write_fence_confirmed {
+        warn("web-supervisor: this noevia-server has no rust-write-fence-v1; Node refuses every write it would delegate to the front until the image is updated".to_owned());
     }
     if !features.has("rust-auth") {
         return refuse("this noevia-server has no rust-auth; Node no longer answers sign-in (sbstndalton/noevia#1071), so update the image");
@@ -669,6 +677,7 @@ pub fn check(
     };
     Ok(Paired {
         client_ip_confirmed,
+        write_fence_confirmed,
         legacy_claim_bin,
         dav_listener_core,
     })
@@ -836,8 +845,42 @@ mod tests {
         })
         .unwrap();
         assert!(!p.client_ip_confirmed);
-        assert_eq!(notes.len(), 1);
+        assert_eq!(notes.len(), 2);
         assert!(notes[0].contains("no client-address-header"));
+        assert!(notes[1].contains("no rust-write-fence-v1"));
+    }
+
+    // noevia#3059: Node delegates approved writes only to a front that enforces the lease; an older
+    // front still starts (reads go on), with Node's delegated writes refused and a note.
+    #[test]
+    fn the_write_fence_is_confirmed_only_by_a_front_that_lists_it() {
+        let with = Features::parse(&format!("{BASE} rust-write-fence-v1").replace(' ', "\n"));
+        let mut notes = Vec::new();
+        let p = check(&Env::default(), "/f", &with, &Fake::default(), &mut |w| {
+            notes.push(w)
+        })
+        .unwrap();
+        assert!(p.write_fence_confirmed);
+        assert!(
+            notes.iter().all(|n| !n.contains("rust-write-fence-v1")),
+            "{notes:?}"
+        );
+
+        let without = Features::parse(&BASE.replace(' ', "\n"));
+        let mut notes = Vec::new();
+        let p = check(
+            &Env::default(),
+            "/f",
+            &without,
+            &Fake::default(),
+            &mut |w| notes.push(w),
+        )
+        .unwrap();
+        assert!(!p.write_fence_confirmed);
+        assert!(
+            notes.iter().any(|n| n.contains("no rust-write-fence-v1")),
+            "{notes:?}"
+        );
     }
 
     #[test]

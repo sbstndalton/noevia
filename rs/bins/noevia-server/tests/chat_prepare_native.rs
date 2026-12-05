@@ -48,6 +48,16 @@ struct DeadNode {
     /// whether it answers [`FENCE_TOKEN`] (else 404, an older core without the op).
     fences: Mutex<Vec<serde_json::Value>>,
     fence_ok: AtomicBool,
+    /// Every relayed turn: its path, the `x-noevia-chat-choice` header it carried, and its body.
+    relays: Mutex<Vec<Relayed>>,
+}
+
+/// One request the stand-in core was sent on a turn path.
+#[derive(Clone, Debug)]
+struct Relayed {
+    path: String,
+    choice_header: Option<String>,
+    body: serde_json::Value,
 }
 
 /// The token the stand-in core's `turn-fence` op answers.
@@ -60,6 +70,7 @@ async fn dead_node() -> Arc<DeadNode> {
         hits: Mutex::new(Vec::new()),
         fences: Mutex::new(Vec::new()),
         fence_ok: AtomicBool::new(true),
+        relays: Mutex::new(Vec::new()),
     });
     let n = Arc::clone(&node);
     tokio::spawn(async move {
@@ -82,6 +93,18 @@ async fn dead_node() -> Arc<DeadNode> {
                             });
                         }
                         let line = format!("{} {}", req.method(), req.uri().path());
+                        let path = req.uri().path().to_owned();
+                        let choice_header = req
+                            .headers()
+                            .get("x-noevia-chat-choice")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        let raw = req.into_body().collect().await.unwrap().to_bytes();
+                        n.relays.lock().unwrap().push(Relayed {
+                            path,
+                            choice_header,
+                            body: serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null),
+                        });
                         n.hits.lock().unwrap().push(line);
                         Ok::<_, std::io::Error>(json_res(
                             503,
@@ -89,7 +112,12 @@ async fn dead_node() -> Arc<DeadNode> {
                         ))
                     }
                 });
+                // No keep-alive (sbstndalton/noevia-rs#878): the process-wide admission latch's clients
+                // reach this stand-in from every test's own runtime; a kept-alive connection belongs to
+                // the runtime that opened it and dies with that test ("runtime dropped the dispatch
+                // task"), and the next test's lease on it failed the turn as engine_unavailable.
                 let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
                     .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
                     .await;
             });
@@ -105,6 +133,14 @@ struct MockEngine {
     loaded: AtomicBool,
     sleeping: AtomicBool,
     already_running_on_load: AtomicBool,
+    /// The one chat model `/models` lists (the model decider's table must know a name to pick it).
+    served: Mutex<String>,
+    /// More chat models `/models` lists (unloaded until asked to load), for the per-chat model tests.
+    extra: Mutex<Vec<String>>,
+    /// Preset-sourced models `/models` lists (unloaded): the model manager's scan decides whether their file exists.
+    presets: Mutex<Vec<String>>,
+    /// Which of those presets the router reports as failed to load.
+    failed: Mutex<Vec<String>>,
     chat_requests: Mutex<Vec<serde_json::Value>>,
     load_requests: Mutex<Vec<String>>,
 }
@@ -116,6 +152,10 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         loaded: AtomicBool::new(loaded),
         sleeping: AtomicBool::new(false),
         already_running_on_load: AtomicBool::new(false),
+        served: Mutex::new("good".to_owned()),
+        extra: Mutex::new(Vec::new()),
+        presets: Mutex::new(Vec::new()),
+        failed: Mutex::new(Vec::new()),
         chat_requests: Mutex::new(Vec::new()),
         load_requests: Mutex::new(Vec::new()),
     });
@@ -144,14 +184,32 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                             } else {
                                 "unloaded"
                             };
-                            let body = serde_json::json!({
-                                "object": "list",
-                                "data": [
-                                    { "id": "good", "status": { "value": state, "args": [] } },
-                                    { "id": "nomic-embed-text", "status": { "value": "unloaded", "args": ["--embeddings"] } }
-                                ]
-                            })
-                            .to_string();
+                            let served = e.served.lock().unwrap().clone();
+                            let mut data = Vec::new();
+                            if !served.is_empty() {
+                                data.push(serde_json::json!({ "id": served, "status": { "value": state, "args": [] } }));
+                            }
+                            let asked = e.load_requests.lock().unwrap().clone();
+                            for name in e.extra.lock().unwrap().iter() {
+                                let value = if asked.contains(name) {
+                                    "loaded"
+                                } else {
+                                    "unloaded"
+                                };
+                                data.push(serde_json::json!({ "id": name, "status": { "value": value, "args": [] } }));
+                            }
+                            let failed = e.failed.lock().unwrap().clone();
+                            for name in e.presets.lock().unwrap().iter() {
+                                let status = if failed.contains(name) {
+                                    serde_json::json!({ "value": "unloaded", "failed": true, "args": [] })
+                                } else {
+                                    serde_json::json!({ "value": "unloaded", "args": [] })
+                                };
+                                data.push(serde_json::json!({ "id": name, "source": "preset", "status": status }));
+                            }
+                            data.push(serde_json::json!({ "id": "nomic-embed-text", "status": { "value": "unloaded", "args": ["--embeddings"] } }));
+                            let body =
+                                serde_json::json!({ "object": "list", "data": data }).to_string();
                             return Ok(json_res(200, body));
                         }
                         if path == "/props" {
@@ -218,7 +276,12 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                         Ok(json_res(404, r#"{"error":"not found"}"#.to_owned()))
                     }
                 });
+                // No keep-alive (sbstndalton/noevia-rs#878): the process-wide admission latch's clients
+                // reach this stand-in from every test's own runtime; a kept-alive connection belongs to
+                // the runtime that opened it and dies with that test ("runtime dropped the dispatch
+                // task"), and the next test's lease on it failed the turn as engine_unavailable.
                 let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
                     .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
                     .await;
             });
@@ -229,6 +292,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
 
 struct TestFront {
     _dir: tempfile::TempDir,
+    user: String,
     user_dir: PathBuf,
     addr: SocketAddr,
     jar: String,
@@ -377,6 +441,7 @@ async fn spawn_front(
     node.hits.lock().unwrap().clear();
     TestFront {
         _dir: dir,
+        user,
         user_dir,
         addr,
         jar,
@@ -421,6 +486,17 @@ async fn post_chat(
     csrf: Option<&str>,
     body: &str,
 ) -> (u16, String) {
+    post_chat_with(addr, jar, csrf, &[], body).await
+}
+
+/// [`post_chat`] with extra request headers.
+async fn post_chat_with(
+    addr: SocketAddr,
+    jar: Option<&str>,
+    csrf: Option<&str>,
+    extra: &[(&str, &str)],
+    body: &str,
+) -> (u16, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let mut hdrs = format!(
         "POST /api/chat HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
@@ -431,6 +507,9 @@ async fn post_chat(
     }
     if let Some(c) = csrf {
         hdrs.push_str(&format!("x-csrf-token: {c}\r\n"));
+    }
+    for (k, v) in extra {
+        hdrs.push_str(&format!("{k}: {v}\r\n"));
     }
     hdrs.push_str("\r\n");
     s.write_all(hdrs.as_bytes()).await.unwrap();
@@ -673,8 +752,15 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
         r#"{"chatId":"qa-stale","message":"hi","history":[]}"#,
     )
     .await;
-    assert_eq!(st, 409, "{body}");
+    // #3505: a role whose model is gone answers with a served chat model instead of the 409, the
+    // saved roles stay as they are, and the route says it fell back.
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("\"fallbacks\""), "{body}");
     assert!(body.contains("gone-model"), "{body}");
+    assert_eq!(
+        std::fs::read_to_string(f.user_dir.join("auto-roles.json")).unwrap(),
+        r#"{"fast":"gone-model","smart":"good"}"#
+    );
     assert!(f.node.hits.lock().unwrap().is_empty());
 
     // 8. Fail-closed deferral of uncovered turns (assets, compactOnly, skillId -> hits DeadNode 503).
@@ -788,6 +874,198 @@ async fn supervision_and_tool_gate_are_native() {
             .any(|h| h == "POST /internal/chat/turn"),
         "a gated turn is native"
     );
+}
+
+/// #3505 with the model decider ON (it is, unless NOEVIA_RUST_MODEL_DECIDER=0): the decider's table has
+/// measured both saved models; the engine serves only the Fast one. Smart's model is gone, the turn's Smart
+/// role is the served model, and the decider's pick (on this hard ask it would have chosen Smart) never puts
+/// the gone model back: the request the engine gets, and the route the client reads, name the served one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_model_decider_never_puts_a_gone_model_back() {
+    const SERVED: &str = "gemma-4-E4B-it-qat-UD-Q4_K_XL";
+    const GONE: &str = "Qwen3.8-27B-V3.1-UD-Q4_K_XL";
+    let roles = format!(r#"{{"fast":"{SERVED}","smart":"{GONE}"}}"#);
+    let f = spawn_front(true, true, false, &[]).await;
+    *f.engine.served.lock().unwrap() = SERVED.to_owned();
+    std::fs::write(f.user_dir.join("auto-roles.json"), &roles).unwrap();
+    for (n, message) in [
+        "Prove that zebracanary sums are even and derive the general rule step by step.",
+        "Hi, how are you?",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        f.engine.chat_requests.lock().unwrap().clear();
+        let payload = serde_json::json!({"chatId": format!("qa-3505-d{n}"), "message": message, "history": []});
+        let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &payload.to_string()).await;
+        // The status assertion names what the front did, so a failure says why: the chat requests the
+        // engine got (a gone model asked for), any model loads it was asked for, and whether the turn
+        // was handed to Node. The test's Node records every request it gets and answers 503, so a turn
+        // deferred to core shows up in `to_node`. A 502 with none of these is the native executor
+        // failing inside the native path (for example loading a model the engine does not have).
+        let reqs = f.engine.chat_requests.lock().unwrap().clone();
+        let asked: Vec<&str> = reqs.iter().filter_map(|r| r["model"].as_str()).collect();
+        let loads = f.engine.load_requests.lock().unwrap().clone();
+        let to_node = f.node.hits.lock().unwrap().clone();
+        assert_eq!(
+            st, 200,
+            "turn {n}: engine chat requests for {asked:?}, engine load requests {loads:?}, handed to Node {to_node:?}, body {body}"
+        );
+        assert!(body.contains("model_gone"), "{body}");
+        let streamed = reqs
+            .iter()
+            .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
+            .expect("a streamed request");
+        assert_eq!(streamed["model"], SERVED, "turn {n}: {streamed}");
+        assert!(!body.contains(&format!(r#""model":"{GONE}""#)), "{body}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(f.user_dir.join("auto-roles.json")).unwrap(),
+        roles
+    );
+}
+
+/// #3505: no served chat model at all (only an embedding): the 409 stands, with the fixed code and
+/// the gone roles in the body so a client reads no sentence. A Vision role whose model is gone, with
+/// no vision model served, is left unset: the Fast model answers and no note names Vision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_409_body_and_vision_with_no_vision_model() {
+    let f = spawn_front(true, true, false, &[]).await;
+    // Only an embedding is served: no chat model can stand in.
+    f.engine.served.lock().unwrap().clear();
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"gone-a","smart":"gone-b"}"#,
+    )
+    .unwrap();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-3505-409","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 409, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "auto_roles_stale", "{body}");
+    assert!(v["error"].as_str().unwrap().contains("gone-a"), "{body}");
+    assert_eq!(
+        v["missing"],
+        serde_json::json!([
+            {"role": "fast", "model": "gone-a"},
+            {"role": "smart", "model": "gone-b"}
+        ]),
+        "{body}"
+    );
+
+    let f = spawn_front(true, true, false, &[]).await;
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good","vision":"gone-eyes"}"#,
+    )
+    .unwrap();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-3505-vis","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(!body.contains("model_gone"), "{body}");
+    assert!(!body.contains("gone-eyes"), "{body}");
+}
+
+/// #3505: every saved role names a model that is no longer installed (the production case after
+/// the llama-1 switch): the Automatic chat still answers, on the one served chat model, and the
+/// roles file is left alone. With the switch OFF the turn is Node's, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_auto_roles_fall_back_to_a_served_model() {
+    const ROLES: &str = r#"{"fast":"gone-a","smart":"gone-b","vision":"gone-c"}"#;
+    let f = spawn_front(true, true, false, &[]).await;
+    std::fs::write(f.user_dir.join("auto-roles.json"), ROLES).unwrap();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-3505","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("model_gone"), "{body}");
+    let reqs = f.engine.chat_requests.lock().unwrap().clone();
+    let streamed = reqs
+        .iter()
+        .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
+        .expect("a streamed request");
+    assert_eq!(streamed["model"], "good", "{streamed}");
+    assert_eq!(
+        std::fs::read_to_string(f.user_dir.join("auto-roles.json")).unwrap(),
+        ROLES
+    );
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // Switch OFF: Node answers the turn (the test's Node is dead), nothing is decided here.
+    let off = spawn_front(false, true, false, &[]).await;
+    std::fs::write(off.user_dir.join("auto-roles.json"), ROLES).unwrap();
+    let (st, body) = post_chat(
+        off.addr,
+        Some(&off.jar),
+        Some(&off.csrf),
+        r#"{"chatId":"qa-3505-off","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(off
+        .node
+        .hits
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|h| h == "POST /internal/chat/turn"));
+}
+
+/// #3505 follow-up: the Code engine's target model is `code || smart || last loaded` of the roles,
+/// and a gone Code or Smart model no longer reaches the Code pipeline: the served chat model stands
+/// in (the engine facts, like the chat turn), and the roles file is left alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_code_engine_never_gets_a_gone_code_or_smart_model() {
+    let core = || async {
+        Some(js_json::JValue::obj([
+            ("paused", js_json::JValue::Bool(false)),
+            (
+                "engine",
+                js_json::JValue::obj([("model", js_json::JValue::Null)]),
+            ),
+        ]))
+    };
+    let record = js_json::JValue::obj([
+        ("id", js_json::JValue::from("p1")),
+        ("name", js_json::JValue::from("QA")),
+    ]);
+    let f = spawn_front(true, true, false, &[]).await;
+    let file = f.user_dir.join("auto-roles.json");
+    for (roles, want) in [
+        // Both gone: the one served chat model answers for Code.
+        (r#"{"code":"gone-a","smart":"gone-b"}"#, "good"),
+        // Code gone, Smart still served: Code borrows the nearest served role.
+        (r#"{"code":"gone-a","smart":"good"}"#, "good"),
+        // Only Smart set, and gone.
+        (r#"{"smart":"gone-b"}"#, "good"),
+        // Code served: its saved model stands.
+        (r#"{"code":"good","smart":"gone-b"}"#, "good"),
+    ] {
+        std::fs::write(&file, roles).unwrap();
+        let res = noevia_server::code_facts::native(&f.app, &f.user, &record, core)
+            .await
+            .unwrap();
+        assert_eq!(
+            res.get("engine").get("model").as_str(),
+            Some(want),
+            "{roles} -> {res:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), roles);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1431,7 +1709,8 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
     assert!(body.contains(r#""effectiveRole":"fast""#), "{body}");
     f.node.hits.lock().unwrap().clear();
 
-    // A project routing mode, then an account routing mode, defer.
+    // noevia-web#337: a project routing mode, then an account routing mode (`local`), are routed here as core
+    // routes them (chat.cjs:1011-1027): the meta event's `routing`, and the codes-only `routing` decision entry.
     for (payload, file) in [
         (
             r#"{"projectId":"qa-proj-rm","chatId":"qa-6d-5","message":"tell me a joke","history":[]}"#,
@@ -1445,11 +1724,76 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
         if file {
             std::fs::write(f.user_dir.join("routing-mode.json"), r#"{"mode":"local"}"#).unwrap();
         }
+        std::fs::remove_file(f._dir.path().join("system-one-decisions.jsonl")).unwrap();
         f.node.hits.lock().unwrap().clear();
         let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), payload).await;
-        assert_eq!(st, 503, "{payload} -> {body}");
-        assert!(node_turned(&f), "routing mode defers: {payload}");
+        assert_eq!(st, 200, "{payload} -> {body}");
+        assert!(!node_turned(&f), "routing mode local is native: {payload}");
+        assert_eq!(
+            meta_of(&body)["routing"],
+            serde_json::json!({ "route": "local", "reason": "mode" }),
+            "{body}"
+        );
+        let log = decision_lines(&f);
+        assert!(
+            log.contains(
+                r#""kind":"routing","mode":"local","route":"local","reason":"mode","flag":null}"#
+            ),
+            "{log}"
+        );
+        // Core writes the routing entry before the route is classified.
+        assert!(
+            log.find(r#""kind":"routing""#) < log.find(r#""kind":"route""#),
+            "{log}"
+        );
     }
+
+    // A cloud mode with no cloud provider: core's 409, answered here.
+    std::fs::write(f.user_dir.join("routing-mode.json"), r#"{"mode":"cloud"}"#).unwrap();
+    f.node.hits.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-auto","chatId":"qa-6d-7","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 409, "{body}");
+    assert!(
+        body.contains("Cloud routing has no cloud provider and model yet."),
+        "{body}"
+    );
+    assert!(!node_turned(&f));
+
+    // Hybrid with a cloud provider: the sensitivity check is core's, so the turn still goes there.
+    cloud_routing(&f.user_dir, "hybrid");
+    f.node.hits.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-auto","chatId":"qa-6d-8","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(node_turned(&f), "a hybrid route to check is core's");
+}
+
+/// The account's routing setting `mode` with a cloud provider it can route to (a synthetic row): a turn that
+/// would go to the cloud, or must first be checked, is core's.
+fn cloud_routing(user_dir: &Path, mode: &str) {
+    std::fs::write(
+        user_dir.join("routing-mode.json"),
+        format!(
+            r#"{{"mode":"{mode}","whenSensitive":"ask","cloud":{{"providerId":"qa-cloud","smart":"qa-cloud-model"}}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        user_dir.join("providers.json"),
+        r#"{"providers":[{"id":"qa-cloud","label":"QA cloud","baseUrl":"http://127.0.0.1:9/v1"}]}"#,
+    )
+    .unwrap();
 }
 
 /// port-6d: what core did on the gated turns, against what the native prepare writes for them: the
@@ -1976,5 +2320,1098 @@ async fn project_with_images_is_native_only_when_none_are_attached() {
     ] {
         let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), payload).await;
         assert_eq!(st, 400, "{payload} -> {body}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per-chat model choice (`perChatModel`, NOEVIA_FEATURE_PER_CHAT_MODEL; chat_model.rs). Each test
+// runs with the switch ON and OFF: OFF is exactly today's behaviour (the fields are ignored).
+// ---------------------------------------------------------------------------------------------
+
+const PER_CHAT_FLAG: (&str, &str) = ("NOEVIA_FEATURE_PER_CHAT_MODEL", "1");
+/// A message the Smart rule routes without asking a classifier.
+const AUTO_MSG: &str = "QA synthetic: explain step by step why the sky is blue";
+
+/// A native front with `good` (loaded) and `alt` served, Auto set up (Fast and Smart `good`), and
+/// two projects: `pa` is manual on `alt`, `pb` is manual on `good`.
+async fn per_chat_front(on: bool) -> TestFront {
+    per_chat_front_env(on, &[]).await
+}
+
+async fn per_chat_front_env(on: bool, more: &[(&str, &str)]) -> TestFront {
+    let mut env: Vec<(&str, &str)> = if on { vec![PER_CHAT_FLAG] } else { Vec::new() };
+    env.extend_from_slice(more);
+    let f = spawn_front(true, true, true, &env).await;
+    f.engine.extra.lock().unwrap().push("alt".to_owned());
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[
+          {"id":"pa","name":"A","routing":"manual","model":"alt","files":[]},
+          {"id":"pb","name":"B","routing":"manual","model":"good","files":[]}
+        ]}"#,
+    )
+    .unwrap();
+    f
+}
+
+/// One turn with the given extra top-level fields (a JSON object text, or none).
+async fn per_chat_turn(f: &TestFront, project: Option<&str>, fields: &str) -> (u16, String) {
+    let mut body: serde_json::Value = serde_json::json!({
+        "chatId": "qa-pcm",
+        "message": AUTO_MSG,
+        "history": [],
+    });
+    if let Some(p) = project {
+        body["projectId"] = serde_json::json!(p);
+    }
+    if !fields.is_empty() {
+        for (k, v) in serde_json::from_str::<serde_json::Value>(fields)
+            .unwrap()
+            .as_object()
+            .unwrap()
+        {
+            body[k] = v.clone();
+        }
+    }
+    f.engine.chat_requests.lock().unwrap().clear();
+    post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body.to_string()).await
+}
+
+/// The turn's `meta` event.
+fn meta_of(sse: &str) -> serde_json::Value {
+    for line in sse.lines() {
+        if let Some(at) = line.find(r#"{"type":"meta""#) {
+            if let Some(Ok(v)) = serde_json::Deserializer::from_str(&line[at..])
+                .into_iter::<serde_json::Value>()
+                .next()
+            {
+                return v;
+            }
+        }
+    }
+    panic!("no meta event: {sse}");
+}
+
+/// The model the engine was asked to stream with.
+fn streamed_model(f: &TestFront) -> String {
+    f.engine
+        .chat_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
+        .and_then(|r| r["model"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn is_auto(meta: &serde_json::Value) -> bool {
+    meta.get("route").is_some()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_chat_model_invalid_fields_are_a_400_with_a_code_and_off_ignores_them() {
+    let bad = [
+        r#"{"routing":"fast"}"#,
+        r#"{"routing":"AUTO"}"#,
+        r#"{"routing":1}"#,
+        r#"{"routing":"manual"}"#,
+        r#"{"routing":"manual","model":null}"#,
+        r#"{"routing":"auto","model":"alt"}"#,
+        r#"{"model":5}"#,
+        r#"{"model":true}"#,
+        r#"{"model":["alt"]}"#,
+        r#"{"model":""}"#,
+    ];
+    let on = per_chat_front(true).await;
+    for fields in bad {
+        let (st, body) = per_chat_turn(&on, None, fields).await;
+        assert_eq!(st, 400, "{fields} -> {body}");
+        let v: serde_json::Value = serde_json::from_str(body.trim()).unwrap_or_else(|_| {
+            let at = body.find('{').unwrap();
+            serde_json::Deserializer::from_str(&body[at..])
+                .into_iter::<serde_json::Value>()
+                .next()
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(v["code"], "chat_model_invalid", "{fields} -> {body}");
+        assert!(v["error"].as_str().is_some_and(|e| !e.is_empty()));
+        assert!(
+            on.engine.chat_requests.lock().unwrap().is_empty(),
+            "{fields}"
+        );
+        assert!(on.node.hits.lock().unwrap().is_empty(), "{fields}");
+    }
+    // Valid shapes are not refused (a null clears nothing on a turn).
+    for fields in [
+        "",
+        r#"{"routing":null,"model":null}"#,
+        r#"{"routing":"auto"}"#,
+        r#"{"routing":"auto","model":null}"#,
+    ] {
+        let (st, body) = per_chat_turn(&on, None, fields).await;
+        assert_eq!(st, 200, "{fields} -> {body}");
+    }
+    // OFF: the same bodies are served as if the fields were not there.
+    let off = per_chat_front(false).await;
+    for fields in bad {
+        let (st, body) = per_chat_turn(&off, None, fields).await;
+        assert_eq!(st, 200, "{fields} -> {body}");
+        assert!(is_auto(&meta_of(&body)), "{fields}: a free chat stays Auto");
+        assert_eq!(streamed_model(&off), "good");
+    }
+    assert!(off.node.hits.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_chat_model_outranks_the_project_and_the_account_default() {
+    let on = per_chat_front(true).await;
+    // A free chat is Auto by default; its own model makes it manual on that model.
+    let (st, sse) = per_chat_turn(&on, None, "").await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert!(is_auto(&m), "{sse}");
+    assert_eq!(m["model"], "good");
+    for fields in [
+        r#"{"model":"alt"}"#,
+        r#"{"routing":"manual","model":"alt"}"#,
+    ] {
+        let (st, sse) = per_chat_turn(&on, None, fields).await;
+        assert_eq!(st, 200, "{fields} -> {sse}");
+        let m = meta_of(&sse);
+        assert_eq!(m["model"], "alt", "{sse}");
+        assert!(!is_auto(&m), "{sse}");
+        assert!(m.get("fallbacks").is_none(), "{sse}");
+        assert_eq!(streamed_model(&on), "alt");
+    }
+    // The load path is the project's: the chat's `alt` is loaded as a project's manual `alt` is.
+    let chat_loads = on.engine.load_requests.lock().unwrap().clone();
+    assert!(chat_loads.iter().any(|m| m == "alt"), "{chat_loads:?}");
+    // Project `pa` (manual on `alt`): no fields follow the project; the chat outranks it.
+    let (_, sse) = per_chat_turn(&on, Some("pa"), "").await;
+    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+    assert!(!is_auto(&meta_of(&sse)));
+    let (_, sse) = per_chat_turn(&on, Some("pb"), r#"{"model":"alt"}"#).await;
+    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+    // Auto chosen in a project whose model is manual is true Auto.
+    let (st, sse) = per_chat_turn(&on, Some("pa"), r#"{"routing":"auto"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert!(is_auto(&m), "{sse}");
+    assert_eq!(m["model"], "good");
+    assert_eq!(m["route"], "smart");
+    assert!(on.node.hits.lock().unwrap().is_empty());
+
+    // OFF: every field is ignored, the project and the default decide, as today.
+    let off = per_chat_front(false).await;
+    let (_, sse) = per_chat_turn(&off, None, r#"{"model":"alt"}"#).await;
+    let m = meta_of(&sse);
+    assert!(is_auto(&m), "{sse}");
+    assert_eq!(m["model"], "good");
+    let (_, sse) = per_chat_turn(&off, Some("pa"), r#"{"routing":"auto"}"#).await;
+    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+    assert!(!is_auto(&meta_of(&sse)));
+    let (_, sse) = per_chat_turn(&off, Some("pb"), r#"{"model":"alt"}"#).await;
+    assert_eq!(meta_of(&sse)["model"], "good", "{sse}");
+    assert_eq!(streamed_model(&off), "good");
+    assert!(off.node.hits.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_chat_model_that_is_gone_falls_back_to_auto_with_a_note() {
+    let on = per_chat_front(true).await;
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"vanished"}"#).await;
+    assert_eq!(st, 200, "a chosen-but-gone model is never a 409: {sse}");
+    let m = meta_of(&sse);
+    assert!(is_auto(&m), "{sse}");
+    assert_eq!(m["model"], "good");
+    let note = serde_json::json!({"role":"chat","was":"vanished","now":"good","why":"model_gone"});
+    assert_eq!(m["fallbacks"][0], note, "{sse}");
+    assert_eq!(m["routingDecision"]["fallbacks"][0], note, "{sse}");
+    assert_eq!(streamed_model(&on), "good");
+    // In a project, too (its own manual model is not what answers).
+    let (st, sse) = per_chat_turn(&on, Some("pa"), r#"{"model":"vanished"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(meta_of(&sse)["fallbacks"][0]["was"], "vanished");
+    // A model that is served is no fallback.
+    let (_, sse) = per_chat_turn(&on, None, r#"{"model":"alt"}"#).await;
+    assert!(meta_of(&sse).get("fallbacks").is_none(), "{sse}");
+    // With Auto not set up the manual default answers, and the note still says so.
+    std::fs::remove_file(on.user_dir.join("auto-roles.json")).unwrap();
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"vanished"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert_eq!(m["model"], "good", "{sse}");
+    assert_eq!(m["fallbacks"][0]["now"], "good", "{sse}");
+    assert!(on.node.hits.lock().unwrap().is_empty());
+
+    // OFF: the field is ignored, so there is nothing to fall back from.
+    let off = per_chat_front(false).await;
+    let (st, sse) = per_chat_turn(&off, None, r#"{"model":"vanished"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert!(m.get("fallbacks").is_none(), "{sse}");
+    assert_eq!(m["model"], "good");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_chat_model_that_cannot_chat_is_refused_like_a_projects_manual_model() {
+    let on = per_chat_front(true).await;
+    let (st, body) = per_chat_turn(&on, None, r#"{"model":"nomic-embed-text"}"#).await;
+    assert_eq!(st, 409, "{body}");
+    assert!(
+        body.contains("nomic-embed-text is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup."),
+        "{body}"
+    );
+    assert!(on.engine.chat_requests.lock().unwrap().is_empty());
+    // The project's own refusal reads the same.
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"pe","name":"E","routing":"manual","model":"nomic-embed-text","files":[]}]}"#,
+    )
+    .unwrap();
+    let (st, project_body) = per_chat_turn(&on, Some("pe"), "").await;
+    assert_eq!(st, 409, "{project_body}");
+    assert!(project_body.contains("nomic-embed-text is an embedding, reranking or routing model and cannot answer chat messages"));
+    // OFF: ignored.
+    let off = per_chat_front(false).await;
+    let (st, body) = per_chat_turn(&off, None, r#"{"model":"nomic-embed-text"}"#).await;
+    assert_eq!(st, 200, "{body}");
+}
+
+/// The last turn the stand-in core was sent: its path, the choice header, and its body.
+fn last_relay(f: &TestFront) -> Relayed {
+    f.node
+        .relays
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("the turn reached Node")
+}
+
+/// Posts a turn that the native prepare defers to Node and returns what Node was sent. `defer` is the
+/// extra top-level fields that make it defer (a JSON object text).
+async fn deferred_turn(f: &TestFront, project: Option<&str>, defer: &str, fields: &str) -> Relayed {
+    f.node.hits.lock().unwrap().clear();
+    f.node.relays.lock().unwrap().clear();
+    let mut merged: serde_json::Value = serde_json::from_str(defer).unwrap();
+    if !fields.is_empty() {
+        for (k, v) in serde_json::from_str::<serde_json::Value>(fields)
+            .unwrap()
+            .as_object()
+            .unwrap()
+        {
+            merged[k] = v.clone();
+        }
+    }
+    let all = merged.to_string();
+    let (st, body) = per_chat_turn(f, project, &all).await;
+    // The stand-in core answers 503: the turn was relayed (never refused for its choice).
+    assert_eq!(st, 503, "{project:?} {all} -> {body}");
+    assert!(!body.contains("chat_model_deferred"), "{body}");
+    let r = last_relay(f);
+    assert_eq!(r.path, "/internal/chat/turn", "{all}");
+    r
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_goes_to_node_carries_the_chat_choice() {
+    let on = per_chat_front(true).await;
+    // A skill-ledger file on the account makes every project turn defer (`skills-ledger`), a pinned
+    // skill makes any turn defer (`skills`).
+    std::fs::write(on.user_dir.join("skill-history.json"), "{}").unwrap();
+    for (project, defer) in [
+        (None, r#"{"skillId":"s1"}"#),
+        (Some("pb"), r#"{"skillId":"s1"}"#),
+        (Some("pa"), r#"{}"#),
+        (Some("pb"), r#"{}"#),
+    ] {
+        // A manual model, a true Auto where the project holds a manual model, and Auto with the
+        // `model: null` the web sends beside it: all ride with the turn, the body as read.
+        for (fields, routing, model) in [
+            (
+                r#"{"model":"alt"}"#,
+                serde_json::Value::Null,
+                serde_json::json!("alt"),
+            ),
+            (
+                r#"{"routing":"manual","model":"alt"}"#,
+                serde_json::json!("manual"),
+                serde_json::json!("alt"),
+            ),
+            (
+                r#"{"routing":"auto"}"#,
+                serde_json::json!("auto"),
+                serde_json::Value::Null,
+            ),
+            (
+                r#"{"routing":"auto","model":null}"#,
+                serde_json::json!("auto"),
+                serde_json::Value::Null,
+            ),
+            (
+                r#"{"model":"vanished"}"#,
+                serde_json::Value::Null,
+                serde_json::json!("vanished"),
+            ),
+        ] {
+            let r = deferred_turn(&on, project, defer, fields).await;
+            assert_eq!(
+                r.choice_header.as_deref(),
+                Some("1"),
+                "{project:?} {defer} {fields}: Node is told to read the choice"
+            );
+            assert_eq!(r.body["routing"], routing, "{project:?} {defer} {fields}");
+            assert_eq!(r.body["model"], model, "{project:?} {defer} {fields}");
+        }
+        // No choice on the same turn: Node is sent no field, so it reads no choice.
+        let r = deferred_turn(&on, project, defer, "").await;
+        assert!(r.body.get("model").is_none() && r.body.get("routing").is_none());
+    }
+    // A client's own copy of the header is never passed on as it was: with the switch on it is the
+    // front's `1`, with no choice in the body there is nothing for Node to read.
+    on.node.hits.lock().unwrap().clear();
+    on.node.relays.lock().unwrap().clear();
+    let (st, _) = post_chat_with(
+        on.addr,
+        Some(&on.jar),
+        Some(&on.csrf),
+        &[("x-noevia-chat-choice", "yes please")],
+        &serde_json::json!({"chatId":"qa-pcm","message":AUTO_MSG,"history":[],"skillId":"s1"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(st, 503);
+    assert_eq!(last_relay(&on).choice_header.as_deref(), Some("1"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_routing_modes_deferral_carries_the_chat_choice() {
+    // The project carries a routing mode of its own, hybrid with the account's cloud provider: an Auto turn there
+    // is Node's (`routing-check`, the sensitivity check).
+    let env: [(&str, &str); 2] = [PER_CHAT_FLAG, ("NOEVIA_FEATURE_ROUTING_MODES", "1")];
+    let on = spawn_front(true, true, true, &env).await;
+    on.engine.extra.lock().unwrap().push("alt".to_owned());
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    cloud_routing(&on.user_dir, "local");
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"hybrid"}}]}"#,
+    )
+    .unwrap();
+    for fields in [r#"{"routing":"auto"}"#, r#"{"model":"vanished"}"#] {
+        let r = deferred_turn(&on, Some("prm"), "{}", fields).await;
+        assert_eq!(r.choice_header.as_deref(), Some("1"), "{fields}");
+        let sent: serde_json::Value = serde_json::from_str(fields).unwrap();
+        for k in ["routing", "model"] {
+            assert_eq!(r.body.get(k), sent.get(k), "{fields} {k}");
+        }
+    }
+}
+
+/// The choices a turn can carry, as (fields posted, `routing` Node is sent, `model` Node is sent).
+fn choice_cases() -> Vec<(&'static str, serde_json::Value, serde_json::Value)> {
+    use serde_json::{json, Value::Null};
+    vec![
+        (r#"{"model":"alt"}"#, Null, json!("alt")),
+        (r#"{"routing":"auto"}"#, json!("auto"), Null),
+        (r#"{"routing":"auto","model":null}"#, json!("auto"), Null),
+        (r#"{"model":null}"#, Null, Null),
+    ]
+}
+
+/// What Node is sent for each case in [`choice_cases`] on a turn that `deferral` sends to Node, with
+/// the switch ON: the header and the body's own fields.
+async fn assert_choice_reaches_node(on: &TestFront, project: Option<&str>, deferral: &str) {
+    for (fields, routing, model) in choice_cases() {
+        let r = deferred_turn(on, project, "{}", fields).await;
+        assert_eq!(
+            r.choice_header.as_deref(),
+            Some("1"),
+            "{deferral} {project:?} {fields}"
+        );
+        assert_eq!(
+            r.body.get("routing").unwrap_or(&serde_json::Value::Null),
+            &routing,
+            "{deferral} {project:?} {fields}"
+        );
+        assert_eq!(
+            r.body.get("model").unwrap_or(&serde_json::Value::Null),
+            &model,
+            "{deferral} {project:?} {fields}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provider_deferral_carries_the_chat_choice() {
+    // Deferrals the production turns hit: a project on another provider (`provider`) and an account the
+    // native executor does not run (`not-executor-account`). (`provider-key` reads the process
+    // environment, so it is the same relay and is not set up here.)
+    let on = per_chat_front(true).await;
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[
+          {"id":"pr","name":"R","routing":"manual","model":"alt","providerId":"remote","files":[]},
+          {"id":"prauto","name":"RA","routing":"auto","providerId":"remote","files":[]}
+        ]}"#,
+    )
+    .unwrap();
+    assert_choice_reaches_node(&on, Some("pr"), "provider").await;
+    assert_choice_reaches_node(&on, Some("prauto"), "provider").await;
+
+    let other = spawn_front(
+        true,
+        true,
+        true,
+        &[
+            PER_CHAT_FLAG,
+            ("NOEVIA_CHAT_EXECUTOR", "native:someone-else"),
+        ],
+    )
+    .await;
+    assert_choice_reaches_node(&other, None, "not-executor-account").await;
+
+    // OFF: the same deferrals send no header (Node reads nothing, today's behaviour), body as read.
+    let off = per_chat_front(false).await;
+    std::fs::write(
+        off.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"pr","name":"R","routing":"manual","model":"alt","providerId":"remote","files":[]}]}"#,
+    )
+    .unwrap();
+    let r = deferred_turn(&off, Some("pr"), "{}", r#"{"model":"alt"}"#).await;
+    assert_eq!(r.choice_header, None);
+    assert_eq!(r.body["model"], "alt");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_the_switch_off_a_deferred_turn_carries_no_choice_header() {
+    // OFF: the fields ride along in the body as they always did, but Node is not told to read them
+    // (today's behaviour), and a client's own copy of the header is removed.
+    let off = per_chat_front(false).await;
+    off.node.hits.lock().unwrap().clear();
+    off.node.relays.lock().unwrap().clear();
+    let body = serde_json::json!({
+        "chatId": "qa-pcm", "message": AUTO_MSG, "history": [], "skillId": "s1", "model": "alt",
+    })
+    .to_string();
+    let (st, _) = post_chat_with(
+        off.addr,
+        Some(&off.jar),
+        Some(&off.csrf),
+        &[("x-noevia-chat-choice", "1")],
+        &body,
+    )
+    .await;
+    assert_eq!(st, 503);
+    let r = last_relay(&off);
+    assert_eq!(r.path, "/internal/chat/turn");
+    assert_eq!(r.choice_header, None, "the switch is off: no header");
+    assert_eq!(r.body["model"], "alt");
+    // Native prepare off, switch ON: every turn is Node's, and carries the choice too.
+    let no_prepare = spawn_front(false, true, false, &[PER_CHAT_FLAG]).await;
+    let (st, body) = per_chat_turn(&no_prepare, None, r#"{"model":"alt"}"#).await;
+    assert_eq!(st, 503, "{body}");
+    let r = last_relay(&no_prepare);
+    assert_eq!(r.choice_header.as_deref(), Some("1"));
+    assert_eq!(r.body["model"], "alt");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gone_chat_model_never_bricks_the_chat_when_auto_would_defer() {
+    // Routing modes are on and the project carries a routing mode of its own (hybrid, with the account's cloud
+    // provider): an Auto turn there is Node's (`routing-check`). A chosen model that is gone falls back to Auto,
+    // so this turn defers; it is relayed (no choice honoured, none refused), not a 409 on every message.
+    let env: [(&str, &str); 2] = [PER_CHAT_FLAG, ("NOEVIA_FEATURE_ROUTING_MODES", "1")];
+    let on = spawn_front(true, true, true, &env).await;
+    on.engine.extra.lock().unwrap().push("alt".to_owned());
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    cloud_routing(&on.user_dir, "local");
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"hybrid"}}]}"#,
+    )
+    .unwrap();
+    let (st, body) = per_chat_turn(&on, Some("prm"), r#"{"model":"vanished"}"#).await;
+    assert_eq!(st, 503, "relayed to Node, not refused: {body}");
+    assert!(!body.contains("chat_model_deferred"), "{body}");
+    assert!(on
+        .node
+        .hits
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|h| h == "POST /internal/chat/turn"));
+    // A served model in the same project is still answered natively, the choice honoured.
+    on.node.hits.lock().unwrap().clear();
+    let (st, sse) = per_chat_turn(&on, Some("prm"), r#"{"model":"alt"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+    assert!(on.node.hits.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_chat_auto_with_no_roles_answers_with_the_manual_default() {
+    let on = per_chat_front(true).await;
+    std::fs::remove_file(on.user_dir.join("auto-roles.json")).unwrap();
+    // Free chat and a manual-model project alike: not a 400, and not the project's own model (the chat
+    // chose Auto, which is not set up): the manual default answers, as an inherited Auto's turn does.
+    for project in [None, Some("pa")] {
+        let (st, sse) = per_chat_turn(&on, project, r#"{"routing":"auto"}"#).await;
+        assert_eq!(st, 200, "{project:?}: {sse}");
+        let m = meta_of(&sse);
+        assert_eq!(m["model"], "good", "{project:?}: {sse}");
+        assert!(!is_auto(&m), "{sse}");
+        assert!(on.node.hits.lock().unwrap().is_empty());
+    }
+    // The project's own model still answers a turn that carries no choice.
+    let (_, sse) = per_chat_turn(&on, Some("pa"), "").await;
+    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+    // OFF: the field is ignored, the project's model answers.
+    let off = per_chat_front(false).await;
+    std::fs::remove_file(off.user_dir.join("auto-roles.json")).unwrap();
+    let (st, sse) = per_chat_turn(&off, Some("pa"), r#"{"routing":"auto"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+}
+
+/// One request with a session; the JSON of its answer.
+async fn http_json(
+    f: &TestFront,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> (u16, serde_json::Value) {
+    let mut s = TcpStream::connect(f.addr).await.unwrap();
+    let body = body.unwrap_or("");
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncookie: {}\r\nx-csrf-token: {}\r\ncontent-length: {}\r\n\r\n{body}",
+        f.jar,
+        f.csrf,
+        body.len()
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).await.unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let status: u16 = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let payload = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    let json = payload
+        .find(['{', '['])
+        .and_then(|at| {
+            serde_json::Deserializer::from_str(&payload[at..])
+                .into_iter::<serde_json::Value>()
+                .next()
+        })
+        .and_then(Result::ok)
+        .unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_saved_chat_keeps_its_model_choice_and_a_null_clears_it() {
+    for (on, list_path, save_path) in [
+        (true, "/api/freechats", "/api/freechats"),
+        (true, "/api/projects/pa/chats", "/api/projects/pa/chats"),
+        (false, "/api/freechats", "/api/freechats"),
+        (false, "/api/projects/pa/chats", "/api/projects/pa/chats"),
+    ] {
+        let f = per_chat_front(on).await;
+        let chat = |c: &str| {
+            let list = serde_json::from_str::<serde_json::Value>(&format!(
+                r#"{{"chats":[{{"id":"c1","title":"T","updatedAt":5{c}}}]}}"#
+            ))
+            .unwrap();
+            list.to_string()
+        };
+        let read = |v: &serde_json::Value| v["chats"][0].clone();
+        let (st, _) = http_json(
+            &f,
+            "POST",
+            save_path,
+            Some(&chat(r#","routing":"manual","model":"alt""#)),
+        )
+        .await;
+        assert_eq!(st, 200, "{save_path}");
+        let (_, v) = http_json(&f, "GET", list_path, None).await;
+        let saved = read(&v);
+        if on {
+            assert_eq!(saved["routing"], "manual", "{v}");
+            assert_eq!(saved["model"], "alt", "{v}");
+        } else {
+            assert!(
+                saved.get("routing").is_none() && saved.get("model").is_none(),
+                "{v}"
+            );
+        }
+        // A later save with no fields keeps what is stored (ON); OFF there is nothing to keep.
+        http_json(&f, "POST", save_path, Some(&chat(""))).await;
+        let (_, v) = http_json(&f, "GET", list_path, None).await;
+        assert_eq!(
+            read(&v).get("model").and_then(|m| m.as_str()),
+            on.then_some("alt"),
+            "{v}"
+        );
+        // Auto with `model: null` drops the stored model.
+        http_json(
+            &f,
+            "POST",
+            save_path,
+            Some(&chat(r#","routing":"auto","model":null"#)),
+        )
+        .await;
+        let (_, v) = http_json(&f, "GET", list_path, None).await;
+        let saved = read(&v);
+        assert!(saved.get("model").is_none(), "{v}");
+        assert_eq!(
+            saved.get("routing").and_then(|r| r.as_str()),
+            on.then_some("auto"),
+            "{v}"
+        );
+        // `{routing: null, model: null}` (the picker's "use the project default") clears both,
+        // on a project chat and on a free chat alike.
+        http_json(
+            &f,
+            "POST",
+            save_path,
+            Some(&chat(r#","routing":"manual","model":"alt""#)),
+        )
+        .await;
+        http_json(
+            &f,
+            "POST",
+            save_path,
+            Some(&chat(r#","routing":null,"model":null"#)),
+        )
+        .await;
+        let (_, v) = http_json(&f, "GET", list_path, None).await;
+        let saved = read(&v);
+        assert!(
+            saved.get("routing").is_none() && saved.get("model").is_none(),
+            "{v}"
+        );
+        // `routing: null` clears the choice altogether.
+        http_json(&f, "POST", save_path, Some(&chat(r#","routing":null"#))).await;
+        let (_, v) = http_json(&f, "GET", list_path, None).await;
+        let saved = read(&v);
+        assert!(
+            saved.get("routing").is_none() && saved.get("model").is_none(),
+            "{v}"
+        );
+    }
+}
+
+/// What a project record (projects.json) holds for `id`.
+fn stored_project(f: &TestFront, id: &str) -> serde_json::Value {
+    let text =
+        std::fs::read_to_string(f.user_dir.join(server_projects::store::PROJECTS_FILE)).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    doc["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .cloned()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_on_auto_never_uses_the_model_its_picker_left_behind() {
+    for on in [true, false] {
+        let f = per_chat_front(on).await;
+        // Auto is not set up, so a project on Auto answers with the loaded default; its stale model
+        // `alt` (and a stale embedding model) must not be used or judged.
+        std::fs::remove_file(f.user_dir.join("auto-roles.json")).unwrap();
+        std::fs::write(
+            f.user_dir.join(server_projects::store::PROJECTS_FILE),
+            r#"{"projects":[
+              {"id":"stale","name":"S","routing":"auto","model":"alt","files":[]},
+              {"id":"stale-embed","name":"E","routing":"auto","model":"nomic-embed-text","files":[]},
+              {"id":"manual","name":"M","routing":"manual","model":"alt","files":[]}
+            ]}"#,
+        )
+        .unwrap();
+        for (project, want) in [
+            ("stale", "good"),
+            ("stale-embed", "good"),
+            ("manual", "alt"),
+        ] {
+            let (st, sse) = per_chat_turn(&f, Some(project), "").await;
+            assert_eq!(st, 200, "{on} {project}: {sse}");
+            assert_eq!(meta_of(&sse)["model"], want, "{on} {project}: {sse}");
+            assert_eq!(streamed_model(&f), want, "{on} {project}: {sse}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_project_config_route_clears_a_null_model_and_keeps_a_missing_one() {
+    for on in [true, false] {
+        let f = per_chat_front(on).await;
+        let model = |f: &TestFront| stored_project(f, "pa").get("model").cloned();
+        assert_eq!(model(&f), Some(serde_json::json!("alt")));
+        // Missing keeps.
+        let (st, _) = http_json(
+            &f,
+            "POST",
+            "/api/projects/pa/config",
+            Some(r#"{"routing":"auto"}"#),
+        )
+        .await;
+        assert_eq!(st, 200, "{on}");
+        assert_eq!(stored_project(&f, "pa")["routing"], "auto");
+        assert_eq!(
+            model(&f),
+            Some(serde_json::json!("alt")),
+            "{on}: missing keeps"
+        );
+        // Null clears.
+        let (st, _) = http_json(
+            &f,
+            "POST",
+            "/api/projects/pa/config",
+            Some(r#"{"routing":"auto","model":null}"#),
+        )
+        .await;
+        assert_eq!(st, 200, "{on}");
+        assert_eq!(stored_project(&f, "pa")["routing"], "auto");
+        assert_eq!(model(&f), None, "{on}: null clears");
+    }
+}
+
+/// noevia#3551: a model whose projector does not fit its text model (the installed list cached that) is
+/// failed for chat routing, so a chat's saved model and an Auto role both fall back with the usual note
+/// instead of failing the turn; nothing reads a file per turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_with_a_mismatched_projector_is_replaced_like_a_gone_one() {
+    let f = per_chat_front(true).await;
+    f.engine.extra.lock().unwrap().push("projfail".to_owned());
+    // The model is served but not loaded; the list finds its projector does not fit.
+    noevia_server::model_files_fit_testing::seed_mismatch("projfail");
+    // The chat's saved model.
+    let (st, sse) = per_chat_turn(&f, None, r#"{"model":"projfail"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    let note = serde_json::json!({"role":"chat","was":"projfail","now":"good","why":"load_failed"});
+    assert_eq!(m["fallbacks"][0], note, "{sse}");
+    assert_eq!(streamed_model(&f), "good");
+    // An Auto role assigned to it.
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"projfail","smart":"projfail"}"#,
+    )
+    .unwrap();
+    let (st, sse) = per_chat_turn(&f, None, "").await;
+    assert_eq!(st, 200, "{sse}");
+    // Auto roles keep their own note for a model the catalogue no longer serves.
+    assert!(sse.contains(r#""why":"model_gone""#), "{sse}");
+    assert_eq!(streamed_model(&f), "good");
+    assert!(f.node.hits.lock().unwrap().is_empty());
+}
+
+/// noevia#3575: a model whose type the engine cannot run (the operator's list; the installed list or a
+/// load decision cached its architecture) is failed for chat routing, so a chat's saved model and an Auto
+/// role fall back with the usual note instead of failing the turn (and evicting the working model).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_type_the_engine_cannot_run_is_replaced_like_a_gone_one() {
+    let f = per_chat_front_env(
+        true,
+        &[("INFERENCE_UNSUPPORTED_ARCHITECTURES", "inkling2_loop")],
+    )
+    .await;
+    f.engine.extra.lock().unwrap().push("inkfail".to_owned());
+    noevia_server::model_files_fit_testing::seed_architecture("inkfail", "inkling2_loop");
+    // The chat's saved model.
+    let (st, sse) = per_chat_turn(&f, None, r#"{"model":"inkfail"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    let note = serde_json::json!({"role":"chat","was":"inkfail","now":"good","why":"load_failed"});
+    assert_eq!(m["fallbacks"][0], note, "{sse}");
+    assert_eq!(streamed_model(&f), "good");
+    // An Auto role assigned to it.
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"inkfail","smart":"inkfail"}"#,
+    )
+    .unwrap();
+    let (st, sse) = per_chat_turn(&f, None, "").await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""why":"model_gone""#), "{sse}");
+    assert_eq!(streamed_model(&f), "good");
+    assert!(f.node.hits.lock().unwrap().is_empty());
+    // A model of a supported type is not touched by the list.
+    f.engine.extra.lock().unwrap().push("fine".to_owned());
+    noevia_server::model_files_fit_testing::seed_architecture("fine", "qwen3");
+    let (st, sse) = per_chat_turn(&f, None, r#"{"model":"fine"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(streamed_model(&f), "fine");
+}
+
+/// A stand-in model manager: `GET /api/v1/models` answers the folder scan with a file for each name given.
+async fn mock_loader(
+    with_files: &[&str],
+    delay_ms: u64,
+) -> (SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = serde_json::json!({
+        "models": with_files.iter().map(|m| serde_json::json!({ "modelId": m, "sections": [m] })).collect::<Vec<_>>()
+    })
+    .to_string();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let body = body.clone();
+            let counted = Arc::clone(&counted);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |_req: Request<Incoming>| {
+                    let body = body.clone();
+                    let counted = Arc::clone(&counted);
+                    async move {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        Ok::<_, std::io::Error>(json_res(200, body))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    (addr, hits)
+}
+
+/// The front's scan cache as a populated model manager would leave it.
+fn prime_scan_cache(f: &TestFront, files: &[&str]) {
+    let body = serde_json::json!({
+        "models": files.iter().map(|m| serde_json::json!({ "modelId": m, "sections": [m] })).collect::<Vec<_>>()
+    });
+    let body = js_json::wtf16::parse(&body.to_string()).expect("scan body");
+    let generation = f.app.model_scan_cache.generation();
+    assert!(f.app.model_scan_cache.publish(generation, body));
+}
+
+/// Gap 1 of the #3553 end-to-end run: a free chat that names a model whose file the scan does not hold
+/// (a preset with no GGUF) is a gone model like an unserved one: Auto answers, with the `model_gone` note,
+/// and the engine is never asked to load it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_chat_model_with_a_missing_file_falls_back_to_auto_with_a_note() {
+    let (loader, _hits) = mock_loader(&["good", "alt", "has-file"], 0).await;
+    let url = format!("http://{loader}");
+    let on = spawn_front(
+        true,
+        true,
+        true,
+        &[
+            (PER_CHAT_FLAG.0, PER_CHAT_FLAG.1),
+            ("MODEL_LOADER_URL", url.as_str()),
+        ],
+    )
+    .await;
+    {
+        let mut extra = on.engine.extra.lock().unwrap();
+        extra.push("alt".to_owned());
+        let mut presets = on.engine.presets.lock().unwrap();
+        presets.push("no-file".to_owned());
+        presets.push("has-file".to_owned());
+    }
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    prime_scan_cache(&on, &["good", "alt", "has-file"]);
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"no-file"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert!(is_auto(&m), "{sse}");
+    assert_eq!(m["model"], "good", "{sse}");
+    let note = serde_json::json!({"role":"chat","was":"no-file","now":"good","why":"model_gone"});
+    assert_eq!(m["fallbacks"][0], note, "{sse}");
+    assert_eq!(m["routingDecision"]["fallbacks"][0], note, "{sse}");
+    assert_eq!(streamed_model(&on), "good");
+    let loads = on.engine.load_requests.lock().unwrap().clone();
+    assert!(!loads.iter().any(|m| m == "no-file"), "{loads:?}");
+    // A preset the scan does hold, and a served non-preset model, are no fallback.
+    for ok in ["has-file", "alt"] {
+        let (st, sse) = per_chat_turn(&on, None, &format!(r#"{{"model":"{ok}"}}"#)).await;
+        assert_eq!(st, 200, "{sse}");
+        let m = meta_of(&sse);
+        assert_eq!(m["model"], ok, "{sse}");
+        assert!(m.get("fallbacks").is_none(), "{ok}: {sse}");
+    }
+    assert!(on.node.hits.lock().unwrap().is_empty());
+}
+
+/// Gap 3 of the same run: the 409 for a chat model that cannot chat carries the fixed code, as core's
+/// does, for a chat's own model and a project's manual model alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_not_a_chat_model_409_carries_its_code() {
+    let on = per_chat_front(true).await;
+    let (st, body) = per_chat_turn(&on, None, r#"{"model":"nomic-embed-text"}"#).await;
+    assert_eq!(st, 409, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "chat_model_not_chat", "{body}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("nomic-embed-text is an embedding"),
+        "{body}"
+    );
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"pe","name":"E","routing":"manual","model":"nomic-embed-text","files":[]}]}"#,
+    )
+    .unwrap();
+    let (st, body) = per_chat_turn(&on, Some("pe"), "").await;
+    assert_eq!(st, 409, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "chat_model_not_chat", "{body}");
+}
+
+/// Per-turn latency: the scan is never on the hot path. With a slow model manager (2 s per scan), a plain
+/// Auto turn and a turn naming a served model never ask it at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plain_turns_never_touch_the_model_scan() {
+    let (loader, hits) = mock_loader(&["good", "alt", "has-file"], 2000).await;
+    let url = format!("http://{loader}");
+    let on = spawn_front(
+        true,
+        true,
+        true,
+        &[PER_CHAT_FLAG, ("MODEL_LOADER_URL", url.as_str())],
+    )
+    .await;
+    on.engine.extra.lock().unwrap().push("alt".to_owned());
+    on.engine
+        .presets
+        .lock()
+        .unwrap()
+        .push("has-file".to_owned());
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    let t = std::time::Instant::now();
+    let (st, sse) = per_chat_turn(&on, None, "").await;
+    let auto_ms = t.elapsed().as_millis();
+    assert_eq!(st, 200, "{sse}");
+    let t = std::time::Instant::now();
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"alt"}"#).await;
+    let manual_ms = t.elapsed().as_millis();
+    assert_eq!(st, 200, "{sse}");
+    eprintln!("TIMING auto_turn_ms={auto_ms} manual_served_turn_ms={manual_ms} (model manager scan takes 2000 ms)");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "a plain turn asked the model manager for a scan"
+    );
+    assert!(
+        auto_ms < 1500 && manual_ms < 1500,
+        "auto {auto_ms} ms, manual {manual_ms} ms"
+    );
+}
+
+/// A cold scan cache never holds a turn up either: the turn that names an unloaded preset goes on as
+/// today (nothing is reported missing without a scan) while the cache fills in the background; the
+/// next turn then sees the missing file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cold_scan_cache_fills_in_the_background_and_is_never_waited_on() {
+    let (loader, hits) = mock_loader(&["good"], 2000).await;
+    let url = format!("http://{loader}");
+    let on = spawn_front(
+        true,
+        true,
+        true,
+        &[PER_CHAT_FLAG, ("MODEL_LOADER_URL", url.as_str())],
+    )
+    .await;
+    on.engine.presets.lock().unwrap().push("no-file".to_owned());
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    let t = std::time::Instant::now();
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"no-file"}"#).await;
+    let cold_ms = t.elapsed().as_millis();
+    assert_eq!(st, 200, "{sse}");
+    eprintln!("TIMING cold_cache_named_preset_turn_ms={cold_ms} (scan takes 2000 ms)");
+    assert!(cold_ms < 1500, "the turn waited {cold_ms} ms on the scan");
+    // Without a scan nothing is missing: today's behaviour.
+    assert!(meta_of(&sse).get("fallbacks").is_none(), "{sse}");
+    for _ in 0..100 {
+        if on.app.model_scan_cache.snapshot().hit.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        on.app.model_scan_cache.snapshot().hit.is_some(),
+        "the cache never filled"
+    );
+    assert!(hits.load(Ordering::SeqCst) >= 1);
+    let (st, sse) = per_chat_turn(&on, None, r#"{"model":"no-file"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(meta_of(&sse)["fallbacks"][0]["why"], "model_gone", "{sse}");
+}
+
+/// Core parity (noevia#3553): a listed model whose file is there but whose load failed falls back with
+/// `why: "load_failed"`; a missing file or an unlisted model with `model_gone`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_load_says_load_failed_and_a_missing_file_or_unlisted_model_says_model_gone() {
+    let (loader, _hits) = mock_loader(&["good", "broken"], 0).await;
+    let url = format!("http://{loader}");
+    let on = spawn_front(
+        true,
+        true,
+        true,
+        &[PER_CHAT_FLAG, ("MODEL_LOADER_URL", url.as_str())],
+    )
+    .await;
+    {
+        let mut presets = on.engine.presets.lock().unwrap();
+        presets.push("broken".to_owned());
+        presets.push("broken-no-file".to_owned());
+        let mut failed = on.engine.failed.lock().unwrap();
+        failed.push("broken".to_owned());
+        failed.push("broken-no-file".to_owned());
+    }
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    prime_scan_cache(&on, &["good", "broken"]);
+    for (model, why) in [
+        ("broken", "load_failed"),
+        ("broken-no-file", "model_gone"),
+        ("vanished", "model_gone"),
+    ] {
+        let (st, sse) = per_chat_turn(&on, None, &format!(r#"{{"model":"{model}"}}"#)).await;
+        assert_eq!(st, 200, "{model}: {sse}");
+        let m = meta_of(&sse);
+        let note = serde_json::json!({"role":"chat","was":model,"now":"good","why":why});
+        assert_eq!(m["fallbacks"][0], note, "{model}: {sse}");
+        assert_eq!(m["routingDecision"]["fallbacks"][0], note, "{model}: {sse}");
+        assert_eq!(streamed_model(&on), "good");
     }
 }

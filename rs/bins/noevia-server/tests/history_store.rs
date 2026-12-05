@@ -14,7 +14,7 @@
 use js_json::{wtf16, JValue};
 use noevia_server::project_store::{serve, Store, TOKEN_HEADER};
 use serde_json::{json, Value};
-use server_projects::history::{history_file, revision_of};
+use server_projects::history::{history_file, revision_of, UNSUPPORTED_TRANSCRIPT};
 use server_projects::transcript::{self, Base, Saved};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -337,6 +337,79 @@ async fn a_client_save_leaves_a_running_replys_partial_and_supersedes_a_leftover
     );
 }
 
+/// noevia-rs#762 (web#216): the reply the server records when its client left carries the route's
+/// `routeFallbacks`, and both it and a client-saved `failureAction` survive the sanitiser and the
+/// B5a bounds on save and on read.
+#[tokio::test]
+async fn route_fallbacks_and_failure_action_survive_save_and_read() {
+    use chat_turn::record::TurnRecord;
+    let note = r#"[{"role":"fast","was":"qa-gone","now":"qa-here","why":"model_gone"}]"#;
+    let mut turn = TurnRecord::at(0);
+    for line in [
+        format!(
+            r#"{{"type":"meta","model":"qa","route":"fast","routingDecision":{{"target":"local","fallbacks":{note}}},"fallbacks":{note}}}"#
+        ),
+        r#"{"type":"delta","text":"qa answer"}"#.to_string(),
+    ] {
+        turn.observe(&wtf16::parse(&line).unwrap());
+    }
+    let recorded = wtf16::stringify(&turn.partial_entry().unwrap()).unwrap();
+    let entry: Value = serde_json::from_str(&recorded).unwrap();
+    assert_eq!(
+        entry["routeFallbacks"],
+        serde_json::from_str::<Value>(note).unwrap()
+    );
+
+    let (root, addr) = start().await;
+    let base = json!([{"role": "user", "content": "q"}]);
+    std::fs::write(
+        history_file(&user_dir(root.path(), USER), "c-762"),
+        json!({"history": base}).to_string(),
+    )
+    .unwrap();
+    let (status, saved) = op(
+        addr,
+        "append-if-last",
+        json!({"user": USER, "chat": "c-762", "message": "q", "entry": entry}),
+    )
+    .await;
+    assert_eq!((status, saved["outcome"].as_str()), (200, Some("saved")));
+    let (_, now) = op(addr, "read", json!({"user": USER, "chat": "c-762"})).await;
+    assert_eq!(now["history"][1]["routeFallbacks"], entry["routeFallbacks"]);
+    assert_eq!(
+        now["history"][1]["routingDecision"]["fallbacks"],
+        entry["routeFallbacks"]
+    );
+
+    // A failed Automatic reply is saved by the client (the 409 comes before any stream): its
+    // `failureAction`, and a long `routeFallbacks` beyond the unknown-field bounds (16 KiB a key),
+    // are kept whole. It is within its own known-field cap (#763: 4 Ki units a string, 64 KiB):
+    // the record's 8 fallbacks, each with a 3,000-unit name, about 24 KiB.
+    let long = "y".repeat(3000);
+    let fallbacks: Vec<Value> = (0..8)
+        .map(|i| json!({"role": format!("r{i}"), "was": long, "now": "qa-here", "why": "model_gone"}))
+        .collect();
+    assert!(serde_json::to_string(&fallbacks).unwrap().len() > 16 * 1024);
+    let client = json!([
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "", "failure": "qa failed", "failureAction": "auto-roles",
+         "routeFallbacks": fallbacks}
+    ]);
+    let (status, _) = op(
+        addr,
+        "write",
+        json!({"user": USER, "chat": "c-762b", "history": client}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (_, back) = op(addr, "read", json!({"user": USER, "chat": "c-762b"})).await;
+    assert_eq!(back["history"][1]["failureAction"], "auto-roles");
+    assert_eq!(
+        back["history"][1]["routeFallbacks"],
+        client[1]["routeFallbacks"]
+    );
+}
+
 #[tokio::test]
 async fn the_interrupted_reply_append_and_a_client_save_never_both_lose() {
     // Many rounds of the race Node's chat turn had with the history save: the transcript ends
@@ -559,4 +632,59 @@ fn without_the_store_nodes_saves_drop_rusts() {
     // transcript is exactly Node's stale view plus its own saves.
     let expected: Vec<String> = (0..ROUNDS).map(|i| format!("node-{i}")).collect();
     assert_eq!(entries, expected);
+}
+
+fn unholdable_transcripts() -> [String; 2] {
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    [
+        "{\"history\":[{\"role\":\"user\",\"content\":\"qa \u{10F800}\"},{\"role\":\"user\",\"content\":\"q\"}]}".to_string(),
+        format!("{{\"history\":[{deep},{{\"role\":\"user\",\"content\":\"q\"}}]}}"),
+    ]
+}
+
+async fn assert_unsupported_stored_transcript(route: &str, body: Value) {
+    for stored in unholdable_transcripts() {
+        let (root, addr) = start().await;
+        let file = history_file(&user_dir(root.path(), USER), "c1");
+        std::fs::write(&file, &stored).unwrap();
+        let (status, answer) = op(addr, route, body.clone()).await;
+        assert_eq!(
+            (status, answer),
+            (422, json!({ "error": UNSUPPORTED_TRANSCRIPT })),
+            "route={route}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), stored);
+    }
+}
+
+#[tokio::test]
+async fn history_read_answers_422_on_unholdable_stored_transcript() {
+    assert_unsupported_stored_transcript("read", json!({"user": USER, "chat": "c1"})).await;
+}
+
+#[tokio::test]
+async fn history_write_answers_422_without_overwriting_unholdable_stored_transcript() {
+    assert_unsupported_stored_transcript(
+        "write",
+        json!({"user": USER, "chat": "c1", "history": [{"role": "user", "content": "qa new"}]}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn history_append_if_last_answers_422_without_overwriting_unholdable_stored_transcript() {
+    assert_unsupported_stored_transcript(
+        "append-if-last",
+        json!({"user": USER, "chat": "c1", "message": "q", "entry": {"role": "assistant", "content": "qa"}}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn history_remove_if_answers_422_without_removing_unholdable_stored_transcript() {
+    assert_unsupported_stored_transcript(
+        "remove-if",
+        json!({"user": USER, "chat": "c1", "history": [{"role": "user", "content": "q"}]}),
+    )
+    .await;
 }

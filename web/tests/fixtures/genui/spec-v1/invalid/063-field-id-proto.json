@@ -1,0 +1,22 @@
+{
+  "description": "A form field id of \"__proto__\" is refused.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "form",
+      "id": "f",
+      "fields": [
+        {
+          "id": "__proto__",
+          "kind": "text",
+          "label": "Name"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_id",
+    "path": "spec.root.fields[0].id"
+  }
+}

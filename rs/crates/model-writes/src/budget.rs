@@ -1,6 +1,6 @@
 //! `PUT /api/models/inference-budget` (`routes/models.cjs`, `inference-budget.cjs`): an
-//! administrator saves the inference memory budget, from 2 GiB to the host's RAM less 4 GiB, in
-//! steps of 0.1. The caller writes the settings row and the audit record when [`Put::save`] says
+//! administrator saves the inference memory budget, from 2 GiB up (no cap from this host's RAM:
+//! the models may run on another machine; owner 2026-12-01), in steps of 0.1. The caller writes the settings row and the audit record when [`Put::save`] says
 //! so. Core enforces the saved figure only if it reads the row on every use (noevia-core
 //! `inference-budget.cjs` from track R11 on); an older core reads it once at its start and keeps
 //! enforcing the figure it read, so the caller's switch must be paired with such a core.
@@ -16,8 +16,8 @@ pub const KEY: &str = "inference:memory-budget";
 pub const AUDIT: &str = "inference.budget";
 const DEFAULT_BUDGET_GIB: f64 = 16.0;
 const MIN_BUDGET_GIB: f64 = 2.0;
-const HOST_HEADROOM_GIB: f64 = 4.0;
-const FALLBACK_MAX_GIB: f64 = 1024.0;
+/// The upper bound: a sanity limit only, not the host's RAM (owner 2026-12-01: no forced RAM limit).
+const MAX_BUDGET_GIB: f64 = 1_000_000.0;
 const KIB_PER_GIB: f64 = 1_048_576.0;
 
 /// JavaScript's `\s`.
@@ -67,16 +67,12 @@ pub struct Range {
     pub host_ram_gib: Option<f64>,
 }
 
-/// `range()` for the host's RAM (`hostRamGib`): a host that names no memory (or 0 GiB) gets the
-/// wide fallback bound.
+/// `range()`: the host's RAM is reported (`hostRamGib`) but no longer bounds the setting; the
+/// models may run on another machine with more memory.
 pub fn range(host_ram_gib: Option<f64>) -> Range {
-    let max_gib = match host_ram_gib {
-        Some(h) if h != 0.0 && !h.is_nan() => MIN_BUDGET_GIB.max((h - HOST_HEADROOM_GIB).floor()),
-        _ => FALLBACK_MAX_GIB,
-    };
     Range {
         min_gib: MIN_BUDGET_GIB,
-        max_gib,
+        max_gib: MAX_BUDGET_GIB,
         host_ram_gib,
     }
 }
@@ -147,6 +143,8 @@ pub struct Put {
     pub no_store: bool,
     /// The figure to write (the row and the audit record) before answering.
     pub save: Option<f64>,
+    /// `save` is an Automatic row (`{"mode":"auto","budgetGib":n}`), not an admin number.
+    pub auto: bool,
 }
 
 /// One `PUT /api/models/inference-budget`: `body` is the request body (`None`: over the limit),
@@ -164,6 +162,7 @@ pub fn put(
             body: body::administrator_required(),
             no_store: false,
             save: None,
+            auto: false,
         });
     }
     let answer = |status, body, save| Put {
@@ -171,6 +170,7 @@ pub fn put(
         body,
         no_store: true,
         save,
+        auto: false,
     };
     let value = match body::read_json(body) {
         body::Read::Value(v) => v,
@@ -181,6 +181,54 @@ pub fn put(
     Some(match validate(&value, &r) {
         Ok(n) => answer(200, saved(n, default_gib, &r), Some(n)),
         Err(refusal) => answer(400, refusal, None),
+    })
+}
+
+/// `get()` right after the switch to Automatic saved `n`: the figure Auto holds, from the
+/// deployment's side of the answer (`source` keeps its two old values).
+pub fn saved_auto(n: f64, default_gib: f64, r: &Range) -> JValue {
+    let mut body = saved(n, default_gib, r);
+    if let JValue::Obj(items) = &mut body {
+        for (k, v) in items.iter_mut() {
+            if k == "source" {
+                *v = JValue::from("deployment");
+            }
+        }
+    }
+    body
+}
+
+/// One `PUT /api/models/inference-budget` `{"mode":"auto"}` while Auto is switched on: an
+/// administrator hands the figure back to Auto. `auto_gib` is the figure Auto holds now (it rides
+/// in the row so a reader that does not know Auto still reads a number; the deployment's figure
+/// when Auto cannot be read yet). `None`: not this request (anything else, including a non-admin
+/// and a body the port cannot hold, is [`put`]'s).
+pub fn put_auto(
+    admin: bool,
+    body: Option<&[u8]>,
+    default_gib: f64,
+    host_ram_gib: Option<f64>,
+    auto_gib: Option<f64>,
+) -> Option<Put> {
+    if !admin {
+        return None;
+    }
+    let body::Read::Value(value) = body::read_json(body) else {
+        return None;
+    };
+    if !crate::budget_auto::is_auto_request(&value) {
+        return None;
+    }
+    let r = range(host_ram_gib);
+    let n = r
+        .max_gib
+        .min(r.min_gib.max(auto_gib.unwrap_or(default_gib)));
+    Some(Put {
+        status: 200,
+        body: saved_auto(n, default_gib, &r),
+        no_store: true,
+        save: Some(n),
+        auto: true,
     })
 }
 

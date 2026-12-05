@@ -1,0 +1,9 @@
+{
+  "description": "The same key twice, where the escapes differ only in the case of a hex digit (\"\\u006c\" and \"\\u006C\" are the same letter). Given as raw JSON text.",
+  "spec_text": "{\"v\":1,\"root\":{\"type\":\"keyvalue\",\"tit\\u006ce\":\"a\",\"tit\\u006Ce\":\"b\",\"rows\":[{\"key\":\"k\",\"value\":\"v\"}]}}",
+  "expect": {
+    "valid": false,
+    "code": "duplicate_key",
+    "path": "spec.root"
+  }
+}

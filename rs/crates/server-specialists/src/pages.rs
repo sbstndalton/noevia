@@ -43,6 +43,45 @@ pub struct PageList {
     pub truncated: bool,
     /// Pages in the Space, whatever matched.
     pub total: usize,
+    /// Set when `truncated`: the `after` of the request that goes on past the last row this one
+    /// looked at (sbstndalton/noevia#2453).
+    pub cursor: Option<String>,
+}
+
+/// A place in the newest-first order: the `(updatedAt, id)` of a row, written `<updatedAt>.<id>`.
+struct Cursor {
+    updated_at: i64,
+    id: String,
+}
+
+impl Cursor {
+    fn of(row: &PageRow) -> Self {
+        Cursor {
+            updated_at: row.updated_at,
+            id: row.id.clone(),
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self, Error> {
+        s.split_once('.')
+            .and_then(|(at, id)| {
+                let updated_at = at.parse().ok()?;
+                is_id(id).then(|| Cursor {
+                    updated_at,
+                    id: id.to_owned(),
+                })
+            })
+            .ok_or_else(|| Error::Invalid("cursor is not valid".into()))
+    }
+
+    /// Whether `row` comes after this place in the order.
+    fn precedes(&self, row: &PageRow) -> bool {
+        row.updated_at < self.updated_at || (row.updated_at == self.updated_at && row.id > self.id)
+    }
+
+    fn text(&self) -> String {
+        format!("{}.{}", self.updated_at, self.id)
+    }
 }
 
 /// `PUT /api/spaces/{id}/pages/{pageId}`. A missing `version` is `null`: it only creates.
@@ -118,14 +157,16 @@ impl Store {
     }
 
     /// Pages of a Space, newest first. `q` is a case-folded substring of title or content.
-    /// A search reads at most the Space's pages, at most [`SEARCH_BYTE_BUDGET`] of content, and
-    /// stops one match past `limit`.
+    /// A search reads at most [`SEARCH_BYTE_BUDGET`] of content (and always at least one page),
+    /// and stops one match past `limit`. A truncated list carries a cursor; passed as `after`, the
+    /// next request starts at the row after the last one this request looked at.
     pub fn list_pages(
         &self,
         space: &str,
         q: Option<&str>,
         limit: Option<usize>,
         offset: usize,
+        after: Option<&str>,
     ) -> Result<PageList, Error> {
         let limit = limit.unwrap_or(DEFAULT_LIMIT);
         if limit == 0 || limit > MAX_LIMIT {
@@ -140,49 +181,62 @@ impl Store {
             Some(q) => Some(q.to_lowercase()),
             None => None,
         };
-        self.locked(|| {
+        let after = after.map(Cursor::parse).transpose()?;
+        // The rows are taken holding the account's lock; the content is read after it is let go,
+        // so a search reading up to its budget never keeps the account's writes waiting
+        // (noevia-rs#854). A page written meanwhile is read as it is then (a write replaces the
+        // file whole); one deleted meanwhile is not a match.
+        let mut rows = self.locked(|| {
             self.require_space(space)?;
-            let mut rows = self.page_index(space)?.pages;
-            rows.sort_by(|a, b| {
-                b.updated_at
-                    .cmp(&a.updated_at)
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-            let total = rows.len();
-            let (mut pages, mut truncated) = (Vec::new(), false);
-            let (mut skipped, mut scanned) = (0usize, 0u64);
-            for row in rows {
-                if let Some(needle) = &needle {
-                    let mut hit = row.title.to_lowercase().contains(needle.as_str());
-                    if !hit {
-                        scanned = scanned.saturating_add(row.bytes);
-                        if scanned > SEARCH_BYTE_BUDGET {
-                            truncated = true;
-                            break;
-                        }
-                        hit = self
-                            .read_content(space, &row.id)
-                            .is_ok_and(|c| c.to_lowercase().contains(needle.as_str()));
+            Ok(self.page_index(space)?.pages)
+        })?;
+        rows.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let total = rows.len();
+        let (mut pages, mut truncated, mut last) = (Vec::new(), false, None);
+        let (mut skipped, mut scanned) = (0usize, 0u64);
+        for row in rows
+            .into_iter()
+            .filter(|r| after.as_ref().is_none_or(|c| c.precedes(r)))
+        {
+            if let Some(needle) = &needle {
+                let mut hit = row.title.to_lowercase().contains(needle.as_str());
+                if !hit {
+                    // The first page is read whatever its size, so a cursor always moves on.
+                    let next = scanned.saturating_add(row.bytes);
+                    if scanned > 0 && next > SEARCH_BYTE_BUDGET {
+                        truncated = true;
+                        break;
                     }
-                    if !hit {
-                        continue;
-                    }
+                    scanned = next;
+                    hit = self
+                        .read_content(space, &row.id)
+                        .is_ok_and(|c| c.to_lowercase().contains(needle.as_str()));
                 }
-                if skipped < offset {
-                    skipped += 1;
+                if !hit {
+                    last = Some(Cursor::of(&row));
                     continue;
                 }
-                if pages.len() == limit {
-                    truncated = true;
-                    break;
-                }
-                pages.push(row);
             }
-            Ok(PageList {
-                pages,
-                truncated,
-                total,
-            })
+            if pages.len() == limit {
+                truncated = true;
+                break;
+            }
+            last = Some(Cursor::of(&row));
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            pages.push(row);
+        }
+        Ok(PageList {
+            pages,
+            truncated,
+            total,
+            cursor: last.filter(|_| truncated).map(|c| c.text()),
         })
     }
 
@@ -263,7 +317,12 @@ impl Store {
             let dir = self.space_dir(space);
             let Some(at) = at else {
                 if put.version.is_some() {
-                    return Err(Error::NotFound);
+                    // sbstndalton/noevia#2454: deleted since the editor read it. The edit-conflict
+                    // answer, so the editor keeps its draft.
+                    return Err(Error::Stale {
+                        revision: None,
+                        version: None,
+                    });
                 }
                 let Some(title) = title else {
                     return Err(Error::Invalid("title is required for a new page".into()));

@@ -1,14 +1,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const ts = require('typescript');
 
-const source = fs.readFileSync(path.join(__dirname, '../../src/v2/data/agents-parse.ts'), 'utf8');
-const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+// The parsing rules live in src/v2/data/agents-parse.ts. Its two wording helpers say their sentences through the language layer, so the file is loaded through
+// Vite's SSR pipeline (the same way the screen tests load it) together with the `agents` words that the Agents surface registers.
+const ROOT = path.join(__dirname, '..', '..');
 const m = {};
-vm.runInNewContext(code, { exports: m });
+let server;
+test.before(async () => {
+  const { createServer } = require('./vite-ssr-server.cjs');
+  server = await createServer({ configFile: false, root: ROOT, server: { middlewareMode: true }, appType: 'custom', plugins: [(await import('@vitejs/plugin-react')).default()] });
+  await server.ssrLoadModule('/src/v2/i18n/agents/index.ts');
+  Object.assign(m, await server.ssrLoadModule('/src/v2/data/agents-parse.ts'));
+});
+test.after(async () => { await server.close(); });
 
 // Real S1 examples (noevia#3423 contract).
 const summary = { needsYou: 0, unread: 2, running: 1, since: 1795906800000, away: { finished: 3, outputs: 1, needs: 0, lines: ['Daily brief', 'Brief delayed: no model loaded'] }, agent: { name: 'Noevia agent', status: 'running', last: 1795950000000 } };
@@ -85,4 +90,33 @@ test('since: only a sane past epoch-ms is sent', () => {
   assert.equal(m.sinceToSend('abc', 5), undefined);
   assert.equal(m.sinceToSend('9999999999999', 5), undefined);
   assert.equal(m.sinceToSend('0', 5), undefined);
+});
+
+test('pollDelayMs: fast only for live runs, slow otherwise, doubles per failure, capped', () => {
+  assert.equal(m.pollDelayMs(false, 0), 30000);
+  assert.equal(m.pollDelayMs(true, 0), 4000);
+  assert.equal(m.pollDelayMs(true, 1), 8000);
+  assert.equal(m.pollDelayMs(true, 3), 32000);
+  assert.equal(m.pollDelayMs(true, 4), 60000);
+  assert.equal(m.pollDelayMs(false, 1), 60000);
+  assert.equal(m.pollDelayMs(false, 99), 60000);
+  assert.equal(m.pollDelayMs(true, -2), 4000);
+});
+
+test('hasLiveRun: queued/running count, archived and finished do not', () => {
+  assert.equal(m.hasLiveRun([]), false);
+  assert.equal(m.hasLiveRun([{ state: 'done' }, { state: 'needs-input' }]), false);
+  assert.equal(m.hasLiveRun([{ state: 'done' }, { state: 'queued' }]), true);
+  assert.equal(m.hasLiveRun([{ state: 'running' }]), true);
+  assert.equal(m.hasLiveRun([{ state: 'running', archived: true }]), false);
+});
+
+test('queued reason: only busy / no-model are accepted and each has readable text', () => {
+  assert.equal(m.parseRunReason({ reason: 'busy' }), 'busy');
+  assert.equal(m.parseRunReason({ reason: 'no-model' }), 'no-model');
+  assert.equal(m.parseRunReason({ reason: null }), null);
+  assert.equal(m.parseRunReason({ reason: 'weird' }), null);
+  assert.equal(m.parseRunReason(null), null);
+  assert.equal(m.describeQueuedReason('busy'), 'waiting for a free engine');
+  assert.equal(m.describeQueuedReason('no-model'), 'waiting for a chat model to be loaded');
 });

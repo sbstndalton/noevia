@@ -1471,7 +1471,7 @@ fn require_frozen_corpus(rows: &[Value]) -> Result<()> {
             .clone();
         for (name, value) in [
             ("strict-transport-security", "max-age=15552000"),
-            ("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()"),
+            ("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()"),
         ] {
             require(headers.insert(name.into(), Value::String(value.into())).is_none(), "historical security header inventory changed")?;
         }

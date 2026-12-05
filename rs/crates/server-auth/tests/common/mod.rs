@@ -107,6 +107,7 @@ pub fn creds(input: &Value, method: &str) -> server_auth::Creds {
         authorization: s("authorization"),
         origin: s("origin"),
         csrf: s("csrf"),
+        sec_fetch_site: None,
         method: method.to_string(),
     }
 }

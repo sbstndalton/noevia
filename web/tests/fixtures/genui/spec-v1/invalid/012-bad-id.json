@@ -1,0 +1,26 @@
+{
+  "description": "Ids use letters, digits and _ . : - only.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "not valid!",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A"
+        },
+        {
+          "id": "b",
+          "label": "Option B"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_id",
+    "path": "spec.root.id"
+  }
+}

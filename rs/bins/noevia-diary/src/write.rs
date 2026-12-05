@@ -40,6 +40,9 @@ enum Kind {
     SettlementRefused,
     /// The managed primary at the reserved path is no longer the file this reservation holds.
     PrimaryReplaced,
+    /// The journal entry this call enqueued can never apply and was set aside
+    /// (sbstndalton/noevia#2377).
+    Quarantined,
 }
 
 impl Error {
@@ -56,6 +59,14 @@ impl Error {
         Error {
             message: "backup settlement uncertain".into(),
             kind: Kind::SettlementRefused,
+        }
+    }
+
+    /// The entry this request enqueued was quarantined: nothing was written and nothing will be.
+    pub fn quarantined(message: impl Into<String>) -> Self {
+        Error {
+            message: message.into(),
+            kind: Kind::Quarantined,
         }
     }
 
@@ -79,6 +90,12 @@ impl Error {
     /// the same text, a replaced primary or any other failure.
     pub fn is_settlement_refusal(&self) -> bool {
         self.kind == Kind::SettlementRefused
+    }
+
+    /// The request's own journal entry was quarantined (sbstndalton/noevia#2377): not saved, not
+    /// queued.
+    pub fn is_quarantined(&self) -> bool {
+        self.kind == Kind::Quarantined
     }
 
     /// A replaced or removed primary. A generic failure on the wire, never BUSY.
@@ -1282,6 +1299,27 @@ impl<'h> Journal<'h> {
             .query_row("SELECT applied FROM journal WHERE id=?", [id], |r| r.get(0))
             .optional()?;
         Ok(v.is_some_and(|a| a != 0))
+    }
+
+    /// Applied for real: `is_applied` and not set aside by a quarantine (sbstndalton/noevia#2377).
+    /// A quarantined row is `applied = 1` so replay skips it, but its content was never written.
+    pub fn is_saved(&self, id: &str) -> Result<bool, Error> {
+        Ok(self.is_applied(id)? && !self.is_quarantined(id)?)
+    }
+
+    /// The row was retired by [`Journal::quarantine`]: `applied` with a `quarantined:` error.
+    pub fn is_quarantined(&self, id: &str) -> Result<bool, Error> {
+        let row: Option<(i64, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT applied, last_error FROM journal WHERE id=?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.is_some_and(|(applied, error)| {
+            applied != 0 && error.is_some_and(|e| e.starts_with("quarantined:"))
+        }))
     }
 
     pub fn has_exchange(&self) -> Result<bool, Error> {

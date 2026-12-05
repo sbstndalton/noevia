@@ -264,6 +264,20 @@ pub fn create_folder(
     })
 }
 
+/// Infer the WebDAV `Content-Type` header from a file path's extension.
+pub fn content_type_for(path: &str) -> &'static str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match protocol::extension(name).as_str() {
+        ".md" | ".markdown" => "text/markdown; charset=utf-8",
+        ".txt" => "text/plain; charset=utf-8",
+        ".json" => "application/json",
+        ".csv" => "text/csv; charset=utf-8",
+        ".yml" | ".yaml" => "application/yaml",
+        ".html" | ".htm" => "text/html; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
 /// storage-client.cjs `writeFile(conn, path, bytes, { ifMatch, ifNoneMatch })`.
 pub fn write_file(
     c: &Connection,
@@ -305,10 +319,11 @@ pub fn write_file(
             .code("changed"));
         }
     }
+    let content_type = content_type_for(&path);
     let conditional = *condition != Condition::None;
     let url = dav_url(c, &path, false);
     let r = send(t, conditional, || {
-        let mut extra = vec![("Content-Type", "application/octet-stream".to_owned())];
+        let mut extra = vec![("Content-Type", content_type.to_owned())];
         match condition {
             Condition::IfMatch(v) => extra.push(("If-Match", quote_etag(v))),
             Condition::IfNoneMatch => extra.push(("If-None-Match", "*".to_owned())),
@@ -808,7 +823,7 @@ mod tests {
         assert_eq!(t.header(0, "If-None-Match").as_deref(), Some("*"));
         assert_eq!(
             t.header(0, "Content-Type").as_deref(),
-            Some("application/octet-stream")
+            Some("text/markdown; charset=utf-8")
         );
         assert_eq!(t.header(0, "Content-Length").as_deref(), Some("5"));
         assert_eq!(

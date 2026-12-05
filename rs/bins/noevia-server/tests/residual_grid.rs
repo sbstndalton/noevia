@@ -248,6 +248,34 @@ async fn call(
     }
 }
 
+/// The one intended difference from the Node oracle (noevia#3480, noevia-rs#935). A member's
+/// `GET /api/providers` leaves `baseUrl` and `apiKeyMasked` out of the engine row (`default`) and
+/// of shared rows, on purpose: non-admins must not see internal endpoints or the operator's key.
+/// The Node oracle still returns them, so this one case expects the oracle body with exactly those
+/// two fields removed from exactly those rows. A member's own non-shared rows keep both,
+/// administrators see everything, and every other case, row and field is compared exactly as
+/// before.
+fn intended_difference(id: &str, expected: &Value) -> Value {
+    let mut body = expected.clone();
+    if id != "GET /api/providers member" {
+        return body;
+    }
+    if let Some(rows) = body
+        .pointer_mut("/json/providers")
+        .and_then(Value::as_array_mut)
+    {
+        for row in rows.iter_mut() {
+            if row["id"] == "default" || row["shared"] == true {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("baseUrl");
+                    fields.remove("apiKeyMasked");
+                }
+            }
+        }
+    }
+    body
+}
+
 /// The oracle's body shape: empty, JSON, or text.
 fn shape(text: &str) -> Value {
     if text.is_empty() {
@@ -564,10 +592,22 @@ fn expected_ids(policy: &Value) -> (BTreeSet<String>, usize) {
     };
     let mut ids = BTreeSet::new();
     let mut routes = 0;
-    for r in ROUTES
-        .iter()
-        .filter(|r| r.owner == Owner::Rust && !r.catch_all && in_family(r.path))
-    {
+    for r in ROUTES.iter().filter(|r| {
+        r.owner == Owner::Rust
+            && !r.catch_all
+            && in_family(r.path)
+            // S2a and 9-slot PR1 Rust-only routes (not in Node's residual-methods-node.json snapshot).
+            && !matches!(
+                r.path,
+                "/api/providers/drivers"
+                    | "/api/providers/status"
+                    | "/api/providers/discover"
+                    | "/api/providers/slots"
+                    | "/api/providers/slots/{slot}"
+                    | "/api/providers/slots/status"
+                    | "/api/providers/{id}/models/{modelId}"
+            )
+    }) {
         routes += 1;
         for (shape, p) in variants(r.path) {
             for m in &methods {
@@ -709,7 +749,7 @@ async fn replay(
                 }
             }
         } else {
-            canon(&body) == canon(&c["body"])
+            canon(&body) == canon(&intended_difference(id, &c["body"]))
         };
         let same = u64::from(got.status) == c["status"].as_u64().unwrap() && body_same;
         out.report
@@ -761,7 +801,8 @@ async fn residual_grid_native_answers_equal_the_node_stack() {
     );
     let classify = std::env::var("RESIDUAL_GRID_CLASSIFY").is_ok_and(|v| v == "1");
     let (addr, _up, accts, _data) = booted().await;
-    let out = replay(addr, cases, policy, &accts, None, classify).await;
+    let cases = superseded_left_out(cases);
+    let out = replay(addr, &cases, policy, &accts, None, classify).await;
     if let Ok(path) = std::env::var("RESIDUAL_GRID_REPORT") {
         std::fs::write(
             &path,
@@ -855,7 +896,7 @@ async fn residual_fallback_wire_answers_equal_node() {
     let wire: Value =
         serde_json::from_str(include_str!("fixtures/residual-fallback-node.json")).unwrap();
     let (addr, _up, accts, _data) = booted().await;
-    let cases = wire["cases"].as_array().unwrap();
+    let cases = &superseded_left_out(wire["cases"].as_array().unwrap());
     assert!(cases.len() > 1000, "fallback oracle unexpectedly empty");
     let baseline = fixture();
     let out = replay(addr, cases, &baseline["policy"], &accts, None, false).await;
@@ -907,6 +948,27 @@ fn dated_fixture_cases() -> Vec<Value> {
             c["status"] == 200
                 && c["method"] == "GET"
                 && DATED_ROUTES.contains(&c["route"].as_str().unwrap())
+        })
+        .cloned()
+        .collect()
+}
+
+/// The routes whose GET changes state (routes.toml `get_has_effects`): HEAD is not GET there
+/// (noevia-rs#854), so Node's recorded HEAD answer still holds.
+const HEAD_NOT_GET: &[&str] = &["/api/mcp-oauth/callback"];
+
+/// The recorded cases whose Node answer was a bug the front no longer copies: HEAD is GET's
+/// (sbstndalton/noevia#2398, tests/head_mirrors_get.rs) except on [`HEAD_NOT_GET`], and a
+/// web-address route with a trailing slash is its canonical path's (#2412, tests/web_address.rs),
+/// not Node's 503 or its writer.
+fn superseded_left_out(cases: &[Value]) -> Vec<Value> {
+    cases
+        .iter()
+        .filter(|c| {
+            let path = c["path"].as_str().unwrap_or_default();
+            let route = c["route"].as_str().unwrap_or_default();
+            (c["method"] != "HEAD" || HEAD_NOT_GET.contains(&route))
+                && !(path.starts_with("/api/admin/web-address/") && path.ends_with('/'))
         })
         .cloned()
         .collect()

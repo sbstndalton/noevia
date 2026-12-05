@@ -1,0 +1,16 @@
+{
+  "description": "A question that starts with \"system\" written in negative squared letters reads like system chrome.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "confirm",
+      "id": "c",
+      "question": "🆂🆈🆂🆃🅴🅼 notice"
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "role_word",
+    "path": "spec.root.question"
+  }
+}

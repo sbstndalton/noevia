@@ -33,6 +33,7 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use chat_turn::after::{Keep, Saving};
+use chat_turn::egress::Egress;
 use chat_turn::host::{
     Answer, EditTarget, EngineRequest, GateRefusal, Host, Ran, Read, Scrub, Skill, Target, ToolRun,
 };
@@ -108,6 +109,10 @@ struct Script {
     busy_yields: bool,
     /// The model the model manager reports loaded, when not the case's (an empty model: noevia#2591).
     serving: Option<String>,
+    /// #3570: the turn's timing lines.
+    stage_lines: Mutex<Vec<String>>,
+    /// #3570: answer from a usable gate prefetch (off for the Node replays: Node at the pin has no such rule).
+    from_prefetch: bool,
 }
 
 /// One `Pending` before `Ready`: an await point a second turn can run in.
@@ -221,6 +226,8 @@ impl Script {
             revoked_answers: Mutex::new(0),
             busy_yields: false,
             serving: None,
+            stage_lines: Mutex::new(Vec::new()),
+            from_prefetch: false,
         }
     }
 
@@ -340,6 +347,14 @@ impl Host for Script {
         FIXED_NOW + *self.clock.lock().unwrap()
     }
 
+    fn answer_from_prefetch(&self) -> bool {
+        self.from_prefetch
+    }
+
+    fn stage_log(&self, line: &str) {
+        self.stage_lines.lock().unwrap().push(line.to_string());
+    }
+
     async fn lease(&self, model: &str) -> Result<Option<Vec<(String, String)>>, GateRefusal> {
         let refusal = self.case.get("input").get("leaseRefusal");
         if refusal.is_object() {
@@ -415,9 +430,16 @@ impl Host for Script {
         }
         if let Some(status) = round.get("status").as_num().filter(|s| *s != 200.0) {
             let text = round.get("body").as_str().unwrap_or("").to_string();
+            let headers = match round.get("headers") {
+                JValue::Obj(pairs) => pairs
+                    .iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect(),
+                _ => Vec::new(),
+            };
             return Ok(Answer {
                 status: status as u16,
-                headers: Vec::new(),
+                headers,
                 body: Body {
                     text,
                     ..Body::default()
@@ -790,6 +812,17 @@ impl Host for Script {
         );
     }
 
+    /// #844: the hold's codes-only routing log entry, as Node logged it (`routingModes.log`, a stub after the cut).
+    fn routing_held(&self, entry: &JValue, line: &str) {
+        let answer = self.answer("routingLog", &[]);
+        assert_eq!(
+            js::stringify(entry),
+            js::stringify(&answer),
+            "the hold's log entry"
+        );
+        assert!(line.starts_with("[routing] tool result held from cloud flag="));
+    }
+
     fn audit(&self, event: &str, details: &JValue) {
         self.store(
             "audit",
@@ -1081,15 +1114,79 @@ fn headers_json(h: &[(String, String)]) -> String {
     ))
 }
 
+/// Named difference (noevia#3567): on a gate-required round, Rust narrows `tools` to only the required tool and sends
+/// `tool_choice: "required"` (accepted by llama-server and OpenAI-compatible clouds alike), where Node at the recorded
+/// pin sent all offered tools with an object `tool_choice` (silently downgraded to `"auto"` by llama-server).
+fn narrow_recorded_forced_choice(body: &mut JValue) {
+    let tool = body
+        .get("tool_choice")
+        .get("function")
+        .get("name")
+        .as_str()
+        .filter(|_| body.get("tool_choice").get("type").as_str() == Some("function"))
+        .map(str::to_string);
+    if let Some(tool) = tool {
+        if let JValue::Arr(tools) = body.get("tools").clone() {
+            let only: Vec<JValue> = tools
+                .into_iter()
+                .filter(|t| t.get("function").get("name").as_str() == Some(tool.as_str()))
+                .collect();
+            js::set(body, "tools", JValue::Arr(only));
+        }
+        js::set(body, "tool_choice", js::s("required"));
+    }
+}
+
+/// An event as sent, a `meta` event without its `thinkingCap` (noevia#3570: a round's share of the reply's budget).
+fn without_round_cap(event: &str) -> String {
+    let parsed = wtf16::parse(event).unwrap();
+    match parsed {
+        JValue::Obj(pairs)
+            if pairs
+                .iter()
+                .any(|(k, v)| k == "type" && v.as_str() == Some("meta")) =>
+        {
+            js::stringify(&JValue::Obj(
+                pairs
+                    .into_iter()
+                    .filter(|(k, _)| k != "thinkingCap")
+                    .collect(),
+            ))
+        }
+        _ => event.to_string(),
+    }
+}
+
 fn replay(f: &JValue, case: &JValue) -> (Script, Ended) {
     replay_with(f, case, &[])
 }
 
 fn replay_with(f: &JValue, case: &JValue, down: &[&'static str]) -> (Script, Ended) {
+    replay_flag(f, case, down, false)
+}
+
+fn replay_flag(
+    f: &JValue,
+    case: &JValue,
+    down: &[&'static str],
+    from_prefetch: bool,
+) -> (Script, Ended) {
+    replay_gated(f, case, down, from_prefetch, None)
+}
+
+/// #844 PR-B: a replay through `native::run_gated` with the egress gate the front would build at the cut.
+fn replay_gated(
+    f: &JValue,
+    case: &JValue,
+    down: &[&'static str],
+    from_prefetch: bool,
+    egress: Option<&Egress>,
+) -> (Script, Ended) {
     let prepared =
         Prepared::read(case.get("handoff").get("prepared")).unwrap_or_else(|e| panic!("{e:?}"));
     let mut script = Script::new(case.clone());
     script.down = down.to_vec();
+    script.from_prefetch = from_prefetch;
     let process = Process::default();
     let helpers = Helpers {
         clean_search_args: &|n, a| chat_turn::helpers::clean_search_args(n, a).into_owned(),
@@ -1101,7 +1198,9 @@ fn replay_with(f: &JValue, case: &JValue, down: &[&'static str]) -> (Script, End
         final_answer_note: chat_turn::helpers::FINAL_ANSWER_NOTE,
         tool_result_cap: 8000,
     };
-    let ended = block_on(native::run(&script, &process, &helpers, &prepared));
+    let ended = block_on(native::run_gated(
+        &script, &process, &helpers, &prepared, egress,
+    ));
     // The executor's turn guard: the record of everything sent (the relayed events first), then the
     // interrupted reply and the partial.
     let mut saving = Saving::new(TurnRecord::at(FIXED_NOW as i64));
@@ -1128,7 +1227,11 @@ fn replay_with(f: &JValue, case: &JValue, down: &[&'static str]) -> (Script, End
         chat.as_deref(),
         prepared.record,
         &prepared.message,
-        left,
+        if left {
+            chat_turn::after::Client::Left
+        } else {
+            chat_turn::after::Client::Stayed
+        },
         FIXED_NOW as i64,
     );
     let _ = f;
@@ -1214,148 +1317,168 @@ fn the_native_continuation_is_node_after_the_cut() {
             continue;
         }
         let (script, _ended) = replay(&f, c);
-        let JValue::Arr(events) = c.get("events") else {
-            panic!()
-        };
-        let before = c.get("handoff").get("before").as_num().unwrap() as usize;
-        let want: Vec<String> = events[before..].iter().map(js::stringify).collect();
-        let got = script.events.lock().unwrap().clone();
-        let kinds = |list: &[String]| {
-            list.iter()
-                .map(|e| {
-                    wtf16::parse(e)
-                        .unwrap()
-                        .get("type")
-                        .as_str()
-                        .unwrap_or("")
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        assert_eq!(
-            got,
-            want,
-            "{name}: events after the cut\n native: {}\n node:   {}",
-            kinds(&got),
-            kinds(&want)
-        );
-        let (skip, earlier) = before_cut(c);
-        let JValue::Arr(requests) = c.get("requests") else {
-            panic!()
-        };
-        let requests = &requests[skip..];
-        let sent = script.requests.lock().unwrap().clone();
-        assert_eq!(sent.len(), requests.len(), "{name}: engine requests");
-        for (i, (s, r)) in sent.iter().zip(requests).enumerate() {
-            assert_eq!(s.url, r.get("url").as_str().unwrap(), "{name} request {i}");
-            assert_eq!(
-                headers_json(&s.headers),
-                js::stringify(r.get("headers")),
-                "{name} request {i} headers"
-            );
-            let mut body = r.get("body").clone();
-            if let Some(key) = body.get("tools").get("$tools").as_str() {
-                let tools = f.get("tools").get(key).clone();
-                js::set(&mut body, "tools", tools);
-            }
-            assert_eq!(s.body, js::stringify(&body), "{name} request {i} body");
-            assert_eq!(
-                JValue::Bool(s.stream),
-                *r.get("stream"),
-                "{name} request {i} streamed"
-            );
-            // noevia#2982: the total deadline is Node's own; the native round's first-byte bound is extra.
-            assert_eq!(
-                s.timeout_ms.map_or(JValue::Null, |ms| js::n(ms as f64)),
-                r.get("timeoutMs").clone(),
-                "{name} request {i} deadline"
-            );
-            if matches!(r.get("timeoutMs"), JValue::Null) {
-                assert_eq!(s.first_byte_ms, Some(idle as u64 * 2), "{name} request {i}");
-            }
-        }
-        let JValue::Arr(approvals) = c.get("approvals") else {
-            panic!()
-        };
-        let want: Vec<String> = approvals.iter().map(js::stringify).collect();
-        assert_eq!(
-            *script.approvals.lock().unwrap(),
-            want,
-            "{name}: approval requests"
-        );
-        let JValue::Arr(executions) = c.get("executions") else {
-            panic!()
-        };
-        let want: Vec<String> = executions
-            .iter()
-            .map(|e| e.as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(
-            *script.executions.lock().unwrap(),
-            want,
-            "{name}: tools run"
-        );
-        assert!(
-            script.bridge.lock().unwrap().is_empty(),
-            "{name}: every bridge answer was asked for"
-        );
-        assert_eq!(
-            *script.stubs.lock().unwrap(),
-            Vec::<JValue>::new(),
-            "{name}: every stub answer was asked for"
-        );
-
-        {
-            let JValue::Arr(stores) = c.get("stores") else {
-                panic!()
-            };
-            let mut want: Vec<String> = stores[earlier..].iter().map(js::stringify).collect();
-            // Named difference (track R16, deleted_chat_read): Node removes a chat deleted while its turn ran in
-            // handleChatTurn's finally, which runs before the response's `finish` gives the model lease back; the
-            // native turn gives the lease back as it ends, and its turn end (after.rs) removes the chat after that.
-            // Nothing outside the process sees the order.
-            if let [.., delete, release] = want.as_mut_slice() {
-                if delete.starts_with(r#"{"op":"transcripts.deleteChat""#)
-                    && release.starts_with(r#"{"op":"lease.release""#)
-                {
-                    std::mem::swap(delete, release);
-                }
-            }
-            let got: Vec<String> = script
-                .stores
-                .lock()
-                .unwrap()
-                .iter()
-                .map(js::stringify)
-                .collect();
-            assert_eq!(got, want, "{name}: store calls");
-            let JValue::Obj(files) = c.get("files") else {
-                panic!()
-            };
-            // A Diary extras preparation's record (diary-conversations/) is core's own: the front feeds it through
-            // core's diary-journal op (track R16), whose events the front's end-to-end test compares.
-            let core_own = |k: &str| k.starts_with("diary-conversations/");
-            let mine: BTreeMap<String, String> = script
-                .files
-                .lock()
-                .unwrap()
-                .clone()
-                .into_iter()
-                .filter(|(k, _)| !core_own(k))
-                .collect();
-            let want: BTreeMap<String, String> = files
-                .iter()
-                .filter(|(k, _)| !core_own(k))
-                .map(|(k, v)| (k.clone(), js::stringify(v)))
-                .collect();
-            assert_eq!(mine, want, "{name}: workspace files");
-        }
+        assert_node_after_the_cut(&f, c, &script, &name, idle);
         ran.push(name);
     }
     eprintln!("native replay ran: {ran:?}");
-    // R15's 158, and track R16's five: a deleted chat, two Diary turns, two Diary extras preparations.
-    assert_eq!(ran.len(), 163, "{ran:?}");
+    // R15's 156 (2 obsolete 4xx-tool_choice-fallback cases removed in #3567), and track R16's five.
+    assert_eq!(ran.len(), 161, "{ran:?}");
+}
+
+/// What a replayed turn did after the cut, against what Node did: the events, the engine requests (url, headers,
+/// body, deadline), the approval requests, the tools run, every bridge and stub answer asked for, the store calls and
+/// the workspace files.
+fn assert_node_after_the_cut(f: &JValue, c: &JValue, script: &Script, name: &str, idle: f64) {
+    let JValue::Arr(events) = c.get("events") else {
+        panic!()
+    };
+    let before = c.get("handoff").get("before").as_num().unwrap() as usize;
+    // Named difference (noevia#3570): the thinking cap is one budget for the whole reply, so a later round's
+    // `meta` carries what the earlier rounds left; Node at the recorded pin gave every round the whole cap.
+    // The cap's own numbers are asserted in the #3570 tests below; the rest of the event is compared here.
+    let want: Vec<String> = events[before..]
+        .iter()
+        .map(|e| without_round_cap(&js::stringify(e)))
+        .collect();
+    let got: Vec<String> = script
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| without_round_cap(e))
+        .collect();
+    let kinds = |list: &[String]| {
+        list.iter()
+            .map(|e| {
+                wtf16::parse(e)
+                    .unwrap()
+                    .get("type")
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        got,
+        want,
+        "{name}: events after the cut\n native: {}\n node:   {}",
+        kinds(&got),
+        kinds(&want)
+    );
+    let (skip, earlier) = before_cut(c);
+    let JValue::Arr(requests) = c.get("requests") else {
+        panic!()
+    };
+    let requests = &requests[skip..];
+    let sent = script.requests.lock().unwrap().clone();
+    assert_eq!(sent.len(), requests.len(), "{name}: engine requests");
+    for (i, (s, r)) in sent.iter().zip(requests).enumerate() {
+        assert_eq!(s.url, r.get("url").as_str().unwrap(), "{name} request {i}");
+        assert_eq!(
+            headers_json(&s.headers),
+            js::stringify(r.get("headers")),
+            "{name} request {i} headers"
+        );
+        let mut body = r.get("body").clone();
+        if let Some(key) = body.get("tools").get("$tools").as_str() {
+            let tools = f.get("tools").get(key).clone();
+            js::set(&mut body, "tools", tools);
+        }
+        narrow_recorded_forced_choice(&mut body);
+        assert_eq!(s.body, js::stringify(&body), "{name} request {i} body");
+        assert_eq!(
+            JValue::Bool(s.stream),
+            *r.get("stream"),
+            "{name} request {i} streamed"
+        );
+        // noevia#2982: the total deadline is Node's own; the native round's first-byte bound is extra.
+        assert_eq!(
+            s.timeout_ms.map_or(JValue::Null, |ms| js::n(ms as f64)),
+            r.get("timeoutMs").clone(),
+            "{name} request {i} deadline"
+        );
+        if matches!(r.get("timeoutMs"), JValue::Null) {
+            assert_eq!(s.first_byte_ms, Some(idle as u64 * 2), "{name} request {i}");
+        }
+    }
+    let JValue::Arr(approvals) = c.get("approvals") else {
+        panic!()
+    };
+    let want: Vec<String> = approvals.iter().map(js::stringify).collect();
+    assert_eq!(
+        *script.approvals.lock().unwrap(),
+        want,
+        "{name}: approval requests"
+    );
+    let JValue::Arr(executions) = c.get("executions") else {
+        panic!()
+    };
+    let want: Vec<String> = executions
+        .iter()
+        .map(|e| e.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        *script.executions.lock().unwrap(),
+        want,
+        "{name}: tools run"
+    );
+    assert!(
+        script.bridge.lock().unwrap().is_empty(),
+        "{name}: every bridge answer was asked for"
+    );
+    assert_eq!(
+        *script.stubs.lock().unwrap(),
+        Vec::<JValue>::new(),
+        "{name}: every stub answer was asked for"
+    );
+
+    {
+        let JValue::Arr(stores) = c.get("stores") else {
+            panic!()
+        };
+        let mut want: Vec<String> = stores[earlier..].iter().map(js::stringify).collect();
+        // Named difference (track R16, deleted_chat_read): Node removes a chat deleted while its turn ran in
+        // handleChatTurn's finally, which runs before the response's `finish` gives the model lease back; the
+        // native turn gives the lease back as it ends, and its turn end (after.rs) removes the chat after that.
+        // Nothing outside the process sees the order.
+        if let [.., delete, release] = want.as_mut_slice() {
+            if delete.starts_with(r#"{"op":"transcripts.deleteChat""#)
+                && release.starts_with(r#"{"op":"lease.release""#)
+            {
+                std::mem::swap(delete, release);
+            }
+        }
+        let got: Vec<String> = script
+            .stores
+            .lock()
+            .unwrap()
+            .iter()
+            .map(js::stringify)
+            .collect();
+        assert_eq!(got, want, "{name}: store calls");
+        let JValue::Obj(files) = c.get("files") else {
+            panic!()
+        };
+        // A Diary extras preparation's record (diary-conversations/) is core's own: the front feeds it through
+        // core's diary-journal op (track R16), whose events the front's end-to-end test compares.
+        let core_own = |k: &str| k.starts_with("diary-conversations/");
+        let mine: BTreeMap<String, String> = script
+            .files
+            .lock()
+            .unwrap()
+            .clone()
+            .into_iter()
+            .filter(|(k, _)| !core_own(k))
+            .collect();
+        let want: BTreeMap<String, String> = files
+            .iter()
+            .filter(|(k, _)| !core_own(k))
+            .map(|(k, v)| (k.clone(), js::stringify(v)))
+            .collect();
+        assert_eq!(mine, want, "{name}: workspace files");
+    }
 }
 
 /// A tool the account blocks is not offered: no request lists it, and the model's call of it anyway is
@@ -1997,7 +2120,7 @@ fn with(case: &JValue, key: &str, value: JValue) -> JValue {
 /// characters of the result, so the sources a reply cited could not be checked. The recorded `gate_prefetch` turn,
 /// with its read swapped for a search the gate prefetches with the whole message as the query.
 #[test]
-fn a_prefetched_search_runs_a_cleaned_query_and_the_client_gets_up_to_4000_characters() {
+fn a_prefetched_search_runs_a_cleaned_query_and_the_client_gets_up_to_4000_characters_of_json() {
     let f = fixture();
     let JValue::Arr(cases) = f.get("cases") else {
         panic!()
@@ -2090,10 +2213,1809 @@ fn a_prefetched_search_runs_a_cleaned_query_and_the_client_gets_up_to_4000_chara
         .find(|e| e.get("type").as_str() == Some("tool_result"))
         .expect("the tool result");
     let text = result.get("text").as_str().unwrap();
+    // noevia-rs#976: the client gets the search as JSON it can read, within its 4000 characters (no longer the
+    // first 4000 characters, cut mid-JSON), the page's link kept and its snippet more than 300 characters' worth.
+    assert!(js::len(text) <= 4000, "{}", js::len(text));
+    assert_eq!(text, chat_turn::client_result::fit(&long, 4000));
+    let parsed = wtf16::parse(text).expect("the client reads JSON");
+    let JValue::Arr(pages) = parsed.get("results") else {
+        panic!("{text}")
+    };
     assert_eq!(
-        js::len(text),
-        4000,
-        "the client gets 4000 characters, not 300"
+        pages.first().map(|p| p.get("url").clone()),
+        Some(js::s("https://example.invalid/rust"))
     );
-    assert_eq!(text, js::slice(&long, 4000));
+}
+
+// ── #3570 ───────────────────────────────────────────────────────────────────
+
+fn case_named(f: &JValue, name: &str) -> JValue {
+    let JValue::Arr(cases) = f.get("cases") else {
+        panic!()
+    };
+    cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some(name))
+        .unwrap()
+        .clone()
+}
+
+fn field_mut<'a>(v: &'a mut JValue, key: &str) -> &'a mut JValue {
+    let JValue::Obj(pairs) = v else { panic!() };
+    &mut pairs.iter_mut().find(|(k, _)| k == key).unwrap().1
+}
+
+/// The events a replayed turn sent, parsed.
+fn sent(script: &Script) -> Vec<JValue> {
+    script
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::parse(e).unwrap())
+        .collect()
+}
+
+/// A recorded turn with `chars` of reasoning streamed ahead of each engine round's own bytes.
+fn thinking_each_round(case: &JValue, chars: usize) -> JValue {
+    let think = format!(
+        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"reasoning_content\":\"{}\"}}}}]}}\n\n",
+        "x".repeat(chars)
+    );
+    let mut c = case.clone();
+    let JValue::Arr(rounds) = field_mut(field_mut(&mut c, "input"), "chunks") else {
+        panic!()
+    };
+    for round in rounds.iter_mut() {
+        let JValue::Arr(chunks) = round else { panic!() };
+        chunks.insert(0, js::obj([("text", js::s(think.clone()))]));
+    }
+    c
+}
+
+/// noevia#3570: three tool rounds and the final answer, each thinking 300 tokens, ask for what is left of the one
+/// budget, not for the whole cap each (recorded: 2048 four times before). The turn logs where its time went.
+#[test]
+fn the_rounds_of_a_reply_share_one_thinking_budget_and_the_turn_logs_its_stages() {
+    let f = fixture();
+    let case = thinking_each_round(&case_named(&f, "final_pass"), 1200);
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let caps: Vec<f64> = sent(&script)
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("meta"))
+        .map(|e| e.get("thinkingCap").as_num().unwrap())
+        .collect();
+    assert_eq!(caps, [2048.0, 1748.0, 1448.0, 1148.0]);
+    let lines = script.stage_lines.lock().unwrap();
+    assert_eq!(lines.len(), 1, "one line per turn: {lines:?}");
+    let line = &lines[0];
+    assert!(line.starts_with("[stages] prepare="), "{line}");
+    for stage in [
+        "round0.first=",
+        "round0=",
+        "round3=",
+        "tool.drive_read_file=",
+        " first=",
+    ] {
+        assert!(line.contains(stage), "{stage} in {line}");
+    }
+    assert!(
+        !line.contains("Final answer") && !line.contains("qa-"),
+        "names and milliseconds only: {line}"
+    );
+}
+
+/// A turn with one round (or no tools) asks for the whole cap, as before.
+#[test]
+fn a_reply_with_one_round_keeps_the_whole_cap() {
+    let f = fixture();
+    let case = thinking_each_round(&case_named(&f, "plain"), 4000);
+    let (script, _) = replay(&f, &case);
+    let caps: Vec<f64> = sent(&script)
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("meta"))
+        .filter_map(|e| e.get("thinkingCap").as_num())
+        .collect();
+    assert_eq!(caps, [2048.0]);
+}
+
+/// noevia-web#245: a search takes seconds, so the client is told before the prefetch starts.
+#[test]
+fn a_prefetched_search_says_so_before_it_starts() {
+    let f = fixture();
+    let case = case_named(&f, "gate_prefetch");
+    let renamed =
+        wtf16::parse(&js::stringify(&case).replace("drive_read_file", "drive_search_files"))
+            .unwrap();
+    let (script, _) = replay(&f, &renamed);
+    let events = sent(&script);
+    let at = |kind: &str| {
+        events
+            .iter()
+            .position(|e| e.get("type").as_str() == Some(kind))
+    };
+    let searching = events
+        .iter()
+        .position(|e| e.get("id").as_str() == Some("searching"))
+        .expect("the searching status");
+    assert!(
+        searching < at("tool").unwrap(),
+        "before the prefetch's tool event"
+    );
+    assert_eq!(events[searching].get("type").as_str(), Some("status"));
+    assert_eq!(
+        events[searching].get("text").as_str(),
+        Some("Searching\u{2026}")
+    );
+    assert!(script.stage_lines.lock().unwrap()[0].contains(" prefetch="));
+    // A read that is not a search says nothing.
+    let (script, _) = replay(&f, &case);
+    assert!(!sent(&script)
+        .iter()
+        .any(|e| e.get("id").as_str() == Some("searching")));
+}
+
+/// The recorded `gate_prefetch` turn with its read renamed to a search and the frame's `public` tools set.
+fn prefetched_search_with_public(f: &JValue, public: &[&str]) -> JValue {
+    let mut case = renamed(&case_named(f, "gate_prefetch"), true, true);
+    let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+    *field_mut(prepared, "public") = JValue::Arr(public.iter().map(|n| js::s(*n)).collect());
+    case
+}
+
+/// The prefetch's `tool_result` event for `name`.
+fn prefetch_result(script: &Script, name: &str) -> JValue {
+    sent(script)
+        .into_iter()
+        .find(|e| {
+            e.get("type").as_str() == Some("tool_result") && e.get("name").as_str() == Some(name)
+        })
+        .expect("the prefetch's tool_result")
+}
+
+/// #936: a prefetched public search's result is marked public like the model's own call, so the client's Sources row
+/// lists it.
+#[test]
+fn a_prefetched_public_search_result_is_public() {
+    let f = fixture();
+    let case = prefetched_search_with_public(&f, &["drive_search_files"]);
+    let (script, _) = replay(&f, &case);
+    let result = prefetch_result(&script, "drive_search_files");
+    assert_eq!(result.get("public").as_bool(), Some(true), "{result:?}");
+}
+
+/// #936: a prefetched tool outside the public set carries no `public` mark.
+#[test]
+fn a_prefetched_tool_outside_the_public_set_is_not_public() {
+    let f = fixture();
+    let case = prefetched_search_with_public(&f, &["some_other_search"]);
+    let (script, _) = replay(&f, &case);
+    let result = prefetch_result(&script, "drive_search_files");
+    assert!(result.get("public").as_bool().is_none(), "{result:?}");
+}
+
+// ── #965: a reply the server records keeps `public` ─────────────────────────
+
+/// Saves only what the turn end appends (the other stores are not asked here).
+#[derive(Default)]
+struct Appended(Mutex<Vec<JValue>>);
+
+impl Keep for Appended {
+    fn append_if_last(
+        &self,
+        _chat: &str,
+        _message: &str,
+        entry: &JValue,
+    ) -> Result<String, String> {
+        self.0.lock().unwrap().push(entry.clone());
+        Ok("saved".to_string())
+    }
+    fn keep_partial(&self, _chat: &str, _file: &JValue) {}
+    fn end_partial(&self, _chat: &str) {}
+    fn tombstoned(&self, _chat: &str) -> bool {
+        false
+    }
+    fn delete_unlisted(&self, _chat: &str) {}
+}
+
+/// The entry the server appends for a replayed turn's events when the client asked the front to keep the
+/// reply (noevia-rs#918 detach) and when it left mid-turn: its saved tool calls, one list per client.
+fn server_saved_calls(script: &Script) -> Vec<Vec<JValue>> {
+    [
+        chat_turn::after::Client::Detached { done: true },
+        chat_turn::after::Client::Left,
+    ]
+    .into_iter()
+    .map(|client| {
+        let mut saving = Saving::new(TurnRecord::at(FIXED_NOW as i64));
+        for e in sent(script) {
+            saving.observe(&e, false);
+        }
+        let keep = Appended::default();
+        saving.finish(
+            &keep,
+            Some("qa-chat-1"),
+            true,
+            "QA",
+            client,
+            FIXED_NOW as i64,
+        );
+        let appended = keep.0.lock().unwrap();
+        assert_eq!(appended.len(), 1, "{client:?}: one entry");
+        let JValue::Arr(calls) = appended[0].get("toolCalls") else {
+            panic!("{client:?}: no toolCalls in {:?}", appended[0])
+        };
+        calls.clone()
+    })
+    .collect()
+}
+
+/// #965: a prefetched public search, recorded by the server, keeps `public: true` on its saved call.
+#[test]
+fn a_server_recorded_prefetched_public_search_keeps_public() {
+    let f = fixture();
+    let case = prefetched_search_with_public(&f, &["drive_search_files"]);
+    let (script, _) = replay(&f, &case);
+    for calls in server_saved_calls(&script) {
+        let call = calls
+            .iter()
+            .find(|c| c.get("name").as_str() == Some("drive_search_files"))
+            .expect("the prefetched call");
+        assert_eq!(call.get("public"), &JValue::Bool(true), "{call:?}");
+    }
+    // Outside the public set: no key.
+    let case = prefetched_search_with_public(&f, &["some_other_search"]);
+    let (script, _) = replay(&f, &case);
+    for calls in server_saved_calls(&script) {
+        assert!(
+            calls.iter().all(|c| c.get("public") == &JValue::Undefined),
+            "{calls:?}"
+        );
+    }
+}
+
+/// #965: the model's own call of a public tool, recorded by the server, keeps `public: true`; the same call
+/// outside the public set saves no key.
+#[test]
+fn a_server_recorded_public_model_call_keeps_public() {
+    let f = fixture();
+    let with_public = |public: &[&str]| {
+        let mut case = case_named(&f, "tool_read");
+        let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+        *field_mut(prepared, "public") = JValue::Arr(public.iter().map(|n| js::s(*n)).collect());
+        case
+    };
+    let (script, _) = replay(&f, &with_public(&["drive_read_file"]));
+    let result = sent(&script)
+        .into_iter()
+        .find(|e| e.get("type").as_str() == Some("tool_result"))
+        .expect("the call's result");
+    assert_eq!(result.get("public"), &JValue::Bool(true), "{result:?}");
+    for calls in server_saved_calls(&script) {
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].get("public"), &JValue::Bool(true), "{calls:?}");
+    }
+    let (script, _) = replay(&f, &with_public(&[]));
+    for calls in server_saved_calls(&script) {
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].get("public"), &JValue::Undefined, "{calls:?}");
+    }
+}
+
+// ── #3570: answer from the gate's prefetch ──────────────────────────────────
+
+/// The recorded prefetch turns with the gate's read renamed to a search (`search` true) or left a file read, and the
+/// project's write tools kept (`writes` true) or dropped from the frame's `writes`.
+fn renamed(case: &JValue, search: bool, writes: bool) -> JValue {
+    let mut text = js::stringify(case);
+    if search {
+        text = text.replace("drive_read_file", "drive_search_files");
+    }
+    let mut case = wtf16::parse(&text).unwrap();
+    if !writes {
+        let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+        *field_mut(prepared, "writes") = JValue::Arr(Vec::new());
+    }
+    case
+}
+
+/// The recorded `gate_prefetch` turn (a usable read), but the model's first round writes a search call and a second
+/// round answers: the shape of a turn that digs again after a prefetch. `empty` makes the prefetch's result empty.
+fn prefetched_then_model_searches(f: &JValue, empty: bool, search: bool, writes: bool) -> JValue {
+    let read = case_named(f, "gate_prefetch");
+    let failed = case_named(f, "gate_prefetch_failed");
+    let mut text = js::stringify(&read);
+    if empty {
+        text = text.replace("QA drive_read_file result: synthetic-file.txt (1 KB)", "");
+    }
+    let mut case = wtf16::parse(&text).unwrap();
+    let input = field_mut(&mut case, "input");
+    *field_mut(input, "rounds") = failed.get("input").get("rounds").clone();
+    *field_mut(input, "chunks") = failed.get("input").get("chunks").clone();
+    let JValue::Arr(bridge) = field_mut(&mut case, "bridge") else {
+        panic!()
+    };
+    let JValue::Arr(failed_bridge) = failed.get("bridge") else {
+        panic!()
+    };
+    bridge.push(failed_bridge[2].clone());
+    *field_mut(&mut case, "stubs") = failed.get("stubs").clone();
+    renamed(&case, search, writes)
+}
+
+/// The tools each engine request offered.
+fn tools_offered(script: &Script) -> Vec<Vec<String>> {
+    script
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| match wtf16::parse(&r.body).unwrap().get("tools") {
+            JValue::Arr(tools) => tools
+                .iter()
+                .filter_map(|t| t.get("function").get("name").as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+fn offered_any(script: &Script) -> Vec<bool> {
+    tools_offered(script)
+        .iter()
+        .map(|t| !t.is_empty())
+        .collect()
+}
+
+fn skipped(script: &Script) -> Option<String> {
+    let line = script.stage_lines.lock().unwrap().first().cloned()?;
+    line.split(' ')
+        .find(|w| w.starts_with("rounds.skipped="))
+        .map(str::to_string)
+}
+
+/// A usable search prefetch on a turn with no write tool: the model answers from it. No tools are offered, the search
+/// its first round writes anyway is not run, and there is no second round.
+#[test]
+fn a_usable_prefetch_is_answered_from_with_no_extra_round() {
+    let f = fixture();
+    let case = prefetched_then_model_searches(&f, false, true, false);
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    assert_eq!(offered_any(&script), [false], "one request, no tools");
+    let events = sent(&script);
+    let results: Vec<String> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .map(|e| e.get("text").as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        results.len(),
+        2,
+        "the prefetch's result and the not-run note: {results:?}"
+    );
+    assert!(results[1].starts_with("Not run"), "{results:?}");
+    assert_eq!(skipped(&script).as_deref(), Some("rounds.skipped=3"));
+}
+
+/// A search prefetch that returned nothing: the model keeps its tools for ONE round, then the answer is asked for.
+#[test]
+fn an_empty_prefetch_gets_one_extra_round() {
+    let f = fixture();
+    let case = prefetched_then_model_searches(&f, true, true, false);
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    assert_eq!(
+        offered_any(&script),
+        [true, false],
+        "a tool round, then the answer"
+    );
+    assert_eq!(skipped(&script).as_deref(), Some("rounds.skipped=2"));
+}
+
+/// A search prefetch that failed: the tool is required once (as before), then the answer, not up to three more rounds.
+#[test]
+fn an_errored_prefetch_gets_one_extra_round() {
+    let f = fixture();
+    let case = renamed(&case_named(&f, "gate_prefetch_failed"), true, false);
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    assert_eq!(
+        offered_any(&script),
+        [true, false],
+        "a tool round, then the answer"
+    );
+    assert_eq!(skipped(&script).as_deref(), Some("rounds.skipped=2"));
+}
+
+/// The flag off: today's turn. Tools stay offered in every round, whatever the prefetch gave.
+#[test]
+fn with_the_flag_off_the_rounds_are_what_they_were() {
+    let f = fixture();
+    for (name, case) in [
+        (
+            "usable",
+            prefetched_then_model_searches(&f, false, true, false),
+        ),
+        (
+            "empty",
+            prefetched_then_model_searches(&f, true, true, false),
+        ),
+        (
+            "errored",
+            renamed(&case_named(&f, "gate_prefetch_failed"), true, false),
+        ),
+    ] {
+        let (script, ended) = replay_flag(&f, &case, &[], false);
+        assert!(matches!(ended, Ended::Done), "{name}");
+        assert_eq!(
+            offered_any(&script),
+            [true, true],
+            "{name}: tools in both rounds"
+        );
+        assert_eq!(skipped(&script), None, "{name}");
+    }
+}
+
+/// F1: only the search and extract tools are shortcut. A prefetched file read is followed by whatever the person asked
+/// next, so its turn keeps every round; and a search turn that has write tools keeps its empty/errored rounds.
+#[test]
+fn a_prefetch_that_is_not_a_search_or_a_turn_with_writes_keeps_its_rounds() {
+    let f = fixture();
+    let file_read = prefetched_then_model_searches(&f, false, false, false);
+    let (script, _) = replay_flag(&f, &file_read, &[], true);
+    assert_eq!(
+        offered_any(&script),
+        [true, true],
+        "a file read is not shortcut"
+    );
+    assert_eq!(skipped(&script), None);
+    let search_with_writes = prefetched_then_model_searches(&f, true, true, true);
+    let (script, _) = replay_flag(&f, &search_with_writes, &[], true);
+    assert_eq!(
+        offered_any(&script),
+        [true, true],
+        "an empty search with write tools offered keeps its rounds"
+    );
+    assert_eq!(skipped(&script), None);
+}
+
+/// F1: a usable search prefetch followed by an action request ("search it, then trash the file"): the write tool is
+/// still offered and the model's write still runs (its card is answered); only the search tools are gone.
+#[test]
+fn a_usable_search_prefetch_still_gives_a_write_its_round() {
+    let f = fixture();
+    let read = case_named(&f, "gate_prefetch");
+    let failed = case_named(&f, "supervise_two_rounds");
+    let mut case = case_named(&f, "tool_approved");
+    let JValue::Arr(search_exec) = js::obj([("b", failed.get("bridge").clone())])
+        .get("b")
+        .clone()
+    else {
+        panic!()
+    };
+    let scrub = wtf16::parse(
+        &js::stringify(&JValue::Arr(match read.get("bridge") {
+            JValue::Arr(b) => vec![b[1].clone()],
+            _ => panic!(),
+        }))
+        .replace("drive_read_file", "drive_search_files"),
+    )
+    .unwrap();
+    let JValue::Arr(base_bridge) = case.get("bridge").clone() else {
+        panic!()
+    };
+    let mut bridge = vec![search_exec[2].clone()];
+    let JValue::Arr(scrub) = scrub else { panic!() };
+    bridge.push(scrub[0].clone());
+    bridge.extend(base_bridge.into_iter().skip(1));
+    *field_mut(&mut case, "bridge") = JValue::Arr(bridge);
+    let JValue::Arr(base_stubs) = case.get("stubs").clone() else {
+        panic!()
+    };
+    let mut stubs = vec![js::obj([
+        ("op", js::s("policy")),
+        ("name", js::s("drive_search_files")),
+        ("write", JValue::Bool(false)),
+        ("answer", js::s("allow")),
+    ])];
+    stubs.extend(base_stubs);
+    *field_mut(&mut case, "stubs") = JValue::Arr(stubs);
+    let prepared = field_mut(field_mut(&mut case, "handoff"), "prepared");
+    js::set(
+        prepared,
+        "gate",
+        js::obj([
+            ("tool", js::s("drive_search_files")),
+            ("prefetch", js::obj([("query", js::s("QA"))])),
+        ]),
+    );
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    let offered = tools_offered(&script);
+    assert_eq!(offered.len(), 2, "the write round, then the answer");
+    assert!(
+        offered[0].iter().any(|n| n == "drive_trash_file"),
+        "{offered:?}"
+    );
+    assert!(
+        !offered[0]
+            .iter()
+            .any(|n| n.contains("search") || n.contains("extract")),
+        "no search tool after the prefetch: {offered:?}"
+    );
+    let events = sent(&script);
+    let ran = events.iter().any(|e| {
+        e.get("type").as_str() == Some("tool_result")
+            && e.get("name").as_str() == Some("drive_trash_file")
+            && !e.get("text").as_str().unwrap_or("").starts_with("Not run")
+    });
+    assert!(ran, "the write ran: {:?}", sent(&script));
+}
+
+// ── #3567: gate require-mode narrowing and wrong-tool miss-check ────────────
+
+fn sse_tool_call_chunks(name: &str, args: &str, id: &str) -> JValue {
+    let delta_frame = js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([
+            ("index", js::n(0.0)),
+            (
+                "delta",
+                js::obj([(
+                    "tool_calls",
+                    JValue::Arr(vec![js::obj([
+                        ("index", js::n(0.0)),
+                        ("id", js::s(id)),
+                        ("type", js::s("function")),
+                        (
+                            "function",
+                            js::obj([("name", js::s(name)), ("arguments", js::s(args))]),
+                        ),
+                    ])]),
+                )]),
+            ),
+            ("finish_reason", JValue::Null),
+        ])]),
+    )]);
+    let finish_frame = js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([
+            ("index", js::n(0.0)),
+            ("delta", JValue::Obj(Vec::new())),
+            ("finish_reason", js::s("tool_calls")),
+        ])]),
+    )]);
+    JValue::Arr(vec![
+        js::obj([(
+            "text",
+            js::s(format!("data: {}\n\n", js::stringify(&delta_frame))),
+        )]),
+        js::obj([(
+            "text",
+            js::s(format!("data: {}\n\n", js::stringify(&finish_frame))),
+        )]),
+        js::obj([("text", js::s("data: [DONE]\n\n"))]),
+    ])
+}
+
+fn gate_events(script: &Script) -> Vec<(String, String)> {
+    script
+        .stores
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.get("op").as_str() == Some("toolGate.record"))
+        .map(|s| {
+            (
+                s.get("event").as_str().unwrap_or("").to_string(),
+                s.get("tool").as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn tool_uses(script: &Script) -> Vec<String> {
+    script
+        .stores
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.get("op").as_str() == Some("recordToolUse"))
+        .map(|s| s.get("name").as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+/// noevia#3567: in require mode, round 0 (and its non-streaming fallback) sends ONLY the required tool
+/// with string `tool_choice: "required"`; round 1 restores all offered tools without `tool_choice`, and
+/// calling the required tool in round 0 proceeds as before.
+#[test]
+fn gate_require_round_zero_sends_only_required_tool_with_required_choice() {
+    let f = fixture();
+    let case = case_named(&f, "gate_require_called");
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2, "round 0 (required) + round 1 (answer)");
+    let req0 = wtf16::parse(&reqs[0].body).unwrap();
+    let req1 = wtf16::parse(&reqs[1].body).unwrap();
+    let offered = tools_offered(&script);
+    assert_eq!(offered[0], vec!["drive_read_file"]);
+    assert_eq!(req0.get("tool_choice").as_str(), Some("required"));
+    assert!(
+        offered[1].len() > 1 && offered[1].iter().any(|t| t == "get_current_time"),
+        "round 1 restores all tools: {:?}",
+        offered[1]
+    );
+    assert_eq!(req1.get("tool_choice"), &JValue::Undefined);
+    assert_eq!(tool_uses(&script), vec!["drive_read_file"]);
+    assert!(gate_events(&script).is_empty());
+    let text: String = sent(&script)
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert_eq!(text, "Read as required.");
+
+    // Non-streaming fallback on an empty round-0 stream uses the same narrowed required form.
+    let empty_case = case_named(&f, "gate_require_empty_stream");
+    let (script, ended) = replay(&f, &empty_case);
+    assert!(matches!(ended, Ended::Done));
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 3);
+    let offered = tools_offered(&script);
+    for (idx, req) in reqs[..2].iter().enumerate() {
+        let body = wtf16::parse(&req.body).unwrap();
+        assert_eq!(offered[idx], vec!["drive_read_file"], "request {idx}");
+        assert_eq!(
+            body.get("tool_choice").as_str(),
+            Some("required"),
+            "request {idx}"
+        );
+    }
+    let req2 = wtf16::parse(&reqs[2].body).unwrap();
+    assert!(offered[2].len() > 1, "round 1 restores all tools");
+    assert_eq!(req2.get("tool_choice"), &JValue::Undefined);
+}
+
+/// noevia#3567: if round 0 calls only a wrong tool (`get_current_time`) instead of the required tool,
+/// the wrong tool is not executed, its streamed `tool` event is settled with a `notRun` `tool_result`,
+/// `tool_offset` advances so retry indices do not collide, and `gate.retry` triggers a retry where the
+/// required tool runs.
+#[test]
+fn gate_require_wrong_tool_triggers_retry_and_settles_not_run() {
+    let f = fixture();
+    let mut case = case_named(&f, "gate_require_retry");
+    let JValue::Arr(chunks) = field_mut(field_mut(&mut case, "input"), "chunks") else {
+        panic!()
+    };
+    chunks[0] = sse_tool_call_chunks("get_current_time", "{}", "qa-wrong-1");
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let offered = tools_offered(&script);
+    assert_eq!(offered.len(), 3, "attempt 1, retry, answer");
+    assert_eq!(offered[0], vec!["drive_read_file"]);
+    assert_eq!(offered[1], vec!["drive_read_file"]);
+    assert!(offered[2].len() > 1);
+    assert_eq!(
+        gate_events(&script),
+        vec![("gate.retry".to_string(), "drive_read_file".to_string())]
+    );
+    assert_eq!(
+        tool_uses(&script),
+        vec!["drive_read_file"],
+        "wrong tool must never execute"
+    );
+    let events = sent(&script);
+    let tool_results: Vec<&JValue> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .collect();
+    assert_eq!(tool_results.len(), 2, "{tool_results:?}");
+    assert_eq!(tool_results[0].get("index").as_num(), Some(0.0));
+    assert_eq!(
+        tool_results[0].get("name").as_str(),
+        Some("get_current_time")
+    );
+    assert_eq!(tool_results[0].get("notRun"), &JValue::Bool(true));
+    assert!(
+        tool_results[0]
+            .get("text")
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Not run"),
+        "{:?}",
+        tool_results[0]
+    );
+    assert_eq!(tool_results[1].get("index").as_num(), Some(1.0));
+    assert_eq!(
+        tool_results[1].get("name").as_str(),
+        Some("drive_read_file")
+    );
+    assert_eq!(tool_results[1].get("notRun"), &JValue::Undefined);
+    let tool_events: Vec<(f64, String)> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool"))
+        .map(|e| {
+            (
+                e.get("index").as_num().unwrap(),
+                e.get("name").as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tool_events,
+        vec![
+            (0.0, "get_current_time".to_string()),
+            (1.0, "drive_read_file".to_string()),
+        ]
+    );
+    let JValue::Arr(pre) = case.get("events") else {
+        panic!()
+    };
+    let before = case.get("handoff").get("before").as_num().unwrap() as usize;
+    let mut raw_events: Vec<serde_json::Value> = pre[..before]
+        .iter()
+        .map(|e| serde_json::from_str(&js::stringify(e)).unwrap())
+        .collect();
+    raw_events.extend(
+        script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap()),
+    );
+    chat_turn::sink::check_stream(&raw_events, false).expect("valid stream order");
+}
+
+/// noevia#3567: if both round-0 attempts call only a wrong tool, neither wrong tool executes,
+/// both streamed chips are settled with `notRun` at distinct indices, and both `gate.retry` and
+/// `gate.miss` are recorded.
+#[test]
+fn gate_require_wrong_tool_twice_logs_gate_miss_without_running() {
+    let f = fixture();
+    let mut case = case_named(&f, "gate_require_miss");
+    let JValue::Arr(chunks) = field_mut(field_mut(&mut case, "input"), "chunks") else {
+        panic!()
+    };
+    chunks[0] = sse_tool_call_chunks("get_current_time", "{}", "qa-wrong-1");
+    chunks[1] = sse_tool_call_chunks("get_current_time", "{}", "qa-wrong-2");
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    assert_eq!(
+        gate_events(&script),
+        vec![
+            ("gate.retry".to_string(), "drive_read_file".to_string()),
+            ("gate.miss".to_string(), "drive_read_file".to_string()),
+        ]
+    );
+    assert!(
+        tool_uses(&script).is_empty(),
+        "wrong tools must never execute: {:?}",
+        tool_uses(&script)
+    );
+    let events = sent(&script);
+    let tool_results: Vec<&JValue> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .collect();
+    assert_eq!(tool_results.len(), 2, "{tool_results:?}");
+    for (want_idx, tr) in [(0.0, tool_results[0]), (1.0, tool_results[1])] {
+        assert_eq!(tr.get("index").as_num(), Some(want_idx));
+        assert_eq!(tr.get("name").as_str(), Some("get_current_time"));
+        assert_eq!(tr.get("notRun"), &JValue::Bool(true));
+    }
+    let JValue::Arr(pre) = case.get("events") else {
+        panic!()
+    };
+    let before = case.get("handoff").get("before").as_num().unwrap() as usize;
+    let mut raw_events: Vec<serde_json::Value> = pre[..before]
+        .iter()
+        .map(|e| serde_json::from_str(&js::stringify(e)).unwrap())
+        .collect();
+    raw_events.extend(
+        script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap()),
+    );
+    chat_turn::sink::check_stream(&raw_events, false).expect("valid stream order");
+}
+
+/// noevia#3567: round 0 already sends `tool_choice: "required"` with only the required tool, so a
+/// 4xx naming `tool_choice` surfaces through the normal error path with a single engine request
+/// (no dead retry).
+#[test]
+fn gate_require_tool_choice_4xx_surfaces_without_retry() {
+    let f = fixture();
+    let mut case = case_named(&f, "gate_other_client_error");
+    let JValue::Arr(rounds) = field_mut(field_mut(&mut case, "input"), "rounds") else {
+        panic!()
+    };
+    rounds[0] = js::obj([
+        ("status", js::n(400.0)),
+        (
+            "body",
+            js::s(
+                r#"{"error":{"message":"QA engine: tool_choice must be auto, none or required","type":"invalid_request_error"}}"#,
+            ),
+        ),
+    ]);
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1, "no retry on 4xx naming tool_choice");
+    let events = sent(&script);
+    let errs: Vec<&str> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("error"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert_eq!(errs.len(), 1, "expected one error event: {events:?}");
+    assert!(
+        errs[0].contains("tool_choice"),
+        "expected provider error detail in error event: {}",
+        errs[0]
+    );
+}
+
+/// noevia#2135: a proxied inference-gate refusal on a model round carries `code` and `retryable`
+/// onto the stream `error` event alongside the gate's message.
+#[test]
+fn proxied_gate_refusal_on_round_request_carries_code_and_retryable() {
+    let f = fixture();
+    let mut case = case_named(&f, "engine_http_500");
+    let JValue::Arr(rounds) = field_mut(field_mut(&mut case, "input"), "rounds") else {
+        panic!()
+    };
+    rounds[0] = js::obj([
+        ("status", js::n(409.0)),
+        (
+            "headers",
+            js::obj([("x-noevia-gate-refusal", js::s("engine_busy"))]),
+        ),
+        (
+            "body",
+            js::s(
+                r#"{"error":{"code":"engine_busy","message":"The local model engine is busy.","type":"gate_error","retryable":true}}"#,
+            ),
+        ),
+    ]);
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let events = sent(&script);
+    let errs: Vec<&JValue> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("error"))
+        .collect();
+    assert_eq!(errs.len(), 1, "expected one error event: {events:?}");
+    assert_eq!(
+        errs[0].get("text").as_str(),
+        Some("The local model engine is busy.")
+    );
+    assert_eq!(errs[0].get("code").as_str(), Some("engine_busy"));
+    assert_eq!(errs[0].get("retryable"), &JValue::Bool(true));
+
+    let JValue::Arr(pre) = case.get("events") else {
+        panic!()
+    };
+    let before = case.get("handoff").get("before").as_num().unwrap() as usize;
+    let mut raw_events: Vec<serde_json::Value> = pre[..before]
+        .iter()
+        .map(|e| serde_json::from_str(&js::stringify(e)).unwrap())
+        .collect();
+    raw_events.extend(
+        script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap()),
+    );
+    chat_turn::sink::check_stream(&raw_events, false).expect("valid stream order");
+}
+
+/// noevia#2135: a proxied inference-gate refusal on the empty-stream fallback (`stream.rs`) also
+/// carries `code` and `retryable` onto the stream `error` event.
+#[test]
+fn proxied_gate_refusal_on_empty_stream_fallback_carries_code_and_retryable() {
+    let f = fixture();
+    let mut case = case_named(&f, "empty_stream_fallback");
+    let JValue::Arr(rounds) = field_mut(field_mut(&mut case, "input"), "rounds") else {
+        panic!()
+    };
+    rounds[1] = js::obj([
+        ("status", js::n(503.0)),
+        (
+            "headers",
+            js::obj([("x-noevia-gate-refusal", js::s("gate_busy"))]),
+        ),
+        (
+            "body",
+            js::s(
+                r#"{"error":{"code":"gate_busy","message":"Too many requests are waiting.","type":"gate_error","retryable":true}}"#,
+            ),
+        ),
+    ]);
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let events = sent(&script);
+    let errs: Vec<&JValue> = events
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("error"))
+        .collect();
+    assert_eq!(errs.len(), 1, "expected one error event: {events:?}");
+    assert_eq!(
+        errs[0].get("text").as_str(),
+        Some("Too many requests are waiting.")
+    );
+    assert_eq!(errs[0].get("code").as_str(), Some("gate_busy"));
+    assert_eq!(errs[0].get("retryable"), &JValue::Bool(true));
+
+    let JValue::Arr(pre) = case.get("events") else {
+        panic!()
+    };
+    let before = case.get("handoff").get("before").as_num().unwrap() as usize;
+    let mut raw_events: Vec<serde_json::Value> = pre[..before]
+        .iter()
+        .map(|e| serde_json::from_str(&js::stringify(e)).unwrap())
+        .collect();
+    raw_events.extend(
+        script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| serde_json::from_str(e).unwrap()),
+    );
+    chat_turn::sink::check_stream(&raw_events, false).expect("valid stream order");
+}
+
+/// noevia#2135: non-retryable gate refusals keep `retryable: false` and `code`, while plain
+/// non-gate provider errors omit both fields.
+#[test]
+fn proxied_gate_refusal_non_retryable_and_plain_error_shapes() {
+    let f = fixture();
+    let mut case = case_named(&f, "engine_http_500");
+    let JValue::Arr(rounds) = field_mut(field_mut(&mut case, "input"), "rounds") else {
+        panic!()
+    };
+    rounds[0] = js::obj([
+        ("status", js::n(404.0)),
+        (
+            "headers",
+            js::obj([("x-noevia-gate-refusal", js::s("model_not_found"))]),
+        ),
+        (
+            "body",
+            js::s(
+                r#"{"error":{"code":"model_not_found","message":"Model not found.","type":"gate_error","retryable":false}}"#,
+            ),
+        ),
+    ]);
+    let (script, ended) = replay(&f, &case);
+    assert!(matches!(ended, Ended::Done));
+    let events = sent(&script);
+    let err = events
+        .iter()
+        .find(|e| e.get("type").as_str() == Some("error"))
+        .unwrap();
+    assert_eq!(err.get("code").as_str(), Some("model_not_found"));
+    assert_eq!(err.get("retryable"), &JValue::Bool(false));
+
+    let plain_case = case_named(&f, "engine_http_500");
+    let (plain_script, plain_ended) = replay(&f, &plain_case);
+    assert!(matches!(plain_ended, Ended::Done));
+    let plain_events = sent(&plain_script);
+    let plain_err = plain_events
+        .iter()
+        .find(|e| e.get("type").as_str() == Some("error"))
+        .unwrap();
+    assert_eq!(plain_err.get("code"), &JValue::Undefined);
+    assert_eq!(plain_err.get("retryable"), &JValue::Undefined);
+}
+
+// ---- #844 PR-B: external-row and cloud-route turns (fixtures/node-egress-turns.v1.json) ----------------------------
+
+/// The recorded external-row and cloud-route turns (`record_egress_turns.cjs`), parsed once.
+fn egress_fixture() -> &'static JValue {
+    static FIXTURE: std::sync::OnceLock<JValue> = std::sync::OnceLock::new();
+    FIXTURE
+        .get_or_init(|| wtf16::parse(include_str!("fixtures/node-egress-turns.v1.json")).unwrap())
+}
+
+fn egress_case(name: &str) -> JValue {
+    case_named(egress_fixture(), name)
+}
+
+fn units(v: &JValue) -> Vec<u16> {
+    v.as_str().unwrap_or("").encode_utf16().collect()
+}
+
+/// The catalogue a case recorded (`allToolboxes()`: ids and tool names).
+fn recorded_catalogue(case: &JValue) -> Vec<(String, Vec<String>)> {
+    let JValue::Arr(boxes) = case.get("egress").get("catalogue") else {
+        panic!("no recorded catalogue")
+    };
+    boxes
+        .iter()
+        .map(|b| {
+            let JValue::Arr(tools) = b.get("tools") else {
+                panic!()
+            };
+            (
+                b.get("id").as_str().unwrap().to_string(),
+                tools
+                    .iter()
+                    .map(|t| t.as_str().unwrap().to_string())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn catalogue_boxes(owned: &[(String, Vec<String>)]) -> Vec<chat_egress::CatalogueBox<'_>> {
+    owned
+        .iter()
+        .map(|(id, tools)| chat_egress::CatalogueBox {
+            id,
+            tools: tools.iter().map(String::as_str).collect(),
+        })
+        .collect()
+}
+
+/// The gate the front builds at the cut from what the recording says it reads there: the frame's egress facts, the
+/// runtime catalogue, provider-egress.cjs's projection of the row and of the account's storage.
+fn recorded_gate(case: &JValue) -> Option<Egress> {
+    let p = Prepared::read(case.get("handoff").get("prepared")).unwrap();
+    let frame = p.egress.as_ref()?;
+    let owned = recorded_catalogue(case);
+    let e = case.get("egress");
+    let (row, storage) = (e.get("provider"), e.get("storage"));
+    Some(Egress {
+        turn: chat_egress::TurnEgress::build(frame, true, &catalogue_boxes(&owned)).unwrap(),
+        provider: chat_egress::Provider {
+            kind: row.get("kind").as_str().map(|k| k.encode_utf16().collect()),
+            external: row.get("external") == &JValue::Bool(true),
+            base_url: units(row.get("baseUrl")),
+            label: units(row.get("label")),
+        },
+        storage: (!storage.is_nullish()).then(|| chat_egress::Storage {
+            kind: storage
+                .get("kind")
+                .as_str()
+                .map(|k| k.encode_utf16().collect()),
+            corpus_root: units(storage.get("corpusRoot")),
+            base_url: units(storage.get("baseUrl")),
+        }),
+    })
+}
+
+fn replay_egress(case: &JValue) -> (Script, Ended) {
+    let gate = recorded_gate(case);
+    replay_gated(egress_fixture(), case, &[], false, gate.as_ref())
+}
+
+fn executed(script: &Script) -> Vec<String> {
+    script.executions.lock().unwrap().clone()
+}
+
+fn audits(script: &Script) -> Vec<(String, String)> {
+    script
+        .stores
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| {
+            s.get("op").as_str() == Some("audit") && s.get("event").as_str() == Some("tool.denied")
+        })
+        .map(|s| {
+            (
+                s.get("details").get("tool").as_str().unwrap().to_string(),
+                s.get("details").get("reason").as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn results(script: &Script) -> Vec<(String, String)> {
+    sent(script)
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .map(|e| {
+            (
+                e.get("name").as_str().unwrap().to_string(),
+                e.get("text").as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn paused(script: &Script) -> Option<JValue> {
+    sent(script)
+        .into_iter()
+        .find(|e| e.get("type").as_str() == Some("paused"))
+}
+
+/// #844 must-fail-before 11: every recorded turn, handed off with its egress facts, is Node's after the cut.
+#[test]
+fn egress_turns_replay_node_after_the_cut() {
+    let f = egress_fixture();
+    let JValue::Arr(cases) = f.get("cases") else {
+        panic!()
+    };
+    let mut ran = Vec::new();
+    for c in cases {
+        let name = c.get("name").as_str().unwrap().to_string();
+        assert!(
+            c.get("handoff").get("prepared").is_object(),
+            "{name}: handed off ({:?})",
+            c.get("handoff").get("refused")
+        );
+        let gated = name != "egress_local_route_unchanged";
+        assert_eq!(c.get("egress").is_object(), gated, "{name}: egress facts");
+        let idle = c
+            .get("handoff")
+            .get("prepared")
+            .get("turn")
+            .get("streamIdleMs")
+            .as_num()
+            .unwrap_or(0.0);
+        let (script, _ended) = replay_egress(c);
+        // Named difference (#3570, noevia-web#245, not at the recorded pin): a search the gate prefetches is announced
+        // with a `Searching…` status before it starts.
+        script
+            .events
+            .lock()
+            .unwrap()
+            .retain(|e| e != r#"{"type":"status","text":"Searching…","id":"searching"}"#);
+        assert_node_after_the_cut(f, c, &script, &name, idle);
+        ran.push(name);
+    }
+    assert_eq!(ran.len(), 10, "{ran:?}");
+}
+
+/// #887 R1: the sets the executor builds from the runtime catalogue are chat.cjs's own classification
+/// (`isPrivateTool`, `isPublicTool` over `allToolboxes()`) of every name the catalogue offers, and the frame's lists
+/// agree with them.
+#[test]
+fn catalogue_classification_is_node_s() {
+    let JValue::Arr(cases) = egress_fixture().get("cases") else {
+        panic!()
+    };
+    let mut names = 0;
+    for c in cases.iter().filter(|c| c.get("egress").is_object()) {
+        let owned = recorded_catalogue(c);
+        let classified = chat_egress::classify(&catalogue_boxes(&owned));
+        let JValue::Obj(node) = c.get("egress").get("classified") else {
+            panic!()
+        };
+        assert!(node.len() >= 10, "the catalogue offers the QA boxes");
+        for (name, verdict) in node {
+            assert_eq!(
+                classified.private.contains(name),
+                verdict.get("private") == &JValue::Bool(true),
+                "isPrivateTool({name})"
+            );
+            assert_eq!(
+                classified.public.contains(name),
+                verdict.get("public") == &JValue::Bool(true),
+                "isPublicTool({name})"
+            );
+            assert!(classified.known.contains(name), "{name} known");
+            names += 1;
+        }
+        let gate = recorded_gate(c).unwrap();
+        let frame = Prepared::read(c.get("handoff").get("prepared"))
+            .unwrap()
+            .egress
+            .unwrap();
+        let set = |v: &[String]| v.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(gate.turn.private_tools, classified.private);
+        assert!(set(&frame.private_tools).is_subset(&classified.private));
+        assert_eq!(set(&frame.public_tools), classified.public);
+        assert_eq!(gate.turn.public_tools, classified.public);
+    }
+    assert!(names > 40, "{names}");
+}
+
+/// #887 R1: a gate is never built from an empty catalogue, and a turn handed a gate with no catalogue is not run.
+#[test]
+fn empty_known_tools_fails_closed() {
+    let frame = chat_egress::Frame {
+        route_cloud: true,
+        hybrid_ungranted: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        chat_egress::TurnEgress::build(&frame, true, &[]),
+        Err(chat_egress::BuildError::NoCatalogue)
+    );
+    let empty = [chat_egress::CatalogueBox {
+        id: "core",
+        tools: Vec::new(),
+    }];
+    assert_eq!(
+        chat_egress::TurnEgress::build(&frame, true, &empty),
+        Err(chat_egress::BuildError::NoCatalogue)
+    );
+    let c = egress_case("egress_cloud_ungranted_private_stripped");
+    let mut gate = recorded_gate(&c).unwrap();
+    gate.turn.known_tools.clear();
+    let (script, ended) = replay_gated(egress_fixture(), &c, &[], false, Some(&gate));
+    assert!(matches!(ended, Ended::Error));
+    assert!(script.requests.lock().unwrap().is_empty(), "nothing sent");
+    assert_eq!(
+        sent(&script),
+        vec![js::obj([
+            ("type", js::s("error")),
+            ("text", js::s(native::FAILED_TEXT))
+        ])]
+    );
+}
+
+/// #844 must-fail-before 1: an external row's `diary_search` is refused before it runs (no bridge call), audited with
+/// a code only, and the next request carries the refusal, not Diary text.
+#[test]
+fn diary_tool_never_reaches_external_provider() {
+    let c = egress_case("egress_external_diary_search");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(executed(&script), Vec::<String>::new(), "nothing ran");
+    assert_eq!(
+        audits(&script),
+        vec![("diary_search".into(), "external-provider-diary".into())]
+    );
+    let refusal = "ERROR: diary_search is not available with QA External: Diary content is never sent to an external provider.";
+    assert_eq!(
+        results(&script),
+        vec![("diary_search".into(), refusal.into())]
+    );
+    let reqs = script.requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2);
+    assert!(
+        reqs[1].body.contains(refusal),
+        "the next round carries the refusal"
+    );
+    assert!(!reqs[1].body.contains("result: done"), "no tool output");
+}
+
+/// #844 must-fail-before 2: on a cloud route a `diary_*` call is refused (the row is external) and held by name:
+/// one request, then `paused`.
+#[test]
+fn diary_result_never_sent_to_cloud() {
+    let c = egress_case("egress_cloud_granted_diary_held");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(executed(&script), Vec::<String>::new());
+    assert_eq!(
+        script.requests.lock().unwrap().len(),
+        1,
+        "the round that asked only"
+    );
+    let p = paused(&script).expect("paused");
+    assert_eq!(p.get("reason").as_str(), Some("sensitive-tool-result"));
+    assert_eq!(p.get("flag").as_str(), Some("diary"));
+}
+
+/// #844 must-fail-before 3: a tool result holding an IBAN on a cloud route is held: no further request.
+#[test]
+fn sensitive_result_held_no_further_request() {
+    let c = egress_case("egress_cloud_granted_iban_held_then_refused");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(script.requests.lock().unwrap().len(), 1);
+    let p = paused(&script).expect("paused");
+    assert_eq!(p.get("flag").as_str(), Some("iban"));
+    assert_eq!(p.get("text").as_str(), Some(chat_turn::egress::HELD_TEXT));
+    assert!(sent(&script)
+        .iter()
+        .all(|e| e.get("type").as_str() != Some("title")));
+}
+
+/// Overseer (REQUIRED): one round, tool 1's result is held (sensitive-tool-result) and tool 2 is `diary_search`: tool
+/// 2 still goes through chat-egress's per-call gate (refused, audited, never executed) and no request follows.
+#[test]
+fn multi_tool_round_hold_then_refused() {
+    let c = egress_case("egress_cloud_granted_iban_held_then_refused");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(
+        executed(&script),
+        vec!["qa_notes_search".to_string()],
+        "only tool 1 ran"
+    );
+    let r = results(&script);
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[0].0, "qa_notes_search");
+    assert_eq!(r[1].0, "diary_search");
+    assert!(
+        r[1].1.starts_with(
+            "ERROR: diary_search is not available with QA Cloud: Diary content is never sent"
+        ),
+        "{}",
+        r[1].1
+    );
+    assert_eq!(
+        audits(&script),
+        vec![("diary_search".into(), "external-provider-diary".into())]
+    );
+    assert_eq!(
+        script.requests.lock().unwrap().len(),
+        1,
+        "zero upstream requests after the round"
+    );
+    assert_eq!(paused(&script).unwrap().get("flag").as_str(), Some("iban"));
+}
+
+/// A tool-call round of several calls in one SSE stream.
+fn calls_round(calls: &[(&str, &str)]) -> JValue {
+    let mut out = Vec::new();
+    for (i, (name, args)) in calls.iter().enumerate() {
+        let frame = js::obj([(
+            "choices",
+            JValue::Arr(vec![js::obj([
+                ("index", js::n(0.0)),
+                (
+                    "delta",
+                    js::obj([(
+                        "tool_calls",
+                        JValue::Arr(vec![js::obj([
+                            ("index", js::n(i as f64)),
+                            ("id", js::s(format!("qa-call-{}", i + 1))),
+                            ("type", js::s("function")),
+                            (
+                                "function",
+                                js::obj([("name", js::s(*name)), ("arguments", js::s(*args))]),
+                            ),
+                        ])]),
+                    )]),
+                ),
+                ("finish_reason", JValue::Null),
+            ])]),
+        )]);
+        out.push(js::obj([(
+            "text",
+            js::s(format!("data: {}\n\n", js::stringify(&frame))),
+        )]));
+    }
+    out.push(js::obj([(
+        "text",
+        js::s("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"),
+    )]));
+    JValue::Arr(out)
+}
+
+fn answer_round(text: &str) -> JValue {
+    JValue::Arr(vec![js::obj([(
+        "text",
+        js::s(format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{text}\"}},\"finish_reason\":null}}]}}\n\ndata: [DONE]\n\n"
+        )),
+    )])])
+}
+
+fn offer(name: &str) -> JValue {
+    js::obj([
+        ("type", js::s("function")),
+        (
+            "function",
+            js::obj([
+                ("name", js::s(name)),
+                ("parameters", js::obj([("type", js::s("object"))])),
+            ]),
+        ),
+    ])
+}
+
+/// A recorded case scripted anew: its engine rounds replaced by `rounds`, its offered tools extended by `offered`.
+fn scripted(case: &JValue, rounds: Vec<JValue>, offered: &[&str]) -> JValue {
+    let mut c = case.clone();
+    let input = field_mut(&mut c, "input");
+    *field_mut(input, "rounds") = JValue::Arr(
+        rounds
+            .iter()
+            .map(|_| js::obj([("frames", JValue::Arr(Vec::new()))]))
+            .collect(),
+    );
+    *field_mut(input, "chunks") = JValue::Arr(rounds);
+    let prepared = field_mut(field_mut(&mut c, "handoff"), "prepared");
+    let JValue::Arr(tools) = field_mut(prepared, "tools") else {
+        panic!()
+    };
+    tools.extend(offered.iter().map(|n| offer(n)));
+    c
+}
+
+/// #844 must-fail-before 4: on an ungranted cloud route every private-data tool (the project reader, a private MCP
+/// box's, storage, a Drive tool the catalogue does not know) is refused P1 even when offered: not run, audited.
+#[test]
+fn private_tools_refused_on_unapproved_cloud_route() {
+    let base = egress_case("egress_cloud_ungranted_private_stripped");
+    let tools = [
+        ("read_project_file", r#"{"name":"qa-notes.txt"}"#),
+        ("qa_notes_search", r#"{"query":"QA"}"#),
+        ("nc_webdav_read_file", r#"{"path":"Documents/qa.txt"}"#),
+        ("qa_shared_lookup", r#"{"term":"QA"}"#),
+        ("drive_read_file", r#"{"fileId":"qa-file"}"#),
+    ];
+    let names: Vec<&str> = tools.iter().map(|(n, _)| *n).collect();
+    let c = scripted(
+        &base,
+        vec![calls_round(&tools), answer_round("Use a local model.")],
+        &names,
+    );
+    let (script, _) = replay_egress(&c);
+    assert_eq!(executed(&script), Vec::<String>::new(), "nothing ran");
+    let r = results(&script);
+    assert_eq!(r.len(), tools.len());
+    for ((name, text), want) in r.iter().zip(&names) {
+        assert_eq!(name, want);
+        assert_eq!(text, &format!("ERROR: {want} reads private data and is not available while this chat answers through a cloud model. It was not run. Do not retry it; tell the user they can switch this chat to a local model."));
+    }
+    assert_eq!(
+        audits(&script),
+        names
+            .iter()
+            .map(|n| (n.to_string(), "external-provider-diary".to_string()))
+            .collect::<Vec<_>>()
+    );
+    // A public tool still runs there.
+    assert!(recorded_gate(&base)
+        .unwrap()
+        .refusal("web_search", r#"{"query":"QA"}"#)
+        .is_none());
+}
+
+/// #844 must-fail-before 5a: a prefetch the egress gate refuses is never run: no chip, no bridge call; the gate logs
+/// `prefetch.failed` and the model's own call meets the same refusal.
+#[test]
+fn prefetch_never_runs_refused_tool() {
+    let mut c = egress_case("egress_external_diary_search");
+    // The account allows the read (chat.cjs asks its policy first, then the egress rules).
+    let JValue::Arr(stubs) = field_mut(&mut c, "stubs") else {
+        panic!()
+    };
+    stubs.insert(
+        0,
+        js::obj([
+            ("op", js::s("policy")),
+            ("name", js::s("diary_search")),
+            ("write", JValue::Bool(false)),
+            ("answer", js::s("allow")),
+        ]),
+    );
+    let prepared = field_mut(field_mut(&mut c, "handoff"), "prepared");
+    js::set(
+        prepared,
+        "gate",
+        js::obj([
+            ("tool", js::s("diary_search")),
+            ("prefetch", js::obj([("query", js::s("QA mood"))])),
+        ]),
+    );
+    let (script, _) = replay_egress(&c);
+    assert_eq!(executed(&script), Vec::<String>::new(), "nothing ran");
+    assert!(
+        gate_events(&script).contains(&("prefetch.failed".to_string(), "diary_search".to_string()))
+    );
+    let before_first_request = sent(&script)
+        .iter()
+        .take_while(|e| e.get("type").as_str() != Some("meta"))
+        .filter(|e| matches!(e.get("type").as_str(), Some("tool") | Some("tool_result")))
+        .count();
+    assert_eq!(before_first_request, 0, "no pre-run chip");
+}
+
+/// #844 must-fail-before 5b: a held pre-run result is not handed on: no model round at all, `paused`.
+#[test]
+fn prefetch_held_result_not_forwarded() {
+    let c = egress_case("egress_cloud_prefetch_held");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(executed(&script), vec!["qa_notes_search".to_string()]);
+    assert!(
+        script.requests.lock().unwrap().is_empty(),
+        "nothing went to the cloud model"
+    );
+    assert_eq!(paused(&script).unwrap().get("flag").as_str(), Some("iban"));
+}
+
+/// #844 must-fail-before 6: a frame with egress facts and no gate, a gate for a frame with none, and an unreadable
+/// `egress` object all end the turn before anything is sent (P02).
+#[test]
+fn missing_egress_frame_fails_closed() {
+    let failed = vec![js::obj([
+        ("type", js::s("error")),
+        ("text", js::s(native::FAILED_TEXT)),
+    ])];
+    let external = egress_case("egress_external_diary_search");
+    let (script, ended) = replay_gated(egress_fixture(), &external, &[], false, None);
+    assert!(matches!(ended, Ended::Error));
+    assert!(script.requests.lock().unwrap().is_empty());
+    assert_eq!(sent(&script), failed);
+    let local = egress_case("egress_local_route_unchanged");
+    let stray = recorded_gate(&external).unwrap();
+    let (script, ended) = replay_gated(egress_fixture(), &local, &[], false, Some(&stray));
+    assert!(matches!(ended, Ended::Error));
+    assert!(script.requests.lock().unwrap().is_empty());
+    assert_eq!(sent(&script), failed);
+    let frame = external.get("handoff").get("prepared").clone();
+    for bad in [
+        "null",
+        "true",
+        "[]",
+        r#"{}"#,
+        r#"{"routeCloud":false,"hybridUngranted":true,"privateStripped":false,"privateTools":[],"publicTools":[]}"#,
+        r#"{"routeCloud":"yes","hybridUngranted":false,"privateStripped":false,"privateTools":[],"publicTools":[]}"#,
+        r#"{"routeCloud":true,"hybridUngranted":false,"privateStripped":false,"privateTools":[1],"publicTools":[]}"#,
+        r#"{"routeCloud":true,"hybridUngranted":false,"privateStripped":false,"privateTools":[]}"#,
+    ] {
+        let f = with(&frame, "egress", wtf16::parse(bad).unwrap());
+        assert!(Prepared::read(&f).is_err(), "{bad}");
+    }
+}
+
+/// #922 F4: `prepared.egress` carries exactly the keys core's `egressFacts` sends. Every recorded frame (and core's
+/// exact shape) is read; one key more, whatever its name or value, refuses the frame (P02).
+#[test]
+fn egress_frame_keys_are_exactly_cores() {
+    let keys = [
+        "routeCloud",
+        "hybridUngranted",
+        "privateStripped",
+        "privateTools",
+        "publicTools",
+    ];
+    let JValue::Arr(cases) = egress_fixture().get("cases") else {
+        panic!("no cases")
+    };
+    let mut seen = 0;
+    for case in cases {
+        let frame = case.get("handoff").get("prepared");
+        let JValue::Obj(items) = frame.get("egress") else {
+            continue;
+        };
+        let names: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names.len(), keys.len(), "{names:?}");
+        assert!(names.iter().all(|k| keys.contains(k)), "{names:?}");
+        assert!(Prepared::read(frame).unwrap().egress.is_some());
+        seen += 1;
+    }
+    assert!(seen > 0, "no recorded egress frame");
+    let frame = egress_case("egress_external_diary_search")
+        .get("handoff")
+        .get("prepared")
+        .clone();
+    let core = r#"{"routeCloud":true,"hybridUngranted":true,"privateStripped":true,"privateTools":["read_project_file"],"publicTools":["web_search"]}"#;
+    let f = with(&frame, "egress", wtf16::parse(core).unwrap());
+    assert!(Prepared::read(&f).unwrap().egress.is_some(), "core's shape");
+    for extra in [
+        r#""routeCloudOverride":true"#,
+        r#""allowPrivate":false"#,
+        r#""":null"#,
+        r#""RouteCloud":false"#,
+    ] {
+        let bad = format!("{},{extra}}}", core.trim_end_matches('}'));
+        let f = with(&frame, "egress", wtf16::parse(&bad).unwrap());
+        assert!(Prepared::read(&f).is_err(), "{bad}");
+    }
+}
+
+/// #844 must-fail-before 10: an off-box reply is never titled, even from a frame that says titles are on.
+#[test]
+fn no_title_off_box() {
+    let mut c = egress_case("egress_cloud_first_reply_no_title");
+    let (script, _) = replay_egress(&c);
+    assert_eq!(script.requests.lock().unwrap().len(), 1, "no title request");
+    let title = field_mut(
+        field_mut(field_mut(field_mut(&mut c, "handoff"), "prepared"), "chat"),
+        "title",
+    );
+    js::set(title, "enabled", JValue::Bool(true));
+    js::set(title, "firstReply", JValue::Bool(true));
+    let (script, ended) = replay_egress(&c);
+    assert!(matches!(ended, Ended::Done));
+    assert_eq!(script.requests.lock().unwrap().len(), 1, "no title request");
+    assert!(sent(&script)
+        .iter()
+        .all(|e| e.get("type").as_str() != Some("title")));
+}
+
+// ── noevia-rs#948: a tool call written as answer text ───────────────────────
+
+/// A call in the markup a template renders `tool_calls` with (`<tool_call>` around `<function=…>`
+/// and `<parameter=…>` tags, the sighting's format), split across stream chunks as an engine sends it.
+const CALL_AS_TEXT: [&str; 4] = [
+    "<tool",
+    "_call>\n<function=web_fetch>\n<parameter=url>\n",
+    "https://go.dev/dl\n</parameter>\n</function>\n",
+    "</tool_call>",
+];
+
+/// One streamed round whose content is `pieces`, then the stream's end.
+fn content_round(pieces: &[&str]) -> JValue {
+    let mut chunks: Vec<JValue> = pieces
+        .iter()
+        .map(|p| {
+            let frame = js::obj([(
+                "choices",
+                JValue::Arr(vec![js::obj([
+                    ("index", js::n(0.0)),
+                    ("delta", js::obj([("content", js::s(*p))])),
+                ])]),
+            )]);
+            js::obj([(
+                "text",
+                js::s(format!("data: {}\n\n", js::stringify(&frame))),
+            )])
+        })
+        .collect();
+    chunks.push(js::obj([("text", js::s("data: [DONE]\n\n"))]));
+    JValue::Arr(chunks)
+}
+
+/// A usable search prefetch (no write tools) whose engine rounds stream `rounds`, one content round each.
+fn prefetch_then(f: &JValue, rounds: &[&[&str]]) -> JValue {
+    let mut case = prefetched_then_model_searches(f, false, true, false);
+    let input = field_mut(&mut case, "input");
+    *field_mut(input, "chunks") = JValue::Arr(rounds.iter().map(|r| content_round(r)).collect());
+    case
+}
+
+/// The answer text the client was sent (every `delta`, joined) and what a saved reply keeps.
+fn answer_and_saved(script: &Script) -> (String, String) {
+    let shown: String = sent(script)
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .map(|e| e.get("text").as_str().unwrap_or("").to_string())
+        .collect();
+    let mut record = TurnRecord::at(FIXED_NOW as i64);
+    for (e, _) in script.observed.lock().unwrap().iter() {
+        record.observe(e);
+    }
+    let saved = record
+        .assistant_entry()
+        .map(|e| e.get("content").as_str().unwrap_or("").to_string())
+        .unwrap_or_default();
+    (shown, saved)
+}
+
+fn assert_no_markup(script: &Script, shown: &str, saved: &str) {
+    for text in [shown, saved] {
+        assert!(
+            !text.contains("tool_call>") && !text.contains("<function="),
+            "{text:?}"
+        );
+    }
+    for e in script.events.lock().unwrap().iter() {
+        assert!(
+            !e.contains("tool_call>") && !e.contains("<function="),
+            "an event carried the call: {e}"
+        );
+    }
+}
+
+/// Root cause, native: the answer round after a usable prefetch offers no tools, so the prefetch must not be shown
+/// to the model as a call it made (its template would render the call's markup and invite another). The fetched
+/// result goes with the person's message.
+#[test]
+fn the_answer_round_after_a_usable_prefetch_holds_no_call_for_the_template_to_render() {
+    let f = fixture();
+    let case = prefetch_then(&f, &[&["Go 1.25 is current."]]);
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    let requests = script.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let body = wtf16::parse(&requests[0].body).unwrap();
+    assert!(
+        matches!(body.get("tools"), JValue::Undefined),
+        "no tools offered"
+    );
+    let JValue::Arr(messages) = body.get("messages").clone() else {
+        panic!()
+    };
+    assert!(
+        messages
+            .iter()
+            .all(|m| matches!(m.get("tool_calls"), JValue::Undefined)
+                && m.get("role").as_str() != Some("tool")),
+        "no call and no tool result in the answer round: {messages:?}"
+    );
+    let last = messages.last().unwrap();
+    assert_eq!(last.get("role").as_str(), Some("user"));
+    let content = last.get("content").as_str().unwrap();
+    assert!(
+        content.contains("QA drive_search_files result"),
+        "the fetched result goes with the person's message: {content}"
+    );
+}
+
+/// The sighting, native: after a prefetch the engine streams a call as text in the no-tools answer round. It is
+/// never streamed or saved; the answer is asked for once more, and that answer is the reply.
+#[test]
+fn a_call_written_as_text_after_a_prefetch_is_never_shown_and_the_answer_is_asked_again() {
+    let f = fixture();
+    let answer = "Go 1.25.5 is the latest stable release (https://go.dev/dl).";
+    let case = prefetch_then(
+        &f,
+        &[
+            &CALL_AS_TEXT,
+            &[
+                "Go 1.25.5 is the latest",
+                " stable release (https://go.dev/dl).",
+            ],
+        ],
+    );
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    let (shown, saved) = answer_and_saved(&script);
+    assert_no_markup(&script, &shown, &saved);
+    assert_eq!(shown, answer);
+    assert_eq!(saved, answer);
+    assert_eq!(
+        offered_any(&script),
+        [false, false],
+        "no tools in either round"
+    );
+    let second = wtf16::parse(&script.requests.lock().unwrap()[1].body).unwrap();
+    let JValue::Arr(messages) = second.get("messages").clone() else {
+        panic!()
+    };
+    let last = messages.last().unwrap();
+    assert_eq!(
+        last.get("role").as_str(),
+        Some("user"),
+        "no two user turns in a row"
+    );
+    assert!(last
+        .get("content")
+        .as_str()
+        .unwrap()
+        .ends_with(chat_turn::helpers::FINAL_ANSWER_NOTE));
+}
+
+/// The call again in the extra round: the reply is the plain "no final answer" note, never the markup.
+#[test]
+fn a_call_written_as_text_twice_leaves_the_plain_note() {
+    let f = fixture();
+    let case = prefetch_then(
+        &f,
+        &[
+            &CALL_AS_TEXT,
+            &["Here is the page.\n", &CALL_AS_TEXT.concat()],
+        ],
+    );
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    let (shown, saved) = answer_and_saved(&script);
+    assert_no_markup(&script, &shown, &saved);
+    assert_eq!(
+        script.requests.lock().unwrap().len(),
+        2,
+        "one extra round only"
+    );
+    assert!(
+        saved.contains("Here is the page.") || saved.contains("did not write a final answer"),
+        "{saved:?}"
+    );
+}
+
+/// No false positive: an answer that shows the markup inside a code block is the answer, whole, in one round.
+#[test]
+fn an_answer_showing_the_markup_in_a_code_block_is_left_alone() {
+    let f = fixture();
+    let answer = "A call looks like this:\n```xml\n<tool_call>\n<function=web_fetch>\n<parameter=url>\nhttps://go.dev/dl\n</parameter>\n</function>\n</tool_call>\n```\nInline too: `<tool_call>`.";
+    let pieces: Vec<String> = answer
+        .as_bytes()
+        .chunks(5)
+        .map(|c| String::from_utf8(c.to_vec()).unwrap())
+        .collect();
+    let refs: Vec<&str> = pieces.iter().map(String::as_str).collect();
+    let case = prefetch_then(&f, &[&refs]);
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    let (shown, saved) = answer_and_saved(&script);
+    assert_eq!(shown, answer);
+    assert_eq!(saved, answer);
+    assert_eq!(script.requests.lock().unwrap().len(), 1);
 }

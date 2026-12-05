@@ -34,7 +34,9 @@
 //!   `str(exception)` differs. The kind of failure matches: only failures before the journal row
 //!   exists, or a journal operation failing after it, are errors; a row whose write failed stays
 //!   pending and is `Err((true, ..))` (Python's `NativeWriteUnavailable`, which it raises only
-//!   with DIARY_CORPUS_WRITE_IMPL=rust, the only mode this side serves).
+//!   with DIARY_CORPUS_WRITE_IMPL=rust, the only mode this side serves). A row set aside by a
+//!   quarantine is `Err((false, QUARANTINED))`, Python's `CorpusError` (sbstndalton/noevia#2377):
+//!   the row exists, so the caller still notes the native write ([`row_journaled`]).
 //! - A folder listing whose Python order this side cannot reproduce is not guessed at:
 //!   `memory_text` reports `Undetermined` and the adapter records it (`AnswerStore::undetermined`)
 //!   so the route can decline to Python before it calls the model. That is: two listed entries
@@ -301,7 +303,19 @@ pub fn log_exchange(
             Ok(xid)
         }
         Ok(false) => Err((true, writes::PENDING_NATIVE.to_string())),
+        Err(e) if e.is_quarantined() => Err((false, writes::QUARANTINED.to_string())),
         Err(e) => Err(failed(e)),
+    }
+}
+
+/// Whether a [`log_exchange`] outcome left a journal row this call wrote: applied, pending, or
+/// set aside by a quarantine (whose pass may also have applied older rows). The Python child is
+/// then told of a native write, so it never trusts a journal it read before
+/// (sbstndalton/noevia#2377).
+pub fn row_journaled(saved: &Result<String, (bool, String)>) -> bool {
+    match saved {
+        Ok(_) | Err((true, _)) => true,
+        Err((false, reason)) => reason == writes::QUARANTINED,
     }
 }
 

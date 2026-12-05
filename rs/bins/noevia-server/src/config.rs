@@ -18,6 +18,20 @@ use std::path::PathBuf;
 
 /// Set by the web supervisor on a front it starts without Node (see [`Config::front_only`]).
 pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
+/// The `perChatModel` flag (see [`Config::per_chat_model`]); not one of the pinned 23-flag catalog,
+/// so it has no admin toggle, only this operator switch.
+pub const PER_CHAT_MODEL: &str = "NOEVIA_FEATURE_PER_CHAT_MODEL";
+pub const AI_PROVIDERS: &str = "NOEVIA_FEATURE_AI_PROVIDERS";
+pub const AI_SLOTS: &str = "NOEVIA_FEATURE_AI_SLOTS";
+/// The `cliSignIn` flag (subscription sign-in slice 1, see [`Config::cli_sign_in`]): not one of the
+/// pinned 23-flag catalog (that catalog and the front/core feature wire are fixed to noevia-core's
+/// registry), so like `aiProviders` it is this operator switch only.
+pub const CLI_SIGN_IN: &str = "NOEVIA_FEATURE_CLI_SIGN_IN";
+/// The CLI runner's Unix socket (cli_provider_routes.rs); unset: the routes answer 503.
+pub const CLI_RUNNER_SOCKET: &str = "NOEVIA_CLI_RUNNER_SOCKET";
+/// The runner's capability key file (default: `cap.key` beside the socket).
+pub const CLI_RUNNER_KEY_FILE: &str = "NOEVIA_CLI_RUNNER_KEY_FILE";
+pub const PROVIDER_STATUS_INTERVAL_SECS: &str = "NOEVIA_PROVIDER_STATUS_INTERVAL_SECS";
 
 /// sbstndalton/noevia#2953's switch for the project file text search (see `Config::project_text_search`).
 pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
@@ -25,6 +39,10 @@ pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
 /// Agents S1's switch (agents-backend PLAN.md section 5; see `Config::agents_feed`). Held in the
 /// release kit (deploy/release-kit/held-switches.txt) until its flip is reviewed and approved.
 pub const AGENTS_FEED: &str = "NOEVIA_AGENTS_FEED";
+
+/// PB29's switch: serve the new UI (v2) at `/` (see `Config::ui_v2_default`). Not held in the release
+/// kit: the release flips it with the normal rollback-dry/flip procedure.
+pub const UI_V2_DEFAULT: &str = "NOEVIA_UI_V2_DEFAULT";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -70,6 +88,22 @@ pub struct Config {
     /// `/api/ready` from its own state (health.rs `ready_alone`) instead of asking Node. Unset, ""
     /// or "0" is off; any other value stops startup (the value is not echoed).
     pub front_only: bool,
+    /// `NOEVIA_FEATURE_PER_CHAT_MODEL` (the `perChatModel` flag, default off): a chat may hold its own
+    /// `routing` / `model` (see `chat_model.rs`). Off is today's behaviour, and the rollback switch.
+    pub per_chat_model: bool,
+    /// `NOEVIA_FEATURE_AI_PROVIDERS` (the `aiProviders` flag, default off): driver registry, driver/machine fields, and status poller.
+    pub ai_providers: bool,
+    /// `NOEVIA_FEATURE_AI_SLOTS` (the `aiSlots` flag, default off): whether chat routing consumes the
+    /// 9-slot configuration. Parsed and published as `flags.aiSlots` only (9-slot PR1); needs
+    /// `aiProviders`, which gates `/api/providers/slots*`.
+    pub ai_slots: bool,
+    /// `NOEVIA_FEATURE_CLI_SIGN_IN` (the `cliSignIn` flag, default off): `/api/cli-providers/*`
+    /// (cli_provider_routes.rs); off, every method there is 404 after the session gate.
+    pub cli_sign_in: bool,
+    /// The CLI runner's socket and key file (`NOEVIA_CLI_RUNNER_SOCKET`, `NOEVIA_CLI_RUNNER_KEY_FILE`).
+    pub cli_runner: Option<crate::cli_provider_routes::RunnerPaths>,
+    /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
+    pub provider_status_interval_secs: u64,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -200,6 +234,8 @@ pub struct Config {
     /// Rust without calling Node's `/internal/inference-machines/{ready,probes}` bridges.
     /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
     pub machine_probes_native: bool,
+    /// Host-identity and sidecar-URL env snapshot captured at startup (noevia-rs#803).
+    pub host_identity_env: crate::inference_machines::HostIdentityEnv,
     /// NOEVIA_RUST_DOWNLOAD_TRACKER=1: `GET /api/models/downloads` and `POST /api/models/pull`
     /// download tracking run natively in Rust without calling Node's download bridges.
     /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
@@ -236,6 +272,11 @@ pub struct Config {
     /// off (those paths are not the front's and go to Node like any unlisted one, and nothing of the
     /// agents code runs: no store, no task); `1` is on; any other value refuses startup.
     pub agents_feed: bool,
+    /// PB29, NOEVIA_UI_V2_DEFAULT=1: static_files.rs serves `ui-v2.html` for `/` and every client
+    /// place and redirects the classic-only paths to `/`. Strict: unset, empty or `0` is off (the
+    /// classic client is served, as before); `1` is on; any other value refuses startup (exit 2,
+    /// the value is never echoed).
+    pub ui_v2_default: bool,
     /// The default provider row and engine variables GET /api/reasoning-settings reads, from the
     /// same environment core index.cjs and reasoning-effort.cjs read.
     pub reasoning_defaults: server_reasoning_settings::read::Defaults,
@@ -280,6 +321,15 @@ pub struct Config {
     /// routing-modes turn its router kept local (`NOEVIA_RUST_CHAT_ROUTED_LOCAL`, chat_native.rs); off by default.
     /// A value it cannot read refuses startup.
     pub chat_routed_local: crate::chat_native::RoutedLocal,
+    /// noevia#2996 stage A2: whether the native executor's hand-off names `providers`, so core hands off a plain
+    /// provider row's turn and the front calls the row itself (`NOEVIA_RUST_CHAT_PROVIDERS`, chat_native.rs
+    /// `ChatProviders`, chat_provider.rs); off by default. A value it cannot read refuses startup.
+    pub chat_providers: crate::chat_native::ChatProviders,
+    /// #844 PR-B: whether the native executor's hand-off names `egress-gate-v1`, so core hands off an external row's
+    /// and a cloud route's turn and the front runs the egress gate (`NOEVIA_RUST_CHAT_EGRESS`, chat_native.rs
+    /// `ChatEgress`); off by default. A value it cannot read, or `1` without `NOEVIA_RUST_CHAT_PROVIDERS=1` and a
+    /// native executor, refuses startup.
+    pub chat_egress: crate::chat_native::ChatEgress,
     /// GET /api/providers/chatgpt (M6, sbstndalton/noevia#1373). An invalid
     /// NOEVIA_FEATURE_CHATGPT_OAUTH refuses startup (Node does not start with one either).
     pub rust_chatgpt_status: Option<ChatgptStatus>,
@@ -410,6 +460,23 @@ impl Config {
         &self,
     ) -> Option<tokio::task::JoinHandle<Option<Option<bool>>>> {
         self.calibration.as_ref()?.spawn_recover()
+    }
+
+    /// The Node-absence proof replaced everywhere this config hands it out (the approval revoker reads it
+    /// under its switch). Tests give one that reads their own process table: the build host's processes
+    /// are not a front's container (sbstndalton/noevia#3274).
+    #[doc(hidden)]
+    pub fn with_node_presence(
+        mut self,
+        presence: std::sync::Arc<crate::node_presence::NodePresence>,
+    ) -> Self {
+        if self.approval_revoke {
+            self.approval_revocation = self
+                .approval_revocation
+                .with_node_absent(std::sync::Arc::clone(&presence));
+        }
+        self.node_presence = presence;
+        self
     }
 }
 
@@ -607,6 +674,22 @@ impl Config {
         let chat_routed_local = crate::chat_native::RoutedLocal::parse(
             get("NOEVIA_RUST_CHAT_ROUTED_LOCAL").as_deref(),
         )?;
+        let chat_providers = crate::chat_native::ChatProviders::parse(
+            get(crate::chat_native::PROVIDERS_SWITCH).as_deref(),
+        )?;
+        let chat_egress = crate::chat_native::ChatEgress::parse(
+            get(crate::chat_native::EGRESS_SWITCH).as_deref(),
+        )?;
+        if chat_egress == crate::chat_native::ChatEgress::On
+            && (chat_providers != crate::chat_native::ChatProviders::On
+                || chat_executor == crate::chat_native::Switch::Node)
+        {
+            return Err(format!(
+                "{}=1 requires {}=1 and NOEVIA_CHAT_EXECUTOR=native or native:<account id>,...",
+                crate::chat_native::EGRESS_SWITCH,
+                crate::chat_native::PROVIDERS_SWITCH
+            ));
+        }
         let auto_roles_native = crate::auto_roles_routes::parse_native_switch(
             get(crate::auto_roles_routes::NATIVE_SWITCH).as_deref(),
         )?;
@@ -649,6 +732,8 @@ impl Config {
         )?;
         let agents_feed =
             crate::node_presence::parse_strict(AGENTS_FEED, get(AGENTS_FEED).as_deref())?;
+        let ui_v2_default =
+            crate::node_presence::parse_strict(UI_V2_DEFAULT, get(UI_V2_DEFAULT).as_deref())?;
         let node_presence = std::sync::Arc::new(crate::node_presence::NodePresence::new(
             &upstream.authority(),
         ));
@@ -715,9 +800,46 @@ impl Config {
             Some("1") => true,
             Some(_) => return Err(format!("{FRONT_ONLY} must be unset, 0 or 1")),
         };
+        let per_chat_model = server_features::parse_env(get(PER_CHAT_MODEL).as_deref())
+            .map_err(|e| format!("{PER_CHAT_MODEL}: {e}"))?
+            .unwrap_or(false);
+        let ai_providers = server_features::parse_env(get(AI_PROVIDERS).as_deref())
+            .map_err(|e| format!("{AI_PROVIDERS}: {e}"))?
+            .unwrap_or(false);
+        let ai_slots = server_features::parse_env(get(AI_SLOTS).as_deref())
+            .map_err(|e| format!("{AI_SLOTS}: {e}"))?
+            .unwrap_or(false);
+        let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
+            .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
+            .unwrap_or(false);
+        let cli_runner = crate::cli_provider_routes::RunnerPaths::from_env(
+            get(CLI_RUNNER_SOCKET),
+            get(CLI_RUNNER_KEY_FILE),
+        );
+        if ai_slots && !ai_providers {
+            return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
+        }
+        let provider_status_interval_secs = match get(PROVIDER_STATUS_INTERVAL_SECS)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => 60,
+            Some(v) => v
+                .parse::<u64>()
+                .map_err(|_| {
+                    format!("{PROVIDER_STATUS_INTERVAL_SECS}: must be a whole number of seconds")
+                })?
+                .max(15),
+        };
         Ok(Config {
             system_one_deadline_ms,
             front_only,
+            per_chat_model,
+            ai_providers,
+            ai_slots,
+            cli_sign_in,
+            cli_runner,
+            provider_status_interval_secs,
             chat_executor,
             chat_prepare,
             chat_prepare_native,
@@ -727,6 +849,8 @@ impl Config {
             model_decider,
             chat_saves,
             chat_routed_local,
+            chat_providers,
+            chat_egress,
             host,
             port,
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
@@ -841,6 +965,7 @@ impl Config {
             model_facts_native,
             model_assignments_facts_native,
             machine_probes_native,
+            host_identity_env: crate::inference_machines::HostIdentityEnv::from_lookup(&get),
             download_tracker_native,
             model_state_forget_native,
             framing_settings,
@@ -848,6 +973,7 @@ impl Config {
             inference_budget,
             project_text_search,
             agents_feed,
+            ui_v2_default,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
             rust_chatgpt_status,
@@ -894,7 +1020,6 @@ pub const STRICT_ONE_SWITCHES: &[&str] = &[
     "NOEVIA_RUST_INAPP_READS",
     "NOEVIA_RUST_CHAT_FACTS",
     "NOEVIA_RUST_CURRENT_TIME",
-    "NOEVIA_RUST_PROJECT_CATALOGUE",
     "NOEVIA_RUST_BROWSER",
     "NOEVIA_RUST_EDIT_TARGET",
     "NOEVIA_RUST_LEGACY_WEBDAV",
@@ -939,6 +1064,8 @@ pub const RETIRED_SWITCHES: &[&str] = &[
     "NOEVIA_RUST_SECRETS_ROTATE",
     // Track R11: /api/embedding, every method, is always the front's (embedding_admin_routes.rs).
     "NOEVIA_RUST_EMBEDDING_ADMIN",
+    // noevia-rs#690: the project catalogue is always the front's own (project_catalogue.rs).
+    "NOEVIA_RUST_PROJECT_CATALOGUE",
 ];
 
 /// The cargo features the permanent front routes need, and whether this build has each. The
@@ -1418,6 +1545,87 @@ mod front_routes_tests {
         }
     }
 
+    /// noevia#2996 stage A2: `NOEVIA_RUST_CHAT_PROVIDERS` is off unless it says 1, and a value it cannot read
+    /// refuses startup; it changes no other switch.
+    #[test]
+    fn chat_providers_is_off_by_default_and_a_bad_value_refuses_startup() {
+        use crate::chat_native::ChatProviders;
+        let off = lookup(&[UP, DATA]).unwrap();
+        assert_eq!(off.chat_providers, ChatProviders::Off);
+        for (v, want) in [
+            ("", ChatProviders::Off),
+            ("0", ChatProviders::Off),
+            (" 0 ", ChatProviders::Off),
+            ("1", ChatProviders::On),
+            (" 1 ", ChatProviders::On),
+        ] {
+            let c = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_PROVIDERS", v)]).unwrap();
+            assert_eq!(c.chat_providers, want, "{v:?}");
+            assert_eq!(c.chat_routed_local, off.chat_routed_local, "{v:?}");
+            assert_eq!(c.chat_executor, off.chat_executor, "{v:?}");
+            assert_eq!(c.switches(), off.switches(), "{v:?}");
+        }
+        for v in ["true", "on", "yes", "2"] {
+            let err = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_PROVIDERS", v)]).unwrap_err();
+            assert!(err.contains("NOEVIA_RUST_CHAT_PROVIDERS"), "{v:?}: {err}");
+            assert!(!err.contains(v), "must not echo the value: {err}");
+        }
+    }
+
+    /// #844 PR-B: `NOEVIA_RUST_CHAT_EGRESS` is off unless it says 1; `1` needs the providers switch and a native
+    /// executor; any other value refuses startup without repeating it; it changes no other switch.
+    #[test]
+    fn chat_egress_is_off_by_default_and_needs_providers_and_the_native_executor() {
+        use crate::chat_native::{ChatEgress, ChatProviders};
+        let off = lookup(&[UP, DATA]).unwrap();
+        assert_eq!(off.chat_egress, ChatEgress::Off);
+        for v in ["", "0", " 0 "] {
+            let c = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_EGRESS", v)]).unwrap();
+            assert_eq!(c.chat_egress, ChatEgress::Off, "{v:?}");
+            assert_eq!(c.chat_providers, off.chat_providers, "{v:?}");
+            assert_eq!(c.switches(), off.switches(), "{v:?}");
+        }
+        let on = [
+            UP,
+            DATA,
+            ("NOEVIA_CHAT_EXECUTOR", "native"),
+            ("NOEVIA_RUST_CHAT_PROVIDERS", "1"),
+            ("NOEVIA_RUST_CHAT_EGRESS", "1"),
+        ];
+        if cfg!(feature = "rust-storage-reads") {
+            let c = lookup(&on).unwrap();
+            assert_eq!(c.chat_egress, ChatEgress::On);
+            assert_eq!(c.chat_providers, ChatProviders::On);
+        }
+        for missing in [
+            [
+                UP,
+                DATA,
+                ("NOEVIA_CHAT_EXECUTOR", "native"),
+                ("NOEVIA_RUST_CHAT_EGRESS", "1"),
+            ],
+            [
+                UP,
+                DATA,
+                ("NOEVIA_RUST_CHAT_PROVIDERS", "1"),
+                ("NOEVIA_RUST_CHAT_EGRESS", "1"),
+            ],
+            [
+                UP,
+                DATA,
+                ("NOEVIA_CHAT_EXECUTOR", "node"),
+                ("NOEVIA_RUST_CHAT_EGRESS", "1"),
+            ],
+        ] {
+            assert!(lookup(&missing).is_err(), "{missing:?}");
+        }
+        for v in ["true", "on", "yes", "2"] {
+            let err = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_EGRESS", v)]).unwrap_err();
+            assert!(err.contains("NOEVIA_RUST_CHAT_EGRESS"), "{v:?}: {err}");
+            assert!(!err.contains(v), "must not echo the value: {err}");
+        }
+    }
+
     #[test]
     fn the_default_build_lists_every_front_route_feature() {
         for (name, compiled) in FRONT_ROUTE_FEATURES {
@@ -1465,6 +1673,22 @@ mod front_routes_tests {
             let c = lookup(&on).unwrap();
             assert_eq!(owned(&c), [true; 10], "{value:?}");
             assert_eq!(c.retired, RETIRED_SWITCHES.to_vec());
+        }
+    }
+
+    /// noevia-rs#690: the catalogue switch is retired: a leftover value (live has =1) starts the front
+    /// and is reported as retired, never refused as a strict switch.
+    #[test]
+    fn the_project_catalogue_switch_is_retired() {
+        const KEY: &str = "NOEVIA_RUST_PROJECT_CATALOGUE";
+        assert!(RETIRED_SWITCHES.contains(&KEY));
+        assert!(!STRICT_ONE_SWITCHES.contains(&KEY));
+        if !all_compiled() {
+            return;
+        }
+        for value in ["1", "0", "yes"] {
+            let c = lookup(&[UP, DATA, (KEY, value)]).unwrap();
+            assert!(c.retired.contains(&KEY), "{value:?}");
         }
     }
 
@@ -1901,6 +2125,34 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().agents_feed);
+        for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(err.contains(key), "{bad:?}: {err}");
+            assert!(
+                !err.contains("secret-val"),
+                "must not echo the value: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_v2_default_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().ui_v2_default);
+        let key = UI_V2_DEFAULT;
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, off));
+            assert!(!lookup(&pairs).unwrap().ui_v2_default, "{off:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().ui_v2_default);
         for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));

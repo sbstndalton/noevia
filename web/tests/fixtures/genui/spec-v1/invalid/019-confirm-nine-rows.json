@@ -1,0 +1,54 @@
+{
+  "description": "A confirm card holds at most 8 rows.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "confirm",
+      "id": "ask",
+      "question": "Shall I continue with the plan?",
+      "rows": [
+        {
+          "key": "K0",
+          "value": "v"
+        },
+        {
+          "key": "K1",
+          "value": "v"
+        },
+        {
+          "key": "K2",
+          "value": "v"
+        },
+        {
+          "key": "K3",
+          "value": "v"
+        },
+        {
+          "key": "K4",
+          "value": "v"
+        },
+        {
+          "key": "K5",
+          "value": "v"
+        },
+        {
+          "key": "K6",
+          "value": "v"
+        },
+        {
+          "key": "K7",
+          "value": "v"
+        },
+        {
+          "key": "K8",
+          "value": "v"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "list_too_long",
+    "path": "spec.root.rows"
+  }
+}

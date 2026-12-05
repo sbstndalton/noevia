@@ -40,7 +40,7 @@
 //! is stopped (`DELETE /v1/stream`) or its generation ends (a resume reaches its end, or the
 //! router's session lookup reports it done or gone), and is renewed while the router reports the
 //! generation still running. A preset reload holds every new
-//! admission until the router has answered it. Unloads and reloads run to their end on their own
+//! admission until the router has answered it; only an admin force unload passes meanwhile. Unloads and reloads run to their end on their own
 //! task, whatever happens to the client that asked.
 //!
 //! Request headers the gate reads and removes: `X-Noevia-Lease`, `X-Noevia-Maintenance`, `X-Noevia-Max-Wait-Ms` (a shorter
@@ -67,6 +67,7 @@ use inference_admission::{
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify, Semaphore};
@@ -238,6 +239,10 @@ pub(crate) struct Gate {
     kick: Notify,
     /// Woken when the maintenance hold ends (released or expired).
     pub(crate) hold_ended: Notify,
+    /// One listing read at a time for names the last listing does not know.
+    unknown_read: tokio::sync::Mutex<()>,
+    /// How many such reads have started.
+    unknown_reads: AtomicU64,
 }
 
 impl Gate {
@@ -276,6 +281,8 @@ impl Gate {
             buffer_permits: permits,
             kick: Notify::new(),
             hold_ended: Notify::new(),
+            unknown_read: tokio::sync::Mutex::new(()),
+            unknown_reads: AtomicU64::new(0),
         })
     }
 
@@ -562,12 +569,20 @@ impl Gate {
     }
 
     /// `model` names a model or alias the router lists; reads the listing again once when the
-    /// last one does not know it (a model added since).
+    /// last one does not know it (a model added since). Such reads are shared
+    /// (sbstndalton/noevia#2133): a request that arrives while one runs uses the next read that
+    /// starts after it arrived, so a burst of unknown names is at most two router probes.
     pub(crate) async fn known(self: &Arc<Self>, model: &str) -> bool {
         if self.lock().sched.knows(model) {
             return true;
         }
-        self.refresh_listing().await;
+        let arrived = self.unknown_reads.load(Ordering::Acquire);
+        let _turn = self.unknown_read.lock().await;
+        // A read started after this request arrived has ended (its turn is over): use it.
+        if self.unknown_reads.load(Ordering::Acquire) == arrived {
+            self.unknown_reads.fetch_add(1, Ordering::AcqRel);
+            self.refresh_listing().await;
+        }
         self.lock().sched.knows(model)
     }
 

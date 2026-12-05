@@ -643,6 +643,53 @@ async fn forgetting_a_deleted_account_revokes_and_removes_only_its_file() {
     drive.forget(C).await;
 }
 
+/// noevia#2213: deleting the administrator who owns the backup connection releases the slot: the
+/// owner is dropped from the saved record, the connection itself stays (the off-site backup keeps
+/// running), and deleting anyone else leaves the owner alone.
+#[tokio::test]
+async fn forgetting_the_backup_owner_releases_the_backup_slot() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let backups = root.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let key = root.path().join("backup.key");
+    std::fs::write(&key, BACKUP_KEY_HEX).unwrap();
+    let up = upstream().await;
+    install_oauth(&up, "x@example.test", Duration::ZERO);
+    let env = [
+        ("OFFSITE_BACKUP_DIR", backups.display().to_string()),
+        ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
+    ];
+    let f = front(d.path(), &up.base(), &env).await;
+    let record = format!(
+        r#"{{"refreshToken":"legacy","connectedAt":5,"folderId":"remembered","owner":"{A}"}}"#
+    );
+    let file = d.path().join("google-drive.sealed");
+    std::fs::write(
+        &file,
+        backup_sealer().seal(record.as_bytes(), &[4; 12]).unwrap(),
+    )
+    .unwrap();
+    let read = || -> serde_json::Value {
+        let sealed = std::fs::read_to_string(&file).unwrap();
+        serde_json::from_slice(&backup_sealer().open(&sealed).unwrap()).unwrap()
+    };
+    let drive = f.app.drive.as_ref().unwrap();
+    // Another account's deletion leaves the owner alone.
+    drive.forget(B).await;
+    assert_eq!(read()["owner"], A);
+    // The owner's own deletion releases the slot, and only the owner field goes.
+    drive.forget(A).await;
+    let after = read();
+    assert!(after.get("owner").is_none(), "{after}");
+    assert_eq!(after["refreshToken"], "legacy");
+    assert_eq!(after["folderId"], "remembered");
+    assert_eq!(after["connectedAt"], 5);
+    // The connection was not revoked: the off-site backup keeps using it.
+    assert!(!up.seen().iter().any(|s| s.path == "/revoke"));
+}
+
 /// Review L5 (#2191 round 9): a personal sign-in that was starting when the front deleted the account
 /// (so the front's forget found nothing to remove) must not save a token file once Google approves.
 async fn sign_in_while(deleting: bool) -> Option<serde_json::Value> {
@@ -901,6 +948,67 @@ async fn the_backup_slot_doubles_as_one_administrators_drive() {
     assert_eq!(state_file(d.path())["backup"]["state"], "disconnected");
 }
 
+/// #3420: while a second administrator's backup sign-in is pending, the pending state gives them the
+/// backup slot (`owns_backup`), but the slot still holds the saved connection of the first one. Neither
+/// the internal session operation nor the chat tool layer may hand that saved token to the pending
+/// administrator: only a connected slot gives a token on an account's behalf.
+#[tokio::test]
+async fn a_pending_backup_sign_in_is_not_given_the_saved_connections_token() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let backups = root.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let key = root.path().join("backup.key");
+    std::fs::write(&key, format!("{BACKUP_KEY_HEX}\n")).unwrap();
+    let up = upstream().await;
+    let g = install_oauth(&up, "admin@example.test", Duration::ZERO);
+    let env = [
+        ("OFFSITE_BACKUP_DIR", backups.display().to_string()),
+        ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
+        ("NOEVIA_FEATURE_OFFSITE_BACKUP", "1".to_string()),
+    ];
+    let f = front(d.path(), &up.base(), &env).await;
+    // Administrator A connects the backup slot.
+    let v = send(f.addr, "POST", CONNECT, ADMIN, "").await.json();
+    assert_eq!(v["state"], "pending", "{v}");
+    g.granted.store(1, Ordering::SeqCst);
+    let started = Instant::now();
+    while read_backup_file(d.path()).is_none() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no backup slot file"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (s, tok) = session(&f, A, true, None).await;
+    assert_eq!((s, tok["accessToken"].as_str()), (200, Some("access-0")));
+    // Administrator C starts a backup sign-in from the off-site settings while A's is saved.
+    g.granted.store(0, Ordering::SeqCst);
+    let r = send(
+        f.addr,
+        "POST",
+        "/api/admin/offsite-backup/google/connect",
+        ADMIN2,
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.json()["state"], "pending", "{}", r.text);
+    // C's pending sign-in must not reach A's saved connection through the session operation.
+    let (s, t) = session(&f, C, true, None).await;
+    assert_eq!(
+        (s, t["code"].as_str(), t["accessToken"].is_null()),
+        (409, Some("disconnected"), true),
+        "{t}"
+    );
+    assert_eq!(
+        read_backup_file(d.path()).unwrap()["owner"],
+        A,
+        "the saved connection is still A's"
+    );
+}
+
 #[tokio::test]
 async fn a_connection_saved_before_owners_were_recorded_is_no_administrators_drive() {
     let d = tempfile::tempdir().unwrap();
@@ -935,7 +1043,11 @@ async fn a_connection_saved_before_owners_were_recorded_is_no_administrators_dri
     }
     let (_, view) = gdrive_view(&f, ADMIN).await;
     assert_eq!(view["state"], "disconnected", "{view}");
-    assert!(view["backup"].is_null(), "{view}");
+    assert_eq!(
+        view["backup"],
+        serde_json::json!({"unclaimed": true, "unreadable": false}),
+        "#867: the administrator is told the slot is unclaimed: {view}"
+    );
     assert_eq!(
         session(&f, B, false, None).await.0,
         409,
@@ -956,7 +1068,11 @@ async fn a_connection_saved_before_owners_were_recorded_is_no_administrators_dri
     .unwrap();
     let (_, view) = gdrive_view(&f2, ADMIN).await;
     assert_eq!(view["state"], "disconnected", "{view}");
-    assert!(view["backup"].is_null(), "{view}");
+    assert_eq!(
+        view["backup"],
+        serde_json::json!({"unclaimed": false, "unreadable": true}),
+        "#867: the administrator is told the slot is unreadable: {view}"
+    );
 }
 
 #[tokio::test]
@@ -1509,4 +1625,399 @@ async fn an_unreadable_users_table_is_a_503_not_a_member() {
     // A request that makes no claim of being an administrator needs no check of the table.
     let (s, _) = session(&f, B, false, None).await;
     assert_eq!(s, 409, "a member's own Drive is not connected: not a 503");
+}
+
+/// A front with a backup folder and key (the off-site backup set up) and a planted backup slot.
+async fn front_with_backup_slot(
+    d: &std::path::Path,
+    root: &std::path::Path,
+    up: &Upstream,
+    key_hex: &str,
+    slot_record: &[u8],
+) -> Front {
+    seed(d);
+    let backups = root.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let key = root.join("backup.key");
+    std::fs::write(&key, format!("{key_hex}\n")).unwrap();
+    let env = [
+        ("OFFSITE_BACKUP_DIR", backups.display().to_string()),
+        ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
+        ("NOEVIA_FEATURE_OFFSITE_BACKUP", "1".to_string()),
+    ];
+    let f = front(d, &up.base(), &env).await;
+    std::fs::write(
+        d.join("google-drive.sealed"),
+        backup_sealer().seal(slot_record, &[4; 12]).unwrap(),
+    )
+    .unwrap();
+    f
+}
+
+/// What the Drive connector answer tells about the slot must carry no secret, email or owner.
+fn assert_no_slot_secrets(view: &serde_json::Value) {
+    let text = view.to_string();
+    for secret in ["legacy-refresh", "old@example.test", "refreshToken", A, C] {
+        assert!(!text.contains(secret), "{secret} leaked: {text}");
+    }
+}
+
+/// #867 (web#189): an ownerless backup slot is no administrator's Drive (#2623), but every
+/// administrator is told it is there and unclaimed, so the page offers the reclaim instead of a
+/// plain Connect that would make a personal Drive. A member is told nothing. Claiming it is one step:
+/// the off-site backup's Google connect, after which the claimer sees the backup block and the flag
+/// is gone for everyone.
+#[tokio::test]
+async fn an_ownerless_backup_slot_is_flagged_unclaimed_to_administrators_only() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let up = upstream().await;
+    let g = install_oauth(&up, "admin@example.test", Duration::ZERO);
+    let f = front_with_backup_slot(
+        d.path(),
+        root.path(),
+        &up,
+        BACKUP_KEY_HEX,
+        br#"{"refreshToken":"legacy-refresh","email":"old@example.test","connectedAt":5}"#,
+    )
+    .await;
+    for cookie in [ADMIN, ADMIN2] {
+        let (_, view) = gdrive_view(&f, cookie).await;
+        assert_eq!(view["state"], "disconnected", "{view}");
+        assert_eq!(
+            view["backup"],
+            serde_json::json!({"unclaimed": true, "unreadable": false}),
+            "{view}"
+        );
+        assert!(view["email"].is_null(), "{view}");
+        assert_no_slot_secrets(&view);
+    }
+    let (_, member) = gdrive_view(&f, MEMBER).await;
+    assert!(
+        member["backup"].is_null(),
+        "a member is told nothing: {member}"
+    );
+    assert_no_slot_secrets(&member);
+
+    // One-step claim: the off-site backup's Google connect binds the slot to the administrator.
+    let r = send(
+        f.addr,
+        "POST",
+        "/api/admin/offsite-backup/google/connect",
+        ADMIN,
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.json()["state"], "pending", "{}", r.text);
+    g.granted.store(1, Ordering::SeqCst);
+    let started = Instant::now();
+    while read_backup_file(d.path()).is_none_or(|v| v["owner"] != A) {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the slot was not claimed"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Claimed: the owner sees the backup block without the flags; the other administrator, nothing.
+    let (_, mine) = gdrive_view(&f, ADMIN).await;
+    assert_eq!(mine["state"], "connected", "{mine}");
+    assert_eq!(mine["backup"]["copyEnabled"], true, "{mine}");
+    assert!(mine["backup"].get("unclaimed").is_none(), "{mine}");
+    assert!(mine["backup"].get("unreadable").is_none(), "{mine}");
+    let (_, other) = gdrive_view(&f, ADMIN2).await;
+    assert_eq!(other["state"], "disconnected", "{other}");
+    assert!(other["backup"].is_null(), "{other}");
+    let (_, member) = gdrive_view(&f, MEMBER).await;
+    assert!(member["backup"].is_null(), "{member}");
+}
+
+/// #867: a backup slot that cannot be opened (the key file was replaced) is reported to every
+/// administrator as unreadable rather than as plain "Not connected"; a member is told nothing.
+#[tokio::test]
+async fn an_unreadable_backup_slot_is_flagged_to_administrators_only() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let up = upstream().await;
+    install_oauth(&up, "x@example.test", Duration::ZERO);
+    let f = front_with_backup_slot(
+        d.path(),
+        root.path(),
+        &up,
+        &"01".repeat(32),
+        br#"{"refreshToken":"legacy-refresh","email":"old@example.test","connectedAt":5}"#,
+    )
+    .await;
+    for cookie in [ADMIN, ADMIN2] {
+        let (_, view) = gdrive_view(&f, cookie).await;
+        assert_eq!(view["state"], "disconnected", "{view}");
+        assert_eq!(
+            view["backup"],
+            serde_json::json!({"unclaimed": false, "unreadable": true}),
+            "{view}"
+        );
+        assert_no_slot_secrets(&view);
+    }
+    let (_, member) = gdrive_view(&f, MEMBER).await;
+    assert!(
+        member["backup"].is_null(),
+        "a member is told nothing: {member}"
+    );
+}
+
+/// #867: a slot claimed by one administrator raises no flag for anyone: the owner sees the backup
+/// block, another administrator and a member see none.
+#[tokio::test]
+async fn a_claimed_backup_slot_raises_no_flag() {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let up = upstream().await;
+    install_oauth(&up, "x@example.test", Duration::ZERO);
+    let record = format!(
+        r#"{{"refreshToken":"legacy-refresh","email":"old@example.test","connectedAt":5,"owner":"{A}"}}"#
+    );
+    let f = front_with_backup_slot(
+        d.path(),
+        root.path(),
+        &up,
+        BACKUP_KEY_HEX,
+        record.as_bytes(),
+    )
+    .await;
+    let (_, mine) = gdrive_view(&f, ADMIN).await;
+    assert_eq!(mine["state"], "connected", "{mine}");
+    assert!(mine["backup"].is_object(), "{mine}");
+    assert!(mine["backup"].get("unclaimed").is_none(), "{mine}");
+    assert!(mine["backup"].get("unreadable").is_none(), "{mine}");
+    for cookie in [ADMIN2, MEMBER] {
+        let (_, view) = gdrive_view(&f, cookie).await;
+        assert_eq!(view["state"], "disconnected", "{view}");
+        assert!(view["backup"].is_null(), "{view}");
+        assert_no_slot_secrets(&view);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// #804: the backup slot's owner, under the slot lock and against a pending sign-in.
+
+fn plant_backup(dir: &std::path::Path, owner: &str, refresh: &str, at: u8) {
+    std::fs::write(
+        dir.join("google-drive.sealed"),
+        backup_sealer()
+            .seal(
+                format!(r#"{{"refreshToken":"{refresh}","email":null,"connectedAt":{at},"owner":"{owner}"}}"#)
+                    .as_bytes(),
+                &[at; 12],
+            )
+            .unwrap(),
+    )
+    .unwrap();
+}
+
+/// A front whose backup slot is usable, over a fresh data directory.
+async fn backup_front(
+    up: &Upstream,
+    more: &[(&str, String)],
+) -> (tempfile::TempDir, tempfile::TempDir, Front) {
+    let d = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let backups = root.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let key = root.path().join("backup.key");
+    std::fs::write(&key, format!("{BACKUP_KEY_HEX}\n")).unwrap();
+    let mut env = vec![
+        ("OFFSITE_BACKUP_DIR", backups.display().to_string()),
+        ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
+        ("NOEVIA_FEATURE_OFFSITE_BACKUP", "1".to_string()),
+    ];
+    env.extend(more.iter().cloned());
+    let f = front(d.path(), &up.base(), &env).await;
+    (d, root, f)
+}
+
+/// The synthetic Google for the race: a refresh answers after `delay` with an access token named after the
+/// refresh token it was given (`r-a` -> `access-a`), and the Drive list answers.
+fn slow_google(up: &Upstream, delay: Duration) {
+    up.set(move |r: &Seen| {
+        let path = r.path.split('?').next().unwrap_or("");
+        match (r.method.as_str(), path) {
+            ("POST", "/token") if r.body.contains("grant_type=refresh_token") => {
+                let who = if r.body.contains("refresh_token=r-c") {
+                    "c"
+                } else {
+                    "a"
+                };
+                let (_, text) = reply(
+                    "200 OK",
+                    &format!(r#"{{"access_token":"access-{who}","expires_in":3600}}"#),
+                );
+                (delay, text)
+            }
+            ("GET", "/drive/v3/files") => reply("200 OK", r#"{"files":[]}"#),
+            ("POST", "/revoke") => reply("200 OK", "{}"),
+            _ => reply("404 Not Found", ""),
+        }
+    });
+}
+
+/// R1: A asks for the backup slot's token while another refresh holds the slot lock; meanwhile administrator
+/// C's sign-in replaces the saved connection. A's waiter re-reads the record under the lock and must not be
+/// given C's token, on the internal session operation or (`tool`) the chat tools' path.
+async fn owner_change_while_waiting(tool: bool) -> (u16, serde_json::Value, Upstream) {
+    let up = upstream().await;
+    slow_google(&up, Duration::from_millis(1500));
+    let (d, _root, f) = backup_front(&up, &[("NOEVIA_RUST_DRIVE_TOOLS", "1".to_string())]).await;
+    plant_backup(d.path(), A, "r-a", 5);
+    let (addr, token) = (f.store, STORE_TOKEN);
+    let first = tokio::spawn(async move {
+        store(
+            addr,
+            SESSION,
+            token,
+            &format!(r#"{{"user":"{A}","admin":true}}"#),
+        )
+        .await
+    });
+    up.wait_for("/token", 1).await;
+    let second = tokio::spawn(async move {
+        if tool {
+            store(
+                addr,
+                "gdrive/tool",
+                token,
+                &format!(
+                    r#"{{"user":"{A}","admin":true,"name":"drive_search_files","arguments":{{"query":"qa"}},"exchangeKey":"ex-804","cap":8000}}"#
+                ),
+            )
+            .await
+        } else {
+            store(
+                addr,
+                SESSION,
+                token,
+                &format!(r#"{{"user":"{A}","admin":true}}"#),
+            )
+            .await
+        }
+    });
+    // The second request is past its owner check and waits on the slot lock; C's sign-in lands.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    plant_backup(d.path(), C, "r-c", 6);
+    let (s1, b1) = first.await.unwrap();
+    assert_ne!(b1["accessToken"], "access-c", "{s1} {b1}");
+    let (s, b) = second.await.unwrap();
+    (s, b, up)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiter_on_the_backup_slot_lock_is_not_given_the_next_owners_token() {
+    let (s, b, _up) = owner_change_while_waiting(false).await;
+    assert_eq!(
+        (s, b["code"].as_str(), b["accessToken"].is_null()),
+        (409, Some("disconnected"), true),
+        "{b}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_tool_waiting_on_the_backup_slot_lock_never_sends_the_next_owners_token() {
+    let (s, b, up) = owner_change_while_waiting(true).await;
+    assert_eq!(s, 200, "{b}");
+    assert!(
+        !up.seen()
+            .iter()
+            .any(|r| r.headers.contains("authorization: bearer access-c")),
+        "C's token reached Drive for A: {b}"
+    );
+    assert!(!b.to_string().contains("access-c"), "{b}");
+}
+
+/// A front with A's saved backup connection and administrator C's backup sign-in pending over it.
+async fn pending_over_saved() -> (tempfile::TempDir, tempfile::TempDir, Front, Upstream) {
+    let up = upstream().await;
+    install_oauth(&up, "admin2@example.test", Duration::ZERO);
+    let (d, root, f) = backup_front(&up, &[("NOEVIA_RUST_DRIVE_TOOLS", "1".to_string())]).await;
+    plant_backup(d.path(), A, "r-a", 5);
+    start_pending(&f).await;
+    (d, root, f, up)
+}
+
+async fn start_pending(f: &Front) {
+    let r = send(
+        f.addr,
+        "POST",
+        "/api/admin/offsite-backup/google/connect",
+        ADMIN2,
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.json()["state"], "pending", "{}", r.text);
+}
+
+/// R3: C's chat tools during the pending sign-in never reach Drive with A's token.
+#[tokio::test]
+async fn a_pending_backup_sign_in_gets_no_drive_through_the_chat_tools() {
+    let (_d, _root, f, up) = pending_over_saved().await;
+    let (s, t) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &format!(
+            r#"{{"user":"{C}","admin":true,"name":"drive_search_files","arguments":{{"query":"qa"}},"exchangeKey":"ex-804c","cap":8000}}"#
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{t}");
+    assert_eq!(
+        refresh_bodies(&up).len(),
+        0,
+        "no refresh of A's token for C: {t}"
+    );
+    assert_eq!(up.count("/drive/"), 0, "nothing reached Drive for C: {t}");
+}
+
+/// R2: the backup-copy setting stays the saved owner's while C's sign-in is pending.
+#[tokio::test]
+async fn a_pending_backup_sign_in_cannot_change_the_backup_copy_setting() {
+    let (_d, _root, f, _up) = pending_over_saved().await;
+    let r = send(f.addr, "PUT", BACKUP_COPY, ADMIN2, r#"{"enabled":true}"#).await;
+    assert_eq!(r.status, 403, "{}", r.text);
+}
+
+/// R2: while C's backup sign-in is pending over A's saved connection, C may cancel only their own sign-in: a
+/// disconnect (Connectors route, then the internal operation) leaves A's refresh token unrevoked and saved.
+#[tokio::test]
+async fn a_pending_backup_sign_in_can_only_cancel_itself() {
+    let (d, _root, f, up) = pending_over_saved().await;
+    let r = send(f.addr, "POST", DISCONNECT, ADMIN2, "").await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(up.count("/revoke"), 0, "A's refresh token was revoked by C");
+    let saved = read_backup_file(d.path()).expect("A's connection is still saved");
+    assert_eq!(
+        (&saved["owner"], &saved["refreshToken"]),
+        (&j(&format!("\"{A}\"")), &j("\"r-a\""))
+    );
+    let (s, v) = gdrive_view(&f, ADMIN2).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(
+        !v.to_string().contains("ABCD-EFGH"),
+        "C's sign-in was cancelled: {v}"
+    );
+    // The internal disconnect operation by C, during a new pending sign-in: the same.
+    start_pending(&f).await;
+    let (s, v) = store(
+        f.store,
+        "gdrive/disconnect",
+        STORE_TOKEN,
+        &format!(r#"{{"user":"{C}","admin":true}}"#),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(up.count("/revoke"), 0, "A's refresh token was revoked by C");
+    assert_eq!(read_backup_file(d.path()).expect("still saved")["owner"], A);
+    // A, the saved owner, still has the connection and its token.
+    let (s, t) = session(&f, A, true, None).await;
+    assert_eq!(s, 200, "{t}");
 }

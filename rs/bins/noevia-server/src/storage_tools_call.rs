@@ -51,14 +51,14 @@ const MCP_CALLS: &str = "NOEVIA_RUST_MCP_CALLS";
 
 /// An account whose storage is noevia's own folder (no connection).
 pub const NO_STORAGE: &str =
-    "This account has no connected storage. Connect one in Settings → Diary & storage.";
+    "This account has no connected storage. Connect one in Settings → Integrations → Storage.";
 
 /// A connection that is not WebDAV: the Diary folder cannot be set apart in it (S3 keeps every
 /// path under the Diary's root).
 pub const WEBDAV_ONLY: &str = "The storage file tools work only with a WebDAV storage connection.";
 
 /// A Diary folder at the storage root: every path would be inside it.
-pub const DIARY_AT_ROOT: &str = "The storage file tools need the Diary in a folder of its own (Settings → Diary & storage); while the Diary is the whole storage, they cannot be used.";
+pub const DIARY_AT_ROOT: &str = "The storage file tools need the Diary in a folder of its own (Settings → Integrations → Storage); while the Diary is the whole storage, they cannot be used.";
 
 /// The account could not be read right now.
 pub const UNAVAILABLE: &str = "Storage is unavailable right now; try again shortly.";

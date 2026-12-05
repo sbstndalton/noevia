@@ -863,6 +863,50 @@ fn query(url: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// noevia-rs#854: HEAD is not served as GET on the sign-in callback, whose GET spends the one-time
+/// code. It is answered as Node answered it (tests/fixtures/residual-fallback-node.json: 401 signed
+/// out, 404 signed in, no body), whatever the path's spelling; nothing is exchanged, and the same
+/// code still finishes the sign-in on the GET.
+#[tokio::test]
+async fn head_on_the_sign_in_callback_spends_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let up = upstream().await;
+    let base = up.base();
+    let counts = Arc::new(Counts::default());
+    {
+        let (base, counts) = (base.clone(), Arc::clone(&counts));
+        up.set(move |r: &Seen| {
+            if let Some(answer) = oauth_reply(r, &base, &counts) {
+                return answer;
+            }
+            reply(
+                "200 OK",
+                r#"{"access_token":"access-1","refresh_token":"refresh-1","expires_in":3600}"#,
+            )
+        });
+    }
+    add_server(&db, "dir-oauth", &format!("{base}/mcp"), true, false, "[]");
+    let f = front(d.path()).await;
+    let a = f.addr;
+    let (st, body) = write(a, "POST", "/api/mcp-oauth/dir-oauth/connect", MEMBER, "").await;
+    assert_eq!(st, 200, "{body}");
+    let state = query(body["signIn"].as_str().unwrap())["state"].clone();
+    let callback = format!("/api/mcp-oauth/callback?state={state}&code=c1");
+    for (who, want) in [("", 401), (MEMBER, 404), (ADMIN, 404)] {
+        let (st, head, page) = raw_text(a, "HEAD", &callback, who, "", b"").await;
+        assert_eq!(st, want, "HEAD as {who:?}: {head}");
+        assert_eq!(page, "", "HEAD has no body");
+    }
+    let dotted = format!("/api/x/../mcp-oauth/callback?state={state}&code=c1");
+    raw_text(a, "HEAD", &dotted, MEMBER, "", b"").await;
+    assert_eq!(up.count("/token"), 0, "HEAD spent the code");
+    let (st, _, page) = raw_text(a, "GET", &callback, MEMBER, "", b"").await;
+    assert_eq!(st, 200, "{page}");
+    assert!(page.contains("Signed in"), "{page}");
+    assert_eq!(up.count("/token"), 1);
+}
+
 #[tokio::test]
 async fn an_oauth_sign_in_end_to_end_with_pkce_state_and_a_sealed_token() {
     let d = tempfile::tempdir().unwrap();

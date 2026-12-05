@@ -43,44 +43,44 @@ const BLOCKS: [(&str, &str, [f64; 2]); 10] = [
     (
         "requestToolboxes",
         "9a4737d19f1840d1ce12535336cad93d3a55d3a9299d8e124b36c164fdc09e03",
-        [532.0, 556.0],
+        [536.0, 560.0],
     ),
     (
         "privateTools",
         "7e0e1165ea3aaf9464dae663e67308e347d3c552859f978423e7a3d27cb46a38",
-        [1202.0, 1249.0],
+        [1217.0, 1264.0],
     ),
     (
         "tools",
-        "a06a9dd2df8e54425c6a347429f862e593ad5926c2d4c2b9bcc6808fc1b17c34",
-        [1288.0, 1351.0],
+        "c585d084a88fd75dfbc8a0a90f02b67c058f55fc5bfc203fa83361e3036d3e2b",
+        [1303.0, 1370.0],
     ),
     (
         "gate",
         "16afa2e03431d99a822151f4db6d2be8adafc726e6ce0d118d73a41dffcc8f4a",
-        [1355.0, 1355.0],
+        [1374.0, 1374.0],
     ),
     (
         "activeTools",
-        "bfb281ab578bc44c987c84b91250f7019045c32aa219eba9bd472e1baec34251",
-        [1667.0, 1705.0],
+        "f005bbe83725f679281ed0c4cbb622e10201219aa31ef32c08e55d234527e66d",
+        [1686.0, 1726.0],
     ),
     (
         "names",
         "127722f1f10a0356f3aef18a9e51db2a86dcec688dae613228c174daa54ecce7",
-        [1799.0, 1799.0],
+        [1820.0, 1820.0],
     ),
     (
         "frame",
         "40b4dc2d1d28554d2626927af19fd2ff8e0bf0382a5c2ea5ef527ed170cfdba8",
-        [1810.0, 1813.0],
+        [1832.0, 1835.0],
     ),
 ];
 /// The modules the port follows, pinned: a change must be reviewed against the port.
 const PINNED: [(&str, &str); 7] = [
     (
         "server/tools-mode.cjs",
-        "8374113b31413ed8f6aeab4d2ff388d24370858a9c5cff125f7728e2c33cdb50",
+        "e1eb97544b947c0a310a7674486970b8e85c9343dedf9a5c7c7a41f4091504fb",
     ),
     (
         "server/toolboxes.cjs",
@@ -533,6 +533,9 @@ fn additions_carries_order_and_public_names_match_node() {
                 ready: &ready_fn,
                 private_data: c.get("privateData") == &JValue::Bool(true),
                 carried: &carried,
+                // Node's `automaticAdditions` as on a chip-ON turn (noevia-rs#912: without the chip the port
+                // never adds the web search box; `web_chip_912.rs` covers that).
+                web_chip: true,
             },
         );
         d.check(c, &stringify(c.get("out")), &stringify(&strs(&got)));
@@ -612,6 +615,7 @@ fn replay(f: &JValue, c: &JValue) -> Result<(), String> {
         message: text(c.get("message")),
         history: &hist,
         turn_toolboxes: c.get("body").get("turnToolboxes"),
+        web_chip: None,
         compact_only: c.get("body").get("compactOnly").truthy(),
         boxes: &cat.boxes,
         connected: &texts(seams.get("connected")),
@@ -672,6 +676,33 @@ fn replay(f: &JValue, c: &JValue) -> Result<(), String> {
                 "selectedBoxes (#3492: the not-ready boxes are dropped)\n  node: {}\n  rust: {}",
                 stringify(&strs(&want)),
                 stringify(&strs(&sel.selected))
+            ))
+        };
+    }
+    // noevia-rs#912 (a named difference): Node's Automatic adds or carries the web search box without the composer's
+    // Web chip; the port adds it only on a turn whose `turnToolboxes` names it. Such a recorded turn is checked on its
+    // selection and additions without that box (what is derived from them is no longer comparable);
+    // tests/web_chip_912.rs covers the rule.
+    let chip = matches!(c.get("body").get("turnToolboxes"), JValue::Arr(ids)
+        if ids.iter().any(|id| id.as_str() == Some(tools_mode::WEB_SEARCH_BOX)));
+    let node_added = texts(out.get("automaticAdded"));
+    if !chip && node_added.iter().any(|id| id == tools_mode::WEB_SEARCH_BOX) {
+        let without = |v: &[String]| -> Vec<String> {
+            v.iter()
+                .filter(|id| *id != tools_mode::WEB_SEARCH_BOX)
+                .cloned()
+                .collect()
+        };
+        let (want_sel, want_added) = (without(&node_selected), without(&node_added));
+        return if want_sel == sel.selected && want_added == sel.added {
+            Ok(())
+        } else {
+            Err(format!(
+                "selectedBoxes/automaticAdded (#912: no web search without the chip)\n  node: {} {}\n  rust: {} {}",
+                stringify(&strs(&want_sel)),
+                stringify(&strs(&want_added)),
+                stringify(&strs(&sel.selected)),
+                stringify(&strs(&sel.added))
             ))
         };
     }
@@ -861,5 +892,269 @@ fn turns_match_node() {
         failed.len(),
         turns.len(),
         failed[..failed.len().min(4)].join("\n")
+    );
+}
+
+#[test]
+fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
+    let mk_box = |id: &str, tool_name: &str| Toolbox {
+        id: id.to_string(),
+        label: id.to_string(),
+        source: "builtin".to_string(),
+        in_app: true,
+        server: None,
+        tools: vec![JValue::obj([(
+            "function",
+            JValue::obj([("name", JValue::Str(tool_name.to_string()))]),
+        )])],
+        reads: vec![tool_name.to_string()],
+    };
+    let boxes = vec![
+        mk_box("core", "time"),
+        mk_box("web-search", "web_search"),
+        mk_box("gdrive", "drive_search_files"),
+        mk_box("notes", "notes_list"),
+        mk_box("diary", "diary_read_month"),
+    ];
+    let project = JValue::obj([
+        ("id", JValue::Str("proj-1".to_string())),
+        ("toolsMode", JValue::Str("auto".to_string())),
+        (
+            "toolboxes",
+            JValue::Arr(vec![
+                JValue::Str("core".to_string()),
+                JValue::Str("web-search".to_string()),
+                JValue::Str("gdrive".to_string()),
+                JValue::Str("notes".to_string()),
+                JValue::Str("diary".to_string()),
+            ]),
+        ),
+    ]);
+    let writes = Writes::new(&boxes, &|_| false);
+    let ready = |_: &Toolbox| true;
+    let account_ready = |_: &str| true;
+    let turn_toolboxes = JValue::Arr(vec![
+        JValue::Str("web-search".to_string()),
+        JValue::Str("notes".to_string()),
+        JValue::Str("diary".to_string()),
+    ]);
+    let connected = vec!["gdrive".to_string()];
+    let oauth_ids: Vec<String> = Vec::new();
+    let turn = ToolTurn {
+        project: &project,
+        diary_extras_id: None,
+        message: "list all the people mentioned in my diary",
+        history: &[],
+        turn_toolboxes: &turn_toolboxes,
+        web_chip: None,
+        compact_only: false,
+        boxes: &boxes,
+        connected: &connected,
+        diary_enabled: true,
+        oauth_ids: &oauth_ids,
+        account_ready: &account_ready,
+        automatic_ready: &ready,
+        writes: &writes,
+        local: true,
+        strip_private: false,
+        cloud_ungranted: false,
+    };
+    let sel = offer::select(&turn);
+    // Router topK=3 picked three other high-scoring boxes, omitting diary.
+    let ranked = vec![
+        "web-search".to_string(),
+        "gdrive".to_string(),
+        "notes".to_string(),
+    ];
+    let policy_blocks = |_: &str, _: bool| false;
+    let prefill = |_: &str, _: Option<&str>| Some(100_000.0);
+    let offered = offer::offer(
+        &turn,
+        &sel,
+        OfferInput {
+            ranked: Some(ranked),
+            model: "local-model",
+            prefill: &prefill,
+            machine_scope: None,
+            policy_blocks: &policy_blocks,
+            template_gate: false,
+        },
+    )
+    .unwrap();
+    assert!(offered.routing.routed, "expected routing.routed == true");
+    assert!(
+        offered.routing.ids.iter().any(|id| id == "diary"),
+        "expected diary pinned in routing.ids, got {:?}",
+        offered.routing.ids
+    );
+    assert!(
+        offered
+            .active_tools
+            .iter()
+            .any(|t| t.get("function").get("name").as_str() == Some("diary_read_month")),
+        "expected diary_read_month in active_tools"
+    );
+}
+
+#[test]
+fn diary_pins_on_cloud_turn_with_diary_selected() {
+    let project = JValue::obj([("toolsMode", JValue::Str("auto".to_string()))]);
+    let mk_box = |id: &str, tool_name: &str| Toolbox {
+        id: id.to_string(),
+        label: id.to_string(),
+        source: "builtin".to_string(),
+        in_app: true,
+        server: None,
+        tools: vec![JValue::obj([(
+            "function",
+            JValue::obj([("name", JValue::Str(tool_name.to_string()))]),
+        )])],
+        reads: vec![tool_name.to_string()],
+    };
+    let boxes = vec![
+        mk_box("web-search", "web_search"),
+        mk_box("gdrive", "drive_read_file"),
+        mk_box("notes", "notes_read"),
+        mk_box("diary", "diary_read_month"),
+    ];
+    let writes = Writes::new(&boxes, &|_| false);
+    let ready = |_: &Toolbox| true;
+    let account_ready = |_: &str| true;
+    let turn_toolboxes = JValue::Arr(vec![
+        JValue::Str("web-search".to_string()),
+        JValue::Str("notes".to_string()),
+        JValue::Str("diary".to_string()),
+    ]);
+    let connected = vec!["gdrive".to_string()];
+    let oauth_ids: Vec<String> = Vec::new();
+    let turn = ToolTurn {
+        project: &project,
+        diary_extras_id: None,
+        message: "list all the people mentioned in my diary",
+        history: &[],
+        turn_toolboxes: &turn_toolboxes,
+        web_chip: None,
+        compact_only: false,
+        boxes: &boxes,
+        connected: &connected,
+        diary_enabled: true,
+        oauth_ids: &oauth_ids,
+        account_ready: &account_ready,
+        automatic_ready: &ready,
+        writes: &writes,
+        local: false,
+        strip_private: false,
+        cloud_ungranted: false,
+    };
+    let sel = offer::select(&turn);
+    assert!(sel.selected.iter().any(|id| id == "diary"));
+    let ranked = vec![
+        "web-search".to_string(),
+        "gdrive".to_string(),
+        "notes".to_string(),
+    ];
+    let policy_blocks = |_: &str, _: bool| false;
+    let prefill = |_: &str, _: Option<&str>| Some(100_000.0);
+    let offered = offer::offer(
+        &turn,
+        &sel,
+        OfferInput {
+            ranked: Some(ranked),
+            model: "cloud-model",
+            prefill: &prefill,
+            machine_scope: None,
+            policy_blocks: &policy_blocks,
+            template_gate: false,
+        },
+    )
+    .unwrap();
+    assert!(offered.routing.routed);
+    // chat.cjs gates only the carry branch on `automaticLocal`: a Diary message pins it on a
+    // cloud turn whose selection still holds the Diary (#861).
+    assert!(
+        offered.routing.ids.iter().any(|id| id == "diary"),
+        "a Diary message pins diary on a cloud turn, as Node does: {:?}",
+        offered.routing.ids
+    );
+}
+
+#[test]
+fn diary_pins_in_manual_mode() {
+    let project = JValue::obj([("toolsMode", JValue::Str("manual".to_string()))]);
+    let mk_box = |id: &str, tool_name: &str| Toolbox {
+        id: id.to_string(),
+        label: id.to_string(),
+        source: "builtin".to_string(),
+        in_app: true,
+        server: None,
+        tools: vec![JValue::obj([(
+            "function",
+            JValue::obj([("name", JValue::Str(tool_name.to_string()))]),
+        )])],
+        reads: vec![tool_name.to_string()],
+    };
+    let boxes = vec![
+        mk_box("web-search", "web_search"),
+        mk_box("gdrive", "drive_read_file"),
+        mk_box("notes", "notes_read"),
+        mk_box("diary", "diary_read_month"),
+    ];
+    let writes = Writes::new(&boxes, &|_| false);
+    let ready = |_: &Toolbox| true;
+    let account_ready = |_: &str| true;
+    let turn_toolboxes = JValue::Arr(vec![
+        JValue::Str("web-search".to_string()),
+        JValue::Str("notes".to_string()),
+        JValue::Str("diary".to_string()),
+    ]);
+    let connected = vec!["gdrive".to_string()];
+    let oauth_ids: Vec<String> = Vec::new();
+    let turn = ToolTurn {
+        project: &project,
+        diary_extras_id: None,
+        message: "list all the people mentioned in my diary",
+        history: &[],
+        turn_toolboxes: &turn_toolboxes,
+        web_chip: None,
+        compact_only: false,
+        boxes: &boxes,
+        connected: &connected,
+        diary_enabled: true,
+        oauth_ids: &oauth_ids,
+        account_ready: &account_ready,
+        automatic_ready: &ready,
+        writes: &writes,
+        local: true,
+        strip_private: false,
+        cloud_ungranted: false,
+    };
+    let sel = offer::select(&turn);
+    assert!(!sel.automatic_tools);
+    let ranked = vec![
+        "web-search".to_string(),
+        "gdrive".to_string(),
+        "notes".to_string(),
+    ];
+    let policy_blocks = |_: &str, _: bool| false;
+    let prefill = |_: &str, _: Option<&str>| Some(100_000.0);
+    let offered = offer::offer(
+        &turn,
+        &sel,
+        OfferInput {
+            ranked: Some(ranked),
+            model: "local-model",
+            prefill: &prefill,
+            machine_scope: None,
+            policy_blocks: &policy_blocks,
+            template_gate: false,
+        },
+    )
+    .unwrap();
+    assert!(offered.routing.routed);
+    // chat.cjs has no Automatic guard on the pin: a Manual project the router runs on pins it too.
+    assert!(
+        offered.routing.ids.iter().any(|id| id == "diary"),
+        "a Diary message pins diary in Manual mode, as Node does: {:?}",
+        offered.routing.ids
     );
 }

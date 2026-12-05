@@ -1,0 +1,30 @@
+{
+  "description": "An Arabic number sign (U+0600), a format character.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "Total\u0600",
+          "2"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "hidden_character",
+    "path": "spec.root.rows[0][0]"
+  }
+}

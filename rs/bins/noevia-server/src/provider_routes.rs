@@ -42,6 +42,7 @@
 
 use crate::provider_deployment::{deployment_from, load_keys, nonce, Deployment};
 use crate::provider_files::{self, CHATGPT_ID, CHATGPT_KIND};
+use crate::provider_key::{self as provider_key, KeyFile};
 use crate::provider_test_routes::{
     endpoint_approved, http_prefixed, or_empty, origin_of, read_body, trimmed_address, BodyError,
 };
@@ -102,7 +103,9 @@ fn store_failure(e: &StoreError) -> (u16, &'static str) {
             503,
             "Your account is still being set up; try again in a moment.",
         ),
-        StoreError::Corrupt => (500, "providers.json is damaged; nothing was changed."),
+        StoreError::Corrupt | StoreError::Unsupported => {
+            (500, "providers.json is damaged; nothing was changed.")
+        }
         _ => (500, "Internal error"),
     }
 }
@@ -128,7 +131,7 @@ fn put(items: &mut Vec<(String, JValue)>, key: &str, value: JValue) {
     wtf16::set(items, key, value);
 }
 
-fn has_string_id(v: &JValue, id: &str) -> bool {
+pub(crate) fn has_string_id(v: &JValue, id: &str) -> bool {
     v.get("id").as_str() == Some(id)
 }
 
@@ -298,26 +301,34 @@ fn trial_terms_host(row: &JValue) -> bool {
 // ---------------------------------------------------------------------------------------------
 // The deployment's default row and the merged view.
 
-fn deployment() -> Deployment {
+pub(crate) fn deployment() -> Deployment {
     deployment_from(|k| std::env::var(k).ok())
 }
 
 /// One row of the merged view with its key opened.
-struct ViewRow {
-    raw: JValue,
-    key: Zeroizing<String>,
+pub(crate) struct ViewRow {
+    pub(crate) raw: JValue,
+    pub(crate) key: Zeroizing<String>,
     /// The stored key could not be opened on this server (#782).
     unreadable: bool,
-    from_shared_file: bool,
+    /// The row lives in `shared-providers.json` (not the account's `providers.json`).
+    pub(crate) from_shared_file: bool,
 }
 
 /// core workspace.cjs `openProviderKey`: the opened key, and whether it could not be opened.
-fn open_key(raw: &JValue, keys: Option<&SecretKeys>) -> (Zeroizing<String>, bool) {
+/// `row_id` is the row's id as stored in `file` (before the view's `lemonade` rename): a bound key
+/// opens only with the binding of that file and id (noevia#2996, [`provider_key`]).
+fn open_key(
+    raw: &JValue,
+    row_id: &JValue,
+    keys: Option<&SecretKeys>,
+    file: KeyFile<'_>,
+) -> (Zeroizing<String>, bool) {
     let stored = or_empty(raw.get("apiKey"));
     match keys {
-        Some(k) => match k.open(&stored, None) {
-            Ok((plain, _)) => (plain, false),
-            Err(_) => (Zeroizing::new(String::new()), true),
+        Some(k) => match provider_key::open_stored(k, file, row_id, &stored) {
+            Some((plain, _, _)) => (plain, false),
+            None => (Zeroizing::new(String::new()), true),
         },
         None => (Zeroizing::new(String::new()), false),
     }
@@ -335,7 +346,12 @@ fn user_dir_of(data_dir: &Path, user: &str) -> Option<PathBuf> {
 /// core workspace.cjs `mergeProviders` as a request sees it: the default row, the shared rows
 /// (minus a stale default), then the account's own (a `lemonade` row read as the default, the
 /// first of each id, shared and default rows dropped).
-fn view(data_dir: &Path, user: &str, keys: Option<&SecretKeys>, dep: &Deployment) -> Vec<ViewRow> {
+pub(crate) fn view(
+    data_dir: &Path,
+    user: &str,
+    keys: Option<&SecretKeys>,
+    dep: &Deployment,
+) -> Vec<ViewRow> {
     let mut out = vec![ViewRow {
         raw: dep.row(),
         key: dep.key.clone(),
@@ -346,7 +362,7 @@ fn view(data_dir: &Path, user: &str, keys: Option<&SecretKeys>, dep: &Deployment
         if has_string_id(&raw, &dep.id) {
             continue;
         }
-        let (key, unreadable) = open_key(&raw, keys);
+        let (key, unreadable) = open_key(&raw, raw.get("id"), keys, KeyFile::Shared);
         out.push(ViewRow {
             raw,
             key,
@@ -357,6 +373,8 @@ fn view(data_dir: &Path, user: &str, keys: Option<&SecretKeys>, dep: &Deployment
     if let Some(dir) = user_dir_of(data_dir, user) {
         let mut seen: Vec<JValue> = Vec::new();
         for mut raw in provider_rows::read_user(&dir).unwrap_or_default() {
+            // The key is bound to the id as stored, not the view's rename.
+            let stored_id = raw.get("id").clone();
             if has_string_id(&raw, "lemonade") {
                 if let JValue::Obj(items) = &mut raw {
                     put(items, "id", JValue::Str(dep.id.clone()));
@@ -371,7 +389,7 @@ fn view(data_dir: &Path, user: &str, keys: Option<&SecretKeys>, dep: &Deployment
             if raw.get("shared").truthy() || has_string_id(&raw, &dep.id) {
                 continue;
             }
-            let (key, unreadable) = open_key(&raw, keys);
+            let (key, unreadable) = open_key(&raw, &stored_id, keys, KeyFile::User(user));
             out.push(ViewRow {
                 raw,
                 key,
@@ -383,26 +401,125 @@ fn view(data_dir: &Path, user: &str, keys: Option<&SecretKeys>, dep: &Deployment
     out
 }
 
-fn is_chatgpt(raw: &JValue) -> bool {
+pub(crate) fn is_chatgpt(raw: &JValue) -> bool {
     raw.get("kind").as_str() == Some(CHATGPT_KIND)
 }
 
 /// Whether a row is shared: the file it lives in says so, or its own flag does. A row in
 /// `shared-providers.json` is shared whatever its flag (a hand-edited or older file may leave it
 /// off), because that file is where an administrator's edit lands and where everyone reads it.
-fn is_shared(row: &ViewRow) -> bool {
+pub(crate) fn is_shared(row: &ViewRow) -> bool {
     row.from_shared_file || row.raw.get("shared").truthy()
 }
 
+pub(crate) fn read_machines_state(app: &App) -> serde_json::Value {
+    let raw = app.identity.store_blocking().ok().and_then(|s| {
+        s.read(|r| {
+            r.row(
+                "SELECT CAST(value AS TEXT) FROM settings WHERE key='inference:machines'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+        })
+        .ok()
+        .flatten()
+    });
+    crate::inference_machines::state(raw.as_deref())
+}
+
+fn engine_machine_id(state: &serde_json::Value) -> String {
+    let id = crate::inference_machines::HostIdentity::from_env(
+        &|k| std::env::var(k).ok(),
+        None,
+        std::collections::HashMap::new(),
+    );
+    id.merged_added_machine_id(state)
+        .unwrap_or_else(|| "engine".to_owned())
+}
+
+/// The stored machine id a request names, or none when it names no machine. A request may name a
+/// machine by its stored id or by the opaque id members see for an id that reads as an address
+/// (`ai_machines_routes::public_machine_id`); the stored id is what the row keeps.
+fn resolve_machine_id(state: &serde_json::Value, candidate: &str) -> Option<String> {
+    let engine = engine_machine_id(state);
+    let mut known: Vec<String> = vec!["web".to_owned(), engine];
+    known.extend(
+        state["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["id"].as_str().map(str::to_owned)),
+    );
+    if known.iter().any(|k| k == candidate) {
+        return Some(candidate.to_owned());
+    }
+    known
+        .into_iter()
+        .find(|k| crate::ai_machines_routes::public_machine_id(k) == candidate)
+}
+
+fn effective_driver(raw: &JValue, is_default: bool) -> &'static str {
+    if let Some(stored) = raw.get("driver").as_str() {
+        if let Some(spec) = crate::provider_drivers::find(stored) {
+            return spec.id;
+        }
+    }
+    crate::provider_drivers::infer_driver(is_default, is_chatgpt(raw))
+}
+
+fn effective_machine_id(raw: &JValue, driver: &str, engine_host_id: &str) -> JValue {
+    if let Some(stored) = raw.get("machineId").as_str() {
+        if !stored.is_empty() {
+            return JValue::Str(stored.into());
+        }
+    }
+    if crate::provider_drivers::is_cloud(driver) {
+        JValue::Str("web".into())
+    } else if driver == "noevia-engine" {
+        JValue::Str(engine_host_id.into())
+    } else {
+        JValue::Null
+    }
+}
+
 /// core routes/providers.cjs `listRow(pr, authn)`.
-fn list_row(row: &ViewRow, dep: &Deployment, connection: &str) -> JValue {
+///
+/// noevia#3480, noevia-rs#935: the engine's row and a shared row point at addresses the operator
+/// set (the inference endpoint, a provider's host) with a key the operator holds. Only an
+/// administrator sees where those point and the masked key; for anyone else the row has no
+/// `baseUrl` and no `apiKeyMasked` at all (omitted, not empty). A member cannot edit those rows
+/// anyway. The account's own private row keeps both.
+fn list_row(
+    row: &ViewRow,
+    dep: &Deployment,
+    connection: &str,
+    admin: bool,
+    ai_providers: bool,
+    engine_host_id: &str,
+) -> JValue {
     let raw = &row.raw;
     let is_default = has_string_id(raw, &dep.id);
+    let operator_row = !admin && (is_default || is_shared(row));
     let mut out: Vec<(String, JValue)> = vec![
         ("id".into(), raw.get("id").clone()),
         ("label".into(), raw.get("label").clone()),
-        ("baseUrl".into(), raw.get("baseUrl").clone()),
-        ("apiKeyMasked".into(), mask_key(&row.key)),
+        // `Undefined` is left out of the JSON: the field is absent, not empty.
+        (
+            "baseUrl".into(),
+            if operator_row {
+                JValue::Undefined
+            } else {
+                raw.get("baseUrl").clone()
+            },
+        ),
+        (
+            "apiKeyMasked".into(),
+            if operator_row {
+                JValue::Undefined
+            } else {
+                mask_key(&row.key)
+            },
+        ),
         ("isDefault".into(), JValue::Bool(is_default)),
         (
             "managed".into(),
@@ -436,7 +553,54 @@ fn list_row(row: &ViewRow, dep: &Deployment, connection: &str) -> JValue {
         put(&mut out, "external", JValue::Bool(true));
         put(&mut out, "connection", JValue::Str(connection.into()));
     }
+    if ai_providers {
+        let drv = effective_driver(raw, is_default);
+        put(&mut out, "driver", JValue::Str(drv.into()));
+        put(
+            &mut out,
+            "machineId",
+            // The id `/api/ai/machines` lists: never one that reads as an address.
+            match effective_machine_id(raw, drv, engine_host_id) {
+                JValue::Str(m) => JValue::Str(crate::ai_machines_routes::public_machine_id(&m)),
+                other => other,
+            },
+        );
+        put(
+            &mut out,
+            "enabled",
+            JValue::Bool(server_reasoning_settings::read::is_provider_enabled(
+                raw,
+                ai_providers,
+            )),
+        );
+        // Plan 7.1 (noevia-rs#949): the accent on the rows this caller may edit, null when unset.
+        if !is_default && edit_refusal(raw, admin, row.from_shared_file).is_none() {
+            put(&mut out, "accentColor", stored_accent(raw));
+        }
+    }
     JValue::Obj(out)
+}
+
+/// Plan 7.1: the accents a row may carry; never a status colour (the status dot owns those).
+const ACCENTS: [&str; 3] = ["brand", "ink", "grey"];
+const ACCENT_MESSAGE: &str = "accentColor must be one of brand, ink, grey, or null";
+
+/// The stored accent, or null when unset or no longer one of [`ACCENTS`].
+fn stored_accent(raw: &JValue) -> JValue {
+    match raw.get("accentColor").as_str() {
+        Some(a) if ACCENTS.contains(&a) => JValue::Str(a.to_owned()),
+        _ => JValue::Null,
+    }
+}
+
+/// The body's `accentColor`: `None` keeps the stored one, `Some(None)` clears it.
+fn parse_accent(value: &JValue) -> Result<Option<Option<String>>, &'static str> {
+    match value {
+        JValue::Undefined => Ok(None),
+        JValue::Null => Ok(Some(None)),
+        JValue::Str(a) if ACCENTS.contains(&a.as_str()) => Ok(Some(Some(a.clone()))),
+        _ => Err(ACCENT_MESSAGE),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -450,12 +614,14 @@ fn seal_key(keys: Option<&SecretKeys>, plain: &str) -> Result<String, ()> {
     keys.ok_or(())?.seal(plain, None, &nonce()).map_err(|_| ())
 }
 
-/// core workspace.cjs `sealProviderRow` for every row of a save: a plaintext key, or one sealed
-/// under the retired key, is sealed under the current one; a key that opens under the current
-/// key, and one that cannot be opened (kept as it was, #782), are left as they are.
-fn normalise_keys(rows: &mut [JValue], keys: Option<&SecretKeys>) {
+/// core workspace.cjs `sealProviderRow` for every row of a save of `file`: a plaintext key, or one
+/// sealed under the retired key, is sealed under the current one in the form it had (a bound key
+/// stays bound to its own row, noevia#2996; anything else `enc:v1`); a key that opens under the
+/// current key, and one that cannot be opened (kept as it was, #782), are left as they are.
+fn normalise_keys(rows: &mut [JValue], keys: Option<&SecretKeys>, file: KeyFile<'_>) {
     let Some(keys) = keys else { return };
     for row in rows {
+        let row_id = row.get("id").clone();
         let JValue::Obj(items) = row else { continue };
         let Some(stored) = items
             .iter()
@@ -466,9 +632,11 @@ fn normalise_keys(rows: &mut [JValue], keys: Option<&SecretKeys>) {
         else {
             continue;
         };
-        if let Ok((plain, used)) = keys.open(&stored, None) {
+        if let Some((plain, used, form)) = provider_key::open_stored(keys, file, &row_id, &stored) {
             if used.tag() != 1 {
-                if let Ok(sealed) = keys.seal(&plain, None, &nonce()) {
+                if let Some(sealed) =
+                    provider_key::seal_like(keys, file, &row_id, form, &plain, &nonce())
+                {
                     put(items, "apiKey", JValue::Str(sealed));
                 }
             }
@@ -480,7 +648,7 @@ fn normalise_keys(rows: &mut [JValue], keys: Option<&SecretKeys>) {
 // The ChatGPT broker, when this build has one.
 
 #[cfg(feature = "rust-chatgpt-status")]
-async fn chatgpt_on(app: &Arc<App>) -> bool {
+pub(crate) async fn chatgpt_on(app: &Arc<App>) -> bool {
     match app.chatgpt_oauth.as_ref() {
         Some(broker) => broker.enabled(app).await,
         None => false,
@@ -492,7 +660,7 @@ async fn chatgpt_on(_app: &Arc<App>) -> bool {
 }
 
 #[cfg(feature = "rust-chatgpt-status")]
-async fn connection_of(app: &Arc<App>, user: &str) -> Option<&'static str> {
+pub(crate) async fn connection_of(app: &Arc<App>, user: &str) -> Option<&'static str> {
     app.chatgpt_oauth.as_ref()?.connection(app, user).await
 }
 #[cfg(not(feature = "rust-chatgpt-status"))]
@@ -552,6 +720,9 @@ fn has_broker(app: &Arc<App>) -> bool {
 enum Target {
     List,
     Create,
+    Drivers,
+    Status,
+    Discover,
     Edit(String),
     Remove(String),
     /// `DELETE /api/providers/chatgpt`.
@@ -567,6 +738,15 @@ fn classify(method: &Method, path: &str) -> Option<Target> {
             Method::POST => Some(Target::Create),
             _ => None,
         };
+    }
+    if path == crate::routes::PROVIDERS_DRIVERS {
+        return (*method == Method::GET).then_some(Target::Drivers);
+    }
+    if path == crate::routes::PROVIDERS_STATUS {
+        return (*method == Method::GET).then_some(Target::Status);
+    }
+    if path == crate::routes::PROVIDERS_DISCOVER {
+        return (*method == Method::POST).then_some(Target::Discover);
     }
     let segment = path
         .strip_prefix("/api/providers/")
@@ -584,12 +764,48 @@ struct Who {
     admin: bool,
 }
 
+fn method_not_allowed(allow: &'static str) -> Response<Body> {
+    let mut res = error(405, "Method not allowed");
+    res.headers_mut().insert(
+        axum::http::header::ALLOW,
+        axum::http::HeaderValue::from_static(allow),
+    );
+    res
+}
+
 pub async fn serve(
     app: &Arc<App>,
     conn: crate::serve::Conn,
     req: Request<Body>,
     path: String,
 ) -> Response<Body> {
+    // 9-slot PR1: `slots` is never a provider id (before the `{segment}` catch-all below).
+    if crate::slot_routes::owns(&path) {
+        return crate::slot_routes::serve(app, conn, req, path).await;
+    }
+    // Plan 7.5 and 7.4: one model's choices, and the members' machine names.
+    if crate::model_prefs_routes::owns(&path) {
+        return crate::model_prefs_routes::serve(app, req, path).await;
+    }
+    if path == crate::ai_machines_routes::PATH {
+        return crate::ai_machines_routes::serve(app, req).await;
+    }
+    if path == crate::routes::PROVIDERS_DRIVERS || path == crate::routes::PROVIDERS_STATUS {
+        if !app.config.ai_providers {
+            return error(404, "not found");
+        }
+        if req.method() != Method::GET {
+            return method_not_allowed("GET");
+        }
+    }
+    if path == crate::routes::PROVIDERS_DISCOVER {
+        if !app.config.ai_providers {
+            return error(404, "not found");
+        }
+        if req.method() != Method::POST {
+            return method_not_allowed("POST");
+        }
+    }
     let Some(target) = classify(req.method(), &path) else {
         return app.proxy.forward(conn.peer, req).await;
     };
@@ -617,7 +833,10 @@ pub async fn serve(
     // was; the stores here never do, so a new account's first provider write would find none
     // (503 "still being set up"). Every change makes it first, with the legacy claim and the second
     // gate the project routes use (#2026), before the body is read. A listing needs none.
-    if !matches!(target, Target::List) {
+    if !matches!(
+        target,
+        Target::List | Target::Drivers | Target::Status | Target::Discover
+    ) {
         if let Err(response) = crate::project_routes::ensure_account(
             app,
             &data_dir,
@@ -634,8 +853,22 @@ pub async fn serve(
     }
     match target {
         Target::List => list(app, data_dir, who).await,
-        Target::Create => create(data_dir, who, body).await,
-        Target::Edit(segment) => edit(data_dir, who, &segment, body).await,
+        Target::Drivers => answer(200, &crate::provider_drivers::to_json()),
+        Target::Status => {
+            let body =
+                crate::provider_status::status_for_caller(app, data_dir, &who.user, who.admin)
+                    .await;
+            answer(200, &body)
+        }
+        Target::Discover => {
+            if !who.admin {
+                return error(403, "administrator required");
+            }
+            let body = crate::provider_discover::discover(app, data_dir).await;
+            answer(200, &body)
+        }
+        Target::Create => create(app, data_dir, who, body).await,
+        Target::Edit(segment) => edit(app, data_dir, who, &segment, body).await,
         Target::Remove(segment) => remove(app, data_dir, who, &segment).await,
         Target::Disconnect => disconnect(app, data_dir, who).await,
     }
@@ -679,6 +912,22 @@ pub mod hooks {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
     }
+
+    type DiscoverPortsEntry = (PathBuf, Vec<(&'static str, u16)>);
+    type DiscoverResolverEntry = (PathBuf, Vec<(String, Vec<std::net::IpAddr>)>);
+
+    /// Test-only port overrides for `POST /api/providers/discover`, keyed by `data_dir`.
+    /// Each entry maps `(driver_id, port)` so mock servers on ephemeral ports can be probed.
+    pub static DISCOVER_PORTS: Mutex<Vec<DiscoverPortsEntry>> = Mutex::new(Vec::new());
+
+    /// Test-only DNS resolver seam for `POST /api/providers/discover`, keyed by `data_dir`.
+    /// Each entry maps `(hostname, resolved_ips)` to test public-IP rejection deterministically.
+    pub static DISCOVER_RESOLVER: Mutex<Vec<DiscoverResolverEntry>> = Mutex::new(Vec::new());
+
+    /// Test-only artificial delay for `DISCOVER_RESOLVER`, keyed by `data_dir`, to test DNS
+    /// timeouts and the overall discovery deadline.
+    pub static DISCOVER_RESOLVER_DELAY: Mutex<Vec<(PathBuf, std::time::Duration)>> =
+        Mutex::new(Vec::new());
 }
 
 /// Runs `work` to completion even if the client leaves, and awaits it.
@@ -714,14 +963,31 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
         }
     }
     let user = who.user.clone();
+    let admin = who.admin;
+    let ai_providers = app.config.ai_providers;
+    let app_clone = Arc::clone(app);
     let rows = tokio::task::spawn_blocking(move || {
         let dep = deployment();
         let keys = load_keys(&data_dir);
+        let engine_host_id = if ai_providers {
+            engine_machine_id(&read_machines_state(&app_clone))
+        } else {
+            String::new()
+        };
         view(&data_dir, &user, keys.as_ref(), &dep)
             .into_iter()
             // A ChatGPT row is listed only while the flag is on, and only the account's own.
             .filter(|r| !is_chatgpt(&r.raw) || (chatgpt && !is_shared(r)))
-            .map(|r| list_row(&r, &dep, connection.unwrap_or("disconnected")))
+            .map(|r| {
+                list_row(
+                    &r,
+                    &dep,
+                    connection.unwrap_or("disconnected"),
+                    admin,
+                    ai_providers,
+                    &engine_host_id,
+                )
+            })
             .collect::<Vec<_>>()
     })
     .await;
@@ -751,6 +1017,13 @@ async fn body_object(body: Body, strict: bool) -> Result<JValue, Box<Response<Bo
     }
 }
 
+/// A new provider row id, `prov-<ms>-<rand6>`: unique per row, never fixed or shared. The #892 R2
+/// legacy-owner claim of `provider_slots` relies on it (noevia-rs#903,
+/// `provider_slots::generated_provider_id`).
+fn new_provider_id() -> String {
+    format!("prov-{}-{}", identity::now_ms(), base36(6))
+}
+
 fn base36(n: usize) -> String {
     let mut out = String::new();
     for _ in 0..n {
@@ -767,7 +1040,7 @@ fn base36(n: usize) -> String {
     out
 }
 
-async fn create(data_dir: PathBuf, who: Who, body: Body) -> Response<Body> {
+async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Response<Body> {
     let body = match body_object(body, true).await {
         Ok(b) => b,
         Err(r) => return *r,
@@ -804,7 +1077,48 @@ async fn create(data_dir: PathBuf, who: Who, body: Body) -> Response<Body> {
             Err(e) => return error(400, &e),
         },
     };
-    let id = format!("prov-{}-{}", identity::now_ms(), base36(6));
+    let ai_providers = app.config.ai_providers;
+    let (driver, machine_id, enabled) = if ai_providers {
+        let drv = match body.get("driver") {
+            JValue::Undefined | JValue::Null => None,
+            JValue::Str(v) => {
+                let d = js_trim(v);
+                if !crate::provider_drivers::is_known(d) {
+                    return error(400, "unknown driver");
+                }
+                Some(d.to_owned())
+            }
+            _ => return error(400, "driver must be a string"),
+        };
+        let mid = match body.get("machineId") {
+            JValue::Undefined | JValue::Null => None,
+            JValue::Str(v) => {
+                let m = js_trim(v).to_owned();
+                let app_clone = Arc::clone(app);
+                let stored = tokio::task::spawn_blocking(move || {
+                    let state = read_machines_state(&app_clone);
+                    resolve_machine_id(&state, &m)
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some(stored) = stored else {
+                    return error(400, "unknown machineId");
+                };
+                Some(stored)
+            }
+            _ => return error(400, "machineId must be a string"),
+        };
+        let en = match body.get("enabled") {
+            JValue::Undefined => true,
+            JValue::Bool(b) => *b,
+            _ => return error(400, "enabled must be a boolean"),
+        };
+        (drv, mid, en)
+    } else {
+        (None, None, true)
+    };
+    let id = new_provider_id();
     let masked = mask_key(&api_key);
     let reply_body = {
         let mut items = vec![
@@ -819,6 +1133,17 @@ async fn create(data_dir: PathBuf, who: Who, body: Body) -> Response<Body> {
         ];
         if let Some(n) = context {
             items.push(("contextTokens".into(), JValue::Num(n)));
+        }
+        if ai_providers {
+            let eff_driver = driver.as_deref().unwrap_or("openai-compatible");
+            items.push(("driver".into(), JValue::Str(eff_driver.into())));
+            let eff_machine = match &machine_id {
+                Some(m) => JValue::Str(m.clone()),
+                None if crate::provider_drivers::is_cloud(eff_driver) => JValue::Str("web".into()),
+                None => JValue::Null,
+            };
+            items.push(("machineId".into(), eff_machine));
+            items.push(("enabled".into(), JValue::Bool(enabled)));
         }
         JValue::Obj(items)
     };
@@ -843,10 +1168,24 @@ async fn create(data_dir: PathBuf, who: Who, body: Body) -> Response<Body> {
             if let Some(c) = capabilities {
                 row.push(("capabilities".into(), c));
             }
+            if let Some(d) = driver {
+                row.push(("driver".into(), JValue::Str(d)));
+            }
+            if let Some(m) = machine_id {
+                row.push(("machineId".into(), JValue::Str(m)));
+            }
+            if ai_providers {
+                row.push(("enabled".into(), JValue::Bool(enabled)));
+            }
             let row = JValue::Obj(row);
+            let file = if shared {
+                KeyFile::Shared
+            } else {
+                KeyFile::User(&who.user)
+            };
             let change = |rows: &mut Vec<JValue>| {
                 rows.push(row);
-                normalise_keys(rows, keys.as_ref());
+                normalise_keys(rows, keys.as_ref(), file);
                 ((), true)
             };
             let saved = if shared {
@@ -879,7 +1218,11 @@ async fn create(data_dir: PathBuf, who: Who, body: Body) -> Response<Body> {
 ///
 /// `from_shared_file`: the row lives in `shared-providers.json`, which makes it shared whatever its
 /// own flag says (the write goes to that file, so the check must follow it there).
-fn edit_refusal(raw: &JValue, admin: bool, from_shared_file: bool) -> Option<(u16, &'static str)> {
+pub(crate) fn edit_refusal(
+    raw: &JValue,
+    admin: bool,
+    from_shared_file: bool,
+) -> Option<(u16, &'static str)> {
     if is_chatgpt(raw) || matches!(raw.get("external"), JValue::Bool(true)) {
         return Some((
             400,
@@ -906,6 +1249,7 @@ fn edit_rows(
     who: &Who,
     keys: Option<&SecretKeys>,
     from_shared_file: bool,
+    machines_state: Option<&serde_json::Value>,
 ) -> (Edited, bool) {
     let refuse = |status: u16, message: &str| (Edited::Refused(status, message.to_owned()), false);
     // The first row with this id the view shows (a private file's shared-flagged rows are not in it).
@@ -961,7 +1305,12 @@ fn edit_rows(
     if base_url != *row.get("baseUrl") && !endpoint_approved(who.admin, &base_text) {
         return refuse(400, NOT_APPROVED);
     }
-    let (stored_key, unreadable) = open_key(&row, keys);
+    let file = if from_shared_file {
+        KeyFile::Shared
+    } else {
+        KeyFile::User(&who.user)
+    };
+    let (stored_key, unreadable) = open_key(&row, row.get("id"), keys, file);
     let same_origin = {
         let new_origin = origin_of(&base_text);
         let old_origin = row.get("baseUrl").as_str().and_then(origin_of);
@@ -997,6 +1346,47 @@ fn edit_rows(
             Err(e) => return refuse(400, &e),
         },
     };
+    let (driver_update, machine_update, enabled_update) = if let Some(mstate) = machines_state {
+        let d = match body.get("driver") {
+            JValue::Undefined => None,
+            JValue::Null => Some(None),
+            JValue::Str(v) => {
+                let s = js_trim(v);
+                if !crate::provider_drivers::is_known(s) {
+                    return refuse(400, "unknown driver");
+                }
+                Some(Some(s.to_owned()))
+            }
+            _ => return refuse(400, "driver must be a string"),
+        };
+        let m = match body.get("machineId") {
+            JValue::Undefined => None,
+            JValue::Null => Some(None),
+            JValue::Str(v) => {
+                let Some(stored) = resolve_machine_id(mstate, js_trim(v)) else {
+                    return refuse(400, "unknown machineId");
+                };
+                Some(Some(stored))
+            }
+            _ => return refuse(400, "machineId must be a string"),
+        };
+        let en = match body.get("enabled") {
+            JValue::Undefined => None,
+            JValue::Bool(b) => Some(*b),
+            _ => return refuse(400, "enabled must be a boolean"),
+        };
+        (d, m, en)
+    } else {
+        (None, None, None)
+    };
+    let accent_update = if machines_state.is_some() {
+        match parse_accent(body.get("accentColor")) {
+            Ok(a) => a,
+            Err(e) => return refuse(400, e),
+        }
+    } else {
+        None
+    };
     // Validated in full before anything changes. A key that could not be opened is kept for its
     // own origin only: moving the row without a new key forgets it.
     let forget_key = new_key.is_empty() && unreadable && !same_origin;
@@ -1028,7 +1418,25 @@ fn edit_rows(
     } else {
         items.retain(|(k, _)| k != "capabilities");
     }
-    normalise_keys(rows, keys);
+    match driver_update {
+        Some(Some(d)) => put(items, "driver", JValue::Str(d)),
+        Some(None) => items.retain(|(k, _)| k != "driver"),
+        None => {}
+    }
+    match machine_update {
+        Some(Some(m)) => put(items, "machineId", JValue::Str(m)),
+        Some(None) => items.retain(|(k, _)| k != "machineId"),
+        None => {}
+    }
+    if let Some(en) = enabled_update {
+        put(items, "enabled", JValue::Bool(en));
+    }
+    match accent_update {
+        Some(Some(a)) => put(items, "accentColor", JValue::Str(a)),
+        Some(None) => items.retain(|(k, _)| k != "accentColor"),
+        None => {}
+    }
+    normalise_keys(rows, keys, file);
     let Some(edited) = rows.get(at).cloned() else {
         return refuse(404, "no such provider");
     };
@@ -1048,7 +1456,13 @@ fn edit_rows(
     )
 }
 
-async fn edit(data_dir: PathBuf, who: Who, segment: &str, body: Body) -> Response<Body> {
+async fn edit(
+    app: &Arc<App>,
+    data_dir: PathBuf,
+    who: Who,
+    segment: &str,
+    body: Body,
+) -> Response<Body> {
     let Some(id) = crate::provider_models_routes::decode_component(segment) else {
         return error(400, "no such provider");
     };
@@ -1078,11 +1492,29 @@ async fn edit(data_dir: PathBuf, who: Who, segment: &str, body: Body) -> Respons
         Ok(b) => b,
         Err(r) => return *r,
     };
+    let admin = who.admin;
+    let ai_providers = app.config.ai_providers;
+    let app_clone = Arc::clone(app);
+    let user_for_inv = who.user.clone();
+    let id_for_inv = id.clone();
     let work = async move {
         tokio::task::spawn_blocking(move || {
             let keys = load_keys(&data_dir);
+            let machines_state = ai_providers.then(|| read_machines_state(&app_clone));
+            let engine_host_id = machines_state
+                .as_ref()
+                .map(engine_machine_id)
+                .unwrap_or_default();
             let change = |rows: &mut Vec<JValue>| {
-                edit_rows(rows, &id, &body, &who, keys.as_ref(), from_shared_file)
+                edit_rows(
+                    rows,
+                    &id,
+                    &body,
+                    &who,
+                    keys.as_ref(),
+                    from_shared_file,
+                    machines_state.as_ref(),
+                )
             };
             let switch = server_store::RustProjects::owned();
             let result = if from_shared_file {
@@ -1093,16 +1525,30 @@ async fn edit(data_dir: PathBuf, who: Who, segment: &str, body: Body) -> Respons
                     Err(e) => Err(e),
                 }
             };
-            (result, deployment())
+            (result, deployment(), engine_host_id)
         })
         .await
     };
     match spawned(work).await {
-        Some(Ok((Ok(Edited::Done(row)), dep))) => {
-            answer(200, &list_row(&row, &dep, "disconnected"))
+        Some(Ok((Ok(Edited::Done(row)), dep, engine_host_id))) => {
+            if ai_providers {
+                let owner = (!from_shared_file).then_some(user_for_inv.as_str());
+                app.provider_status.invalidate(owner, &id_for_inv);
+            }
+            answer(
+                200,
+                &list_row(
+                    &row,
+                    &dep,
+                    "disconnected",
+                    admin,
+                    ai_providers,
+                    &engine_host_id,
+                ),
+            )
         }
-        Some(Ok((Ok(Edited::Refused(status, message)), _))) => error(status, &message),
-        Some(Ok((Err(e), _))) => store_failed(&e),
+        Some(Ok((Ok(Edited::Refused(status, message)), _, _))) => error(status, &message),
+        Some(Ok((Err(e), _, _))) => store_failed(&e),
         _ => failed(),
     }
 }
@@ -1241,10 +1687,18 @@ async fn remove(app: &Arc<App>, data_dir: PathBuf, who: Who, segment: &str) -> R
         // that still name it are cleared).
         let shared_file = selected.as_ref().is_some_and(|(shared, ..)| *shared);
         let (d, u) = (data_dir, who.user);
+        let id_inv = id.clone();
+        let u_inv = u.clone();
         match tokio::task::spawn_blocking(move || remove_and_fall_back(&d, &u, &id, shared_file))
             .await
         {
-            Ok(outcome) => removal_answer(outcome),
+            Ok(outcome) => {
+                if app.config.ai_providers {
+                    let owner = (!shared_file).then_some(u_inv.as_str());
+                    app.provider_status.invalidate(owner, &id_inv);
+                }
+                removal_answer(outcome)
+            }
             Err(_) => failed(),
         }
     };
@@ -1425,5 +1879,37 @@ mod tests {
         assert!(t(Method::PUT, "/api/providers/chatgpt").is_none());
         assert!(t(Method::DELETE, "/api/providers/x/models").is_none());
         assert!(t(Method::DELETE, "/api/providers/").is_none());
+    }
+
+    #[test]
+    fn unsupported_provider_file_reports_damaged() {
+        assert_eq!(
+            store_failure(&StoreError::Unsupported),
+            (500, "providers.json is damaged; nothing was changed.")
+        );
+    }
+}
+
+#[cfg(test)]
+mod provider_id_tests {
+    use super::new_provider_id;
+    use std::collections::HashSet;
+
+    /// noevia-rs#903: every generated id has the generator shape, and no two rows share an id or
+    /// even a random part.
+    #[test]
+    fn generated_provider_ids_are_unique_and_well_formed() {
+        let ids: Vec<String> = (0..1000).map(|_| new_provider_id()).collect();
+        let unique: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), ids.len(), "a provider id repeated");
+        let suffixes: HashSet<&str> = ids.iter().filter_map(|id| id.rsplit('-').next()).collect();
+        assert_eq!(suffixes.len(), ids.len(), "a random part repeated");
+        for id in &ids {
+            assert!(provider_slots::generated_provider_id(id), "{id}");
+            assert!(
+                !provider_slots::RESERVED_PROVIDER_IDS.contains(&id.as_str()),
+                "{id}"
+            );
+        }
     }
 }

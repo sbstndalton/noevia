@@ -13,7 +13,7 @@ async function load() {
   global.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
   Object.defineProperty(global, 'navigator', { value: { language: 'en-GB', languages: ['en-GB'] }, configurable: true, writable: true });
   try {
-    return [await server.ssrLoadModule('/src/chat-save.ts'), await server.ssrLoadModule('/src/transcript-merge.ts')];
+    return [await server.ssrLoadModule('/src/shared/chat-save.ts'), await server.ssrLoadModule('/src/shared/transcript-merge.ts')];
   } finally {
     delete global.window; delete global.document; delete global.localStorage; delete global.navigator;
     await server.close();

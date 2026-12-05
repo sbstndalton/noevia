@@ -8,16 +8,18 @@
 //! done: drain, stop (verified), start, health. A failed swap fails every request that was queued
 //! for that model when it failed, instead of each retrying the whole start.
 
-use crate::backend::{group_alive, remove_containers, round2, Backend, StartError, StopReport};
+use crate::backend::{remove_containers, round2, Backend, StartError, StopReport};
 use crate::config::Config;
 use crate::events::Events;
 use crate::gpu_lock::{self, GpuLock};
+use crate::procs::{self, Orphan, StuckGroup};
+use nix::sys::signal::{killpg, Signal};
 use nix::unistd::Pid;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::{watch, Notify};
+use tokio::sync::{watch, Notify, OnceCell};
 use tokio::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,9 +51,10 @@ struct State {
     last_used: Instant,
     failure: Option<Failure>,
     /// Containers a stop could not remove, and process groups that outlived SIGKILL: no backend
-    /// starts until they are gone.
+    /// starts until they are gone. A group is identified by its members' start times, so a
+    /// reused pgid does not keep it stuck (noevia#2447).
     stuck: Vec<String>,
-    stuck_groups: Vec<i32>,
+    stuck_groups: Vec<StuckGroup>,
     lock: Option<GpuLock>,
     shutting_down: bool,
     swaps: u64,
@@ -64,6 +67,10 @@ struct Inner {
     client: reqwest::Client,
     events: Events,
     shutdown: watch::Sender<bool>,
+    /// Set once the backends a SIGKILLed predecessor left running have been dealt with.
+    reaped: OnceCell<()>,
+    /// The record's lock ([`procs::lock_state`]), held while this router lives.
+    _state_lock: std::fs::File,
 }
 
 impl Inner {
@@ -133,6 +140,7 @@ impl Drop for Ticket {
 impl Router {
     pub fn new(config: Config) -> std::io::Result<Router> {
         std::fs::create_dir_all(&config.logdir)?;
+        let state_lock = procs::lock_state(&config.logdir)?;
         let events = Events::open(&config.logdir)?;
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -164,6 +172,8 @@ impl Router {
                 client,
                 events,
                 shutdown,
+                reaped: OnceCell::new(),
+                _state_lock: state_lock,
             }),
         })
     }
@@ -308,8 +318,67 @@ impl Router {
         }
     }
 
+    /// Stop the backends a previous router run recorded and left running (it was SIGKILLed:
+    /// noevia#2444). Only a group whose leader still runs with the recorded start time is
+    /// signalled; one whose leader is gone but which still has members is kept as stuck, never
+    /// killed. Runs once; every later call waits for that run.
+    pub async fn reap_orphans(&self) {
+        self.inner
+            .reaped
+            .get_or_init(|| async {
+                let stuck = self.reap_recorded().await;
+                let mut s = self.inner.state();
+                for g in stuck {
+                    if !s.stuck_groups.iter().any(|x| x.pgid == g.pgid) {
+                        s.stuck_groups.push(g);
+                    }
+                }
+            })
+            .await;
+    }
+
+    async fn reap_recorded(&self) -> Vec<StuckGroup> {
+        let cfg = &self.inner.config;
+        let owned = procs::load(&cfg.logdir);
+        if owned.is_empty() {
+            return Vec::new();
+        }
+        let mut stuck = Vec::new();
+        let mut seen = Vec::new();
+        for entry in owned {
+            let outcome = match procs::classify(&entry) {
+                Orphan::Ours => {
+                    let grace = cfg
+                        .resolve(&entry.model)
+                        .map_or(Duration::from_secs(10), |m| m.stop_timeout);
+                    match stop_orphan(StuckGroup::snapshot(entry.pgid), grace).await {
+                        None => "stopped",
+                        Some(g) => {
+                            stuck.push(g);
+                            "stuck"
+                        }
+                    }
+                }
+                Orphan::Unverified(g) => {
+                    stuck.push(g);
+                    "unverified"
+                }
+                Orphan::Gone => "gone",
+            };
+            if outcome == "stopped" || outcome == "gone" {
+                procs::forget(&cfg.logdir, entry.pgid);
+            }
+            seen.push(json!({"model": entry.model, "pgid": entry.pgid, "outcome": outcome}));
+        }
+        self.inner
+            .events
+            .emit("reaped", obj(json!({"backends": seen})));
+        stuck
+    }
+
     /// Run one swap to `to` (`None`: unload). The caller has set `swapping`.
     async fn swap(&self, to: Option<usize>, reason: &str) {
+        self.reap_orphans().await;
         let inner = &self.inner;
         let cfg = &inner.config;
         let t0 = Instant::now();
@@ -370,7 +439,7 @@ impl Router {
             s.lock = None; // nothing of ours can be on the GPU any more
         }
         rec.insert("stuck_containers".into(), json!(s.stuck));
-        rec.insert("stuck_process_groups".into(), json!(s.stuck_groups));
+        rec.insert("stuck_process_groups".into(), json!(pgids(&s.stuck_groups)));
         s.swapping = None;
         drop(s);
         inner.events.emit("swap", rec);
@@ -383,16 +452,17 @@ impl Router {
         &self,
         to: Option<usize>,
         stuck: &mut Vec<String>,
-        groups: &mut Vec<i32>,
+        groups: &mut Vec<StuckGroup>,
         rec: &mut Map<String, Value>,
         t0: Instant,
     ) -> Result<Option<Backend>, String> {
         let inner = &self.inner;
         let cfg = &inner.config;
-        groups.retain(|g| group_alive(Pid::from_raw(*g)));
+        retain_alive(groups, &cfg.logdir);
         if !groups.is_empty() {
             return Err(format!(
-                "process groups {groups:?} outlived SIGKILL; refusing to start another backend"
+                "process groups {:?} outlived SIGKILL; refusing to start another backend",
+                pgids(groups)
             ));
         }
         if !stuck.is_empty() {
@@ -528,9 +598,9 @@ impl Router {
         if !stuck.is_empty() {
             stuck = remove_containers(&inner.config.docker, &stuck).await;
         }
-        groups.retain(|g| group_alive(Pid::from_raw(*g)));
+        retain_alive(&mut groups, &inner.config.logdir);
         rec.insert("stuck_containers".into(), json!(stuck));
-        rec.insert("stuck_process_groups".into(), json!(groups));
+        rec.insert("stuck_process_groups".into(), json!(pgids(&groups)));
         let mut s = inner.state();
         if stuck.is_empty() && groups.is_empty() {
             s.lock = None;
@@ -556,7 +626,7 @@ impl Router {
             "waiting": s.waiters.len(),
             "swaps": s.swaps,
             "stuck_containers": s.stuck,
-            "stuck_process_groups": s.stuck_groups,
+            "stuck_process_groups": pgids(&s.stuck_groups),
             "gpu_lock": cfg.gpu_lock.as_ref().map(|p| json!({"path": p, "held": s.lock.is_some()})),
             "history": inner.events.recent(20),
             "models": cfg.models.iter().map(|m| json!({
@@ -565,6 +635,51 @@ impl Router {
             })).collect::<Vec<_>>(),
         })
     }
+}
+
+fn pgids(groups: &[StuckGroup]) -> Vec<i32> {
+    groups.iter().map(|g| g.pgid).collect()
+}
+
+/// Drop the groups that are gone, and their records.
+fn retain_alive(groups: &mut Vec<StuckGroup>, logdir: &std::path::Path) {
+    groups.retain(|g| {
+        let alive = g.alive();
+        if !alive {
+            procs::forget(logdir, g.pgid);
+        }
+        alive
+    });
+}
+
+/// SIGTERM a verified orphan group, SIGKILL it after `grace`, and wait up to 10 s more. Returns
+/// what is left of the group, if anything. `ours` is the group's members seen before the SIGTERM:
+/// a signal is sent only while one of them still runs, which keeps the number ours; processes that
+/// joined it later are kept as stuck instead, never signalled. When the members could not be
+/// listed nothing is signalled and the group is kept as stuck (noevia-rs#859: fail closed).
+async fn stop_orphan(ours: StuckGroup, grace: Duration) -> Option<StuckGroup> {
+    if !ours.verified() {
+        return Some(ours);
+    }
+    let pgid = ours.pgid;
+    'signals: for (sig, wait) in [
+        (Signal::SIGTERM, grace),
+        (Signal::SIGKILL, Duration::from_secs(10)),
+    ] {
+        if !ours.alive() {
+            break;
+        }
+        let _ = killpg(Pid::from_raw(pgid), sig);
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
+            if !ours.alive() {
+                break 'signals;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let left = StuckGroup::snapshot(pgid);
+    left.alive().then_some(left)
 }
 
 fn obj(v: Value) -> Map<String, Value> {
@@ -577,5 +692,191 @@ fn obj(v: Value) -> Map<String, Value> {
 fn put_stop(rec: &mut Map<String, Value>, prefix: &str, report: &StopReport) {
     for (k, v) in obj(report.to_json()) {
         rec.insert(format!("{prefix}_{k}"), v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    /// A synthetic process in its own group (`sleep`), killed and reaped on drop.
+    struct Stranger(std::process::Child);
+
+    impl Stranger {
+        fn spawn() -> Stranger {
+            Stranger(
+                std::process::Command::new("sleep")
+                    .arg("30")
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+        fn pgid(&self) -> i32 {
+            i32::try_from(self.0.id()).unwrap()
+        }
+    }
+
+    impl Drop for Stranger {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn config(dir: &std::path::Path) -> Config {
+        Config::parse(
+            &format!(
+                "[router]\nlogdir = \"{}\"\n[[models]]\nname = \"idle\"\ncmd = \"exec sleep 30\"\nproxy = \"http://127.0.0.1:9\"\nhealth = \"none\"\nstop_timeout = 2\n",
+                dir.display()
+            ),
+            dir,
+        )
+        .unwrap()
+    }
+
+    fn router(dir: &std::path::Path) -> Router {
+        Router::new(config(dir)).unwrap()
+    }
+
+    /// A stuck group recorded for `pgid` whose processes have all died since; the number now
+    /// belongs to someone else.
+    fn dead_group_with_pgid(pgid: i32) -> StuckGroup {
+        let start = procs::stat(pgid).unwrap().1;
+        // Its leader had this pid but started at another time.
+        StuckGroup::with_members(
+            pgid,
+            vec![procs::Member {
+                pid: pgid,
+                start: start.saturating_sub(1),
+            }],
+        )
+    }
+
+    /// The live group `pgid`, as a stop that saw it outlive SIGKILL records it.
+    fn live_group(pgid: i32) -> StuckGroup {
+        StuckGroup::snapshot(pgid)
+    }
+
+    /// noevia#2447: a stuck group's pgid, reused by an unrelated process group, must not refuse
+    /// starts.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reused_pgid_does_not_block_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = router(dir.path());
+        let stranger = Stranger::spawn();
+        r.inner
+            .state()
+            .stuck_groups
+            .push(dead_group_with_pgid(stranger.pgid()));
+        let lease = r.acquire(0).await;
+        let ok = lease.is_ok();
+        drop(lease);
+        r.shutdown().await;
+        assert!(
+            ok,
+            "a reused pgid refused the start: {:?}",
+            r.status()["history"]
+        );
+        assert!(r.status()["stuck_process_groups"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    /// A group that really outlived SIGKILL still refuses starts until it is gone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_stuck_group_still_blocks_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = router(dir.path());
+        let stuck = Stranger::spawn();
+        r.inner.state().stuck_groups.push(live_group(stuck.pgid()));
+        let err = match r.acquire(0).await {
+            Ok(_) => panic!("started beside a live stuck group"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("outlived SIGKILL"), "{err}");
+        drop(stuck);
+        r.shutdown().await;
+    }
+
+    /// noevia-rs#859 R1: when the group's members cannot be listed, the stop of a recorded orphan
+    /// signals nothing (no fallback to the bare pgid, which a stranger may have reused).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unverifiable_orphan_is_never_signalled() {
+        let stranger = Stranger::spawn();
+        let left = stop_orphan(
+            StuckGroup::unreadable(stranger.pgid()),
+            Duration::from_millis(200),
+        )
+        .await;
+        assert!(
+            procs::stat(stranger.pgid()).is_some(),
+            "a group that could not be verified was signalled"
+        );
+        assert_eq!(left.map(|g| g.pgid), Some(stranger.pgid()), "kept as stuck");
+    }
+
+    /// noevia-rs#859 R2: a recorded backend of another boot, or of no recorded boot, is dropped and
+    /// never signalled, even when a live process matches its pid, group and start time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn entries_of_another_boot_are_dropped_unsignalled() {
+        let dir = tempfile::tempdir().unwrap();
+        let other_boot = Stranger::spawn();
+        let no_boot = Stranger::spawn();
+        let start = |pgid: i32| procs::stat(pgid).unwrap().1;
+        std::fs::write(
+            dir.path().join("router-backends.json"),
+            serde_json::to_vec(&json!([
+                {"model": "idle", "pgid": other_boot.pgid(), "start": start(other_boot.pgid()),
+                 "boot": "00000000-0000-0000-0000-000000000000"},
+                {"model": "idle", "pgid": no_boot.pgid(), "start": start(no_boot.pgid())},
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let r = router(dir.path());
+        r.reap_orphans().await;
+        assert!(
+            procs::stat(other_boot.pgid()).is_some(),
+            "an entry of another boot was signalled"
+        );
+        assert!(
+            procs::stat(no_boot.pgid()).is_some(),
+            "an entry without a boot was signalled"
+        );
+        assert!(procs::load(dir.path()).is_empty(), "both entries dropped");
+        r.shutdown().await;
+    }
+
+    /// noevia-rs#859 R3: a second router on the same logdir refuses to start (it would reap the
+    /// first one's live backend); the lock goes with the first router.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_router_on_the_same_logdir_refuses_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = router(dir.path());
+        let err = match Router::new(config(dir.path())) {
+            Ok(_) => panic!("a second router started on a live router's logdir"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("another noevia-router"), "{err}");
+        drop(first);
+        // A spawn in another test may hold the lock file's descriptor for a moment (between its
+        // fork and its exec).
+        let t0 = std::time::Instant::now();
+        while let Err(e) = Router::new(config(dir.path())) {
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "the lock outlived the first router: {e}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

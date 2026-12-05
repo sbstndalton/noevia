@@ -147,13 +147,41 @@ impl SecretKeys {
     ) -> Result<(Zeroizing<String>, KeyUsed), SecretsError> {
         let units: Vec<u16> = value.encode_utf16().collect();
         let user = user_id.filter(|u| !u.is_empty()).map(str::as_bytes);
-        let (used, plain) = secret_envelope::open(
+        // secret-envelope refuses a `bind1|` user itself (noevia#2996): a binding context is
+        // opened only through `open_bound`.
+        let opened = secret_envelope::open(
             &self.current,
             self.previous.as_deref().map(Vec::as_slice),
             &units,
             user,
-        )
-        .map_err(|_| SecretsError::Unreadable)?;
+        );
+        Self::opened(value, opened)
+    }
+
+    /// `open` for a value that may be bound to where it lives (noevia#2996): `enc:v1` opens as
+    /// [`SecretKeys::open`] with no user, `enc:v2` only with exactly `binding` (`None`, or another
+    /// binding: [`SecretsError::Unreadable`]), anything else comes back as it is with
+    /// [`KeyUsed::None`].
+    pub fn open_bound(
+        &self,
+        value: &str,
+        binding: Option<&secret_envelope::Binding>,
+    ) -> Result<(Zeroizing<String>, KeyUsed), SecretsError> {
+        let units: Vec<u16> = value.encode_utf16().collect();
+        let opened = secret_envelope::open_bound(
+            &self.current,
+            self.previous.as_deref().map(Vec::as_slice),
+            &units,
+            binding,
+        );
+        Self::opened(value, opened)
+    }
+
+    fn opened(
+        value: &str,
+        opened: Result<(KeyUsed, Zeroizing<Vec<u8>>), secret_envelope::Error>,
+    ) -> Result<(Zeroizing<String>, KeyUsed), SecretsError> {
+        let (used, plain) = opened.map_err(|_| SecretsError::Unreadable)?;
         if used == KeyUsed::None {
             return Ok((Zeroizing::new(value.to_string()), KeyUsed::None));
         }
@@ -178,7 +206,23 @@ impl SecretKeys {
             return Ok(String::new());
         }
         let user = user_id.filter(|u| !u.is_empty()).map(str::as_bytes);
+        // secret-envelope refuses a `bind1|` user itself (noevia#2996).
         secret_envelope::seal(&self.current, nonce, plain.as_bytes(), user)
+            .map_err(|_| SecretsError::Unreadable)
+    }
+
+    /// [`SecretKeys::seal`] bound to where the value lives (noevia#2996): '' for an empty value,
+    /// else `enc:v2:` sealed to `binding` under the current key.
+    pub fn seal_bound(
+        &self,
+        plain: &str,
+        binding: &secret_envelope::Binding,
+        nonce: &[u8; secret_envelope::NONCE_BYTES],
+    ) -> Result<String, SecretsError> {
+        if plain.is_empty() {
+            return Ok(String::new());
+        }
+        secret_envelope::seal_bound(&self.current, nonce, plain.as_bytes(), binding)
             .map_err(|_| SecretsError::Unreadable)
     }
 }
@@ -560,5 +604,72 @@ mod ensure_tests {
             .map(|x| x.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("secrets.key")]);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod binding_tests {
+    use super::*;
+    use secret_envelope::{Binding, Owner};
+
+    const A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+    fn keys(previous: bool) -> SecretKeys {
+        SecretKeys::from_existing_bytes(
+            Zeroizing::new(vec![3; 32]),
+            previous.then(|| Zeroizing::new(vec![4; 32])),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_bound_key_opens_with_its_binding_only_and_the_account_path_cannot_name_one() {
+        let k = keys(false);
+        let row = Binding::provider_key(Owner::Account(A), "prov-1").unwrap();
+        let other = Binding::provider_key(Owner::Shared, "prov-1").unwrap();
+        let sealed = k.seal_bound("sk-qa-bound", &row, &[1; 12]).unwrap();
+        assert!(sealed.starts_with("enc:v2:"));
+        let (plain, used) = k.open_bound(&sealed, Some(&row)).unwrap();
+        assert_eq!((plain.as_str(), used), ("sk-qa-bound", KeyUsed::Current));
+        assert_eq!(
+            k.open_bound(&sealed, Some(&other)).unwrap_err(),
+            SecretsError::Unreadable
+        );
+        assert_eq!(
+            k.open_bound(&sealed, None).unwrap_err(),
+            SecretsError::Unreadable
+        );
+        // The account-only API refuses a binding context in either direction.
+        let ctx = std::str::from_utf8(row.as_bytes()).unwrap();
+        assert_eq!(
+            k.open(&sealed, Some(ctx)).unwrap_err(),
+            SecretsError::Unreadable
+        );
+        assert_eq!(
+            k.seal("x", Some(ctx), &[2; 12]).unwrap_err(),
+            SecretsError::Unreadable
+        );
+        assert_eq!(
+            k.open(&sealed, Some(A)).unwrap_err(),
+            SecretsError::Unreadable
+        );
+        // enc:v1 and plaintext read as before; an empty value seals to ''.
+        let v1 = k.seal("sk-qa-v1", None, &[3; 12]).unwrap();
+        assert_eq!(
+            k.open_bound(&v1, Some(&row)).unwrap().0.as_str(),
+            "sk-qa-v1"
+        );
+        assert_eq!(k.open_bound(&v1, None).unwrap().0.as_str(), "sk-qa-v1");
+        let (plain, used) = k.open_bound("sk-plain", Some(&row)).unwrap();
+        assert_eq!((plain.as_str(), used), ("sk-plain", KeyUsed::None));
+        assert_eq!(k.seal_bound("", &row, &[4; 12]).unwrap(), "");
+        // Under the retired key it reports the previous key (rotation re-seals it bound).
+        let old = SecretKeys::from_existing_bytes(Zeroizing::new(vec![4; 32]), None).unwrap();
+        let retired = old.seal_bound("sk-qa-old", &row, &[5; 12]).unwrap();
+        assert_eq!(
+            keys(true).open_bound(&retired, Some(&row)).unwrap().1,
+            KeyUsed::Previous
+        );
     }
 }

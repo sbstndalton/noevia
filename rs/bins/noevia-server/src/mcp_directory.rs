@@ -214,6 +214,10 @@ impl Mcp {
         let declared = declared_of(&new.declared);
         let headers = check_header_values(&declared, &new.values);
         let id = id_for(&new.registry_name);
+        // An operator `MCP_SERVERS` server with this id keeps it (sbstndalton/noevia#2535).
+        let operator_has_id = crate::mcp_discovery_backend::operator_servers(&app.config.mcp)
+            .iter()
+            .any(|s| s.id == id);
         let title: String = js_json::js_slice(
             if new.title.is_empty() {
                 &new.registry_name
@@ -264,6 +268,12 @@ impl Mcp {
                 if rows.iter().any(|(existing, _)| *existing == id) {
                     return Ok(Err(fail(
                         "A server with a similar name is already added.",
+                        409,
+                    )));
+                }
+                if operator_has_id {
+                    return Ok(Err(fail(
+                        "A server with a similar name is already configured.",
                         409,
                     )));
                 }

@@ -55,6 +55,10 @@ pub struct ToolTurn<'a> {
     pub history: &'a [Entry],
     /// `body.turnToolboxes` (only a list is read).
     pub turn_toolboxes: &'a JValue,
+    /// `body.webChip` when a boolean (noevia-rs#924): the composer's Web chip for this turn. `None`
+    /// (an older client that does not send it) keeps the #912 reading: ON when `turnToolboxes`
+    /// names the web search box.
+    pub web_chip: Option<bool>,
     /// `body.compactOnly` is truthy.
     pub compact_only: bool,
     /// `allToolboxes()`.
@@ -163,6 +167,25 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
             }
         }
     }
+    match t.web_chip {
+        // Chip ON: the web search box is the turn's, as the #912 client's `turnToolboxes` pick was.
+        Some(true) => {
+            if t.boxes.iter().any(|b| b.id == tools_mode::WEB_SEARCH_BOX)
+                && !selected.iter().any(|s| s == tools_mode::WEB_SEARCH_BOX)
+            {
+                selected.push(tools_mode::WEB_SEARCH_BOX.to_string());
+            }
+        }
+        // noevia-rs#924 (privacy): chip OFF means no public web egress on this turn, so every web box
+        // goes, however it was chosen: the project's or home's saved list, the composer's pick or
+        // Automatic. The one exception is the user's own explicit `@` mention of the box or one of
+        // its tools in this turn's message: that is a deliberate per-turn request, so it stays.
+        Some(false) => selected.retain(|id| {
+            !tools_mode::WEB_EGRESS_BOXES.contains(&id.as_str())
+                || mentioned(t.message, id, t.boxes)
+        }),
+        None => {}
+    }
     // chat.cjs: without the Diary add-on every "diary" entry goes, however often a stored project
     // list names it (noevia#2585; before that core removed only the first).
     if !t.diary_enabled {
@@ -180,6 +203,69 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
             .is_none_or(|b| (t.automatic_ready)(b))
     });
     selected
+}
+
+/// noevia-rs#912/#924: the composer's Web chip is ON for this turn: `body.webChip` when the client
+/// sends it; an older client sends `turnToolboxes: ["web-search"]` only while the chip is ON.
+fn chip_on(t: &ToolTurn<'_>) -> bool {
+    web_chip_on(t.web_chip, t.turn_toolboxes)
+}
+
+/// [`chip_on`] from the body's own fields: `webChip` when a boolean, else whether an older client's
+/// `turnToolboxes` picked the web search box.
+fn web_chip_on(web_chip: Option<bool>, turn_toolboxes: &JValue) -> bool {
+    web_chip.unwrap_or_else(|| {
+        matches!(turn_toolboxes, JValue::Arr(ids)
+            if ids.iter().any(|id| id.as_str() == Some(tools_mode::WEB_SEARCH_BOX)))
+    })
+}
+
+/// noevia-rs#963 (privacy): the web egress boxes ([`tools_mode::WEB_EGRESS_BOXES`]) a turn must not
+/// reach, from its body alone: none while the Web chip is ON ([`chip_on`]'s rule: `webChip`, or an
+/// older client's `turnToolboxes` pick), otherwise every one the message does not `@` mention (the
+/// one exception [`request_toolboxes`] keeps). `offers(box, name)`: box `box` offers tool `name`.
+/// For a turn this front does not prepare itself (it goes to core, which reads no chip), so the
+/// front refuses those boxes' calls while the turn runs.
+pub fn web_egress_off(
+    web_chip: Option<bool>,
+    turn_toolboxes: &JValue,
+    message: &str,
+    offers: &dyn Fn(&str, &str) -> bool,
+) -> Vec<&'static str> {
+    if web_chip_on(web_chip, turn_toolboxes) {
+        return Vec::new();
+    }
+    tools_mode::WEB_EGRESS_BOXES
+        .into_iter()
+        .filter(|id| !mentions(message, id, &|name| offers(id, name)))
+        .collect()
+}
+
+/// The message names box `id`, or one of its tools, as an `@` mention: the web client's
+/// `mentionedTools` (`/(?:^|\s)@([A-Za-z0-9_.-]+)/g`), also accepting the box id itself.
+fn mentioned(message: &str, id: &str, boxes: &[Toolbox]) -> bool {
+    mentions(message, id, &|name| {
+        boxes.iter().any(|b| b.id == id && b.offers(name))
+    })
+}
+
+/// [`mentioned`] with the box's tools as `offers(name)`.
+fn mentions(message: &str, id: &str, offers: &dyn Fn(&str) -> bool) -> bool {
+    let name_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
+    let mut prev_space = true;
+    let mut rest = message;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        if c == '@' && prev_space {
+            let end = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
+            let name = &rest[..end];
+            if !name.is_empty() && (name == id || offers(name)) {
+                return true;
+            }
+        }
+        prev_space = c.is_whitespace();
+    }
+    false
 }
 
 /// The boxes a turn carries before routing.
@@ -221,7 +307,10 @@ pub fn select(t: &ToolTurn<'_>) -> Selection {
     let is_write = |n: &str| t.writes.is_write(n);
     let mut added = Vec::new();
     if automatic_tools && !t.compact_only {
-        let carried = tools_mode::carried_public_boxes(t.history, t.boxes);
+        let mut carried = tools_mode::carried_public_boxes(t.history, t.boxes);
+        if t.local && tools_mode::carried_local_diary(t.history, t.boxes) {
+            carried.push("diary".to_string());
+        }
         let base = request_toolboxes(t, &[]);
         added = tools_mode::automatic_additions(
             t.message,
@@ -232,6 +321,7 @@ pub fn select(t: &ToolTurn<'_>) -> Selection {
                 ready: t.automatic_ready,
                 private_data: t.local,
                 carried: &carried,
+                web_chip: chip_on(t),
             },
         );
     }
@@ -378,15 +468,30 @@ impl From<NameNotText> for Refused {
 /// Step 3: the routed selection resolved for the answering model.
 pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Offer, Refused> {
     let mut routing = routing(t, sel, o.ranked.as_deref());
-    if routing.routed && !sel.added.is_empty() {
+    let mut pinned = sel.added.clone();
+    // chat.cjs (`selectedBoxes.includes('diary') && !pinned.includes('diary') &&
+    // (automaticBoxesFor(message).includes('diary') || (automaticLocal &&
+    // carriedPublicBoxes(...).includes('diary')))`): no Automatic or compact guard, and only the
+    // carry from earlier turns needs a local turn. The pin re-adds a box the selection already
+    // holds after the private strips (`strip_private`, `cloud_ungranted`), so it never offers the
+    // Diary to a route the selection keeps it from. `carried_local_diary` is Node's
+    // `carriedPublicBoxes(...).includes('diary')`.
+    if sel.selected.iter().any(|id| id == "diary")
+        && !pinned.iter().any(|id| id == "diary")
+        && (tools_mode::automatic_boxes_for(t.message).contains(&"diary")
+            || (t.local && tools_mode::carried_local_diary(t.history, t.boxes)))
+    {
+        pinned.push("diary".to_string());
+    }
+    if routing.routed && !pinned.is_empty() {
         let mut all = routing.ids.clone();
         all.extend(
-            sel.added
+            pinned
                 .iter()
                 .filter(|id| !routing.ids.contains(id))
                 .cloned(),
         );
-        let ids = tools_mode::order_with_additions(&all, &sel.added, &HEAD);
+        let ids = tools_mode::order_with_additions(&all, &pinned, &HEAD);
         routing.narrowed = ids.len() < sel.selected.len();
         routing.ids = ids;
     }
@@ -438,10 +543,16 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
             active_tools.push(more);
         }
     }
-    let scope_ids = if routing.narrowed || (!sel.added.is_empty() && routing.routed) {
+    // chat.cjs `scopeIds`: a turn whose boxes Automatic or the composer's chips added names them
+    // (the routed ids when routing ran, else the selection); otherwise only a narrowed route does.
+    let scope_ids = if routing.narrowed {
         Some(&routing.ids)
-    } else if !sel.added.is_empty() {
-        Some(&sel.selected)
+    } else if !sel.added.is_empty() || chip_added(t, sel) {
+        Some(if routing.routed {
+            &routing.ids
+        } else {
+            &sel.selected
+        })
     } else {
         None
     };
@@ -497,6 +608,21 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
     })
 }
 
+/// Whether the composer's chips (`body.turnToolboxes`, or `webChip: true` for the web search box,
+/// #924) added a box [`request_toolboxes`] kept: one of the turn's boxes that neither the
+/// project's list nor Automatic's additions already carried (noevia-web#284).
+fn chip_added(t: &ToolTurn<'_>, sel: &Selection) -> bool {
+    let picked = |id: &str| {
+        (t.web_chip == Some(true) && id == tools_mode::WEB_SEARCH_BOX)
+            || matches!(t.turn_toolboxes, JValue::Arr(chips)
+                if chips.iter().any(|c| c.as_str() == Some(id)))
+    };
+    let base = selected_toolbox_ids(t.project, t.connected);
+    sel.selected
+        .iter()
+        .any(|id| !base.contains(id) && !sel.added.contains(id) && picked(id))
+}
+
 /// `send({ type: 'tools_scope', text, boxes })`.
 fn scope_event(boxes: &[Toolbox], ids: Option<&[String]>) -> JValue {
     let found = |id: &str| boxes.iter().find(|b| b.id == id);
@@ -532,7 +658,35 @@ fn scope_event(boxes: &[Toolbox], ids: Option<&[String]>) -> JValue {
     JValue::Obj(event)
 }
 
+/// noevia-rs#920: the system line of a local turn that carries the Diary (#894) when no Diary tool runs on it.
+/// The client never sends earlier Diary reads back (#1700), so without a read this turn the model has only
+/// its own earlier prose, and a follow-up the tool gate does not force a read for (PB44 r2) was answered with
+/// an invented entry.
+pub const DIARY_GROUNDING: &str = "Diary content may come only from a diary tool result in this turn; if none ran, call one or say you need to look.";
+
+/// The turn's route note with [`DIARY_GROUNDING`] after it when the turn needs it ([`Offer::diary_grounding`])
+/// and no Diary tool runs on it: `gate_tool` is the tool the gate prefetches (its result is in the turn before
+/// the model) or requires (the first round calls it), `None` when it picked none.
+pub fn grounded_route_note(note: String, grounding: bool, gate_tool: Option<&str>) -> String {
+    let on = grounding && !gate_tool.is_some_and(|t| t.starts_with("diary_"));
+    match (on, note.is_empty()) {
+        (false, _) => note,
+        (true, true) => DIARY_GROUNDING.to_string(),
+        (true, false) => format!("{note} {DIARY_GROUNDING}"),
+    }
+}
+
 impl Offer {
+    /// noevia-rs#920: this turn needs [`DIARY_GROUNDING`] unless a Diary tool runs on it: a local turn (never a
+    /// cloud route) that offers the Diary only because a recent turn routed it (`carried_local_diary`), and
+    /// whose own message does not route it.
+    pub fn diary_grounding(&self, t: &ToolTurn<'_>) -> bool {
+        t.local
+            && self.offered.iter().any(|id| id == "diary")
+            && !tools_mode::automatic_boxes_for(t.message).contains(&"diary")
+            && tools_mode::carried_local_diary(t.history, t.boxes)
+    }
+
     /// `routeNotes()`; `gate_none`: the tool gate ran on this request and picked no tool.
     pub fn route_note(&self, t: &ToolTurn<'_>, sel: &Selection, gate_none: bool) -> String {
         let on_server: Vec<String> = t.boxes.iter().map(|b| b.id.clone()).collect();

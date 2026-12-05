@@ -53,7 +53,9 @@ pub static CAPTURE_ROOT: std::sync::LazyLock<&'static str> =
     std::sync::LazyLock::new(|| private_input("M4_FACTORY_CAPTURE_ROOT"));
 pub static PREFLIGHT_ROOT: std::sync::LazyLock<&'static str> =
     std::sync::LazyLock::new(|| private_input("M4_FACTORY_PREFLIGHT_ROOT"));
-pub const JS_GCM_AUTH_FAILURE: &str = "Unsupported state or unable to authenticate data";
+/// core secret-envelope.cjs `OPEN_FAILURE`: no key opens the value (here, a v2 value bound to
+/// another account).
+pub const OPEN_FAILURE: &str = "credential could not be opened";
 pub const STORAGE_EVIDENCE_SQL: &str = "SELECT * FROM storage_connections WHERE user_id=?";
 pub const NOW: i64 = 1_700_000_000_000;
 pub const SCHEMA: &str = include_str!("../../../server-store/tests/fixtures/node-schema.sql");
@@ -1035,13 +1037,14 @@ pub fn assert_view_factory_evidence(case: &Value, node: &Value) -> Result<()> {
     )
 }
 
-/// CORE openJs propagates native decipher.final() without a WASM wrapper.
-/// The installed fixed libnode carries this exact CipherBase::Final error text.
+/// Core opens credentials only through the pinned `secret-envelope` module (noevia-core#237,
+/// sbstndalton/noevia-rs#279: the retired `SECRET_ENVELOPE_IMPL=js` path and its runtime GCM error
+/// text are gone). A value bound to another account is refused with the module's fixed reason.
 /// This strict observation contract rejects all success, null and unknown faults.
-pub fn assert_js_gcm_auth_failure(open: &Value) -> Result<()> {
+pub fn assert_foreign_open_refused(open: &Value) -> Result<()> {
     require(
-        open == &json!({"error":{"name":"Error","code":null,"reason":null,"message":JS_GCM_AUTH_FAILURE}}),
-        "foreign owner lacks exact native JS GCM authentication failure",
+        open == &json!({"error":{"name":"Error","code":"secret_envelope_failed","reason":"unopenable","message":OPEN_FAILURE}}),
+        "foreign owner lacks the exact secret-envelope open refusal",
     )
 }
 

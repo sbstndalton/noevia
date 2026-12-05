@@ -62,8 +62,9 @@ pub trait Rows: Sync {
     /// The facts the re-check reads, as of now.
     fn now(&self, binding: &Binding) -> RowsNow;
     /// The bound row's key as unsealed now (`None`: no key, or it could not be unsealed). Called once per
-    /// request after the re-check passed; the value goes into one request's headers and nowhere else.
-    fn key(&self, provider_id: &str) -> Option<String>;
+    /// request after the re-check passed; the value goes into one request's headers and nowhere else,
+    /// and is wiped when this request's copy is dropped (noevia#2996 review R5).
+    fn key(&self, provider_id: &str) -> Option<zeroize::Zeroizing<String>>;
 }
 
 /// [`Now`], owned. Debug prints the row as its id only (the stored row holds the key).
@@ -91,9 +92,16 @@ impl std::fmt::Debug for RowsNow {
 
 /// One request as it goes out: chat-turn's [`EngineRequest`] with the row's key in its headers. Debug
 /// prints header names only and the address through [`crate::target::printable_url`] (the request type's
-/// own derived Debug would print the bearer).
+/// own derived Debug would print the bearer). The header values are wiped when it drops
+/// (sbstndalton/noevia-rs#843 R-c).
 #[derive(Clone, PartialEq)]
 pub struct Outgoing(EngineRequest);
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        plan::wipe_values(&mut self.0.headers);
+    }
+}
 
 impl Outgoing {
     /// The request, to send. Do not log it: its headers hold the key.
@@ -204,10 +212,15 @@ impl<'a, H: Host, R: Rows> ProviderHost<'a, H, R> {
         let key = self.rows.key(&self.target.provider_id);
         // Only the address and the headers are taken from the plan: the deadline is the executor's own for
         // this call site (`timeout_ms` below), so the plan's call kind does not matter here.
-        let planned = plan::request(&self.target, Call::Round, key.as_deref());
+        let mut planned = plan::request(
+            &self.target,
+            Call::Round,
+            key.as_deref().map(String::as_str),
+        );
         Ok(Outgoing(EngineRequest {
-            url: planned.url,
-            headers: planned.headers,
+            url: std::mem::take(&mut planned.url),
+            // Moved, not copied: the bearer's one buffer is now this request's, wiped on its drop.
+            headers: std::mem::take(&mut planned.headers),
             body: request.body.clone(),
             stream: request.stream,
             // The executor's own deadline for this call site (the title's 8 s included); the plan's is the
@@ -252,6 +265,13 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     }
     fn template_allows_tools(&self, model: &str) -> impl Future<Output = bool> + Send {
         self.inner.template_allows_tools(model)
+    }
+
+    /// #948: the row's engine is not the local one, so its chat template is not known here: the check of a round
+    /// with no tools goes by structure alone.
+    fn tool_call_markers(&self, model: &str) -> impl Future<Output = Vec<String>> + Send {
+        let _ = model;
+        async { Vec::new() }
     }
 
     async fn request(&self, request: &EngineRequest) -> Result<Answer<Self::Body>, String> {
@@ -311,6 +331,19 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     }
     fn tool_policy(&self, name: &str, write: bool) -> String {
         self.inner.tool_policy(name, write)
+    }
+    /// The late-approval recheck (#2952) is the inner host's: without this the trait default (`true`)
+    /// would let a stale approval pass the gate's last check on a provider turn (#3001).
+    fn confirm_call(&self) -> impl Future<Output = bool> + Send {
+        self.inner.confirm_call()
+    }
+    /// #3570's prefetch-answer switch and the turn's `[stages]` line are the inner host's too: the trait
+    /// defaults (`true`, stderr) would override the front's own answer and log on a provider turn (#838).
+    fn answer_from_prefetch(&self) -> bool {
+        self.inner.answer_from_prefetch()
+    }
+    fn stage_log(&self, line: &str) {
+        self.inner.stage_log(line);
     }
     fn write_target(
         &self,

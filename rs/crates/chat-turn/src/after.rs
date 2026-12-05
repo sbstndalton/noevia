@@ -5,7 +5,10 @@
 //! went away, the reply as it stood is appended to the stored transcript after the user message
 //! this turn carried (`transcripts.appendIfLast`, the Rust store); when the store did not take it
 //! (no user message to follow, or a failure), the partial file keeps it, unmarked, as the only
-//! copy. Otherwise the partial is cleared. A chat deleted while the turn ran has its state removed.
+//! copy. A detached turn (noevia-rs#918: its client asked the front to keep the reply) that ran to
+//! its end is appended the same way, as the finished reply, not marked interrupted; one ended by an
+//! explicit Stop (noevia-rs#974) keeps its reply so far marked `stopped`, as the client marks a reply it
+//! stopped itself. Otherwise the partial is cleared. A chat deleted while the turn ran has its state removed.
 
 use js_json::JValue;
 
@@ -32,6 +35,21 @@ pub fn safe_chat_id(raw: &str) -> String {
         .collect()
 }
 
+/// Who keeps the reply when the turn ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Client {
+    /// The client read the turn to its end and saves the reply itself.
+    Stayed,
+    /// The client went away (or stopped the turn): the reply as it stood, marked interrupted.
+    Left,
+    /// The client asked the front to keep the reply (noevia-rs#918): the finished reply when the turn ended on
+    /// `done`, else the reply so far marked interrupted, as for [`Client::Left`].
+    Detached { done: bool },
+    /// The client stopped its kept detached turn (`POST /api/chat/stop`, noevia-rs#974): the reply so far marked
+    /// `stopped`, not interrupted (the shape the web client saves for its own Stop).
+    Stopped,
+}
+
 /// The record and what it saw.
 pub struct Saving {
     pub record: TurnRecord,
@@ -51,14 +69,14 @@ impl Saving {
 
     /// The end of the turn. `chat`: the request's own chat id (`body.chatId` when it is text).
     /// `record`: the turn keeps a record (and so a partial; chat.cjs has none for a compaction).
-    /// `left`: the client went away. `now_ms`: the partial's `savedAt`.
+    /// `client`: who keeps the reply ([`Client`]). `now_ms`: the partial's `savedAt`.
     pub fn finish<K: Keep>(
         &self,
         keep: &K,
         chat: Option<&str>,
         record: bool,
         message: &str,
-        left: bool,
+        client: Client,
         now_ms: i64,
     ) {
         let Some(raw) = chat else { return };
@@ -71,11 +89,18 @@ impl Saving {
             return;
         }
         let mut kept = None;
-        if left {
-            let entry = self
-                .record
-                .partial_entry()
-                .or_else(|| self.record.assistant_entry());
+        if client != Client::Stayed {
+            let entry = match client {
+                Client::Detached { done: true } => self.record.assistant_entry(),
+                Client::Stopped => self
+                    .record
+                    .stopped_entry()
+                    .or_else(|| self.record.assistant_entry()),
+                _ => self
+                    .record
+                    .partial_entry()
+                    .or_else(|| self.record.assistant_entry()),
+            };
             // chat-interrupted-turn.cjs saveInterruptedTurn.
             let outcome = match &entry {
                 _ if id.is_empty() => Ok("no-chat".to_string()),
@@ -109,5 +134,112 @@ mod tests {
     #[test]
     fn safe_ids_keep_only_the_allowed_characters() {
         assert_eq!(safe_chat_id("qa-chat_1/../x y"), "qa-chat_1xy");
+    }
+
+    /// What the end of a turn asked of the store.
+    #[derive(Default)]
+    struct Store {
+        appended: std::cell::RefCell<Vec<JValue>>,
+    }
+
+    impl Keep for Store {
+        fn append_if_last(
+            &self,
+            _chat: &str,
+            _message: &str,
+            entry: &JValue,
+        ) -> Result<String, String> {
+            self.appended.borrow_mut().push(entry.clone());
+            Ok("saved".into())
+        }
+        fn keep_partial(&self, _chat: &str, _file: &JValue) {}
+        fn end_partial(&self, _chat: &str) {}
+        fn tombstoned(&self, _chat: &str) -> bool {
+            false
+        }
+        fn delete_unlisted(&self, _chat: &str) {}
+    }
+
+    fn kept(client: Client, error: bool) -> JValue {
+        let mut saving = Saving::new(TurnRecord::at(1));
+        let delta = JValue::obj([
+            ("type", JValue::from("delta")),
+            ("text", JValue::from("QA partial words")),
+        ]);
+        // A kept detached turn observes its error as a left client's (chat_native.rs `observe`).
+        saving.observe(&delta, false);
+        if error {
+            let e = JValue::obj([
+                ("type", JValue::from("error")),
+                ("text", JValue::from("QA failed")),
+            ]);
+            saving.observe(&e, true);
+        }
+        let store = Store::default();
+        saving.finish(&store, Some("qa-chat"), true, "QA message", client, 1);
+        let appended = store.appended.borrow();
+        assert_eq!(appended.len(), 1, "{client:?}");
+        appended[0].clone()
+    }
+
+    /// noevia-rs#918 review m5: a detached turn that did not end on `done` keeps its reply so far, interrupted; a
+    /// finished one keeps it whole.
+    #[test]
+    fn a_detached_turn_keeps_its_reply_so_far_when_it_did_not_finish() {
+        let failed = kept(Client::Detached { done: false }, true);
+        assert_eq!(failed.get("content").as_str(), Some("QA partial words"));
+        assert_eq!(failed.get("interrupted"), &JValue::Bool(true));
+        let finished = kept(Client::Detached { done: true }, false);
+        assert_eq!(finished.get("content").as_str(), Some("QA partial words"));
+        assert_eq!(finished.get("interrupted"), &JValue::Undefined);
+        let left = kept(Client::Left, false);
+        assert_eq!(left.get("interrupted"), &JValue::Bool(true));
+        assert_eq!(left.get("stopped"), &JValue::Undefined);
+        assert_eq!(failed.get("stopped"), &JValue::Undefined);
+    }
+
+    /// noevia-rs#974: a kept turn ended by `POST /api/chat/stop` keeps its reply so far marked `stopped`, never
+    /// `interrupted`; one whose client only left keeps it interrupted.
+    #[test]
+    fn an_explicit_stop_keeps_the_reply_so_far_as_stopped() {
+        let stopped = kept(Client::Stopped, false);
+        assert_eq!(stopped.get("content").as_str(), Some("QA partial words"));
+        assert_eq!(stopped.get("stopped"), &JValue::Bool(true));
+        assert_eq!(stopped.get("interrupted"), &JValue::Undefined);
+        let left = kept(Client::Left, false);
+        assert_eq!(left.get("content").as_str(), Some("QA partial words"));
+        assert_eq!(left.get("interrupted"), &JValue::Bool(true));
+        assert_eq!(left.get("stopped"), &JValue::Undefined);
+    }
+
+    /// noevia-rs#974: stopped before any answer, the thinking is kept under the Stopped placeholder, as for an
+    /// interrupted reply.
+    #[test]
+    fn an_explicit_stop_before_the_answer_keeps_the_thinking() {
+        let mut saving = Saving::new(TurnRecord::at(1));
+        let thinking = JValue::obj([
+            ("type", JValue::from("reasoning")),
+            ("text", JValue::from("QA thinking")),
+        ]);
+        saving.observe(&thinking, false);
+        let store = Store::default();
+        saving.finish(
+            &store,
+            Some("qa-chat"),
+            true,
+            "QA message",
+            Client::Stopped,
+            1,
+        );
+        let appended = store.appended.borrow();
+        let entry = &appended[0];
+        assert_eq!(entry.get("content").as_str(), Some(""));
+        assert_eq!(
+            entry.get("model").as_str(),
+            Some(crate::record::STOPPED_SENDER)
+        );
+        assert_eq!(entry.get("reasoning").as_str(), Some("QA thinking"));
+        assert_eq!(entry.get("stopped"), &JValue::Bool(true));
+        assert_eq!(entry.get("interrupted"), &JValue::Undefined);
     }
 }

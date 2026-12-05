@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Dialog as SheetPrimitive } from 'radix-ui';
 import { XIcon } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import '../../i18n/common';
+import { useT } from '../../i18n';
 
 // Side sheets (left history on mobile, right inspector on tablet). Bottom sheets use Drawer (Vaul).
 const Sheet = SheetPrimitive.Root;
@@ -9,6 +11,7 @@ const SheetTrigger = SheetPrimitive.Trigger;
 const SheetClose = SheetPrimitive.Close;
 
 function SheetContent({ className, children, side = 'left', ...props }: React.ComponentProps<typeof SheetPrimitive.Content> & { side?: 'left' | 'right' }) {
+  const t = useT();
   return (
     <SheetPrimitive.Portal>
       <SheetPrimitive.Overlay className="fixed inset-0 z-overlay bg-overlay data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
@@ -18,8 +21,8 @@ function SheetContent({ className, children, side = 'left', ...props }: React.Co
           'fixed inset-y-0 z-overlay flex w-4/5 max-w-sm flex-col bg-surface text-fg shadow-overlay duration-sheet ease-snap pt-safe pb-safe',
           'data-[state=open]:animate-in data-[state=closed]:animate-out',
           side === 'left'
-            ? 'left-0 border-r border-border data-[state=open]:slide-in-from-left data-[state=closed]:slide-out-to-left'
-            : 'right-0 border-l border-border data-[state=open]:slide-in-from-right data-[state=closed]:slide-out-to-right',
+            ? 'left-0 data-[state=open]:slide-in-from-left data-[state=closed]:slide-out-to-left'
+            : 'right-0 data-[state=open]:slide-in-from-right data-[state=closed]:slide-out-to-right',
           className,
         )}
         {...props}
@@ -27,7 +30,7 @@ function SheetContent({ className, children, side = 'left', ...props }: React.Co
         {children}
         <SheetPrimitive.Close className="absolute top-3 right-3 rounded-md p-1 text-fg-muted hover:bg-hover hover:text-fg">
           <XIcon className="size-4" />
-          <span className="sr-only">Close</span>
+          <span className="sr-only">{t('common.close')}</span>
         </SheetPrimitive.Close>
       </SheetPrimitive.Content>
     </SheetPrimitive.Portal>

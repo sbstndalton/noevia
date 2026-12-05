@@ -13,8 +13,8 @@ const root = path.join(__dirname, '../..');
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'contracts/folder-import.json'), 'utf8'));
 function load() {
   const exports_ = {};
-  const code = ts.transpileModule(fs.readFileSync(path.join(root, 'src/folder-import.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
-  vm.runInNewContext(code, { exports: exports_, require: (id) => { if (id !== '../contracts/folder-import.json') throw Error(`unexpected require ${id}`); return contract; }, Array, Map, Set, Promise, Uint8Array, globalThis: {}, Object });
+  const code = ts.transpileModule(fs.readFileSync(path.join(root, 'src/shared/folder-import.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
+  vm.runInNewContext(code, { exports: exports_, require: (id) => { if (id !== '../../contracts/folder-import.json') throw Error(`unexpected require ${id}`); return contract; }, Array, Map, Set, Promise, Uint8Array, globalThis: {}, Object });
   return exports_;
 }
 const realm = load();
@@ -74,23 +74,12 @@ test('#1805: Sources shows the path inside the folder, so same-named files diffe
   assert.equal(show({ name: 'a/readme.md', source: null }), 'a/readme.md', 'without storage the name is the relative path');
 });
 
-test('#1805: ProjectView offers a labelled "Add folder" directory input and drop target, and announces the result once', () => {
-  const view = fs.readFileSync(path.join(root, 'src/components/ProjectView.tsx'), 'utf8');
-  assert.match(view, /setAttribute\('webkitdirectory', ''\)/);
-  assert.match(view, /aria-label=\{t\('projects\.folder\.inputLabel'\)\}/);
-  assert.match(view, /t\('projects\.folder\.add'\)/);
-  assert.match(view, /onDrop=\{onSourcesDrop\}/);
-  assert.match(view, /webkitGetAsEntry/);
-  assert.match(view, /role="status">\{folderAnnouncement\}/);
-  assert.match(view, /aria-live=\{folderMode \? 'off' : 'polite'\}/, 'per-file rows stay quiet during a folder import');
-});
-
 test('#1805: every folder-import string exists in all nine catalogues', () => {
-  const english = fs.readFileSync(path.join(root, 'src/i18n/en-GB.ts'), 'utf8');
+  const english = fs.readFileSync(path.join(root, 'src/shared/i18n/en-GB.ts'), 'utf8');
   const keys = [...english.matchAll(/'(projects\.folder\.[A-Za-z.]+)'/g)].map((m) => m[1]);
   assert.equal(keys.length, 28, `found ${keys.length}`);
   for (const locale of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
-    const text = fs.readFileSync(path.join(root, `src/i18n/${locale}.ts`), 'utf8');
+    const text = fs.readFileSync(path.join(root, `src/shared/i18n/${locale}.ts`), 'utf8');
     for (const key of keys) assert.ok(text.includes(`'${key}'`), `${locale} has ${key}`);
   }
 });

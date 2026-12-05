@@ -90,7 +90,24 @@ never removes those.
 the old one may still hold the GPU. The router reports the leftover names in `stuck_containers`
 and keeps the GPU lock. Every later swap first tries to remove them again. A process group with
 a member that is still alive 10 s after SIGKILL blocks starts in the same way
-(`stuck_process_groups`). An unload that leaves either behind answers 503.
+(`stuck_process_groups`). Such a group is identified by its members' pids and start times, so it
+stops blocking once those processes are gone, even if an unrelated group later reuses its pgid.
+An unload that leaves either behind answers 503.
+
+**A SIGKILLed router's backend is stopped by the next router.** Each backend's process group and
+its leader's start time are recorded in `<logdir>/router-backends.json` until the group is gone.
+On start-up, before any backend starts, the router stops (SIGTERM, then SIGKILL after the model's
+`stop_timeout`) each recorded group whose leader still runs with the recorded start time, and
+logs a `reaped` event. A recorded group whose leader is gone but which still has members is never
+signalled: it is kept in `stuck_process_groups` until those processes exit. Needs `/proc`. Each
+record names the boot it was made in (`/proc/sys/kernel/random/boot_id`): a record of another boot
+is dropped, never acted on. If the group's members cannot be listed when the stop begins, nothing
+is signalled and the group is kept as stuck.
+
+**One router per logdir.** A router holds an exclusive flock on `<logdir>/router-backends.lock`
+for its lifetime. A second router started with the same logdir exits at once with an error
+("another noevia-router is running with logdir ..."), before it listens, so it cannot stop the
+first router's live backend as an orphan. The lock goes when the router exits, SIGKILL included.
 
 If docker itself cannot be asked (no daemon, no permission), a container counts as present, not
 gone. A model with `containers` then refuses to start until docker answers.

@@ -74,12 +74,17 @@ fn fetch_failed(abort: Option<&Abort>) -> Fail {
 const APPLY_RECOVERY_REASON: &str =
     "Chat is paused while noevia restores the presets an interrupted change left behind.";
 
-fn coverage_error() -> Fail {
+/// #2356: a hold the memory watchdog preempted says so, and the run ends with that error.
+fn coverage_error(hold: Option<&Hold>) -> Fail {
+    let message = match hold.filter(|h| h.preempted()) {
+        Some(h) => h.coverage_error(),
+        None => "The maintenance lease was ended by the lease authority, so this work stopped before changing anything else.".into(),
+    };
     Fail {
         coverage_lost: true,
         status: Some(503),
         code: Some("maintenanceCoverageLost".into()),
-        ..Fail::new("The maintenance lease was ended by the lease authority, so this work stopped before changing anything else.")
+        ..Fail::new(message)
     }
 }
 
@@ -233,7 +238,9 @@ impl FrontDeps {
     pub(crate) async fn restore_apply(&self, key: &str) -> Option<bool> {
         let (revision, before) = self.apply_restores.lock().ok()?.get(key).cloned()?;
         let restored = async {
-            if snapshot_of(&self.maint).1 == revision {
+            // #2794: an unreadable models.ini is not "someone else changed it": report not restored
+            // so the repair is retried.
+            if read_revision_of(&self.maint).ok()? == revision {
                 let candidate = JValue::obj([
                     ("baseRevision", JValue::from(revision.as_str())),
                     ("text", JValue::from(before.as_str())),
@@ -371,7 +378,7 @@ async fn hold_lost(hold: Option<&Arc<Hold>>) {
 /// runner's 600 s load and 180 s smoke steps on any Node-lease hold (TTL 180 s).
 fn covered(current: &Current, step: Duration) -> Result<(), Fail> {
     match current.get() {
-        Some(hold) if !hold.covers(step) => Err(coverage_error()),
+        Some(hold) if !hold.covers(step) => Err(coverage_error(Some(&hold))),
         _ => Ok(()),
     }
 }
@@ -425,6 +432,16 @@ fn presets_get_of(maint: &Maint, model: &str) -> JValue {
 }
 
 /// `presets.snapshot()`: `(text, revision)`.
+/// models.ini's revision (empty when this host has no store); `Err` when the file cannot be read (#2794).
+fn read_revision_of(maint: &Maint) -> Result<String, ()> {
+    match maint.ini.as_ref() {
+        None => Ok(String::new()),
+        Some(ini) => blocking(|| ini.snapshot())
+            .map(|s| s.revision)
+            .map_err(|_| ()),
+    }
+}
+
 fn snapshot_of(maint: &Maint) -> (String, String) {
     match maint
         .ini
@@ -448,6 +465,14 @@ async fn commit_of(
         .clone()
         .ok_or_else(|| Fail::new("Native preset editing; configure LLAMACPP_PRESET_PATH"))?;
     covered(current, Duration::ZERO)?;
+    // #2356: the write itself is fenced on the hold, so a preemption after the check writes nothing:
+    // the web writer checks again right before its rename, and the model-loader refuses a write
+    // whose fence the preemption raised (noevia-rs#862).
+    let hold = current.get();
+    let fence: super::ini::WriteAllowed = match hold.as_ref() {
+        Some(h) => h.write_fence(),
+        None => Arc::new(|| true),
+    };
     let c = super::ini::Candidate {
         base_revision: candidate
             .get("baseRevision")
@@ -457,10 +482,18 @@ async fn commit_of(
         text: candidate.get("text").as_str().unwrap_or("").to_owned(),
         before: snapshot_of(maint).0,
     };
-    ini.commit_reconciled(&c, backup).await.map_err(|e| Fail {
-        status: Some(e.status),
-        ..Fail::new(e.message)
-    })
+    ini.commit_reconciled_if(&c, backup, Arc::clone(&fence))
+        .await
+        .map_err(|e| {
+            if fence() {
+                Fail {
+                    status: Some(e.status),
+                    ..Fail::new(e.message)
+                }
+            } else {
+                coverage_error(hold.as_deref())
+            }
+        })
 }
 
 impl FrontEngine {
@@ -533,7 +566,7 @@ impl FrontEngine {
             biased;
             r = send => r,
             () = aborted => return Err(fetch_failed(abort)),
-            () = lost => return Err(coverage_error()),
+            () = lost => return Err(coverage_error(hold.as_deref())),
         };
         match reply {
             Ok(r) => Ok(reply_j(&r)),
@@ -576,12 +609,12 @@ impl super::autotune_context::Body for FrontBody {
             .as_ref()
             .is_some_and(|h| !h.covers(Duration::ZERO))
         {
-            return Err(coverage_error());
+            return Err(coverage_error(self.hold.as_deref()));
         }
         tokio::select! {
             biased;
             () = self.abort.wait() => Err(fetch_failed(Some(&self.abort))),
-            () = hold_lost(self.hold.as_ref()) => Err(coverage_error()),
+            () = hold_lost(self.hold.as_ref()) => Err(coverage_error(self.hold.as_deref())),
             chunk = response.chunk() => match chunk {
                 Ok(Some(bytes)) => Ok(Some(bytes.to_vec())),
                 Ok(None) => Ok(None),
@@ -619,7 +652,7 @@ impl super::autotune_context::Engine for FrontEngine {
         let response = tokio::select! {
             biased;
             () = abort.wait() => return Err(fetch_failed(Some(&abort))),
-            () = hold_lost(hold.as_ref()) => return Err(coverage_error()),
+            () = hold_lost(hold.as_ref()) => return Err(coverage_error(hold.as_deref())),
             r = sent => r.map_err(|_| fetch_failed(Some(&abort)))?,
         };
         let status = response.status().as_u16();
@@ -789,16 +822,16 @@ impl Deps for FrontDeps {
         let (status, error) = match reply {
             // Not written (the hold stopped covering the write after the check above): Node's
             // coverage error, with nothing of this write to restore.
-            Err(None) => return Err(coverage_error()),
+            Err(None) => return Err(coverage_error(Some(&hold))),
             Err(Some((revision, before))) => {
                 let key = format!("apply:{revision}");
                 if let Ok(mut owed) = self.apply_restores.lock() {
                     owed.entry(key.clone()).or_insert((revision, before));
                 }
                 self.require_recovery(&key, APPLY_RECOVERY_REASON);
-                return Err(coverage_error());
+                return Err(coverage_error(Some(&hold)));
             }
-            Ok(_) if !hold.covers(Duration::ZERO) => return Err(coverage_error()),
+            Ok(_) if !hold.covers(Duration::ZERO) => return Err(coverage_error(Some(&hold))),
             Ok(reply) => reply,
         };
         let mut out = JValue::obj([
@@ -1028,7 +1061,7 @@ impl Deps for FrontDeps {
             // A re-read the hold can no longer cover is the coverage loss (Node's routerReload
             // throws coverageLost from its covered request), not the router's refusal.
             if !hold.may_start(super::reload::RELOAD_LIMIT) {
-                return Err(coverage_error());
+                return Err(coverage_error(Some(&hold)));
             }
             match self.maint.router_reload_reply(router, &hold).await {
                 Some(r) => Ok(reply_j(&r)),
@@ -1050,6 +1083,13 @@ impl Deps for FrontDeps {
     async fn on_result(&self, model: &str, result: &JValue) -> Result<(), Fail> {
         // llamacpp-manager.cjs onResult: context capacity, throughput and (when drafting) MTP
         // acceptance, each filed under the live configuration.
+        // #2356: results are filed only under the hold that measured them (a preempted run files none).
+        self.covered_for(Duration::ZERO)?;
+        let hold = self.current.get();
+        let fence: super::ini::WriteAllowed = match hold.as_ref() {
+            Some(h) => h.write_fence(),
+            None => Arc::new(|| true),
+        };
         let slots = {
             let n = self
                 .presets_get(model)
@@ -1115,9 +1155,12 @@ impl Deps for FrontDeps {
                 ("limitations", JValue::Arr(limitations.clone())),
             ]);
             self.maint
-                .record_evidence(model, &record)
+                .record_evidence_if(model, &record, Arc::clone(&fence))
                 .await
                 .map_err(|_| Fail::new("Evidence could not be recorded."))?;
+            if !fence() {
+                return Err(coverage_error(hold.as_deref()));
+            }
         }
         Ok(())
     }

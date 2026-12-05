@@ -1,0 +1,50 @@
+// The grep gate for deleting the classic screen: no string in src/v2 points a person at a classic address or says
+// "classic" to them. v2's own "Open Noevia" buttons on the /device page point at "/" and are the one allowed link
+// (the server serves v2 there once classic is gone).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const V2 = path.resolve(__dirname, '../../src/v2');
+
+function walk(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walk(full, out);
+    else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full);
+  }
+  return out;
+}
+
+/** The code of a file without its comments, so a comment that explains "the same as classic" does not count. */
+function code(text) {
+  return text.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((line) => line.replace(/(^|[^:'"`])\/\/.*$/, '$1')).join('\n');
+}
+
+const files = walk(V2).map((file) => ({ rel: path.relative(V2, file), text: code(fs.readFileSync(file, 'utf8')) }));
+
+const FORBIDDEN = [
+  [/href=\{?["'`]\/models/, 'a link to /models'],
+  [/href=\{?["'`]\/settings/, 'a link to a classic /settings page'],
+  [/(?:location\.(?:href|assign|replace)\s*(?:=|\())\s*["'`]\/(?:models|settings|\?|["'`])/, 'a jump to a classic page'],
+  [/ui=classic/, 'the classic switch'],
+  [/["'`>][^"'`<\n]*\b[Cc]lassic\b[^"'`<\n]*["'`<]/, 'the word classic in text a person reads'],
+];
+
+test('the scan sees v2', () => {
+  assert.ok(files.length > 100);
+});
+
+for (const [pattern, what] of FORBIDDEN) {
+  test(`src/v2 holds no ${what}`, () => {
+    const hits = files.filter((f) => pattern.test(f.text)).map((f) => f.rel);
+    assert.deepEqual(hits, []);
+  });
+}
+
+test('the only href="/" in v2 is the Open Noevia button of the device approval page', () => {
+  const hits = files.filter((f) => /href=["'{`]+\/["'}`]/.test(f.text)).map((f) => f.rel);
+  assert.deepEqual(hits, ['shell/DeviceApprovalPage.tsx']);
+});

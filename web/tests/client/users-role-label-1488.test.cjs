@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // #1488: Settings > Users shows the raw English role keys ("admin", "member") in the translated
 // locales. The row now words the role with the same catalogue keys the Account page uses
 // (profile.admin / profile.member), so the two pages agree in every locale. The list is effect-gated
@@ -11,7 +12,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 const SRC = path.join(__dirname, '../../src');
-const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
+const read = (rel) => fs.readFileSync(srcPath(rel), 'utf8');
 
 function loadCatalogue(file) {
   const code = ts.transpileModule(read(file), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -19,14 +20,6 @@ function loadCatalogue(file) {
   vm.runInNewContext(code, { exports: exports_, require: () => ({}) });
   return exports_;
 }
-
-test('#1488 the Users row words the role through the profile catalogue, never the raw key', () => {
-  const src = read('components/SettingsView.tsx');
-  const row = src.match(/<span className="model-quant">@\{u\.username\}[^\n]*/);
-  assert.ok(row, 'the Users row is present');
-  assert.doesNotMatch(row[0], /\{u\.role\}/, 'the raw role key is not rendered');
-  assert.match(row[0], /u\.role === 'admin' \? t\('profile\.admin'\) : t\('profile\.member'\)/);
-});
 
 test('#1488 every locale words both roles, never with the raw key, and the same way as the Account page', () => {
   // profile.* lives in the Settings segment (settings/<locale>.ts), registered with the base catalogue.

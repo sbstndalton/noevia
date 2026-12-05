@@ -122,7 +122,7 @@ async fn usage_auth_admin_tenant_methods_and_omission() {
     assert_eq!(s, 200);
     assert_eq!(a["allTime"]["input"], 33.0);
     assert_eq!(a["aggregate"]["accounts"], 2);
-    assert_eq!(call(addr, "HEAD", "/api/usage", admin, "").await.0, 405);
+    assert_eq!(call(addr, "HEAD", "/api/usage", admin, "").await.0, 200); // #2398: HEAD is GET's (tests/head_mirrors_get.rs)
     assert_eq!(call(addr, "POST", "/api/usage", admin, "").await.0, 403);
     assert_eq!(
         call(

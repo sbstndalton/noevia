@@ -174,7 +174,6 @@ async fn decision_settings_gate_save_reset_machine_and_restart() {
     assert_eq!(call(addr, "PUT", P, ADMIN, "", b"{}").await.0, 403);
     for (m, p) in [
         ("POST", P),
-        ("HEAD", P),
         ("PATCH", P),
         ("GET", T),
         ("PUT", T),
@@ -182,9 +181,7 @@ async fn decision_settings_gate_save_reset_machine_and_restart() {
     ] {
         let (s, b) = call(addr, m, p, ADMIN, &csrf, b"").await;
         assert_eq!(s, 405, "{m} {p}");
-        if m != "HEAD" {
-            assert_eq!(b, r#"{"error":"method not allowed"}"#);
-        }
+        assert_eq!(b, r#"{"error":"method not allowed"}"#);
     }
 
     // The deployment's URL until an administrator saves one.

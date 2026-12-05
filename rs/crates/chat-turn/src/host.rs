@@ -187,6 +187,13 @@ pub trait Host: Sync {
     /// Whether the engine's chat template for `model` can take tools (chat-template-caps toolsGate);
     /// an unknown answer is yes.
     fn template_allows_tools(&self, model: &str) -> impl Future<Output = bool> + Send;
+    /// #948: the tool-call markers of the engine's chat template for `model` (chat-template-caps
+    /// `markup::tool_call_markers`), for the check of a round that offers no tools. Empty when unknown (the
+    /// default): the check then goes by structure alone.
+    fn tool_call_markers(&self, model: &str) -> impl Future<Output = Vec<String>> + Send {
+        let _ = model;
+        async { Vec::new() }
+    }
 
     /// One engine request: its answer, or the error it failed with before any answer (its deadline
     /// passing included). Dropping a body cancels it.
@@ -274,10 +281,28 @@ pub trait Host: Sync {
     fn confirm_call(&self) -> impl Future<Output = bool> + Send {
         async { true }
     }
+    /// #3570: whether a turn whose gate prefetch gave a usable result answers from it with no model-chosen
+    /// tool round, and one that gave nothing or failed gets at most one. On by default; a host turns it off
+    /// to get the earlier rounds (up to three) back.
+    fn answer_from_prefetch(&self) -> bool {
+        true
+    }
+    /// #3570: the turn's one timing line (`[stages] ...`, stage names and milliseconds only), when it ends.
+    /// The default writes it to stderr with the server's other `[...]` lines.
+    fn stage_log(&self, line: &str) {
+        eprintln!("{line}");
+    }
     /// Ends the chat's "Allow for this chat" grant (Node's `revokeChatGrant`), before the turn goes on.
     fn revoke_grant(&self, chat_id: Option<&str>) -> impl Future<Output = ()> + Send;
     /// One audit line for the signed-in user (`authService.audit(event, user, user, details)`).
     fn audit(&self, event: &str, details: &JValue);
+    /// #844: a tool result held from the cloud (chat.cjs `holdForCloud`): routing-modes' codes-only log entry
+    /// (`{mode, route, reason, flag}`) and the console line, in that order. Codes only (P03); a failure is ignored.
+    /// The default writes the line to stderr with the server's other `[...]` lines.
+    fn routing_held(&self, entry: &JValue, line: &str) {
+        let _ = entry;
+        eprintln!("{line}");
+    }
     /// Runs one call (and redeems its grant first, when it carries one).
     fn execute_tool(&self, run: &ToolRun) -> impl Future<Output = Ran> + Send;
 

@@ -189,8 +189,9 @@ class Retriever:
             out[row["content_hash"]] = (row["id"], has_vector)
         return out
 
-    def prepare_reindex(self, file_name: str, month_text: Optional[str]) -> "ReindexPlan":
-        """Parse one document and embed its new/changed chunks — no write lock.
+    def prepare_reindex(self, file_name: str, month_text: Optional[str], embed: bool = True) -> Optional["ReindexPlan"]:
+        """Parse one document and embed its new/changed chunks — no write lock. With embed=False,
+        None when a chunk would need a new embedding (the caller embeds it in a later pass).
 
         Embedding can take minutes against a slow or cold embed server. The
         index database is shared with the write-ahead journal, so nothing here
@@ -199,6 +200,13 @@ class Retriever:
         the result in one short transaction.
         """
         rows = self._parse_chunks(month_text)
+        if not rows and month_text and month_text.strip():
+            from .corpus_store import parse_editor_filename
+            editor_day = parse_editor_filename(Path(file_name).name)
+            if editor_day is not None:
+                body = month_text.strip()
+                chunk_text = f"[{editor_day.isoformat()}] {body}"
+                rows = [(editor_day.isoformat(), "Entry", chunk_text, self._hash(chunk_text))]
         target, slot = self._active_slot()
         with self._lock:
             indexed = self._indexed(file_name, target)
@@ -209,6 +217,8 @@ class Retriever:
             for _, _, chunk_text, h in rows:
                 if h in embeddings or (h in indexed and indexed[h][1]):
                     continue
+                if not embed:
+                    return None
                 emb = self._embed_one(chunk_text, target, "document")
                 if emb is not None and dim is None:
                     dim = len(emb)  # the first vector fixes a new slot's width

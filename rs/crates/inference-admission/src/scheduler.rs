@@ -1149,7 +1149,10 @@ impl Scheduler {
 
     /// [`Scheduler::admin_unload`] for a request that may (`hold_key`, the hold it names) carry the maintenance hold.
     /// While a hold is held, an unload without it is refused [`Refusal::EngineBusy`] unless it is
-    /// an admin force (the memory watchdog's last resort).
+    /// an admin force (the memory watchdog's last resort). During a preset reload only an admin
+    /// force passes (sbstndalton/noevia#2133): a reload loads models, the moment memory runs
+    /// short, so the last resort must not wait it out. It leaves the reload's maintenance state
+    /// as it is, so nothing new is admitted until the reload ends.
     pub fn admin_unload_by(
         &mut self,
         now: u64,
@@ -1175,7 +1178,13 @@ impl Scheduler {
             return Err(Refusal::EngineUnavailable);
         }
         let same = self.switch_model() == Some(model);
-        if self.in_maintenance() || (self.switching() && !(same && force)) {
+        let reloading = self.in_maintenance();
+        let refused = if reloading {
+            !force
+        } else {
+            self.switching() && !(same && force)
+        };
+        if refused {
             self.counters.unloads_refused += 1;
             self.reject_count(Refusal::EngineBusy);
             return Err(Refusal::EngineBusy);
@@ -1196,7 +1205,7 @@ impl Scheduler {
                     .as_ref()
                     .and_then(|l| l.status_of(model))
                     .is_some_and(|s| s.resident()));
-        if !same && holds_slot {
+        if !same && holds_slot && !reloading {
             self.switch_epoch = self.epoch;
             self.switch = Switch::Unloading {
                 model: model.to_owned(),

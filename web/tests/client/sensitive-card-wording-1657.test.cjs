@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // #1657: since noevia-core#88 (#1646), "Send to cloud" on the sensitive card also lets that one reply use
 // private-data tools (project files, Drive, Nextcloud) on the cloud model. The card now says so in one plain
 // sentence under the question. The two buttons keep their behaviour and wording.
@@ -8,7 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '../..');
-const read = (rel) => fs.readFileSync(path.join(ROOT, 'src', rel), 'utf8');
+const read = (rel) => fs.readFileSync(srcPath(rel), 'utf8');
 const SENTENCE = 'Sending to the cloud also lets this reply read your project files and connected storage.';
 const FLAGS = ['diary', 'secret', 'iban', 'card', 'health', 'router', 'unavailable'];
 
@@ -42,42 +43,6 @@ test('#1657 the sentence is one plain sentence about the cloud reading project f
   assert.doesNotMatch(SENTENCE, /Nextcloud|Drive|flag|tool|route/i, 'no product or internal jargon in the card');
 });
 
-test('#1657 the pending card renders the sentence under the question, before the buttons, for every flag', async () => {
-  await withSsr(async (server) => {
-    const React = require('react');
-    const { renderToStaticMarkup } = require('react-dom/server');
-    const { RoutePendingCard } = await server.ssrLoadModule('/src/components/RouteControls.tsx');
-    for (const flag of FLAGS) {
-      const html = renderToStaticMarkup(React.createElement(RoutePendingCard, { flag, onDecide() {} }));
-      const question = html.indexOf('This looks sensitive (');
-      const detail = html.indexOf(`data-testid="route-pending-detail">${SENTENCE}</p>`);
-      const sendCloud = html.indexOf('>Send to cloud</button>');
-      assert.ok(question > -1, `${flag}: the question is shown`);
-      assert.ok(detail > question, `${flag}: the sentence comes after the question`);
-      assert.ok(sendCloud > detail, `${flag}: the sentence comes before the buttons`);
-    }
-  });
-});
-
-test('#1657 the buttons keep their labels and their choices, and the card still has exactly two of them', async () => {
-  await withSsr(async (server) => {
-    const React = require('react');
-    const { renderToStaticMarkup } = require('react-dom/server');
-    const { RoutePendingCard } = await server.ssrLoadModule('/src/components/RouteControls.tsx');
-    const html = renderToStaticMarkup(React.createElement(RoutePendingCard, { flag: 'secret', onDecide() {} }));
-    assert.match(html, />Send to cloud<\/button>/);
-    assert.match(html, />Keep local<\/button>/);
-    assert.equal(html.split('<button').length - 1, 2, 'two decision buttons');
-  });
-});
-
-test('#1657 the card reads the new key through t() and leaves the button handlers as they were', () => {
-  const controls = read('components/RouteControls.tsx');
-  assert.match(controls, /t\('chat\.routing\.pendingDetail'\)/);
-  assert.match(controls, /onClick=\{\(\) => onDecide\('cloud', remember\)\}/);
-  assert.match(controls, /onClick=\{\(\) => onDecide\('local', remember\)\}/);
-});
-
 test('#1657 every locale with the pending card also has a translated detail sentence', () => {
   const textFor = (locale, key) => {
     const m = read(`i18n/${locale}.ts`).match(new RegExp(`'${key.replace(/\./g, '\\.')}': "([^"]+)"`));
@@ -85,7 +50,7 @@ test('#1657 every locale with the pending card also has a translated detail sent
   };
   const english = textFor('en-GB', 'chat.routing.pendingDetail');
   assert.equal(english, SENTENCE, 'the English sentence matches the card');
-  const locales = fs.readdirSync(path.join(ROOT, 'src/i18n')).filter((f) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(f)).map((f) => f.replace(/\.ts$/, ''));
+  const locales = fs.readdirSync(path.join(ROOT, 'src/shared/i18n')).filter((f) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(f)).map((f) => f.replace(/\.ts$/, ''));
   let checked = 0;
   for (const locale of locales) {
     if (!textFor(locale, 'chat.routing.pending')) continue;

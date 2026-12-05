@@ -92,12 +92,11 @@ fn preflight() -> topology::Result<()> {
         .env("HOME", root)
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
-        .env("SECRET_ENVELOPE_IMPL", "js")
         .args(["--no-warnings", "-e", PREFLIGHT]);
     topology::put(
         &root.join("command.json"),
         &topology::json_bytes(
-            &json!({"program":topology::NODE,"args":["--no-warnings","-e",PREFLIGHT],"cwd":*topology::ROOT,"env":{"PATH":"/usr/bin:/bin","HOME":root,"LC_ALL":"C","TZ":"UTC","SECRET_ENVELOPE_IMPL":"js"},"node_sha256":*topology::NODE_SHA,"manifest_sha256":*topology::APPROVED_MANIFEST_SHA}),
+            &json!({"program":topology::NODE,"args":["--no-warnings","-e",PREFLIGHT],"cwd":*topology::ROOT,"env":{"PATH":"/usr/bin:/bin","HOME":root,"LC_ALL":"C","TZ":"UTC"},"node_sha256":*topology::NODE_SHA,"manifest_sha256":*topology::APPROVED_MANIFEST_SHA}),
             65536,
         )?,
     )?;
@@ -285,12 +284,11 @@ fn run() -> topology::Result<()> {
             .env("HOME", root)
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
-            .env("SECRET_ENVELOPE_IMPL", "js")
             .args(["--no-warnings", "qualification-adapter.cjs"]);
         topology::put(
             &root.join(format!("command-{shard_index:02}.json")),
             &topology::json_bytes(
-                &json!({"program":topology::NODE,"args":["--no-warnings","qualification-adapter.cjs"],"cwd":*topology::ROOT,"env":{"PATH":"/usr/bin:/bin","HOME":root,"LC_ALL":"C","TZ":"UTC","SECRET_ENVELOPE_IMPL":"js"},"input_sha256":topology::hash(&input),"node_sha256":*topology::NODE_SHA,"adapter_sha256":topology::hash(FACTORY_ADAPTER.as_bytes())}),
+                &json!({"program":topology::NODE,"args":["--no-warnings","qualification-adapter.cjs"],"cwd":*topology::ROOT,"env":{"PATH":"/usr/bin:/bin","HOME":root,"LC_ALL":"C","TZ":"UTC"},"input_sha256":topology::hash(&input),"node_sha256":*topology::NODE_SHA,"adapter_sha256":topology::hash(FACTORY_ADAPTER.as_bytes())}),
                 65536,
             )?,
         )?;
@@ -881,7 +879,7 @@ fn qualify_sql_delta(case: &serde_json::Value, node: &serde_json::Value) -> topo
                 "explicit empty-owner unbound Node difference",
             )?;
         } else {
-            topology::assert_js_gcm_auth_failure(
+            topology::assert_foreign_open_refused(
                 node.get("foreignOpen").ok_or("foreign open evidence")?,
             )?;
             topology::require(

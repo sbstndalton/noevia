@@ -4,7 +4,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), ts = require('typescript');
 
-const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/space-page-search.ts'), 'utf8'),
+const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/space-page-search.ts'), 'utf8'),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const mod = {};
 new Function('exports', 'require', code)(mod, (m) => { if (m === './spaces-api') return { listSpaces() {}, listPages() {} }; throw new Error('unexpected import ' + m); });
@@ -56,7 +56,7 @@ test('a failed Space list is not kept: the next query asks again', async () => {
   await new Promise((r) => setImmediate(r));
   const result = await session.search('qa');
   assert.equal(n, 2);
-  assert.deepEqual(result, { hits: [], incomplete: false });
+  assert.deepEqual(result, { hits: [], spaces: [{ spaceId: 's0', name: 'QA space 0' }], incomplete: false });
   assert.equal(calls.pages.length, 1);
 });
 

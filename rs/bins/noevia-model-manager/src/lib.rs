@@ -28,6 +28,7 @@ pub mod downloads;
 #[cfg(feature = "native-draft-heads")]
 pub mod draft_heads;
 pub mod embedding;
+pub mod engine_facts;
 pub mod healthcheck;
 pub mod host;
 #[cfg(feature = "native-check-updates")]
@@ -670,6 +671,31 @@ pub enum SectionWrite {
     Rename(String),
     SafeDefaults(String),
     ModelsIni,
+}
+
+/// noevia-rs#862: `POST /api/v1/models-ini/fence`, the web front's models.ini write fence.
+#[cfg(feature = "native-section-writes")]
+pub fn models_ini_fence_route(method: &Method, path: &str) -> bool {
+    *method == Method::POST && path == "/api/v1/models-ini/fence"
+}
+
+/// noevia-rs#862: raises the web front's write fence ([`section_writes::SectionWrites::raise_fence`])
+/// under the writers' lock, so a models.ini write already under way finishes first.
+#[cfg(feature = "native-section-writes")]
+async fn native_models_ini_fence(
+    writes: Arc<section_writes::SectionWrites>,
+    req: Request,
+) -> Response {
+    let body = match fastapi_dict_body(req).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let fence = match section_writes::fence_body(&body) {
+        Ok(fence) => fence,
+        Err(outcome) => return section_outcome(outcome),
+    };
+    let _guard = writes.lock().await;
+    section_outcome(writes.raise_fence(fence))
 }
 
 /// The native models.ini writers: exact paths and methods only; a name segment is
@@ -1464,6 +1490,9 @@ async fn dispatch(state: Arc<StateData>, req: Request) -> Response {
     }
     #[cfg(feature = "native-section-writes")]
     if let Some(writes) = state.section_writes.clone() {
+        if models_ini_fence_route(req.method(), path) {
+            return native_models_ini_fence(writes, req).await;
+        }
         if let Some(route) = section_write_route(req.method(), path) {
             return native_section_write(&state, writes, route, req).await;
         }
@@ -1910,9 +1939,12 @@ async fn native_section_write(
                     _ => Outcome::Failed,
                 },
                 SectionWrite::ModelsIni => match (body.as_ref(), ini) {
-                    (Some(body), Some((text, backup))) => {
-                        writes.replace_models_ini(&text, body.get("baseRevision"), backup)
-                    }
+                    (Some(body), Some((text, backup, fence))) => writes.replace_models_ini(
+                        &text,
+                        body.get("baseRevision"),
+                        backup,
+                        fence.as_ref(),
+                    ),
                     _ => Outcome::Failed,
                 },
                 SectionWrite::Rename(old) => match (body.as_ref(), new) {

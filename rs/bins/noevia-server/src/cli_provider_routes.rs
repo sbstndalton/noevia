@@ -1,0 +1,761 @@
+//! `/api/cli-providers/*` (subscription sign-in slice 1; contract
+//! `agents/plans/2026-12-04-cli-runner-contract.md`, behind `cliSignIn`): each account's own sign-in
+//! to the official CLIs, relayed to the CLI runner (`bins/cli-runner`) over its Unix socket.
+//!
+//! - Order of checks (contract §1): the session gate (401; 403 for a bad Origin or CSRF token on
+//!   POST and DELETE), then `cliSignIn` off is 404 for every method, then an unknown cli, path or
+//!   login id is 404, then a method the path does not take is 405. A login id that is another
+//!   account's is 404 from the runner, never 403.
+//! - The account comes only from the session. Every runner request carries a capability
+//!   `{userId, op, cli, exp}` signed with the key the runner made at its start (`cap.key`, readable by
+//!   this process only); the runner takes the account from that and nothing else.
+//! - Members and administrators alike reach only their own sign-in. There is no account parameter.
+//! - The email is masked here (`server_chatgpt_status::mask_email`) before it leaves the server.
+//! - Error bodies never carry tokens, home paths, CLI stderr or a sign-in URL.
+//! - The sign-in terminal is SSE down (`GET …/login/{id}/events`) and gated POSTs up
+//!   (`input`, `resize`, `cancel`); PTY bytes are relayed, never logged or kept here.
+
+use crate::{identity, reply, App};
+use axum::body::Body;
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use axum::response::IntoResponse;
+use cli_runner_proto::{
+    Answer, Capability, Cli, Event, ExitReason, Facts, Op, Refusal, Request as RunnerRequest,
+    MAX_INPUT_BYTES,
+};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+pub const PREFIX: &str = "/api/cli-providers";
+/// The runner's answer limit (contract §9: 504 `runner_timeout`).
+const RUNNER_TIMEOUT: Duration = Duration::from_secs(10);
+/// SSE keep-alive (contract §5.1).
+const PING: Duration = Duration::from_secs(20);
+/// A capability's life: long enough for one request.
+const CAP_MS: i64 = 30_000;
+/// The most an input or resize body may be before it is refused unread.
+const BODY_LIMIT: usize = 16 * 1024;
+
+/// Where the runner listens and its key file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunnerPaths {
+    pub socket: PathBuf,
+    pub key_file: PathBuf,
+}
+
+impl RunnerPaths {
+    pub fn from_env(socket: Option<String>, key: Option<String>) -> Option<RunnerPaths> {
+        let socket = PathBuf::from(socket.filter(|s| !s.trim().is_empty())?);
+        let key_file = key
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| socket.with_file_name("cap.key"));
+        Some(RunnerPaths { socket, key_file })
+    }
+}
+
+/// Whether this module answers `path` (every method).
+pub fn owns(path: &str) -> bool {
+    path == PREFIX
+        || path
+            .strip_prefix(PREFIX)
+            .is_some_and(|r| r.starts_with('/'))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    List,
+    Refresh(Cli),
+    Login(Cli),
+    Logout(Cli),
+    /// `DELETE …/login/{id}`.
+    LoginOne(Cli, String),
+    Events(Cli, String),
+    Input(Cli, String),
+    Resize(Cli, String),
+    Cancel(Cli, String),
+}
+
+impl Target {
+    fn parse(path: &str) -> Option<Target> {
+        if path == PREFIX {
+            return Some(Target::List);
+        }
+        let rest = path.strip_prefix(PREFIX)?.strip_prefix('/')?;
+        let segs: Vec<&str> = rest.split('/').collect();
+        let cli = Cli::parse(segs.first()?)?;
+        let login = |i: usize| -> Option<String> {
+            segs.get(i)
+                .filter(|id| cli_runner_proto::is_login_id(id))
+                .map(|id| (*id).to_owned())
+        };
+        Some(match segs.as_slice() {
+            [_, "refresh"] => Target::Refresh(cli),
+            [_, "login"] => Target::Login(cli),
+            [_, "logout"] => Target::Logout(cli),
+            [_, "login", _] => Target::LoginOne(cli, login(2)?),
+            [_, "login", _, "events"] => Target::Events(cli, login(2)?),
+            [_, "login", _, "input"] => Target::Input(cli, login(2)?),
+            [_, "login", _, "resize"] => Target::Resize(cli, login(2)?),
+            [_, "login", _, "cancel"] => Target::Cancel(cli, login(2)?),
+            _ => return None,
+        })
+    }
+
+    /// The methods the path takes (the `Allow` of its 405).
+    fn allow(&self) -> &'static str {
+        match self {
+            Target::List | Target::Events(..) => "GET",
+            Target::LoginOne(..) => "DELETE",
+            _ => "POST",
+        }
+    }
+
+    fn takes(&self, m: &Method) -> bool {
+        match self {
+            Target::List => m == Method::GET || m == Method::HEAD,
+            Target::Events(..) => m == Method::GET,
+            Target::LoginOne(..) => m == Method::DELETE,
+            _ => m == Method::POST,
+        }
+    }
+}
+
+fn not_found() -> Response<Body> {
+    reply::json(StatusCode::NOT_FOUND, &json!({"error": "not found"}), true)
+}
+
+fn coded(status: StatusCode, error: &str, code: &str) -> Response<Body> {
+    reply::json(status, &json!({"error": error, "code": code}), true)
+}
+
+fn refused(r: Refusal) -> Response<Body> {
+    match r {
+        Refusal::NotFound => not_found(),
+        Refusal::Forbidden => coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Sign-in to this program is unavailable right now.",
+            "runner_unavailable",
+        ),
+        Refusal::BadRequest => coded(
+            StatusCode::BAD_REQUEST,
+            "The request is not valid.",
+            "bad_request",
+        ),
+        Refusal::LoginInProgress => coded(
+            StatusCode::CONFLICT,
+            "A sign-in is already running.",
+            "login_in_progress",
+        ),
+        Refusal::NotInstalled => coded(
+            StatusCode::CONFLICT,
+            "This program is not installed on the server.",
+            "not_installed",
+        ),
+        Refusal::TerminalOnly => coded(
+            StatusCode::CONFLICT,
+            "This program signs in from its own terminal.",
+            "terminal_only",
+        ),
+        Refusal::LoginEnded => coded(
+            StatusCode::CONFLICT,
+            "This sign-in has ended.",
+            "login_ended",
+        ),
+        Refusal::TooLarge => too_large(),
+        Refusal::Busy => {
+            let mut res = coded(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Busy, try again in a moment.",
+                "busy",
+            );
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            res
+        }
+        Refusal::Internal => coded(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Something went wrong with the sign-in.",
+            "internal",
+        ),
+    }
+}
+
+fn too_large() -> Response<Body> {
+    coded(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "That is too much text at once.",
+        "too_large",
+    )
+}
+
+fn unavailable() -> Response<Body> {
+    coded(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Sign-in to this program is unavailable right now.",
+        "runner_unavailable",
+    )
+}
+
+fn timed_out() -> Response<Body> {
+    coded(
+        StatusCode::GATEWAY_TIMEOUT,
+        "Busy, try again in a moment.",
+        "runner_timeout",
+    )
+}
+
+/// The §2 provider object, from what the runner reports. The email is masked here.
+pub fn provider(f: &Facts) -> Value {
+    let (title, via) = match f.cli {
+        Cli::Claude => ("Claude (your subscription)", "Claude Code"),
+        Cli::Agy => ("Gemini (your Google account)", "Google Antigravity"),
+        Cli::Freebuff => ("Freebuff", "terminal only"),
+    };
+    let email = f.email.as_deref().and_then(mask);
+    json!({
+        "cli": f.cli.as_str(),
+        "title": title,
+        "via": via,
+        "installed": f.installed,
+        "version": f.version,
+        "state": f.state,
+        "plan": if f.cli == Cli::Agy { None } else { f.plan.clone() },
+        "email": email,
+        "checkedAt": f.checked_at,
+        "canSignIn": f.installed && f.cli != Cli::Freebuff,
+        "loginId": f.login_id,
+    })
+}
+
+#[cfg(feature = "rust-chatgpt-status")]
+fn mask(email: &str) -> Option<String> {
+    server_chatgpt_status::mask_email(&js_json::JValue::from(email))
+}
+
+/// Without the ChatGPT status crate (a no-default-features build): the same rule, on chars.
+#[cfg(not(feature = "rust-chatgpt-status"))]
+fn mask(email: &str) -> Option<String> {
+    let at = email.rfind('@')?;
+    let first: String = email.get(..at)?.chars().take(1).collect();
+    Some(
+        format!("{first}\u{2026}{}", email.get(at..)?)
+            .chars()
+            .take(120)
+            .collect(),
+    )
+}
+
+fn events_path(cli: Cli, id: &str) -> String {
+    format!("{PREFIX}/{}/login/{id}/events", cli.as_str())
+}
+
+/// One runner connection with its request already sent and its answer read.
+struct Conn {
+    answer: Answer,
+    rest: BufReader<tokio::net::unix::OwnedReadHalf>,
+}
+
+enum CallError {
+    Unavailable,
+    Timeout,
+}
+
+async fn call(
+    paths: &RunnerPaths,
+    user: &str,
+    op: Op,
+    cli: Option<Cli>,
+    req: RunnerRequest,
+) -> Result<Conn, CallError> {
+    // A runner that restarted made a new key: one more try with the key read again.
+    for attempt in 0..2 {
+        let conn =
+            tokio::time::timeout(RUNNER_TIMEOUT, call_once(paths, user, op, cli, req.clone()))
+                .await
+                .map_err(|_| CallError::Timeout)??;
+        if conn.answer.refusal == Some(Refusal::Forbidden) && attempt == 0 {
+            continue;
+        }
+        return Ok(conn);
+    }
+    Err(CallError::Unavailable)
+}
+
+async fn call_once(
+    paths: &RunnerPaths,
+    user: &str,
+    op: Op,
+    cli: Option<Cli>,
+    mut req: RunnerRequest,
+) -> Result<Conn, CallError> {
+    let key = tokio::fs::read(&paths.key_file)
+        .await
+        .map_err(|_| CallError::Unavailable)?;
+    let cap = Capability {
+        user_id: user.to_owned(),
+        op,
+        cli,
+        exp: identity::now_ms() + CAP_MS,
+    };
+    req.cap = cli_runner_proto::sign(&key, &cap).ok_or(CallError::Unavailable)?;
+    req.op = Some(op);
+    req.cli = cli;
+    let stream = tokio::net::UnixStream::connect(&paths.socket)
+        .await
+        .map_err(|_| CallError::Unavailable)?;
+    let (read, mut write) = stream.into_split();
+    let mut line = serde_json::to_vec(&req).map_err(|_| CallError::Unavailable)?;
+    line.push(b'\n');
+    write
+        .write_all(&line)
+        .await
+        .map_err(|_| CallError::Unavailable)?;
+    write.flush().await.map_err(|_| CallError::Unavailable)?;
+    // The write half stays open for the stream's life (closing it is fine too: the runner reads one line).
+    drop(write);
+    let mut rest = BufReader::new(read);
+    let mut first = String::new();
+    match rest.read_line(&mut first).await {
+        Ok(n) if n > 0 => {}
+        _ => return Err(CallError::Unavailable),
+    }
+    let answer: Answer =
+        serde_json::from_str(first.trim_end()).map_err(|_| CallError::Unavailable)?;
+    Ok(Conn { answer, rest })
+}
+
+fn call_failed(e: CallError) -> Response<Body> {
+    match e {
+        CallError::Unavailable => unavailable(),
+        CallError::Timeout => timed_out(),
+    }
+}
+
+/// A JSON body of at most [`BODY_LIMIT`] bytes (`Err`: its response).
+async fn json_body(body: Body) -> Result<Value, Box<Response<Body>>> {
+    let bytes = match http_body_util::Limited::new(body, BODY_LIMIT)
+        .collect()
+        .await
+    {
+        Ok(c) => c.to_bytes(),
+        Err(e) if e.is::<http_body_util::LengthLimitError>() => return Err(Box::new(too_large())),
+        Err(_) => return Err(Box::new(refused(Refusal::BadRequest))),
+    };
+    if bytes.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Box::new(refused(Refusal::BadRequest)))
+}
+
+pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
+    let method = req.method().clone();
+    let (parts, body) = req.into_parts();
+    let creds = identity::creds_of(&parts);
+    let layer = Arc::clone(&app.identity);
+    let now = identity::now_ms();
+    let gate_path = path.clone();
+    let id = match tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, &gate_path, now))
+        .await
+    {
+        Ok(Ok(id)) => id,
+        Ok(Err(rejection)) => return rejection.into_response(),
+        Err(_) => return identity::Rejection::Unavailable.into_response(),
+    };
+    // After the gate, so a signed-out caller cannot probe the flag (401 either way).
+    if !app.config.cli_sign_in {
+        return not_found();
+    }
+    let Some(target) = Target::parse(&path) else {
+        return not_found();
+    };
+    if !target.takes(&method) {
+        let mut res = reply::json(
+            StatusCode::METHOD_NOT_ALLOWED,
+            &json!({"error": "Method not allowed"}),
+            true,
+        );
+        res.headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static(target.allow()));
+        return res;
+    }
+    // A subscription sign-in needs a person at a browser, never a device token.
+    if id.is_device() {
+        return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
+    }
+    let Some(paths) = app.config.cli_runner.clone() else {
+        return unavailable();
+    };
+    let user = id.user.id.clone();
+    let ok_json = |status: StatusCode, v: Value| reply::json(status, &v, true);
+    let no_content = || {
+        let mut res = Response::new(Body::empty());
+        *res.status_mut() = StatusCode::NO_CONTENT;
+        reply::security_headers(res.headers_mut(), true);
+        res
+    };
+    match target {
+        Target::List => match call(&paths, &user, Op::Status, None, RunnerRequest::default()).await
+        {
+            Ok(c) if c.answer.ok => {
+                let list: Vec<Value> = c
+                    .answer
+                    .providers
+                    .unwrap_or_default()
+                    .iter()
+                    .map(provider)
+                    .collect();
+                ok_json(StatusCode::OK, json!({ "providers": list }))
+            }
+            Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+            Err(e) => call_failed(e),
+        },
+        Target::Refresh(cli) | Target::Logout(cli) => {
+            if let Err(res) = json_body(body).await {
+                return *res;
+            }
+            let op = if matches!(target, Target::Refresh(_)) {
+                Op::Refresh
+            } else {
+                Op::Logout
+            };
+            match call(&paths, &user, op, Some(cli), RunnerRequest::default()).await {
+                Ok(c) if c.answer.ok => {
+                    match c.answer.providers.as_deref().and_then(<[Facts]>::first) {
+                        Some(f) => ok_json(StatusCode::OK, provider(f)),
+                        None => refused(Refusal::Internal),
+                    }
+                }
+                Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+                Err(e) => call_failed(e),
+            }
+        }
+        Target::Login(cli) => {
+            if let Err(res) = json_body(body).await {
+                return *res;
+            }
+            match call(
+                &paths,
+                &user,
+                Op::Login,
+                Some(cli),
+                RunnerRequest::default(),
+            )
+            .await
+            {
+                Ok(c) if c.answer.ok => {
+                    let Some(login) = c.answer.login_id else {
+                        return refused(Refusal::Internal);
+                    };
+                    ok_json(
+                        StatusCode::CREATED,
+                        json!({
+                            "loginId": login,
+                            "expiresAt": c.answer.expires_at,
+                            "events": events_path(cli, &login),
+                        }),
+                    )
+                }
+                Ok(c) if c.answer.refusal == Some(Refusal::LoginInProgress) => {
+                    let login = c.answer.login_id.unwrap_or_default();
+                    ok_json(
+                        StatusCode::CONFLICT,
+                        json!({
+                            "error": "A sign-in is already running.",
+                            "code": "login_in_progress",
+                            "loginId": login,
+                            "events": events_path(cli, &login),
+                        }),
+                    )
+                }
+                Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+                Err(e) => call_failed(e),
+            }
+        }
+        Target::Input(cli, login) => {
+            let doc = match json_body(body).await {
+                Ok(v) => v,
+                Err(res) => return *res,
+            };
+            let Some(d) = doc.get("d").and_then(Value::as_str) else {
+                return refused(Refusal::BadRequest);
+            };
+            if d.len() > MAX_INPUT_BYTES {
+                return too_large();
+            }
+            let req = RunnerRequest {
+                login_id: Some(login),
+                d: Some(d.to_owned()),
+                ..RunnerRequest::default()
+            };
+            match call(&paths, &user, Op::Input, Some(cli), req).await {
+                Ok(c) if c.answer.ok => no_content(),
+                Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+                Err(e) => call_failed(e),
+            }
+        }
+        Target::Resize(cli, login) => {
+            let doc = match json_body(body).await {
+                Ok(v) => v,
+                Err(res) => return *res,
+            };
+            let dim = |k: &str, lo: u64, hi: u64| {
+                doc.get(k)
+                    .and_then(Value::as_u64)
+                    .filter(|v| (lo..=hi).contains(v))
+                    .and_then(|v| u16::try_from(v).ok())
+            };
+            let (Some(cols), Some(rows)) = (dim("cols", 20, 400), dim("rows", 5, 200)) else {
+                return refused(Refusal::BadRequest);
+            };
+            let req = RunnerRequest {
+                login_id: Some(login),
+                cols: Some(cols),
+                rows: Some(rows),
+                ..RunnerRequest::default()
+            };
+            match call(&paths, &user, Op::Resize, Some(cli), req).await {
+                Ok(c) if c.answer.ok => no_content(),
+                Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+                Err(e) => call_failed(e),
+            }
+        }
+        Target::Cancel(cli, login) | Target::LoginOne(cli, login) => {
+            let req = RunnerRequest {
+                login_id: Some(login),
+                ..RunnerRequest::default()
+            };
+            match call(&paths, &user, Op::Cancel, Some(cli), req).await {
+                Ok(c) if c.answer.ok => no_content(),
+                Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+                Err(e) => call_failed(e),
+            }
+        }
+        Target::Events(cli, login) => {
+            events(&paths, &user, cli, login, &parts.headers, parts.uri.query()).await
+        }
+    }
+}
+
+/// `Last-Event-ID`, else `?after=`.
+fn resume_after(headers: &HeaderMap, query: Option<&str>) -> Option<u64> {
+    headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+        .or_else(|| {
+            query?
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("after="))
+                .and_then(|v| v.parse().ok())
+        })
+}
+
+/// The SSE frame of one runner event, or `None` (not shown: an `End`, or a URL that fails the
+/// allowlist here too).
+fn frame(e: &Event) -> Option<String> {
+    let (id, data) = match e {
+        Event::Out { id, d, replay } => {
+            let v = if *replay {
+                json!({"t": "out", "d": d, "replay": true})
+            } else {
+                json!({"t": "out", "d": d})
+            };
+            (*id, v)
+        }
+        Event::Url { id, href, .. } => {
+            let host = cli_runner_proto::allowed_host(href)?;
+            (*id, json!({"t": "url", "href": href, "host": host}))
+        }
+        Event::Exit { id, code, reason } => {
+            let reason = match reason {
+                ExitReason::Done => "done",
+                ExitReason::Cancelled => "cancelled",
+                ExitReason::Timeout => "timeout",
+                ExitReason::Error => "error",
+            };
+            (*id, json!({"t": "exit", "code": code, "reason": reason}))
+        }
+        Event::Status { id, facts } => (*id, json!({"t": "status", "provider": provider(facts)})),
+        Event::End => return None,
+    };
+    Some(format!("id: {id}\ndata: {data}\n\n"))
+}
+
+async fn events(
+    paths: &RunnerPaths,
+    user: &str,
+    cli: Cli,
+    login: String,
+    headers: &HeaderMap,
+    query: Option<&str>,
+) -> Response<Body> {
+    let req = RunnerRequest {
+        login_id: Some(login),
+        after: resume_after(headers, query),
+        ..RunnerRequest::default()
+    };
+    let conn = match call(paths, user, Op::Events, Some(cli), req).await {
+        Ok(c) if c.answer.ok => c,
+        Ok(c) => return refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+        Err(e) => return call_failed(e),
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
+    tokio::spawn(async move {
+        let mut lines = conn.rest.lines();
+        let mut ping = tokio::time::interval(PING);
+        ping.tick().await;
+        loop {
+            tokio::select! {
+                line = lines.next_line() => {
+                    let Ok(Some(line)) = line else { break };
+                    let Ok(e) = serde_json::from_str::<Event>(&line) else { break };
+                    if e == Event::End {
+                        break;
+                    }
+                    if let Some(f) = frame(&e) {
+                        if tx.send(bytes::Bytes::from(f)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                _ = ping.tick() => {
+                    if tx.send(bytes::Bytes::from_static(b": ping\n\n")).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|b| (Ok::<_, std::io::Error>(b), rx))
+    });
+    let mut res = Response::new(Body::from_stream(stream));
+    let h = res.headers_mut();
+    reply::security_headers(h, true);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    h.insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    res
+}
+
+/// The runner could not wipe an account (unreachable, or it refused).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WipeFailed;
+
+/// Account deletion (admin_user_routes.rs `cleanup`): every login cancelled, every CLI's own logout,
+/// the account's homes deleted and its uid retired. Runs whenever a runner is configured, flag or
+/// not, so a flag turned off later cannot leave a deleted account's sign-ins behind.
+pub async fn wipe(app: &App, user: &str) -> Result<(), WipeFailed> {
+    let Some(paths) = app.config.cli_runner.as_ref() else {
+        return Ok(());
+    };
+    match call(paths, user, Op::Wipe, None, RunnerRequest::default()).await {
+        Ok(c) if c.answer.ok => Ok(()),
+        _ => Err(WipeFailed),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_parse_to_their_targets_and_nothing_else() {
+        let id = "lg_0123456789abcdef0123456789abcdef";
+        assert_eq!(Target::parse("/api/cli-providers"), Some(Target::List));
+        assert_eq!(
+            Target::parse("/api/cli-providers/claude/refresh"),
+            Some(Target::Refresh(Cli::Claude))
+        );
+        assert_eq!(
+            Target::parse(&format!("/api/cli-providers/agy/login/{id}/events")),
+            Some(Target::Events(Cli::Agy, id.into()))
+        );
+        assert_eq!(
+            Target::parse(&format!("/api/cli-providers/claude/login/{id}")),
+            Some(Target::LoginOne(Cli::Claude, id.into()))
+        );
+        for bad in [
+            "/api/cli-providers/",
+            "/api/cli-providers/gemini/login",
+            "/api/cli-providers/Claude/login",
+            "/api/cli-providers/claude",
+            "/api/cli-providers/claude/login/lg_short/events",
+            "/api/cli-providers/claude/login/x/y/z",
+            "/api/cli-providersx",
+        ] {
+            assert_eq!(Target::parse(bad), None, "{bad}");
+        }
+        assert!(owns("/api/cli-providers"));
+        assert!(owns("/api/cli-providers/x"));
+        assert!(!owns("/api/cli-providersx"));
+    }
+
+    #[test]
+    fn the_provider_object_masks_the_email_and_has_no_plan_for_agy() {
+        let f = Facts {
+            cli: Cli::Claude,
+            installed: true,
+            version: Some("2.1.40".into()),
+            state: "signed_in".into(),
+            plan: Some("Max".into()),
+            email: Some("synthetic.user@example.com".into()),
+            checked_at: Some(1),
+            login_id: None,
+        };
+        let p = provider(&f);
+        assert_eq!(p["email"], "s\u{2026}@example.com");
+        assert_eq!(p["canSignIn"], true);
+        assert_eq!(p["plan"], "Max");
+        let mut g = f.clone();
+        g.cli = Cli::Agy;
+        assert_eq!(provider(&g)["plan"], Value::Null);
+        g.cli = Cli::Freebuff;
+        assert_eq!(provider(&g)["canSignIn"], false);
+    }
+
+    #[test]
+    fn sse_frames_carry_the_id_and_nest_the_status() {
+        let f = frame(&Event::Url {
+            id: 4,
+            href: "https://claude.ai/a".into(),
+            host: "claude.ai".into(),
+        })
+        .unwrap();
+        let (head, data) = f.split_once("\ndata: ").unwrap();
+        assert_eq!(head, "id: 4");
+        assert!(data.ends_with("}\n\n"));
+        assert_eq!(
+            serde_json::from_str::<Value>(data.trim_end()).unwrap(),
+            json!({"t": "url", "href": "https://claude.ai/a", "host": "claude.ai"})
+        );
+        assert!(frame(&Event::Url {
+            id: 5,
+            href: "https://evil.example.com/".into(),
+            host: "claude.ai".into(),
+        })
+        .is_none());
+        let s = frame(&Event::Out {
+            id: 1,
+            d: "x".into(),
+            replay: true,
+        })
+        .unwrap();
+        assert!(s.contains("\"replay\":true"));
+    }
+}

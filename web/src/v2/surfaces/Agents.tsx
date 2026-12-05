@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArrowLeft, ArrowUpRight, BarChart3, Braces, Columns3, Coffee, LayoutList, Minus, ScrollText, Waves, Calendar, Camera, Check, ChevronRight, Copy, Download, FileText, FolderOpen, Globe, Hand,
   KeyRound, Lock, Mail, Monitor, MoreHorizontal, Palette, Plug, Plus, RotateCw, Search, Server, Shield, ShieldCheck, ShieldOff,
@@ -11,10 +11,10 @@ import { StatusDot } from '../components/StatusDot';
 import { Button, buttonVariants } from '../components/ui/button';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import { Badge } from '../components/ui/badge';
+import { plainError } from '../lib/errors';
 import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { Switch } from '../components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
-import { RadioGroup, RadioGroupItem } from '../components/ui/radio-group';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from '../components/ui/drawer';
@@ -23,12 +23,19 @@ import { Input } from '../components/ui/input';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
+import { HarnessChooser } from './AgentHarnesses';
 import { go, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
 import { AGENT_MODES, type AgentMode } from '../shell/layout-model';
 import { Progress } from '../components/ui/progress';
 import { downloadText, slug } from '../lib/download';
 import { useActiveTasks } from '../data/active-tasks';
+import { useShowUnfinished } from '../lib/unfinished';
+import { t, useT } from '../i18n';
+import { formatClock, formatCount, formatMonthDay } from '../i18n/format';
+import '../i18n/agents';
+import '../i18n/common';
+import { toolListRetryDelay } from '../data/tool-list-retry';
 import {
   useAgentsBackend,
   type AgentsBackendState,
@@ -38,31 +45,36 @@ import {
   type ApiFeedItemBase,
   type ApprovalState,
 } from '../data/agents-api';
-import { cancelTask, decideTask, fetchTask, isUnreadableTask, type CodeApproval } from '../../components/code/api';
+import { describeQueuedReason } from '../data/agents-parse';
+import { cancelTask, decideTask, fetchTask, isUnreadableTask, type CodeApproval } from '../../shared/code/api';
 import { shortAge } from '../data/workspace';
-import { fetchPermittedTools, ToolsPreparingError } from '../../api';
-import type { PermittedBox } from '../../tool-catalogue';
+import { fetchPermittedTools, ToolsPreparingError } from '../../shared/api';
+import type { PermittedBox } from '../../shared/tool-catalogue';
+import { isInAppBox, toolboxCopy } from '../../shared/toolbox-copy';
+import { toolLabel } from '../../shared/tool-copy';
+import { t as sharedT } from '../../shared/i18n';
 import {
-  ACCESS, AGENTS, AWAY, CHANNELS, FEED, RUN_FLOW, TOOL_LOG, WORKSPACE, HARNESSES, MODELS, OUTPUTS, PROJECTS, PROVIDERS, ROUTINES, RUN_TREE, SUGGESTED_CONNECTORS, TASKS,
+  ACCESS, AGENTS, AWAY, CHANNELS, FEED, RUN_FLOW, TOOL_LOG, WORKSPACE, OUTPUTS, PROJECTS, PROVIDERS, ROUTINES, RUN_TREE, SUGGESTED_CONNECTORS, TASKS,
   type AccessGroup, type AgentOutput, type FlowStepState, type WorkspaceFile, type AgentTask, type FeedItem, type OutputKind, type RunNode, type TaskLink, type TaskState,
 } from '../data/mock';
 
 type Approval = 'manual' | 'auto' | 'skip';
-const APPROVALS: { id: Approval; label: string; hint: string; icon: typeof Shield }[] = [
-  { id: 'manual', label: 'Manually approve', hint: 'Ask before every tool call', icon: Shield },
-  { id: 'auto', label: 'Automatically approve', hint: 'Safe tools run; writes still ask', icon: ShieldCheck },
-  { id: 'skip', label: 'Skip all approvals', hint: 'Only for sandboxed projects', icon: ShieldOff },
-];
+const APPROVALS = [
+  { id: 'manual', label: 'agents.appr.manual', hint: 'agents.appr.manualHint', chip: 'agents.appr.chipManual', icon: Shield },
+  { id: 'auto', label: 'agents.appr.auto', hint: 'agents.appr.autoHint', chip: 'agents.appr.chipAuto', icon: ShieldCheck },
+  { id: 'skip', label: 'agents.appr.skip', hint: 'agents.appr.skipHint', chip: 'agents.appr.chipSkip', icon: ShieldOff },
+] as const satisfies readonly { id: Approval; label: string; hint: string; chip: string; icon: typeof Shield }[];
 
 /** G6 chip that opens the C7 approval-mode list (Popover desktop, bottom sheet mobile). */
 function ApprovalChip({ value, onChange }: { value: Approval; onChange: (a: Approval) => void }) {
+  const t = useT();
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const current = APPROVALS.find((a) => a.id === value)!;
   const trigger = (
     <button type="button" className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg">
       <current.icon className="size-4" strokeWidth={1.75} />
-      {value === 'manual' ? 'Ask first' : value === 'auto' ? 'Approve for me' : 'No approvals'}
+      {t(current.chip)}
     </button>
   );
   const list = (
@@ -71,8 +83,8 @@ function ApprovalChip({ value, onChange }: { value: Approval; onChange: (a: Appr
         <button key={a.id} type="button" onClick={() => { onChange(a.id); setOpen(false); }} className="flex items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover">
           <a.icon className="mt-0.5 size-4 text-fg-muted" strokeWidth={1.75} />
           <span className="flex-1">
-            <span className="block text-sm">{a.label}</span>
-            <span className="block text-xs text-fg-subtle">{a.hint}</span>
+            <span className="block text-sm">{t(a.label)}</span>
+            <span className="block text-xs text-fg-subtle">{t(a.hint)}</span>
           </span>
           {value === a.id && <Check className="size-4 text-brand" />}
         </button>
@@ -84,8 +96,8 @@ function ApprovalChip({ value, onChange }: { value: Approval; onChange: (a: Appr
       <Drawer open={open} onOpenChange={setOpen}>
         <DrawerTrigger asChild>{trigger}</DrawerTrigger>
         <DrawerContent>
-          <DrawerTitle>Approvals</DrawerTitle>
-          <DrawerDescription>Choose how this agent asks for permission</DrawerDescription>
+          <DrawerTitle>{t('agents.appr.title')}</DrawerTitle>
+          <DrawerDescription>{t('agents.appr.desc')}</DrawerDescription>
           <div className="px-2 pb-4">{list}</div>
         </DrawerContent>
       </Drawer>
@@ -99,69 +111,8 @@ function ApprovalChip({ value, onChange }: { value: Approval; onChange: (a: Appr
   );
 }
 
-/** §4.2: inline first-message multi-harness chooser, inside the composer area (not a modal). */
-function HarnessChooser({
-  task, value, onChange, onStart, onCancel,
-}: { task: string; value: string; onChange: (v: string) => void; onStart: () => void; onCancel: () => void }) {
-  const [localModel, setLocalModel] = useState(MODELS[0].id);
-  const local = HARNESSES.filter((h) => h.group === 'local');
-  const subs = PROVIDERS.filter((p) => p.id !== 'local-b50');
-  // The chooser grows the composer upward; on small screens that pushes it above the fold, so
-  // bring it into view when it first appears.
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { ref.current?.scrollIntoView({ block: 'nearest' }); }, []);
-  return (
-    <div ref={ref} className="flex scroll-my-4 flex-col gap-3 rounded-md border border-border p-3" role="group" aria-label="Run this with">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <span className="block text-sm font-medium">Run this with…</span>
-          <span className="block truncate text-xs text-fg-subtle">“{task}”</span>
-        </div>
-        <label className="flex min-h-touch shrink-0 cursor-pointer items-center gap-2 text-xs text-fg-muted">
-          <Switch aria-label="Remember for this project" /> remember for this project
-        </label>
-      </div>
-      <RadioGroup value={value} onValueChange={onChange} className="grid gap-3 md:grid-cols-2">
-        <div className="flex flex-col gap-1 rounded-md bg-surface p-2">
-          <span className="px-1.5 text-xs text-fg-subtle">Local</span>
-          {local.map((h) => (
-            <label key={h.id} className={cn('flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors duration-instant hover:bg-hover', value === h.id && 'bg-selected')}>
-              <RadioGroupItem value={h.id} aria-label={h.name} />
-              <span className="min-w-0 flex-1 text-sm">{h.name} <span className="text-xs text-fg-subtle">· {h.hint}</span></span>
-            </label>
-          ))}
-          <div className="mt-1 flex items-center gap-2 border-t border-border px-1.5 pt-2 text-xs text-fg-muted">
-            <span>Model</span>
-            <Select value={localModel} onValueChange={setLocalModel}>
-              <SelectTrigger aria-label="Local model" className="h-6 px-1.5 text-xs"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {MODELS.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <div className="flex flex-col gap-1 rounded-md bg-surface p-2">
-          <span className="px-1.5 text-xs text-fg-subtle">Your subscriptions</span>
-          {subs.map((p) => (
-            <label key={p.id} className={cn('flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors duration-instant', p.state === 'connected' ? 'cursor-pointer hover:bg-hover' : 'opacity-70', value === p.id && 'bg-selected')}>
-              <RadioGroupItem value={p.id} aria-label={p.name} disabled={p.state !== 'connected'} />
-              <span className="min-w-0 flex-1 truncate text-sm">{p.name}</span>
-              <StatusDot state={p.state} />
-              <span className="shrink-0 text-xs text-fg-subtle">{p.state === 'connected' ? 'connected' : 'connect…'}</span>
-            </label>
-          ))}
-          <span className="mt-auto border-t border-border px-1.5 pt-2 text-xs text-fg-subtle">uses your plan · no API key stored</span>
-        </div>
-      </RadioGroup>
-      <div className="flex justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>
-        <Button size="sm" onClick={onStart}>Start ↵</Button>
-      </div>
-    </div>
-  );
-}
-
 function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; depth?: number; selected: string; onSelect: (id: string) => void }) {
+  const t = useT();
   const [open, setOpen] = useState(true);
   const hasKids = !!node.children?.length;
   const [who, ...rest] = node.label.split(' · ');
@@ -171,7 +122,7 @@ function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; dept
     <Collapsible open={open} onOpenChange={setOpen}>
       <div className={cn('flex items-start gap-1.5 rounded-md px-1.5 py-1.5 transition-colors duration-instant hover:bg-hover', depth > 0 && 'border-l border-border pl-2.5', isSelected && 'bg-selected')}>
         {hasKids ? (
-          <CollapsibleTrigger aria-label={open ? 'Collapse' : 'Expand'} title={open ? 'Collapse' : 'Expand'} className="-m-1.5 mt-0 shrink-0 p-1.5 text-fg-subtle hover:text-fg">
+          <CollapsibleTrigger aria-label={open ? t('agents.tree.collapse') : t('agents.tree.expand')} title={open ? t('agents.tree.collapse') : t('agents.tree.expand')} className="-m-1.5 mt-0 shrink-0 p-1.5 text-fg-subtle hover:text-fg">
             <ChevronRight className={cn('size-3.5 transition-transform duration-fast', open && 'rotate-90')} />
           </CollapsibleTrigger>
         ) : <span className="w-3.5 shrink-0" />}
@@ -182,7 +133,7 @@ function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; dept
             <span className="ml-auto shrink-0 font-mono text-xs text-fg-muted tabular-nums">{node.elapsed}</span>
           </span>
           {taskText && <span className="line-clamp-2 pl-3.5 text-xs text-fg-muted">{taskText}</span>}
-          <span className="pl-3.5 text-xs text-fg-muted tabular-nums">{node.tools} {node.tools === 1 ? 'tool' : 'tools'}</span>
+          <span className="pl-3.5 text-xs text-fg-muted tabular-nums">{t.plural('agents.tools.count', node.tools)}</span>
         </button>
       </div>
       {hasKids && (
@@ -196,34 +147,35 @@ function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; dept
 
 /** Right-inspector Remote Browser / Desktop Container panel. */
 function RemoteDesktop() {
+  const t = useT();
   const [control, setControl] = useState(false);
   const [snapshotNote, setSnapshotNote] = useState<string | null>(null);
   return (
     <div className="flex flex-col gap-3">
-      <p className="flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">Sample</Badge> Preview of the remote browser, not connected yet.</p>
+      <p className="flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">{t('agents.sample.badge')}</Badge> {t('agents.desktop.note')}</p>
       <div className="flex items-center gap-2 text-sm">
         <Monitor className="size-4 text-fg-muted" strokeWidth={1.75} />
-        <span className="flex-1 font-medium">Desktop container</span>
-        <Badge variant={control ? 'warning' : 'outline'}>{control ? 'You have control' : 'Agent driving'}</Badge>
+        <span className="flex-1 font-medium">{t('agents.desktop.title')}</span>
+        <Badge variant={control ? 'warning' : 'outline'}>{control ? t('agents.desktop.youControl') : t('agents.desktop.agentDriving')}</Badge>
       </div>
-      <div className={cn('flex aspect-video flex-col overflow-hidden rounded-md border bg-bg transition-colors duration-fast', control ? 'border-warning' : 'border-border')}>
+      <div className={cn('flex aspect-video flex-col overflow-hidden rounded-md bg-bg transition-colors duration-fast', control ? 'bg-warning/10' : '')}>
         <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-2 text-xs text-fg-subtle">
           <StatusDot state={control ? 'waiting' : 'running'} />
           <Globe className="size-3 shrink-0" />
           <span className="min-w-0 flex-1 truncate font-mono">searx.local/search?q=llama.cpp+--fit</span>
-          <Button variant="ghost" size="icon-sm" aria-label="Reload page" className="size-6" disabled title="Sample: the remote browser is not connected yet">
+          <Button variant="ghost" size="icon-sm" aria-label={t('agents.desktop.reload')} className="size-6" disabled title={t('agents.desktop.notConnected')}>
             <RotateCw className="size-3" />
           </Button>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center gap-1.5 p-4 text-center">
-          <span className="text-xs text-fg-muted">{control ? 'Pointer and keyboard input forwarded to container' : 'Live view of the sandboxed browser appears here in Phase 3.'}</span>
-          <span className="font-mono text-xs text-fg-subtle">1280×720 · Chromium sandbox</span>
+          <span className="text-xs text-fg-muted">{control ? t('agents.desktop.forwarded') : t('agents.desktop.later')}</span>
+          <span className="font-mono text-xs text-fg-subtle">{t('agents.desktop.size')}</span>
         </div>
       </div>
-      <div className="flex min-h-touch items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 py-2">
+      <div className="flex min-h-touch items-center justify-between gap-2 rounded-md bg-bg px-3 py-2">
         <label className="flex flex-1 cursor-pointer items-center justify-between gap-3 text-sm">
-          <span className="flex items-center gap-2"><Hand className="size-4 text-fg-muted" strokeWidth={1.75} /> {control ? 'You have control' : 'Take control'}</span>
-          <Switch checked={control} onCheckedChange={setControl} aria-label="You have control" />
+          <span className="flex items-center gap-2"><Hand className="size-4 text-fg-muted" strokeWidth={1.75} /> {control ? t('agents.desktop.youControl') : t('agents.desktop.takeControl')}</span>
+          <Switch checked={control} onCheckedChange={setControl} aria-label={t('agents.desktop.youControl')} />
         </label>
       </div>
       <div className="flex items-center gap-2">
@@ -232,19 +184,19 @@ function RemoteDesktop() {
           size="sm"
           className="flex-1"
           onClick={() => {
-            setSnapshotNote('Captured viewport snapshot');
+            setSnapshotNote(t('agents.desktop.snapshotNote'));
             window.setTimeout(() => setSnapshotNote(null), 2000);
           }}
         >
-          <Camera /> Snapshot
+          <Camera /> {t('agents.desktop.snapshot')}
         </Button>
       </div>
       {snapshotNote && <p className="text-xs text-fg-muted">{snapshotNote}</p>}
       <div className="flex items-center gap-2 rounded-md bg-bg px-3 py-2 text-xs text-fg-muted">
         <Search className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">Search: SearXNG, self-hosted</span>
+        <span className="min-w-0 flex-1 truncate">{t('agents.desktop.search')}</span>
         <StatusDot state="connected" />
-        <span className="shrink-0">no API key</span>
+        <span className="shrink-0">{t('agents.desktop.noKey')}</span>
       </div>
     </div>
   );
@@ -259,35 +211,35 @@ function formatInlineCode(text: string) {
   );
 }
 
-function RunView({ harness, task }: { harness: string; task: string }) {
+function RunView({ label, task }: { label: string; task: string }) {
+  const t = useT();
   const [started, setStarted] = useState(false);
-  const label = HARNESSES.find((h) => h.id === harness)?.name ?? PROVIDERS.find((p) => p.id === harness)?.name ?? harness;
   return (
     <div className="flex flex-col gap-4">
       <div className="ml-auto max-w-4/5 animate-message-in rounded-lg bg-elevated px-4 py-2">{task}</div>
       <Card>
-        <CardHeader><CardTitle>Plan</CardTitle><Badge variant="outline">{label}</Badge></CardHeader>
+        <CardHeader><CardTitle>{t('agents.run.plan')}</CardTitle><Badge variant="outline">{label}</Badge></CardHeader>
         <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-fg-muted">
-          <li>Read this week's changed notes in the HomeLab vault</li>
-          <li>Search the web with SearXNG for anything referenced but missing</li>
-          <li>Draft a summary page and stage it for your approval</li>
+          <li>{t('agents.run.step1')}</li>
+          <li>{t('agents.run.step2')}</li>
+          <li>{t('agents.run.step3')}</li>
         </ol>
         {!started && (
           <div className="flex gap-2">
-            <Button size="sm" variant="ghost" disabled title="Sample: plans cannot be edited yet">Edit plan</Button>
-            <Button size="sm" onClick={() => setStarted(true)}>Start</Button>
+            <Button size="sm" variant="ghost" disabled title={t('agents.run.editPlanOff')}>{t('agents.run.editPlan')}</Button>
+            <Button size="sm" onClick={() => setStarted(true)}>{t('agents.run.start')}</Button>
           </div>
         )}
       </Card>
       {started && <FlowGate />}
       {started && (
-        <Card className="border-warning">
-          <CardHeader><CardTitle>Researcher wants to write a file</CardTitle><StatusDot state="waiting" /></CardHeader>
+        <Card className="bg-warning/10">
+          <CardHeader><CardTitle>{t('agents.run.wantsWrite')}</CardTitle><StatusDot state="waiting" /></CardHeader>
           <pre className="overflow-x-auto rounded-md bg-bg p-2 font-mono text-xs text-fg-muted">{`write_file\n  path: HomeLab/pages/weekly-2026-48.md\n  bytes: 1,284`}</pre>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled title="Sample: no agent is connected yet">Approve once</Button>
-            <Button size="sm" variant="secondary" disabled title="Sample: no agent is connected yet">Always for this run</Button>
-            <Button size="sm" variant="ghost" disabled title="Sample: no agent is connected yet">Deny</Button>
+            <Button size="sm" disabled title={t('agents.sample.noAgent')}>{t('agents.run.approveOnce')}</Button>
+            <Button size="sm" variant="secondary" disabled title={t('agents.sample.noAgent')}>{t('agents.run.alwaysRun')}</Button>
+            <Button size="sm" variant="ghost" disabled title={t('agents.sample.noAgent')}>{t('agents.deny')}</Button>
           </div>
         </Card>
       )}
@@ -301,19 +253,20 @@ export const AGENT_TABS = ['feed', 'tasks', 'outputs', 'access'] as const;
 type AgentTab = (typeof AGENT_TABS)[number];
 type InspectorTab = 'run' | 'desktop' | 'output';
 
-const TASK_LABEL: Record<TaskState, string> = {
-  running: 'Running',
-  'needs-input': 'Needs input',
-  queued: 'Queued',
-  done: 'Done',
-  failed: 'Failed',
-  cancelled: 'Cancelled',
-  interrupted: 'Interrupted',
-};
+const TASK_LABEL_KEY = {
+  running: 'agents.state.running', 'needs-input': 'agents.state.needsInput', queued: 'agents.state.queued', done: 'agents.state.done',
+  failed: 'agents.state.failed', cancelled: 'agents.state.cancelled', interrupted: 'agents.state.interrupted',
+} as const;
+const taskLabel = (state: TaskState): string => t(TASK_LABEL_KEY[state]);
 
 /** Task status mark: green dot running, amber half-dot needs input, hollow ring queued, check done, red dot failed, neutral cancelled/interrupted. */
 function TaskDot({ state }: { state: TaskState }) {
-  const label = TASK_LABEL[state];
+  // One fixed 12px slot for every state (the done check is 12px, the dots are 8px) so titles beside it line up (#156).
+  return <span data-slot="task-dot" className="inline-flex size-3 shrink-0 items-center justify-center"><TaskMark state={state} /></span>;
+}
+
+function TaskMark({ state }: { state: TaskState }) {
+  const label = taskLabel(state);
   if (state === 'done') return <Check role="img" aria-label={label} className="size-3 shrink-0 text-fg-subtle" strokeWidth={2.25} />;
   if (state === 'failed') return <span role="img" aria-label={label} className="inline-block size-2 shrink-0 rounded-full bg-danger" />;
   if (state === 'cancelled') return <span role="img" aria-label={label} className="inline-block size-2 shrink-0 rounded-full bg-fg-subtle" />;
@@ -340,8 +293,8 @@ function formatFeedWhen(epochMs: number): string {
   if (Number.isNaN(d.getTime())) return '';
   const now = new Date();
   const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  if (sameDay) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  if (sameDay) return formatClock(d);
+  return formatMonthDay(d);
 }
 
 function formatElapsedMs(ms: number): string {
@@ -368,7 +321,7 @@ function apiFeedToUiFeed(item: ApiFeedItemBase): LiveFeedItem {
     return {
       ...base,
       kind: 'approval',
-      agent: item.agent ?? 'Agent',
+      agent: item.agent ?? t('agents.agentFallback'),
       action: item.action ?? item.title,
       detail: item.detail ?? '',
       browser: item.browser,
@@ -385,7 +338,7 @@ function apiRunToUiTask(run: ApiAgentRun): AgentTask {
     title: run.title,
     channel: run.channel,
     state: run.state,
-    elapsed: run.state === 'queued' ? 'queued' : formatElapsedMs(run.elapsedMs),
+    elapsed: run.state === 'queued' ? t('agents.tasks.queuedElapsed') : formatElapsedMs(run.elapsedMs),
     bucket: run.bucket,
     archived: run.archived,
   };
@@ -396,11 +349,11 @@ function TaskChip({ link, onOpen }: { link: TaskLink; onOpen: (id: string) => vo
     <button
       type="button"
       onClick={() => onOpen(link.id)}
-      className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border border-border bg-bg px-2.5 text-xs text-fg-muted transition-colors duration-instant hover:border-border-strong hover:text-fg"
+      className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-bg px-2.5 text-xs text-fg-muted transition-colors duration-instant hover:text-fg"
     >
       {link.state && <TaskDot state={link.state} />}
       <span className="truncate">{link.title}</span>
-      {link.state && <span className="shrink-0 text-fg-subtle">· {TASK_LABEL[link.state]}</span>}
+      {link.state && <span className="shrink-0 text-fg-subtle">· {taskLabel(link.state)}</span>}
     </button>
   );
 }
@@ -409,20 +362,26 @@ function ChannelTag({ channel }: { channel: string }) {
   return <span className="shrink-0 font-mono text-xs text-fg-subtle">#{channel}</span>;
 }
 
+/** A translated sentence with {name} slots filled by elements (the words stay in the language, the pieces keep their style). */
+function parts(text: string, slots: Record<string, ReactNode>): ReactNode[] {
+  return text.split(/(\{[a-zA-Z]+\})/).map((piece, i) => { const m = /^\{([a-zA-Z]+)\}$/.exec(piece); return m && m[1] in slots ? <span key={i}>{slots[m[1]]}</span> : piece; });
+}
+
 const FEED_ICON: Record<FeedItem['kind'], LucideIcon> = { briefing: Sun, alert: Mail, update: Server, approval: ShieldCheck };
 
 function FeedCardShell({ item, children, tone, live, onDismiss }: { item: FeedItem; children: ReactNode; tone?: 'warning'; live?: boolean; onDismiss?: (id: string) => void }) {
+  const t = useT();
   const Icon = FEED_ICON[item.kind];
   return (
-    <article className={cn('flex animate-message-in flex-col gap-2.5 rounded-lg border bg-surface p-4', tone === 'warning' ? 'border-warning' : 'border-border')}>
+    <article className={cn('flex animate-message-in flex-col gap-2.5 rounded-lg bg-surface p-4', tone === 'warning' ? 'bg-warning/10' : '')}>
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Icon className={cn('size-4 shrink-0', item.kind === 'briefing' ? 'text-brand' : 'text-fg-muted')} strokeWidth={1.75} />
         <h3 className="min-w-0 flex-1 basis-40 text-sm font-medium sm:truncate">{item.title}</h3>
-        {!live && <Badge variant="outline">Sample</Badge>}
+        {!live && <Badge variant="outline">{t('agents.sample.badge')}</Badge>}
         <ChannelTag channel={item.channel} />
         <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{item.when}</span>
         {live && onDismiss && (
-          <Button variant="ghost" size="icon-sm" aria-label={`Dismiss ${item.title}`} data-dismiss={item.id} onClick={() => onDismiss(item.id)}><X /></Button>
+          <Button variant="ghost" size="icon-sm" aria-label={t('agents.dismiss', { title: item.title })} data-dismiss={item.id} onClick={() => onDismiss(item.id)}><X /></Button>
         )}
       </header>
       {children}
@@ -435,18 +394,20 @@ function ApprovalCard({
   item, onBrowser, live, onDecide, onDismiss,
 }: {
   item: Extract<LiveFeedItem, { kind: 'approval' }>;
-  onBrowser: () => void;
+  /** Absent in the normal view: the remote browser is not built yet. */
+  onBrowser?: () => void;
   live?: boolean;
   onDecide?: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
   onDismiss?: (id: string) => void;
 }) {
-  const [sampleDecided, setSampleDecided] = useState<'approved' | 'denied' | null>(null);
+  const t = useT();
   const [liveDecided, setLiveDecided] = useState<ApprovalState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const serverState = live ? (liveDecided ?? item.approval?.state ?? 'open') : null;
-  const isResolved = live ? serverState !== 'open' : sampleDecided !== null;
+  // A sample card can never be answered (its buttons are disabled), so only a live card is ever resolved.
+  const isResolved = live && serverState !== 'open';
 
   const submit = async (choice: 'approve' | 'reject') => {
     if (!onDecide) return;
@@ -457,7 +418,7 @@ function ApprovalCard({
       const next = await onDecide(approvalId, choice);
       setLiveDecided(next);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not send decision.');
+      setError(e instanceof Error ? e.message : t('agents.decisionFailed'));
     } finally {
       setBusy(false);
     }
@@ -465,7 +426,7 @@ function ApprovalCard({
 
   return (
     <FeedCardShell item={item} tone={isResolved ? undefined : 'warning'} live={live} onDismiss={onDismiss}>
-      <p className="text-sm text-fg-muted"><span className="font-medium text-fg">{item.agent}</span> wants to {formatInlineCode(`\`${item.action}\``)}</p>
+      <p className="text-sm text-fg-muted">{parts(t('agents.wantsTo', { agent: '{agent}', action: '{action}' }), { agent: <span className="font-medium text-fg">{item.agent}</span>, action: formatInlineCode(`\`${item.action}\``) })}</p>
       <p className="text-xs text-fg-subtle">{item.detail}</p>
       {item.diff && <DiffBlock diff={item.diff} />}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
@@ -473,27 +434,22 @@ function ApprovalCard({
         serverState !== 'open' ? (
           <div className="flex items-center gap-2 text-xs text-fg-muted">
             <Badge variant={serverState === 'approved' ? 'success' : serverState === 'rejected' ? 'destructive' : 'outline'}>
-              {serverState === 'approved' ? 'Approved' : serverState === 'rejected' ? 'Rejected' : 'Expired'}
+              {serverState === 'approved' ? t('agents.approved') : serverState === 'rejected' ? t('agents.rejected') : t('agents.expired')}
             </Badge>
           </div>
         ) : (
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={busy} onClick={() => void submit('approve')}>Approve</Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void submit('reject')}>Deny</Button>
-            {item.browser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> Open in Remote Browser</Button>}
+            <Button size="sm" disabled={busy} onClick={() => void submit('approve')}>{t('agents.approve')}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void submit('reject')}>{t('agents.deny')}</Button>
+            {item.browser && onBrowser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> {t('agents.openBrowser')}</Button>}
           </div>
         )
-      ) : sampleDecided ? (
-        <div className="flex items-center gap-2 text-xs text-fg-muted">
-          <Badge variant={sampleDecided === 'approved' ? 'success' : 'outline'}>{sampleDecided === 'approved' ? 'Approved' : 'Denied'}</Badge>
-          <Button size="sm" variant="ghost" onClick={() => setSampleDecided(null)}>Undo</Button>
-        </div>
       ) : (
         <div className="flex flex-wrap gap-2">
           {/* A sample card: nothing is connected, so it cannot be answered (it must never say "Approved"). */}
-          <Button size="sm" disabled title="Sample card: no agent is connected yet" onClick={() => setSampleDecided('approved')}>Approve</Button>
-          <Button size="sm" variant="ghost" disabled title="Sample card: no agent is connected yet" onClick={() => setSampleDecided('denied')}>Deny</Button>
-          {item.browser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> Open in Remote Browser</Button>}
+          <Button size="sm" disabled title={t('agents.sample.cardNoAgent')}>{t('agents.approve')}</Button>
+          <Button size="sm" variant="ghost" disabled title={t('agents.sample.cardNoAgent')}>{t('agents.deny')}</Button>
+          {item.browser && onBrowser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> {t('agents.openBrowser')}</Button>}
         </div>
       )}
     </FeedCardShell>
@@ -505,7 +461,7 @@ function FeedCard({
 }: {
   item: LiveFeedItem;
   onTask: (id: string) => void;
-  onBrowser: () => void;
+  onBrowser?: () => void;
   live?: boolean;
   onDecide?: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
   onDismiss?: (id: string) => void;
@@ -530,7 +486,8 @@ function FeedCard({
   );
 }
 
-function ChannelPills({ channels, value, onChange, onAdd }: { channels: string[]; value: string; onChange: (c: string) => void; onAdd: (c: string) => void }) {
+function ChannelPills({ channels, value, onChange, onAdd }: { channels: string[]; value: string; onChange: (c: string) => void; /** Absent in the normal view: a new channel is not saved anywhere. */ onAdd?: (c: string) => void }) {
+  const t = useT();
   const [adding, setAdding] = useState(false);
   const pill = (id: string, label: string) => (
     <button
@@ -540,118 +497,120 @@ function ChannelPills({ channels, value, onChange, onAdd }: { channels: string[]
       aria-checked={value === id}
       onClick={() => onChange(id)}
       className={cn(
-        'inline-flex h-7 shrink-0 items-center rounded-full border px-3 text-xs transition-colors duration-instant',
-        value === id ? 'border-transparent bg-selected font-medium text-fg' : 'border-border text-fg-muted hover:border-border-strong hover:text-fg',
+        'inline-flex h-7 shrink-0 items-center rounded-full px-3 text-xs transition-colors duration-instant bg-field',
+        value === id ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:text-fg',
       )}
     >
       {label}
     </button>
   );
   return (
-    <div role="radiogroup" aria-label="Channel" className="flex flex-wrap items-center gap-1.5">
-      {pill('all', 'Everything')}
+    <div role="radiogroup" aria-label={t('agents.ch.aria')} className="flex flex-wrap items-center gap-1.5">
+      {pill('all', t('agents.ch.everything'))}
       {channels.map((c) => pill(c, c))}
-      {adding ? (
+      {adding && onAdd ? (
         <input
           autoFocus
-          aria-label="New channel name"
-          placeholder="channel-name"
-          className="h-7 w-36 rounded-full border border-border-strong bg-bg px-3 font-mono text-xs text-fg outline-none"
+          aria-label={t('agents.ch.newName')}
+          placeholder={t('agents.ch.placeholder')}
+          className="h-7 w-36 rounded-full bg-field px-3 font-mono text-xs text-fg outline-none"
           onBlur={() => setAdding(false)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') setAdding(false);
             if (e.key === 'Enter') {
               const name = slug(e.currentTarget.value);
-              if (e.currentTarget.value.trim()) onAdd(name);
+              if (e.currentTarget.value.trim()) onAdd?.(name);
               setAdding(false);
             }
           }}
         />
-      ) : (
+      ) : onAdd ? (
         <button type="button" onClick={() => setAdding(true)} className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs text-fg-subtle hover:bg-hover hover:text-fg">
-          <Plus className="size-3.5" /> New channel
+          <Plus className="size-3.5" /> {t('agents.ch.new')}
         </button>
-      )}
+      ) : null}
     </div>
   );
 }
 
 /** Run a brief now, pause or resume the agents, and the Stop-all kill switch. Only shown when the backend answers (S1 routes). */
 function AgentControls({
-  settings, onRunBrief, onSetPaused, onStopAll, onOpenRun,
+  settings, onRunBrief, onSetPaused, onStopAll, onOpenRun, here = 'feed',
 }: {
+  here?: 'feed' | 'tasks';
   settings: AgentsSettings | null;
   onRunBrief: () => Promise<{ runId: string }>;
   onSetPaused: (paused: boolean) => Promise<void>;
   onStopAll: () => Promise<{ cancelled: number }>;
   onOpenRun: (id: string) => void;
 }) {
+  const t = useT();
   const [busy, setBusy] = useState<'brief' | 'pause' | 'stop' | null>(null);
   const [note, setNote] = useState<{ tone: 'ok' | 'error'; text: string; runId?: string } | null>(null);
   const [confirm, setConfirm] = useState<'pause' | 'stop' | null>(null);
   const paused = settings?.paused === true;
-  const fail = (e: unknown) => setNote({ tone: 'error', text: e instanceof Error ? e.message : 'That did not work. Try again.' });
+  const fail = (e: unknown) => setNote({ tone: 'error', text: e instanceof Error ? e.message : t('agents.ctl.failed') });
 
   const runBrief = async () => {
     setBusy('brief'); setNote(null);
     try {
       const { runId } = await onRunBrief();
-      setNote({ tone: 'ok', text: 'Brief started. It shows in Tasks.', runId });
+      setNote({ tone: 'ok', text: here === 'tasks' ? t('agents.ctl.briefTasks') : t('agents.ctl.briefFeed'), runId: here === 'tasks' ? undefined : runId });
     } catch (e) { fail(e); } finally { setBusy(null); }
   };
   const setPaused = async (next: boolean) => {
     setBusy('pause'); setNote(null);
-    try { await onSetPaused(next); setNote({ tone: 'ok', text: next ? 'Agents paused. New runs will not start.' : 'Agents resumed.' }); }
+    try { await onSetPaused(next); setNote({ tone: 'ok', text: next ? t('agents.ctl.paused') : t('agents.ctl.resumed') }); }
     catch (e) { fail(e); } finally { setBusy(null); }
   };
   const stopAll = async () => {
     setBusy('stop'); setNote(null);
     try {
       const { cancelled } = await onStopAll();
-      setNote({ tone: 'ok', text: `Stopped. ${cancelled} ${cancelled === 1 ? 'run' : 'runs'} cancelled and agents paused.` });
+      setNote({ tone: 'ok', text: t.plural('agents.ctl.stopped', cancelled) });
     } catch (e) { fail(e); } finally { setBusy(null); }
   };
 
   return (
-    <section aria-label="Agent controls" className="flex flex-col gap-2">
+    <section aria-label={t('agents.ctl.aria')} data-agent-controls={here} className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" data-run-brief disabled={busy !== null || paused} title={paused ? 'Agents are paused' : undefined} onClick={() => void runBrief()}>
-          <Play /> Run brief now
+        <Button size="sm" variant="outline" data-run-brief disabled={busy !== null || paused} title={paused ? t('agents.ctl.isPaused') : undefined} onClick={() => void runBrief()}>
+          <Play /> {t('agents.ctl.runBrief')}
         </Button>
         {paused ? (
-          <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void setPaused(false)}><Play /> Resume agents</Button>
+          <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void setPaused(false)}><Play /> {t('agents.ctl.resume')}</Button>
         ) : (
-          <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirm('pause')}><Pause /> Pause agents</Button>
+          <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirm('pause')}><Pause /> {t('agents.ctl.pause')}</Button>
         )}
-        <Button size="sm" variant="ghost" className="text-danger" disabled={busy !== null} onClick={() => setConfirm('stop')}><Square /> Stop all</Button>
-        {paused && <Badge variant="outline">Paused</Badge>}
+        <Button size="sm" variant="ghost" className="text-danger" disabled={busy !== null} onClick={() => setConfirm('stop')}><Square /> {t('agents.ctl.stopAll')}</Button>
+        {paused && <Badge variant="outline">{t('agents.ctl.pausedBadge')}</Badge>}
         {settings && settings.dailyTokenCap > 0 && (
-          <span className="ml-auto text-xs text-fg-subtle tabular-nums">{settings.usedToday.toLocaleString()} of {settings.dailyTokenCap.toLocaleString()} tokens today</span>
+          <span className="ml-auto text-xs text-fg-subtle tabular-nums">{t('agents.ctl.tokens', { used: formatCount(settings.usedToday), cap: formatCount(settings.dailyTokenCap) })}</span>
         )}
       </div>
       {note && (
         <p role={note.tone === 'error' ? 'alert' : 'status'} className={cn('flex flex-wrap items-center gap-2 text-xs', note.tone === 'error' ? 'text-danger' : 'text-fg-muted')}>
           {note.text}
-          {note.runId && <Button size="sm" variant="ghost" onClick={() => onOpenRun(note.runId!)}>Open Tasks</Button>}
+          {note.runId && <Button size="sm" variant="ghost" onClick={() => onOpenRun(note.runId!)}>{t('agents.ctl.openTasks')}</Button>}
         </p>
       )}
       <AlertDialog open={confirm !== null} onOpenChange={(o) => { if (!o) setConfirm(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{confirm === 'stop' ? 'Stop all agents?' : 'Pause agents?'}</AlertDialogTitle>
+            <AlertDialogTitle>{confirm === 'stop' ? t('agents.ctl.stopTitle') : t('agents.ctl.pauseTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
               {confirm === 'stop'
-                ? 'Every running agent run of yours is cancelled now and agents stay paused until you resume them.'
-                : 'No new agent runs start until you resume. Runs already going are not cancelled.'}
+                ? t('agents.ctl.stopBody')
+                : t('agents.ctl.pauseBody')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               className={buttonVariants({ variant: confirm === 'stop' ? 'destructive' : 'default' })}
               onClick={() => { const c = confirm; setConfirm(null); void (c === 'stop' ? stopAll() : setPaused(true)); }}
             >
-              {confirm === 'stop' ? 'Stop all' : 'Pause agents'}
+              {confirm === 'stop' ? t('agents.ctl.stopAll') : t('agents.ctl.pause')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -661,24 +620,28 @@ function AgentControls({
 }
 
 function FeedTab({
-  channels, onAddChannel, onTask, onBrowser, live, feedItems, summary, onDecideApproval, backend,
+  channels, onAddChannel, onTask, onBrowser, live, feedItems, summary, onDecideApproval, backend, lean,
 }: {
   channels: string[];
-  onAddChannel: (c: string) => void;
+  onAddChannel?: (c: string) => void;
   onTask: (id: string) => void;
-  onBrowser: () => void;
+  onBrowser?: () => void;
+  /** The normal view (switch off): the real feed only, with no composer, no run and no harness chooser. */
+  lean?: boolean;
   live?: boolean;
   feedItems?: LiveFeedItem[];
   summary?: AgentsSummary | null;
   onDecideApproval?: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
   backend?: AgentsBackendState;
 }) {
+  const t = useT();
   const [channel, setChannel] = useState('all');
   const [approval, setApproval] = useState<Approval>('manual');
   const [project, setProject] = useState(PROJECTS[0].name);
   const [pending, setPending] = useState<string | null>(null);
-  const [harness, setHarness] = useState('noevia');
-  const [run, setRun] = useState<{ harness: string; task: string } | null>(null);
+  const [harness, setHarness] = useState({ id: '', label: '' });
+  const pickHarness = useCallback((id: string, label: string) => setHarness({ id, label }), []);
+  const [run, setRun] = useState<{ harness: string; label: string; task: string } | null>(null);
   const [away, setAway] = useState(true);
   const needsRef = useRef<HTMLDivElement>(null);
   const sourceFeed: LiveFeedItem[] = live ? (feedItems ?? []).filter((f) => !f.dismissedAt) : FEED;
@@ -697,8 +660,8 @@ function FeedTab({
   useEffect(() => {
     if (!unreadKey || !markRead) return;
     const ids = unreadKey.split(',');
-    const t = window.setTimeout(() => { ids.forEach((id) => markedRef.current.add(id)); void markRead(ids); }, 1500);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => { ids.forEach((id) => markedRef.current.add(id)); void markRead(ids); }, 1500);
+    return () => window.clearTimeout(timer);
   }, [unreadKey, markRead]);
 
   // After a dismiss the card is gone: move focus to the next card's Dismiss button (or the previous, or Run brief now).
@@ -717,7 +680,7 @@ function FeedTab({
     const i = ids.indexOf(id);
     setFeedNote(null);
     focusAfter.current = ids[i + 1] ?? ids[i - 1] ?? '__brief';
-    try { await backend.dismissFeed(id); } catch (e) { focusAfter.current = null; setFeedNote(e instanceof Error ? e.message : 'Could not dismiss that.'); }
+    try { await backend.dismissFeed(id); } catch (e) { focusAfter.current = null; setFeedNote(e instanceof Error ? e.message : t('agents.feed.dismissFailed')); }
   };
   const showAway = away && (!live || (summary ? summary.away.finished + summary.away.outputs + summary.away.needs + summary.away.lines.length > 0 : false));
 
@@ -735,75 +698,75 @@ function FeedTab({
           onNeedsYou={() => { setAway(false); setChannel('all'); window.setTimeout(() => needsRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 0); }}
         />
       )}
-      <ChannelPills channels={channels} value={channel} onChange={setChannel} onAdd={(c) => { onAddChannel(c); setChannel(c); }} />
+      <ChannelPills channels={channels} value={channel} onChange={setChannel} onAdd={onAddChannel && ((c) => { onAddChannel(c); setChannel(c); })} />
       {needs.length > 0 && (
-        <div ref={needsRef} className="flex scroll-mt-4 flex-col gap-3" aria-label="Needs you" role="feed">
-          <h2 className="flex items-center gap-1.5 text-xs font-medium text-warning"><TaskDot state="needs-input" /> Needs you · {needs.length}</h2>
+        <div ref={needsRef} className="flex scroll-mt-4 flex-col gap-3" aria-label={t('agents.feed.needsAria')} role="feed">
+          <h2 className="flex items-center gap-1.5 text-xs font-medium text-warning"><TaskDot state="needs-input" /> {t('agents.feed.needsHead', { count: needs.length })}</h2>
           {needs.map((f) => <FeedCard key={f.id} item={f} onTask={onTask} onBrowser={onBrowser} live={live} onDecide={onDecideApproval} onDismiss={live ? (id) => void dismiss(id) : undefined} />)}
         </div>
       )}
-      <div className="flex flex-col gap-3" aria-label="Proactive updates" role="feed">
-        {rest.length > 0 && <h2 className="text-xs font-medium text-fg-subtle">Updates</h2>}
+      <div className="flex flex-col gap-3" aria-label={t('agents.feed.updatesAria')} role="feed">
+        {rest.length > 0 && <h2 className="text-xs font-medium text-fg-subtle">{t('agents.feed.updates')}</h2>}
         {rest.map((f) => <FeedCard key={f.id} item={f} onTask={onTask} onBrowser={onBrowser} live={live} onDecide={onDecideApproval} onDismiss={live ? (id) => void dismiss(id) : undefined} />)}
         {items.length === 0 && (
-          <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-sm text-fg-subtle">
-            {channel === 'all' ? 'No updates yet. The always-on agent files updates here as it works.' : `Nothing in #${channel} yet. The always-on agent files updates here as it works.`}
+          <p className="rounded-lg px-4 py-6 text-center text-sm text-fg-subtle bg-surface">
+            {channel === 'all' ? t('agents.feed.empty') : t('agents.feed.emptyChannel', { channel })}
           </p>
         )}
       </div>
-      {run && (
+      {!lean && run && (
         <div className="flex flex-col gap-2 pt-2">
           <div className="flex items-center gap-2 text-xs text-fg-subtle">
-            <span className="flex-1">New task</span>
-            <Button size="sm" variant="ghost" onClick={() => setRun(null)}>Close</Button>
+            <span className="flex-1">{t('agents.run.newTask')}</span>
+            <Button size="sm" variant="ghost" onClick={() => setRun(null)}>{t('common.close')}</Button>
           </div>
           <RunView {...run} />
         </div>
       )}
-      <Composer
+      {!lean && <Composer
         className="pt-2"
-        placeholder={run ? 'Message the agent…' : 'Ask the always-on agent, or describe a new task…'}
+        placeholder={run ? t('agents.composer.message') : t('agents.composer.ask')}
         showModel={false}
         topBar={
           <>
-            <span>Project</span>
+            <span>{t('agents.composer.project')}</span>
             <Select value={project} onValueChange={setProject}>
-              <SelectTrigger aria-label="Choose project" className="h-6 px-1 text-xs"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t('agents.composer.chooseProject')} className="h-6 px-1 text-xs"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {PROJECTS.map((p) => <SelectItem key={p.id} value={p.name}>{p.name}</SelectItem>)}
               </SelectContent>
             </Select>
-            <span className="ml-auto">{channel === 'all' ? 'Everything' : `#${channel}`}</span>
+            <span className="ml-auto">{channel === 'all' ? t('agents.ch.everything') : `#${channel}`}</span>
           </>
         }
         chips={<ApprovalChip value={approval} onChange={setApproval} />}
         inline={pending !== null && !run ? (
           <HarnessChooser
             task={pending}
-            value={harness}
-            onChange={setHarness}
+            value={harness.id}
+            onChange={pickHarness}
             onCancel={() => setPending(null)}
-            onStart={() => { setRun({ harness, task: pending }); setPending(null); }}
+            onStart={() => { setRun({ harness: harness.id, label: harness.label, task: pending }); setPending(null); }}
           />
         ) : undefined}
-        onSend={(t) => (run ? undefined : setPending(t))}
-      />
+        onSend={(text) => (run ? undefined : setPending(text))}
+      />}
     </div>
   );
 }
 
 const TASK_FILTERS = [
-  { id: 'today', label: 'Today' },
-  { id: 'all', label: 'All' },
-  { id: 'resolved', label: 'Resolved' },
-  { id: 'archived', label: 'Archived' },
+  { id: 'today', key: 'agents.tasks.fToday' },
+  { id: 'all', key: 'agents.tasks.fAll' },
+  { id: 'resolved', key: 'agents.tasks.fResolved' },
+  { id: 'archived', key: 'agents.tasks.fArchived' },
 ] as const;
 // Real runs have no "today" bucket (needs-you | active | finished), so the live list leads with Active.
 const LIVE_TASK_FILTERS = [
-  { id: 'active', label: 'Active' },
-  { id: 'all', label: 'All' },
-  { id: 'resolved', label: 'Finished' },
-  { id: 'archived', label: 'Archived' },
+  { id: 'active', key: 'agents.tasks.fActive' },
+  { id: 'all', key: 'agents.tasks.fAll' },
+  { id: 'resolved', key: 'agents.tasks.fFinished' },
+  { id: 'archived', key: 'agents.tasks.fArchived' },
 ] as const;
 type TaskFilter = (typeof TASK_FILTERS)[number]['id'] | (typeof LIVE_TASK_FILTERS)[number]['id'];
 
@@ -840,41 +803,49 @@ function Segmented<T extends string>({ label, options, value, onChange }: { labe
   );
 }
 
-const LIVE_STATUS: Record<string, string> = { queued: 'Queued', running: 'Running', waiting_approval: 'Waiting for your decision' };
+/** A task row's title area: a button that opens the run when there is a run view, plain text when there is not. */
+function Wrapper({ onOpen, children }: { onOpen?: () => void; children: ReactNode }) {
+  return onOpen
+    ? <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 flex-col text-left">{children}</button>
+    : <div className="flex min-w-0 flex-1 flex-col text-left">{children}</div>;
+}
+
+const liveStatus = (status: string): string => (status === 'queued' ? t('agents.state.queued') : status === 'running' ? t('agents.state.running') : status === 'waiting_approval' ? t('agents.live.waiting') : status);
 
 /** The step a code task is waiting on, read from the task itself, with the same three answers the classic Code view gives. */
 function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: string }; onDone: () => void }) {
+  const t = useT();
   const [approval, setApproval] = useState<CodeApproval | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    fetchTask(task.projectId, task.id).then((t) => { if (live) setApproval(isUnreadableTask(t) ? null : t.approval); }).catch((e: unknown) => { if (live) { setApproval(null); setError(e instanceof Error ? e.message : 'Could not read the task.'); } });
+    fetchTask(task.projectId, task.id).then((got) => { if (live) setApproval(isUnreadableTask(got) ? null : got.approval); }).catch((e: unknown) => { if (live) { setApproval(null); setError(e instanceof Error ? e.message : t('agents.code.readFailed')); } });
     return () => { live = false; };
   }, [task.id, task.projectId]);
   const decide = async (decision: 'approve' | 'approve_all' | 'deny') => {
     if (!approval) return;
     setBusy(true); setError(null);
     try { await decideTask(task.projectId, task.id, approval.id, decision); onDone(); }
-    catch (e) { setError((e as { status?: number }).status === 409 ? 'That request is already answered. Refreshing.' : e instanceof Error ? e.message : 'Could not send your answer.'); onDone(); }
+    catch (e) { setError((e as { status?: number }).status === 409 ? t('agents.code.answered') : e instanceof Error ? e.message : t('agents.code.sendFailed')); onDone(); }
     finally { setBusy(false); }
   };
-  if (approval === undefined) return <p className="pb-2 text-xs text-fg-subtle">Loading the request…</p>;
-  if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || 'This task is not waiting on a request any more.'}</p>;
+  if (approval === undefined) return <p className="pb-2 text-xs text-fg-subtle">{t('agents.code.loading')}</p>;
+  if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
-    <div className="mb-2 flex flex-col gap-2 rounded-md border border-warning p-3 text-sm">
+    <div className="mb-2 flex flex-col gap-2 rounded-md p-3 text-sm bg-warning/10">
       <span className="font-medium">{approval.title}</span>
       {approval.command && <code className="break-words rounded-sm bg-surface px-2 py-1 font-mono text-xs">{approval.command}</code>}
       {approval.paths.length > 0 && <span className="break-words font-mono text-xs text-fg-muted">{approval.paths.join(', ')}</span>}
       {approval.reason && <span className="text-xs text-fg-muted">{approval.reason}</span>}
       {approval.diff && (
-        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-surface p-2 font-mono text-xs">{`${approval.diff.path}\n${approval.diff.newText ?? '(file removed)'}`}</pre>
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-surface p-2 font-mono text-xs">{`${approval.diff.path}\n${approval.diff.newText ?? t('agents.code.fileRemoved')}`}</pre>
       )}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       <span className="flex flex-wrap gap-2">
-        <Button size="sm" variant="brand" disabled={busy} onClick={() => void decide('approve')}>Approve</Button>
-        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void decide('approve_all')}>Allow for this task</Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void decide('deny')}>Deny</Button>
+        <Button size="sm" variant="brand" disabled={busy} onClick={() => void decide('approve')}>{t('agents.approve')}</Button>
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void decide('approve_all')}>{t('agents.code.allowTask')}</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void decide('deny')}>{t('agents.deny')}</Button>
       </span>
     </div>
   );
@@ -882,33 +853,35 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
 
 /** The real thing: code tasks the server is running now (GET /api/code/active), with their approval cards and Cancel. */
 function LiveCodeTasks() {
+  const t = useT();
   const { tasks, error, restricted, loaded, refresh } = useActiveTasks();
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const cancel = async (t: { id: string; projectId: string }) => {
-    setBusy(t.id); setFailure(null);
-    try { await cancelTask(t.projectId, t.id); await refresh(); } catch (e) { setFailure(e instanceof Error ? e.message : 'Could not cancel the task.'); } finally { setBusy(null); }
+  const waiting = tasks.filter((row) => row.status === 'waiting_approval').length;
+  const cancel = async (row: { id: string; projectId: string }) => {
+    setBusy(row.id); setFailure(null);
+    try { await cancelTask(row.projectId, row.id); await refresh(); } catch (e) { setFailure(plainError(e, t('agents.code.cancelFailed'))); } finally { setBusy(null); }
   };
   return (
-    <section aria-label="Live code tasks" className="flex flex-col gap-2 rounded-lg border border-border p-3">
-      <h2 className="flex items-center gap-2 text-sm font-medium">Live code tasks <Badge variant="success">Live</Badge><span className="ml-auto text-xs font-normal text-fg-subtle">{tasks.length} active</span></h2>
+    <section aria-label={t('agents.code.title')} className="flex flex-col gap-2 rounded-lg p-3 bg-surface">
+      <h2 className="flex items-center gap-2 text-sm font-medium">{t('agents.code.title')}<span className="ml-auto text-xs font-normal text-fg-subtle">{waiting > 0 ? t('agents.code.runningWaiting', { running: tasks.length - waiting, waiting }) : t('agents.code.running', { running: tasks.length - waiting })}</span></h2>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
-      {restricted && <p className="text-sm text-fg-subtle">Code tasks are shown to administrators only. Nothing to show for this account.</p>}
-      {loaded && !error && !restricted && tasks.length === 0 && <p className="text-sm text-fg-subtle">No code tasks are running.</p>}
+      {restricted && <p className="text-sm text-fg-subtle">{t('agents.code.restricted')}</p>}
+      {loaded && !error && !restricted && tasks.length === 0 && <p className="text-sm text-fg-subtle">{t('agents.code.none')}</p>}
       <ul className="flex flex-col">
-        {tasks.map((t) => (
-          <li key={t.id} className="flex flex-col border-t border-border py-2 first:border-t-0">
+        {tasks.map((row) => (
+          <li key={row.id} className="flex flex-col border-t border-border py-2 first:border-t-0">
             <span className="flex items-center gap-3 pb-1">
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-sm">{t.title || 'Code task'}</span>
-                <span className={cn('text-xs text-fg-subtle', t.status === 'waiting_approval' && 'text-warning')}>
-                  {LIVE_STATUS[t.status] ?? t.status}{t.approvalAction ? ` · ${t.approvalAction}` : ''} · {t.projectName}{t.stage ? ` · ${t.stage}` : ''} · {shortAge(t.updatedAt)}
+                <span className="truncate text-sm">{row.title || t('agents.code.untitled')}</span>
+                <span className={cn('text-xs text-fg-subtle', row.status === 'waiting_approval' && 'text-warning')}>
+                  {liveStatus(row.status)}{row.approvalAction ? ` · ${row.approvalAction}` : ''} · {row.projectName}{row.stage ? ` · ${row.stage}` : ''} · {shortAge(row.updatedAt)}
                 </span>
               </span>
-              <Button size="sm" variant="ghost" disabled={busy === t.id} onClick={() => void cancel(t)}>Cancel</Button>
+              <Button size="sm" variant="ghost" disabled={busy === row.id} onClick={() => void cancel(row)}>{t('common.cancel')}</Button>
             </span>
-            {t.status === 'waiting_approval' && <CodeApprovalCard task={t} onDone={() => void refresh()} />}
+            {row.status === 'waiting_approval' && <CodeApprovalCard task={row} onDone={() => void refresh()} />}
           </li>
         ))}
       </ul>
@@ -916,17 +889,23 @@ function LiveCodeTasks() {
   );
 }
 
-function TasksTab({
-  channels, focus, onOpenRun, live, liveRuns, onCancelRun, onArchiveRun,
+export function TasksTab({
+  channels, focus, onOpenRun, live, liveRuns, onCancelRun, onArchiveRun, backend, onFocusRun, lean,
 }: {
+  backend?: AgentsBackendState;
+  onFocusRun?: (id: string) => void;
   channels: string[];
   focus: string | null;
-  onOpenRun: () => void;
+  /** Opens the run in the inspector. Absent in the normal view (the run tree is a sample). */
+  onOpenRun?: () => void;
+  /** The normal view (switch off): real runs and code tasks only; no sample list, quick add or routines. */
+  lean?: boolean;
   live?: boolean;
   liveRuns?: AgentTask[];
   onCancelRun?: (id: string) => Promise<void>;
   onArchiveRun?: (id: string, archived?: boolean) => Promise<void>;
 }) {
+  const t = useT();
   const [filter, setFilter] = useState<TaskFilter>(live ? 'active' : 'today');
   useEffect(() => { setFilter(live ? 'active' : 'today'); }, [live]);
   const listRef = useRef<HTMLUListElement>(null);
@@ -957,7 +936,7 @@ function TasksTab({
   const add = () => {
     const title = draft.trim();
     if (!title || live) return;
-    setSampleTasks((ts) => [{ id: `t${Date.now()}`, title, channel, state: 'queued', elapsed: 'queued', bucket: 'today' }, ...ts]);
+    setSampleTasks((ts) => [{ id: `t${Date.now()}`, title, channel, state: 'queued', elapsed: t('agents.tasks.queuedElapsed'), bucket: 'today' }, ...ts]);
     setDraft('');
     setFilter('today');
   };
@@ -981,7 +960,7 @@ function TasksTab({
       const i = ids.indexOf(rowId);
       focusAfterRef.current = ids[i + 1] ?? ids[i - 1] ?? '__list';
     }
-    try { await fn(); } catch (e) { focusAfterRef.current = null; setActionError(e instanceof Error ? e.message : 'Action failed.'); }
+    try { await fn(); } catch (e) { focusAfterRef.current = null; setActionError(e instanceof Error ? e.message : t('agents.tasks.actionFailed')); }
     // The row stayed (action refused, or it did not leave this filter): keep focus on its button.
     if (rowId && focusAfterRef.current) {
       const keep = rowId;
@@ -993,106 +972,115 @@ function TasksTab({
   const shownIdsRef = useRef<string[]>([]);
   shownIdsRef.current = shown.map((t) => t.id);
 
+  // Normal view without the Agents backend: the code tasks are the only real thing here.
+  if (lean && !live) return <div className="flex flex-col gap-4"><LiveCodeTasks /></div>;
+
   return (
     <div className="flex flex-col gap-4">
       <LiveCodeTasks />
       {live ? (
-        <h2 className="text-sm font-medium">Agent runs</h2>
+        <>
+          <h2 className="text-sm font-medium">{t('agents.tasks.runs')}</h2>
+          {backend && (
+            <AgentControls here="tasks" settings={backend.settings} onRunBrief={backend.startBrief} onSetPaused={backend.setPaused} onStopAll={backend.stopAll} onOpenRun={onFocusRun ?? (() => {})} />
+          )}
+        </>
       ) : (
-        <h2 className="text-sm font-medium">Sample tasks <Badge variant="outline">Preview</Badge></h2>
+        <h2 className="text-sm font-medium">{t('agents.tasks.sample')} <Badge variant="outline">{t('agents.sample.preview')}</Badge></h2>
       )}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
       <div className="flex flex-wrap items-center gap-3">
-        <Segmented<TaskFilter> label="Show tasks" options={live ? LIVE_TASK_FILTERS : TASK_FILTERS} value={filter} onChange={setFilter} />
+        <Segmented<TaskFilter> label={t('agents.tasks.showAria')} options={(live ? LIVE_TASK_FILTERS : TASK_FILTERS).map((f) => ({ id: f.id, label: t(f.key) }))} value={filter} onChange={setFilter} />
         <span className="ml-auto flex items-center gap-3 text-xs text-fg-subtle">
-          <span className="flex items-center gap-1.5"><TaskDot state="running" /> {counts.running} running</span>
-          <span className="flex items-center gap-1.5"><TaskDot state="needs-input" /> {counts.input} {counts.input === 1 ? 'needs' : 'need'} input</span>
+          <span className="flex items-center gap-1.5"><TaskDot state="running" /> {t('agents.tasks.running', { count: counts.running })}</span>
+          <span className="flex items-center gap-1.5"><TaskDot state="needs-input" /> {t.plural('agents.tasks.needsInput', counts.input)}</span>
         </span>
       </div>
-      <ul aria-label="Tasks" ref={listRef} tabIndex={-1} className="flex flex-col rounded-lg border border-border outline-none">
-        {shown.map((t) => (
+      <ul aria-label={t('agents.tasks.listAria')} ref={listRef} tabIndex={-1} className="flex flex-col rounded-lg outline-none bg-field">
+        {shown.map((row) => (
           <li
-            key={t.id}
-            ref={focus === t.id ? focusRef : undefined}
-            className={cn('group flex items-center gap-3 border-b border-border px-3 py-2.5 last:border-b-0', focus === t.id && 'bg-selected')}
+            key={row.id}
+            ref={focus === row.id ? focusRef : undefined}
+            className={cn('group flex items-center gap-3 border-b border-border px-3 py-2.5 last:border-b-0', focus === row.id && 'bg-selected')}
           >
-            <TaskDot state={t.state} />
-            <button type="button" onClick={onOpenRun} className="flex min-w-0 flex-1 flex-col text-left">
-              <span className="truncate text-sm text-fg">{t.title}</span>
-              <span className="flex items-center gap-2 text-xs text-fg-subtle">
-                {t.state === 'failed' || t.state === 'cancelled' || t.state === 'interrupted' ? (
-                  <Badge variant={t.state === 'failed' ? 'destructive' : 'outline'}>{TASK_LABEL[t.state]}</Badge>
+            <TaskDot state={row.state} />
+            <Wrapper onOpen={onOpenRun}>
+              <span className="truncate text-sm text-fg">{row.title}</span>
+              <span className="flex flex-wrap items-center gap-x-2 text-xs text-fg-subtle">
+                {row.state === 'failed' || row.state === 'cancelled' || row.state === 'interrupted' ? (
+                  <Badge variant={row.state === 'failed' ? 'destructive' : 'outline'}>{taskLabel(row.state)}</Badge>
                 ) : (
-                  <span className={cn(t.state === 'needs-input' && 'text-warning')}>{TASK_LABEL[t.state]}</span>
+                  <span className={cn(row.state === 'needs-input' && 'text-warning')}>{taskLabel(row.state)}</span>
                 )}
-                <ChannelTag channel={t.channel} />
+                {row.state === 'queued' && row.reason && <span data-queued-reason={row.reason}>· {describeQueuedReason(row.reason)}</span>}
+                <ChannelTag channel={row.channel} />
               </span>
-            </button>
-            <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{t.elapsed}</span>
+            </Wrapper>
+            <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{row.elapsed}</span>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label={`${t.title} actions`} data-run-actions={t.id}><MoreHorizontal /></Button>
+                <Button variant="ghost" size="icon-sm" aria-label={t('agents.tasks.actions', { title: row.title })} data-run-actions={row.id}><MoreHorizontal /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={onOpenRun}><ArrowUpRight /> Open run</DropdownMenuItem>
+                {onOpenRun && <DropdownMenuItem onSelect={onOpenRun}><ArrowUpRight /> {t('agents.tasks.openRun')}</DropdownMenuItem>}
                 {live ? (
                   <>
-                    {(t.state === 'running' || t.state === 'queued' || t.state === 'needs-input') && (
-                      <DropdownMenuItem onSelect={() => void runAction(() => onCancelRun?.(t.id) ?? Promise.resolve(), t.id)}><Minus /> Cancel</DropdownMenuItem>
+                    {(row.state === 'running' || row.state === 'queued' || row.state === 'needs-input') && (
+                      <DropdownMenuItem onSelect={() => void runAction(() => onCancelRun?.(row.id) ?? Promise.resolve(), row.id)}><Minus /> {t('common.cancel')}</DropdownMenuItem>
                     )}
-                    {t.bucket === 'finished' && !t.archived && (
-                      <DropdownMenuItem onSelect={() => void runAction(() => onArchiveRun?.(t.id, true) ?? Promise.resolve(), t.id)}><Archive /> Archive</DropdownMenuItem>
+                    {row.bucket === 'finished' && !row.archived && (
+                      <DropdownMenuItem onSelect={() => void runAction(() => onArchiveRun?.(row.id, true) ?? Promise.resolve(), row.id)}><Archive /> {t('agents.tasks.archive')}</DropdownMenuItem>
                     )}
-                    {t.archived && (
-                      <DropdownMenuItem onSelect={() => void runAction(() => onArchiveRun?.(t.id, false) ?? Promise.resolve(), t.id)}><Archive /> Unarchive</DropdownMenuItem>
+                    {row.archived && (
+                      <DropdownMenuItem onSelect={() => void runAction(() => onArchiveRun?.(row.id, false) ?? Promise.resolve(), row.id)}><Archive /> {t('agents.tasks.unarchive')}</DropdownMenuItem>
                     )}
                   </>
                 ) : (
                   <>
-                    {t.state !== 'done' && <DropdownMenuItem onSelect={() => patch(t.id, { state: 'done' })}><Check /> Mark resolved</DropdownMenuItem>}
-                    <DropdownMenuItem onSelect={() => patch(t.id, { archived: !t.archived })}><Archive /> {t.archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
+                    {row.state !== 'done' && <DropdownMenuItem onSelect={() => patch(row.id, { state: 'done' })}><Check /> {t('agents.tasks.markResolved')}</DropdownMenuItem>}
+                    <DropdownMenuItem onSelect={() => patch(row.id, { archived: !row.archived })}><Archive /> {row.archived ? t('agents.tasks.unarchive') : t('agents.tasks.archive')}</DropdownMenuItem>
                   </>
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
           </li>
         ))}
-        {shown.length === 0 && <li className="px-3 py-6 text-center text-sm text-fg-subtle">No tasks here.</li>}
+        {shown.length === 0 && <li className="px-3 py-6 text-center text-sm text-fg-subtle">{t('agents.tasks.none')}</li>}
       </ul>
       {!live && (
         <form
-          className="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2 shadow-raised focus-within:ring-1 focus-within:ring-border-strong"
+          className="flex items-center gap-2 rounded-lg bg-elevated px-3 py-2 shadow-raised focus-within:ring-2 focus-within:ring-ring"
           onSubmit={(e) => { e.preventDefault(); add(); }}
         >
           <Plus className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Add a task..."
-            aria-label="Add a task"
+            placeholder={t('agents.tasks.addPlaceholder')}
+            aria-label={t('agents.tasks.addAria')}
             className="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-subtle"
           />
           <Select value={channel} onValueChange={setChannel}>
-            <SelectTrigger aria-label="Task channel" className="h-7 px-2 font-mono text-xs"><SelectValue /></SelectTrigger>
+            <SelectTrigger aria-label={t('agents.tasks.channelAria')} className="h-7 px-2 font-mono text-xs"><SelectValue /></SelectTrigger>
             <SelectContent>{channels.map((c) => <SelectItem key={c} value={c}>#{c}</SelectItem>)}</SelectContent>
           </Select>
-          <Button size="sm" type="submit" disabled={!draft.trim()}>Add</Button>
+          <Button size="sm" type="submit" disabled={!draft.trim()}>{t('agents.add')}</Button>
         </form>
       )}
-      <Collapsible>
-        <CollapsibleTrigger className="group/rt flex min-h-8 w-full items-center gap-1.5 text-sm text-fg-muted hover:text-fg">
+      {!lean && <Collapsible>
+        <CollapsibleTrigger className="group/rt flex min-h-8 phone:min-h-touch w-full items-center gap-1.5 text-sm text-fg-muted hover:text-fg">
           <ChevronRight className="size-3.5 transition-transform duration-fast group-data-[state=open]/rt:rotate-90" />
-          Scheduled routines <span className="text-xs text-fg-subtle">· {ROUTINES.length}</span> <Badge variant="outline">Sample</Badge>
-          <span className="ml-auto text-xs text-fg-subtle">{AGENTS.length} agents</span>
+          {t('agents.routines.title')} <span className="text-xs text-fg-subtle">· {ROUTINES.length}</span> <Badge variant="outline">{t('agents.sample.badge')}</Badge>
+          <span className="ml-auto text-xs text-fg-subtle">{t.plural('agents.routines.agents', AGENTS.length)}</span>
         </CollapsibleTrigger>
         <CollapsibleContent className="flex flex-col pt-2">
           {ROUTINES.map((r) => (
             <div key={r.id} className="flex min-h-touch items-center gap-3 border-b border-border py-2.5 last:border-b-0">
               <span className="flex-1">
                 <span className="block text-sm font-medium">{r.name}</span>
-                <span className="block text-xs text-fg-subtle">{r.schedule} · to {r.target === 'Chat' ? 'Agents feed' : r.target}</span>
+                <span className="block text-xs text-fg-subtle">{t('agents.routines.to', { schedule: r.schedule, target: r.target === 'Chat' ? t('agents.routines.feed') : r.target })}</span>
               </span>
-              <Switch defaultChecked={r.on} aria-label={`${r.name} on`} />
+              <Switch defaultChecked={r.on} aria-label={t('agents.routines.on', { name: r.name })} />
             </div>
           ))}
           <div className="flex flex-col pt-2">
@@ -1109,24 +1097,26 @@ function TasksTab({
             ))}
           </div>
         </CollapsibleContent>
-      </Collapsible>
+      </Collapsible>}
     </div>
   );
 }
 
 const OUTPUT_ICON: Record<OutputKind, LucideIcon> = { page: FileText, design: Palette, report: BarChart3, script: Terminal };
 const OUTPUT_FILTERS = [
-  { id: 'all', label: 'All' }, { id: 'page', label: 'Pages' }, { id: 'design', label: 'Designs' },
-  { id: 'report', label: 'Reports' }, { id: 'script', label: 'Scripts' },
+  { id: 'all', key: 'agents.tasks.fAll' }, { id: 'page', key: 'agents.out.fPage' }, { id: 'design', key: 'agents.out.fDesign' },
+  { id: 'report', key: 'agents.out.fReport' }, { id: 'script', key: 'agents.out.fScript' },
 ] as const;
+const OUTPUT_KIND_KEY = { page: 'agents.out.kPage', design: 'agents.out.kDesign', report: 'agents.out.kReport', script: 'agents.out.kScript' } as const satisfies Record<OutputKind, string>;
 
 function OutputsTab({ onOpen, selected }: { onOpen: (o: AgentOutput) => void; selected: string | null }) {
+  const t = useT();
   const [kind, setKind] = useState<(typeof OUTPUT_FILTERS)[number]['id']>('all');
   const shown = kind === 'all' ? OUTPUTS : OUTPUTS.filter((o) => o.kind === kind);
   return (
     <div className="flex flex-col gap-4">
-      <p className="flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">Sample</Badge> Example outputs; agents do not file real ones here yet.</p>
-      <Segmented label="Output type" options={OUTPUT_FILTERS} value={kind} onChange={setKind} />
+      <p className="flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">{t('agents.sample.badge')}</Badge> {t('agents.out.note')}</p>
+      <Segmented label={t('agents.out.typeAria')} options={OUTPUT_FILTERS.map((f) => ({ id: f.id, label: t(f.key) }))} value={kind} onChange={setKind} />
       <div className="grid gap-3 sm:grid-cols-2">
         {shown.map((o) => {
           const Icon = OUTPUT_ICON[o.kind];
@@ -1137,15 +1127,15 @@ function OutputsTab({ onOpen, selected }: { onOpen: (o: AgentOutput) => void; se
               onClick={() => onOpen(o)}
               aria-pressed={selected === o.id}
               className={cn(
-                'flex flex-col gap-2 rounded-lg border bg-surface p-3 text-left transition-colors duration-instant hover:border-border-strong',
-                selected === o.id ? 'border-brand' : 'border-border',
+                'flex flex-col gap-2 rounded-lg bg-surface p-3 text-left transition-colors duration-instant',
+                selected === o.id ? 'ring-2 ring-brand' : '',
               )}
             >
               <span className="flex items-center gap-2">
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-selected"><Icon className="size-4 text-brand" strokeWidth={1.75} /></span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-fg">{o.title}</span>
-                  <span className="block text-xs text-fg-subtle capitalize">{o.kind} · {o.agent}</span>
+                  <span className="block text-xs text-fg-subtle capitalize">{t(OUTPUT_KIND_KEY[o.kind])} · {o.agent}</span>
                 </span>
               </span>
               <span className="line-clamp-2 font-mono text-xs text-fg-muted">{o.preview}</span>
@@ -1163,49 +1153,60 @@ function OutputsTab({ onOpen, selected }: { onOpen: (o: AgentOutput) => void; se
 
 const ACCESS_ICON: Record<AccessGroup['icon'], LucideIcon> = { files: FolderOpen, mail: Mail, calendar: Calendar, server: Server, vault: KeyRound, browser: Globe };
 
-const PERMISSION_LABEL: Record<string, string> = { allowed: 'Allowed', 'needs-approval': 'Asks first', unavailable: 'Unavailable' };
+const permissionLabel = (p: string): string => (p === 'allowed' ? t('agents.perm.allowed') : p === 'needs-approval' ? t('agents.perm.asks') : p === 'unavailable' ? t('agents.perm.unavailable') : p);
 
 /** The real access list: the tool boxes this account may use and how each tool is gated (GET /api/toolboxes/permitted). Read-only; the server decides. */
 function LiveTools() {
+  const t = useT();
   const [boxes, setBoxes] = useState<PermittedBox[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The server says "being prepared" with Retry-After; the wait is capped, then the page says so instead of polling forever.
+  const [stalled, setStalled] = useState(false);
   useEffect(() => {
     let live = true;
     let timer = 0;
-    const load = () => fetchPermittedTools(null, 'chat').then((r) => { if (live) { setBoxes(r.boxes); setError(null); } }).catch((e: unknown) => {
+    let retries = 0;
+    const load = () => fetchPermittedTools(null, 'chat').then((r) => { if (live) { setBoxes(r.boxes); setError(null); setStalled(false); } }).catch((e: unknown) => {
       if (!live) return;
-      if (e instanceof ToolsPreparingError) { timer = window.setTimeout(load, Math.max(1000, e.retryAfterMs)); return; }
-      setError(e instanceof Error ? e.message : 'Could not read the tool list.');
+      if (e instanceof ToolsPreparingError) {
+        const delay = toolListRetryDelay(retries, e.retryAfterMs);
+        if (delay === null) { setStalled(true); return; }
+        retries += 1;
+        timer = window.setTimeout(load, delay);
+        return;
+      }
+      setError(e instanceof Error ? e.message : t('agents.tools.readFailed'));
     });
     void load();
     return () => { live = false; window.clearTimeout(timer); };
   }, []);
   return (
-    <section aria-label="Tools this account can use" className="flex flex-col gap-1 rounded-lg border border-border bg-surface p-3">
+    <section aria-label={t('agents.tools.title')} className="flex flex-col gap-1 rounded-lg bg-surface p-3">
       <header className="flex items-center gap-2 pb-1">
         <Wrench className="size-4 shrink-0 text-fg-muted" strokeWidth={1.75} />
-        <h2 className="flex-1 text-sm font-medium">Tools this account can use</h2>
-        <Badge variant="success">Live</Badge>
+        <h2 className="flex-1 text-sm font-medium">{t('agents.tools.title')}</h2>
+        <Badge variant="success">{t('agents.tools.live')}</Badge>
       </header>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-      {!error && !boxes && <p className="text-sm text-fg-subtle">Reading the tool list…</p>}
-      {boxes?.length === 0 && <p className="text-sm text-fg-subtle">No tools are set up yet.</p>}
+      {stalled && <p role="alert" className="text-sm text-danger">{t('agents.tools.stillPreparing')}</p>}
+      {!error && !stalled && !boxes && <p className="text-sm text-fg-subtle">{t('agents.tools.reading')}</p>}
+      {boxes?.length === 0 && <p className="text-sm text-fg-subtle">{t('agents.tools.none')}</p>}
       {boxes?.map((b) => (
         <Collapsible key={b.id}>
           <CollapsibleTrigger className="group/box flex w-full items-center gap-2 rounded-md px-1 py-1.5 text-left hover:bg-hover">
             <ChevronRight className="size-3.5 shrink-0 text-fg-subtle transition-transform duration-fast group-data-[state=open]/box:rotate-90" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm">{b.label}</span>
-              <span className="block truncate text-xs text-fg-subtle">{b.state === 'available' ? b.description : b.reason || 'Unavailable'}</span>
+              <span className="block truncate text-sm">{toolboxCopy(sharedT, b).label}</span>
+              <span className="block truncate text-xs text-fg-subtle">{b.state === 'available' ? toolboxCopy(sharedT, b).description : b.reason || t('agents.perm.unavailable')}</span>
             </span>
-            <Badge variant={b.state === 'available' ? 'outline' : 'warning'}>{b.state === 'available' ? `${b.tools.length} ${b.tools.length === 1 ? 'tool' : 'tools'}` : 'Unavailable'}</Badge>
+            <Badge variant={b.state === 'available' ? 'outline' : 'warning'}>{b.state === 'available' ? t.plural('agents.tools.count', b.tools.length) : t('agents.perm.unavailable')}</Badge>
           </CollapsibleTrigger>
           <CollapsibleContent className="flex flex-col gap-0.5 pb-1 pl-6">
-            {b.tools.length === 0 && <span className="text-xs text-fg-subtle">No individual tools listed.</span>}
-            {b.tools.map((t) => (
-              <span key={t.name} className="flex items-center gap-2 text-xs">
-                <span className="min-w-0 flex-1 truncate font-mono text-fg-muted">{t.name}</span>
-                <span className={cn('shrink-0', t.permission === 'needs-approval' ? 'text-warning' : 'text-fg-subtle')}>{PERMISSION_LABEL[t.permission] ?? t.permission}{t.write ? ' · writes' : ''}</span>
+            {b.tools.length === 0 && <span className="text-xs text-fg-subtle">{t('agents.tools.noIndividual')}</span>}
+            {b.tools.map((tool) => (
+              <span key={tool.name} className="flex items-center gap-2 text-xs">
+                <span className="min-w-0 flex-1 truncate text-fg-muted" title={tool.name}>{toolLabel(sharedT, tool.name, { inApp: isInAppBox(b) })}</span>
+                <span className={cn('shrink-0', tool.permission === 'needs-approval' ? 'text-warning' : 'text-fg-subtle')}>{permissionLabel(tool.permission)}{tool.write ? ` · ${t('agents.tools.writes')}` : ''}</span>
               </span>
             ))}
           </CollapsibleContent>
@@ -1215,22 +1216,24 @@ function LiveTools() {
   );
 }
 
-function AccessTab() {
+export function AccessTab({ lean }: { lean?: boolean }) {
+  const t = useT();
   const [connected, setConnected] = useState<Record<string, boolean>>({});
   const [mcpUrl, setMcpUrl] = useState('');
   return (
     <div className="flex flex-col gap-4">
       <LiveTools />
-      <h2 className="pt-2 text-sm font-medium">Sample access rules <Badge variant="outline">Preview</Badge></h2>
-      <p className="text-sm text-fg-muted">What an always-on agent could be given. These switches are samples and change nothing yet.</p>
+      {!lean && <>
+      <h2 className="pt-2 text-sm font-medium">{t('agents.access.sample')} <Badge variant="outline">{t('agents.sample.preview')}</Badge></h2>
+      <p className="text-sm text-fg-muted">{t('agents.access.note')}</p>
       {ACCESS.map((g) => {
         const Icon = ACCESS_ICON[g.icon];
         return (
-          <section key={g.id} aria-label={g.title} className={cn('flex flex-col gap-1 rounded-lg border bg-surface p-3', g.icon === 'vault' ? 'border-brand' : 'border-border')}>
+          <section key={g.id} aria-label={g.title} className={cn('flex flex-col gap-1 rounded-lg bg-surface p-3', g.icon === 'vault' ? 'ring-2 ring-brand' : '')}>
             <header className="flex items-center gap-2 pb-1">
               <Icon className="size-4 shrink-0 text-fg-muted" strokeWidth={1.75} />
               <h3 className="flex-1 text-sm font-medium">{g.title}</h3>
-              {g.icon === 'vault' && <Badge variant="outline"><Lock /> Never in model context</Badge>}
+              {g.icon === 'vault' && <Badge variant="outline"><Lock /> {t('agents.access.vault')}</Badge>}
             </header>
             {g.note && <p className="pb-1 text-xs text-fg-subtle">{g.note}</p>}
             {g.items.map((i) => (
@@ -1239,16 +1242,16 @@ function AccessTab() {
                   <span className="block text-sm">{i.name}</span>
                   <span className="block text-xs text-fg-subtle">{i.scope}</span>
                 </span>
-                <Switch defaultChecked={i.on} aria-label={`${i.name} access`} />
+                <Switch defaultChecked={i.on} aria-label={t('agents.access.itemAria', { name: i.name })} />
               </label>
             ))}
           </section>
         );
       })}
-      <section aria-label="Subscriptions" className="flex flex-col gap-1 rounded-lg border border-border bg-surface p-3">
+      <section aria-label={t('agents.access.subsAria')} className="flex flex-col gap-1 rounded-lg bg-surface p-3">
         <header className="flex items-center gap-2 pb-1">
           <Shield className="size-4 shrink-0 text-fg-muted" strokeWidth={1.75} />
-          <h3 className="flex-1 text-sm font-medium">Subscriptions & harnesses</h3>
+          <h3 className="flex-1 text-sm font-medium">{t('agents.access.subs')}</h3>
         </header>
         {PROVIDERS.map((p) => (
           <div key={p.id} className="flex items-center gap-3 px-1 py-1.5">
@@ -1257,35 +1260,37 @@ function AccessTab() {
               <span className="block text-sm">{p.name}</span>
               <span className="block text-xs text-fg-subtle">{p.note}</span>
             </span>
-            {p.state === 'disconnected' && <Button size="sm" variant="outline" disabled title="Sample: connecting is not wired yet">Connect</Button>}
+            {p.state === 'disconnected' && <Button size="sm" variant="outline" disabled title={t('agents.access.connectOff')}>{t('agents.access.connect')}</Button>}
           </div>
         ))}
       </section>
-      <section aria-label="Suggested connectors" className="flex flex-col gap-1">
-        <h3 className="flex items-center gap-2 px-1 pb-1 text-sm font-medium"><Plug className="size-4 text-fg-muted" strokeWidth={1.75} /> Suggested connectors (MCP)</h3>
+      <section aria-label={t('agents.access.suggestedAria')} className="flex flex-col gap-1">
+        <h3 className="flex items-center gap-2 px-1 pb-1 text-sm font-medium"><Plug className="size-4 text-fg-muted" strokeWidth={1.75} /> {t('agents.access.suggested')}</h3>
         {SUGGESTED_CONNECTORS.map((c) => (
-          <div key={c.id} className="flex items-center gap-3 rounded-md border border-border px-3 py-2">
+          <div key={c.id} className="flex items-center gap-3 rounded-md px-3 py-2 bg-field">
             <span className="min-w-0 flex-1">
               <span className="block text-sm">{c.name}</span>
               <span className="block text-xs text-fg-subtle">{c.hint}</span>
             </span>
             {connected[c.id] ? (
-              <Badge variant="success"><Check /> Connected</Badge>
+              <Badge variant="success"><Check /> {t('agents.access.connected')}</Badge>
             ) : (
-              <Button size="sm" variant="outline" onClick={() => setConnected((s) => ({ ...s, [c.id]: true }))}>Connect</Button>
+              <Button size="sm" variant="outline" onClick={() => setConnected((s) => ({ ...s, [c.id]: true }))}>{t('agents.access.connect')}</Button>
             )}
           </div>
         ))}
         <form className="flex items-center gap-2 pt-1" onSubmit={(e) => { e.preventDefault(); setMcpUrl(''); }}>
-          <Input value={mcpUrl} onChange={(e) => setMcpUrl(e.target.value)} placeholder="Add an MCP server by URL" aria-label="MCP server URL" className="flex-1" />
-          <Button size="sm" variant="secondary" type="submit" disabled={!mcpUrl.trim()}>Add</Button>
+          <Input value={mcpUrl} onChange={(e) => setMcpUrl(e.target.value)} placeholder={t('agents.access.mcpPlaceholder')} aria-label={t('agents.access.mcpAria')} className="flex-1" />
+          <Button size="sm" variant="secondary" type="submit" disabled={!mcpUrl.trim()}>{t('agents.add')}</Button>
         </form>
       </section>
+      </>}
     </div>
   );
 }
 
 function OutputPreview({ output }: { output: AgentOutput }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   const Icon = OUTPUT_ICON[output.kind];
   return (
@@ -1295,7 +1300,7 @@ function OutputPreview({ output }: { output: AgentOutput }) {
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{output.title}</span>
       </div>
       <span className="text-xs text-fg-subtle">{output.agent} · {output.when} · #{output.channel}</span>
-      <pre className="overflow-x-auto rounded-md border border-border bg-bg p-3 font-mono text-xs whitespace-pre-wrap text-fg-muted">{output.preview}</pre>
+      <pre className="overflow-x-auto rounded-md bg-bg p-3 font-mono text-xs whitespace-pre-wrap text-fg-muted">{output.preview}</pre>
       <div className="flex gap-2">
         <Button
           size="sm"
@@ -1303,27 +1308,28 @@ function OutputPreview({ output }: { output: AgentOutput }) {
           className="flex-1"
           onClick={() => { navigator.clipboard?.writeText(output.preview).catch(() => {}); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }}
         >
-          {copied ? <Check className="text-success" /> : <Copy />} {copied ? 'Copied' : 'Copy'}
+          {copied ? <Check className="text-success" /> : <Copy />} {copied ? t('common.copied') : t('common.copy')}
         </Button>
         <Button size="sm" variant="outline" className="flex-1" onClick={() => downloadText(output.title.includes('.') ? output.title : `${slug(output.title)}.md`, output.preview)}>
-          <Download /> Download
+          <Download /> {t('agents.download')}
         </Button>
       </div>
     </div>
   );
 }
 
-function Inspector({ tab, onTab, output }: { tab: InspectorTab; onTab: (t: InspectorTab) => void; output: AgentOutput | null }) {
+function Inspector({ tab, onTab, output }: { tab: InspectorTab; onTab: (tab: InspectorTab) => void; output: AgentOutput | null }) {
+  const t = useT();
   const [selected, setSelected] = useState(RUN_TREE.id);
   return (
     <Tabs value={tab} onValueChange={(v) => onTab(v as InspectorTab)}>
       <TabsList>
-        <TabsTrigger value="run">Run tree</TabsTrigger>
-        <TabsTrigger value="desktop">Remote browser</TabsTrigger>
-        {output && <TabsTrigger value="output">Output</TabsTrigger>}
+        <TabsTrigger value="run">{t('agents.insp.runTree')}</TabsTrigger>
+        <TabsTrigger value="desktop">{t('agents.insp.browser')}</TabsTrigger>
+        {output && <TabsTrigger value="output">{t('agents.insp.output')}</TabsTrigger>}
       </TabsList>
       <TabsContent value="run" className="flex flex-col gap-1">
-        <p className="mb-1 flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">Sample</Badge> Example run, not one of your agents.</p>
+        <p className="mb-1 flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">{t('agents.sample.badge')}</Badge> {t('agents.insp.sampleRun')}</p>
         <TreeNode node={RUN_TREE} selected={selected} onSelect={setSelected} />
       </TabsContent>
       <TabsContent value="desktop"><RemoteDesktop /></TabsContent>
@@ -1337,7 +1343,7 @@ function DiffBlock({ diff }: { diff: { file: string; lines: { kind: 'same' | 'ad
   const add = diff.lines.filter((l) => l.kind === 'add').length;
   const del = diff.lines.filter((l) => l.kind === 'del').length;
   return (
-    <figure className="overflow-hidden rounded-md border border-border bg-bg">
+    <figure className="overflow-hidden rounded-md bg-bg">
       <figcaption className="flex items-center gap-2 border-b border-border px-2.5 py-1.5 font-mono text-xs text-fg-subtle">
         <FileText className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{diff.file}</span>
@@ -1355,31 +1361,32 @@ function DiffBlock({ diff }: { diff: { file: string; lines: { kind: 'same' | 'ad
 }
 
 const FLOW_TONE: Record<FlowStepState, string> = {
-  done: 'border-border text-fg-muted',
-  running: 'border-success text-fg',
-  gate: 'border-warning text-fg',
-  pending: 'border-dashed border-border text-fg-subtle',
-  failed: 'border-danger text-fg',
+  done: 'text-fg-muted',
+  running: 'text-fg bg-success/10',
+  gate: 'text-fg bg-warning/10',
+  pending: 'text-fg-subtle',
+  failed: 'text-fg bg-danger/10',
 };
 
 /** n8n-style flow with an approval gate: the run stops at the gate until you let it through. */
 function FlowGate() {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const steps = RUN_FLOW.map((st) => {
     if (!open) return st;
-    if (st.state === 'gate') return { ...st, state: 'done' as const, detail: 'approved by you' };
+    if (st.state === 'gate') return { ...st, state: 'done' as const, detail: t('agents.flow.approvedByYou') };
     if (st.state === 'pending') return { ...st, state: 'running' as const };
     return st;
   });
   const done = steps.filter((st) => st.state === 'done').length;
   return (
     <Card>
-      <CardHeader><CardTitle>Run flow</CardTitle><span className="text-xs text-fg-subtle tabular-nums">{done}/{steps.length} steps</span></CardHeader>
-      <Progress value={(done / steps.length) * 100} aria-label="Run progress" />
-      <ol aria-label="Run steps" className="flex flex-wrap items-center gap-1.5">
+      <CardHeader><CardTitle>{t('agents.flow.title')}</CardTitle><span className="text-xs text-fg-subtle tabular-nums">{t('agents.flow.steps', { done, total: steps.length })}</span></CardHeader>
+      <Progress value={(done / steps.length) * 100} aria-label={t('agents.flow.progress')} />
+      <ol aria-label={t('agents.flow.stepsAria')} className="flex flex-wrap items-center gap-1.5">
         {steps.map((st, i) => (
           <li key={st.id} className="flex items-center gap-1.5">
-            <span className={cn('flex flex-col rounded-md border px-2 py-1', FLOW_TONE[st.state])}>
+            <span className={cn('flex flex-col rounded-md px-2 py-1 bg-field', FLOW_TONE[st.state])}>
               <span className="flex items-center gap-1.5 text-xs font-medium">
                 {st.state === 'gate' ? <Lock className="size-3 text-warning" /> : st.state === 'done' ? <Check className="size-3 text-fg-subtle" /> : st.state === 'running' ? <StatusDot state="running" className="motion-safe:animate-pulse" /> : <Minus className="size-3" />}
                 {st.label}
@@ -1392,13 +1399,15 @@ function FlowGate() {
       </ol>
       {!open && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-          <span className="flex-1">The run pauses at the gate. Nothing is written until you let it through.</span>
-          <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>Open the gate</Button>
+          <span className="flex-1">{t('agents.flow.gateNote')}</span>
+          <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>{t('agents.flow.open')}</Button>
         </div>
       )}
     </Card>
   );
 }
+
+const AWAY_LABEL_KEY = { done: 'agents.away.finished', outputs: 'agents.away.outputs', needs: 'agents.away.needs' } as const;
 
 /** "While you were away": the first thing the hub shows after you have been gone a while. */
 function AwaySummary({
@@ -1409,30 +1418,31 @@ function AwaySummary({
   live?: boolean;
   summary?: AgentsSummary | null;
 }) {
+  const t = useT();
   const since = live && summary ? formatFeedWhen(summary.since) : AWAY.since;
   const stats = live && summary
     ? [
-        { id: 'done', label: 'finished', value: summary.away.finished },
-        { id: 'outputs', label: 'new outputs', value: summary.away.outputs },
-        { id: 'needs', label: 'need you', value: summary.away.needs },
+        { id: 'done', label: t('agents.away.finished'), value: summary.away.finished },
+        { id: 'outputs', label: t('agents.away.outputs'), value: summary.away.outputs },
+        { id: 'needs', label: t('agents.away.needs'), value: summary.away.needs },
       ]
-    : AWAY.stats;
+    : AWAY.stats.map((st) => ({ ...st, label: t(AWAY_LABEL_KEY[st.id as keyof typeof AWAY_LABEL_KEY]) }));
   const lines = live && summary ? summary.away.lines : AWAY.lines;
 
   return (
-    <section aria-label="While you were away" className="flex animate-message-in flex-col gap-3 rounded-lg border border-brand bg-surface p-4">
+    <section aria-label={t('agents.away.title')} className="flex animate-message-in flex-col gap-3 rounded-lg p-4 bg-brand/10">
       <header className="flex items-center gap-2">
         <Coffee className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
         <h2 className="flex-1 text-sm font-medium">
-          While you were away <span className="whitespace-nowrap font-normal text-fg-subtle">· since {since}</span>
-          {!live && <> <Badge variant="outline">Sample</Badge></>}
+          {t('agents.away.title')} <span className="whitespace-nowrap font-normal text-fg-subtle">· {t('agents.away.since', { since })}</span>
+          {!live && <> <Badge variant="outline">{t('agents.sample.badge')}</Badge></>}
         </h2>
-        <Button size="sm" variant="ghost" onClick={onDismiss}>Caught up</Button>
+        <Button size="sm" variant="ghost" onClick={onDismiss}>{t('agents.away.caught')}</Button>
       </header>
       <dl className="grid grid-cols-3 gap-2">
         {stats.map((st) => (
           <div key={st.id} className="rounded-md bg-bg px-3 py-2">
-            <dt className="text-xs text-fg-subtle">{st.label}</dt>
+            <dt className="break-words text-xs text-fg-subtle">{st.label}</dt>
             <dd className={cn('font-display text-xl tabular-nums', st.id === 'needs' && 'text-warning')}>{st.value}</dd>
           </div>
         ))}
@@ -1442,32 +1452,38 @@ function AwaySummary({
           {lines.map((l) => <li key={l}>{l}</li>)}
         </ul>
       )}
-      <Button size="sm" variant="outline" className="self-start" onClick={onNeedsYou}>Show what needs you</Button>
+      <Button size="sm" variant="outline" className="self-start" onClick={onNeedsYou}>{t('agents.away.show')}</Button>
     </section>
   );
 }
 
 const MODE_ICON: Record<AgentMode, LucideIcon> = { briefing: LayoutList, stream: Waves, console: Columns3 };
+const MODE_KEY = {
+  briefing: { label: 'agents.mode.briefing', hint: 'agents.mode.briefingHint' },
+  stream: { label: 'agents.mode.stream', hint: 'agents.mode.streamHint' },
+  console: { label: 'agents.mode.console', hint: 'agents.mode.consoleHint' },
+} as const satisfies Record<AgentMode, { label: string; hint: string }>;
 
 /** Agent Workspace Mode switcher in the Agents header (same setting as Settings → Layout). */
 function AgentModeMenu() {
+  const t = useT();
   const { layout, setLayout } = useShell();
   const Icon = MODE_ICON[layout.agentMode];
   const current = AGENT_MODES.find((m) => m.id === layout.agentMode)!;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm" aria-label={`Agent workspace mode: ${current.label}`}><Icon /> <span className="hidden sm:inline">{current.label}</span></Button>
+        <Button variant="ghost" size="sm" aria-label={t('agents.mode.aria', { mode: t(MODE_KEY[current.id].label) })}><Icon /> <span className="hidden sm:inline">{t(MODE_KEY[current.id].label)}</span></Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-72">
+      <DropdownMenuContent align="end" className="w-72 max-w-menu">
         {AGENT_MODES.map((m) => {
           const MIcon = MODE_ICON[m.id];
           return (
-            <DropdownMenuItem key={m.id} onSelect={() => setLayout({ ...layout, agentMode: m.id })} className="items-start">
+            <DropdownMenuItem key={m.id} onSelect={() => setLayout({ ...layout, agentMode: m.id })} className="items-start py-1.5">
               <MIcon className="mt-0.5" />
               <span className="flex-1">
-                <span className="block text-sm">{m.label}</span>
-                <span className="block text-xs text-fg-subtle">{m.hint}</span>
+                <span className="block text-sm">{t(MODE_KEY[m.id].label)}</span>
+                <span className="block text-xs text-fg-subtle">{t(MODE_KEY[m.id].hint)}</span>
               </span>
               {layout.agentMode === m.id && <Check className="text-brand" />}
             </DropdownMenuItem>
@@ -1480,24 +1496,25 @@ function AgentModeMenu() {
 
 /** Minimal Stream: quiet background status dots (one per live task); open them for detail. */
 function BackgroundDots({ onTask, tasks }: { onTask: (id: string) => void; tasks?: AgentTask[] }) {
+  const t = useT();
   const source = tasks ?? TASKS;
-  const live = source.filter((t) => !t.archived && (t.state === 'running' || t.state === 'needs-input' || t.state === 'queued'));
+  const live = source.filter((x) => !x.archived && (x.state === 'running' || x.state === 'needs-input' || x.state === 'queued'));
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button type="button" aria-label={`${live.length} background tasks`} className="inline-flex h-7 items-center gap-1 rounded-full px-2 hover:bg-hover">
-          {live.map((t) => (
-            <span key={t.id} className={cn(t.state === 'running' && 'motion-safe:animate-pulse')}><TaskDot state={t.state} /></span>
+        <button type="button" aria-label={t.plural('agents.bg.aria', live.length)} className="inline-flex h-7 items-center gap-1 rounded-full px-2 hover:bg-hover">
+          {live.map((x) => (
+            <span key={x.id} className={cn(x.state === 'running' && 'motion-safe:animate-pulse')}><TaskDot state={x.state} /></span>
           ))}
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80">
-        <p className="pb-1 text-xs text-fg-subtle">Working in the background</p>
-        {live.map((t) => (
-          <button key={t.id} type="button" onClick={() => onTask(t.id)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover">
-            <TaskDot state={t.state} />
-            <span className="min-w-0 flex-1 truncate text-sm">{t.title}</span>
-            <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{t.elapsed}</span>
+        <p className="pb-1 text-xs text-fg-subtle">{t('agents.bg.title')}</p>
+        {live.map((x) => (
+          <button key={x.id} type="button" onClick={() => onTask(x.id)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover">
+            <TaskDot state={x.state} />
+            <span className="min-w-0 flex-1 truncate text-sm">{x.title}</span>
+            <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{x.elapsed}</span>
           </button>
         ))}
       </PopoverContent>
@@ -1542,23 +1559,25 @@ function StreamView({
   feedItems?: LiveFeedItem[];
   onDecideApproval?: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
 }) {
+  const t = useT();
   const [pending, setPending] = useState<string | null>(null);
-  const [harness, setHarness] = useState('noevia');
-  const [run, setRun] = useState<{ harness: string; task: string } | null>(null);
+  const [harness, setHarness] = useState({ id: '', label: '' });
+  const pickHarness = useCallback((id: string, label: string) => setHarness({ id, label }), []);
+  const [run, setRun] = useState<{ harness: string; label: string; task: string } | null>(null);
   const items: LiveFeedItem[] = live ? (feedItems ?? []).filter((f) => !f.dismissedAt) : FEED;
   return (
     <div className="flex flex-col gap-6">
-      <div role="feed" aria-label="Agent stream" className="flex flex-col gap-6">
+      <div role="feed" aria-label={t('agents.stream.aria')} className="flex flex-col gap-6">
         {items.map((f) => <StreamItem key={f.id} item={f} onTask={onTask} onBrowser={onBrowser} live={live} onDecideApproval={onDecideApproval} />)}
       </div>
       {run && <RunView {...run} />}
       <Composer
-        placeholder="Message the always-on agent…"
+        placeholder={t('agents.stream.placeholder')}
         showModel={false}
         inline={pending !== null && !run ? (
-          <HarnessChooser task={pending} value={harness} onChange={setHarness} onCancel={() => setPending(null)} onStart={() => { setRun({ harness, task: pending }); setPending(null); }} />
+          <HarnessChooser task={pending} value={harness.id} onChange={pickHarness} onCancel={() => setPending(null)} onStart={() => { setRun({ harness: harness.id, label: harness.label, task: pending }); setPending(null); }} />
         ) : undefined}
-        onSend={(t) => (run ? undefined : setPending(t))}
+        onSend={(text) => (run ? undefined : setPending(text))}
       />
     </div>
   );
@@ -1577,33 +1596,42 @@ function Pane({ title, aside, className, children }: { title: string; aside?: Re
   );
 }
 
+/** Sample session that owns RUN_TREE, TOOL_LOG and the flow gate. */
+const SAMPLE_RUN_TASK = 't2';
+
 /** Operator Console: sessions · live subagent run tree · workspace files with previews. */
-function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask[] }) {
+export function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask[] }) {
+  const t = useT();
   const taskList = tasks ?? TASKS;
   const isMobile = useIsMobile();
-  const [session, setSession] = useState(focus ?? taskList[0]?.id ?? 't2');
+  // Live mode opens on the first live run (or nothing yet); only sample mode opens on the sample session.
+  const [session, setSession] = useState(focus ?? (tasks ? taskList.find((x) => !x.archived)?.id ?? '' : SAMPLE_RUN_TASK));
   const [node, setNode] = useState(RUN_TREE.id);
   const [file, setFile] = useState(WORKSPACE[0].path);
   const [pane, setPane] = useState<'sessions' | 'run' | 'files'>('run');
   useEffect(() => { if (focus) setSession(focus); }, [focus]);
   const current = WORKSPACE.find((f) => f.path === file) ?? WORKSPACE[0];
-  const sess = taskList.find((t) => t.id === session);
+  // Live runs can arrive after mount: fall back to the first live run instead of selecting nothing.
+  // In live mode an archived match counts as missing (it has no Sessions row to highlight).
+  const sess = taskList.find((t) => t.id === session && !(tasks && t.archived)) ?? (tasks ? taskList.find((t) => !t.archived) : undefined);
+  // The sample run tree, tool log and gate belong to one sample session only; never show them for other or live sessions.
+  const hasRunDetail = !tasks && sess?.id === SAMPLE_RUN_TASK;
   const show = (p: typeof pane) => !isMobile || pane === p;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {isMobile && (
         <div className="border-b border-border p-2">
-          <Segmented label="Console pane" options={[{ id: 'sessions', label: 'Sessions' }, { id: 'run', label: 'Run' }, { id: 'files', label: 'Files' }] as const} value={pane} onChange={setPane} />
+          <Segmented label={t('agents.console.paneAria')} options={[{ id: 'sessions', label: t('agents.console.sessions') }, { id: 'run', label: t('agents.console.run') }, { id: 'files', label: t('agents.console.files') }] as const} value={pane} onChange={setPane} />
         </div>
       )}
       <div className="flex min-h-0 flex-1">
         {show('sessions') && (
-          <Pane title="Sessions" aside={<span className="tabular-nums text-fg-subtle">{taskList.filter((t) => !t.archived).length}</span>} className={cn(isMobile ? 'flex-1' : 'w-64 shrink-0 border-r border-border')}>
+          <Pane title={t('agents.console.sessions')} aside={<span className="tabular-nums text-fg-subtle">{taskList.filter((t) => !t.archived).length}</span>} className={cn(isMobile ? 'flex-1' : 'w-64 shrink-0 border-r border-border')}>
             <ul className="flex flex-col gap-0.5">
               {taskList.filter((t) => !t.archived).map((t) => (
                 <li key={t.id}>
-                  <button type="button" aria-pressed={session === t.id} onClick={() => { setSession(t.id); if (isMobile) setPane('run'); }} className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover', session === t.id && 'bg-selected')}>
+                  <button type="button" aria-pressed={sess?.id === t.id} onClick={() => { setSession(t.id); if (isMobile) setPane('run'); }} className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover', sess?.id === t.id && 'bg-selected')}>
                     <TaskDot state={t.state} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm">{t.title}</span>
@@ -1617,12 +1645,13 @@ function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask
           </Pane>
         )}
         {show('run') && (
-          <Pane title={sess ? sess.title : 'Run'} aside={sess && <span className="flex items-center gap-1.5"><TaskDot state={sess.state} /> {TASK_LABEL[sess.state]}</span>} className="flex-1">
+          <Pane title={sess ? sess.title : t('agents.console.run')} aside={sess && <span className="flex items-center gap-1.5"><TaskDot state={sess.state} /> {taskLabel(sess.state)}</span>} className="flex-1">
+            {hasRunDetail ? (
             <div className="flex flex-col gap-4 p-1">
               <TreeNode node={RUN_TREE} selected={node} onSelect={setNode} />
               <div className="flex flex-col gap-1">
-                <h3 className="px-1 text-xs font-medium text-fg-muted">Live tool calls</h3>
-                <ol aria-label="Tool calls" className="flex flex-col rounded-md border border-border bg-bg font-mono text-xs">
+                <h3 className="px-1 text-xs font-medium text-fg-muted">{t('agents.console.toolCallsHead')}</h3>
+                <ol aria-label={t('agents.console.toolCalls')} className="flex flex-col rounded-md bg-bg font-mono text-xs">
                   {TOOL_LOG.map((l) => (
                     <li key={l.id} className="flex items-center gap-2 border-b border-border px-2 py-1.5 last:border-b-0">
                       <span className="shrink-0 text-fg-subtle tabular-nums">{l.at}</span>
@@ -1635,11 +1664,20 @@ function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask
               </div>
               <FlowGate />
             </div>
+            ) : (
+              <p data-testid="console-no-run-detail" className="px-2 py-6 text-sm text-fg-subtle">
+                {sess ? t('agents.console.noRunDetail') : t('agents.console.pickSession')}
+              </p>
+            )}
           </Pane>
         )}
         {show('files') && (
-          <Pane title="Workspace" className={cn(isMobile ? 'flex-1' : 'w-80 shrink-0 border-l border-border')}>
-            <ul aria-label="Workspace files" className="flex flex-col gap-0.5 pb-2">
+          <Pane title={t('agents.console.workspace')} className={cn(isMobile ? 'flex-1' : 'w-80 shrink-0 border-l border-border')}>
+            {tasks ? (
+              // Live runs have no workspace file listing yet: never show the sample files (or their Download) for a real session.
+              <p data-testid="console-no-files" className="px-2 py-6 text-sm text-fg-subtle">{t('agents.console.noFiles')}</p>
+            ) : (<>
+            <ul aria-label={t('agents.console.workspaceFiles')} className="flex flex-col gap-0.5 pb-2">
               {WORKSPACE.map((f) => {
                 const Icon = FILE_ICON[f.kind];
                 const [dir, name] = [f.path.slice(0, f.path.lastIndexOf('/')), f.path.slice(f.path.lastIndexOf('/') + 1)];
@@ -1659,9 +1697,10 @@ function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask
             </ul>
             <div className="flex flex-col gap-2 border-t border-border pt-2">
               <span className="truncate px-1 font-mono text-xs text-fg-subtle">{current.path}</span>
-              <pre aria-label="File preview" className="overflow-x-auto rounded-md border border-border bg-bg p-3 font-mono text-xs whitespace-pre-wrap text-fg-muted">{current.preview}</pre>
-              <Button size="sm" variant="outline" onClick={() => downloadText(current.path.split('/').pop()!, current.preview)}><Download /> Download</Button>
+              <pre aria-label={t('agents.console.filePreview')} className="overflow-x-auto rounded-md bg-bg p-3 font-mono text-xs whitespace-pre-wrap text-fg-muted">{current.preview}</pre>
+              <Button size="sm" variant="outline" onClick={() => downloadText(current.path.split('/').pop()!, current.preview)}><Download /> {t('agents.download')}</Button>
             </div>
+            </>)}
           </Pane>
         )}
       </div>
@@ -1669,11 +1708,15 @@ function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: AgentTask
   );
 }
 
+const SUB_PAGE_KEY = { feed: 'agents.tab.feed', tasks: 'agents.tab.tasks', outputs: 'agents.tab.outputs', access: 'agents.access.page' } as const satisfies Record<AgentTab, string>;
+
 export function AgentsSurface() {
+  const t = useT();
   const sub = useSubroute();
-  const tab: AgentTab = (AGENT_TABS as readonly string[]).includes(sub) ? (sub as AgentTab) : 'feed';
+  const unfinished = useShowUnfinished();
   const { setInspectorOpen, layout } = useShell();
-  const mode = layout.agentMode;
+  // Normal view: one layout (the Briefing Hub), no run-tree or remote-browser inspector, no sample panels.
+  const mode = unfinished ? layout.agentMode : 'briefing';
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('run');
   const [output, setOutput] = useState<AgentOutput | null>(null);
   const [customChannels, setCustomChannels] = useState<string[]>([]);
@@ -1681,8 +1724,11 @@ export function AgentsSurface() {
 
   const backend = useAgentsBackend();
   const live = backend.available;
+  // Tabs that have something real: the feed needs the backend, Outputs has no backend at all (sample only).
+  const tabs: readonly AgentTab[] = unfinished ? AGENT_TABS : live ? ['feed', 'tasks', 'access'] : ['tasks', 'access'];
+  const tab: AgentTab = (tabs as readonly string[]).includes(sub) ? (sub as AgentTab) : tabs[0];
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
-  const liveRuns = useMemo(() => backend.runs.map(apiRunToUiTask), [backend.runs]);
+  const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] })), [backend.runs, backend.queuedReasons]);
 
   const channels = useMemo(() => {
     if (!live) return Array.from(new Set([...CHANNELS, ...customChannels]));
@@ -1700,28 +1746,29 @@ export function AgentsSurface() {
   const needsYou = live && backend.summary ? backend.summary.needsYou : liveCode.needsYou;
   const running = live && backend.summary ? backend.summary.running : liveCode.tasks.filter((t) => t.status === 'running').length;
   const onTask = (id: string) => { setFocusTask(id); go('agents', 'tasks'); };
-  const inspector = <Inspector tab={inspectorTab} onTab={setInspectorTab} output={output} />;
+  const inspector = unfinished ? <Inspector tab={inspectorTab} onTab={setInspectorTab} output={output} /> : undefined;
 
-  const previewBanner = live
+  // A failed first read is not "no agent runner": show the real error in place of the sample claim.
+  const previewBanner = live || !unfinished
     ? undefined
-    : 'Sample data: the server has no agent runner, scheduler, daily brief or notifications yet, so Approve/Deny here do nothing real. Live code tasks are under Tasks.';
+    : backend.error ? <span role="alert" className="text-danger">{backend.error}</span> : t('agents.sample.banner');
 
   const header = (
     <header className="flex items-center gap-3">
       <NoeviaMark className="size-7 text-fg" />
       <div className="min-w-0 flex-1">
-        <h1 className="font-display text-display leading-none">Agents</h1>
+        <h1 className="font-display text-display leading-none">{t('agents.title')}</h1>
         <p className="mt-1 flex items-center gap-1.5 text-xs text-fg-subtle">
           {live && backend.summary ? (
             <>
               <StatusDot state={backend.summary.agent.status} />
-              {backend.summary.agent.name} · {running} {running === 1 ? 'run' : 'runs'} running · {needsYou} {needsYou === 1 ? 'needs' : 'need'} you
-              {backend.summary.agent.last !== null && <> · last run {shortAge(backend.summary.agent.last)}{/^\d/.test(shortAge(backend.summary.agent.last)) ? ' ago' : ''}</>}
-              {backend.settings?.paused && <> · <span className="text-warning">paused</span></>}
+              {backend.summary.agent.name} · {t.plural('agents.head.runs', running)} · {t.plural('agents.head.needs', needsYou)}
+              {backend.summary.agent.last !== null && <> · {t(/^\d/.test(shortAge(backend.summary.agent.last)) ? 'agents.head.lastRunAgo' : 'agents.head.lastRun', { age: shortAge(backend.summary.agent.last) })}</>}
+              {backend.settings?.paused && <> · <span className="text-warning">{t('agents.head.paused')}</span></>}
             </>
           ) : (
             <>
-              <StatusDot state={running > 0 ? 'running' : 'idle'} /> {liveCode.restricted ? 'Live code tasks are shown to administrators' : `${running} code ${running === 1 ? 'task' : 'tasks'} running · ${needsYou} ${needsYou === 1 ? 'needs' : 'need'} you`}
+              <StatusDot state={running > 0 ? 'running' : 'idle'} /> {liveCode.restricted ? t('agents.head.codeAdmins') : t.plural('agents.head.code', running, { needs: t.plural('agents.head.needs', needsYou) })}
             </>
           )}
         </p>
@@ -1729,15 +1776,16 @@ export function AgentsSurface() {
     </header>
   );
 
-  const tabBody = (t: AgentTab) => (
+  const tabBody = (which: AgentTab) => (
     <>
-      {backend.error && <p role="alert" className="mb-2 text-sm text-danger">{backend.error}</p>}
-      {t === 'feed' && (
+      {backend.error && (live || !unfinished) && <p role="alert" className="mb-2 text-sm text-danger">{backend.error}</p>}
+      {which === 'feed' && (
         <FeedTab
           channels={channels}
-          onAddChannel={(c) => setCustomChannels((cs) => (cs.includes(c) ? cs : [...cs, c]))}
+          onAddChannel={unfinished ? (c) => setCustomChannels((cs) => (cs.includes(c) ? cs : [...cs, c])) : undefined}
           onTask={onTask}
-          onBrowser={() => openInspector('desktop')}
+          onBrowser={unfinished ? () => openInspector('desktop') : undefined}
+          lean={!unfinished}
           live={live}
           feedItems={liveFeedItems}
           summary={backend.summary}
@@ -1745,19 +1793,22 @@ export function AgentsSurface() {
           backend={backend}
         />
       )}
-      {t === 'tasks' && (
+      {which === 'tasks' && (
         <TasksTab
           channels={channels}
           focus={focusTask}
-          onOpenRun={() => openInspector('run')}
+          onOpenRun={unfinished ? () => openInspector('run') : undefined}
+          lean={!unfinished}
           live={live}
           liveRuns={liveRuns}
           onCancelRun={backend.cancelRun}
           onArchiveRun={backend.archiveRun}
+          backend={backend}
+          onFocusRun={onTask}
         />
       )}
-      {t === 'outputs' && <OutputsTab selected={output?.id ?? null} onOpen={(o) => { setOutput(o); openInspector('output'); }} />}
-      {t === 'access' && <AccessTab />}
+      {which === 'outputs' && <OutputsTab selected={output?.id ?? null} onOpen={(o) => { setOutput(o); openInspector('output'); }} />}
+      {which === 'access' && <AccessTab lean={!unfinished} />}
     </>
   );
 
@@ -1766,28 +1817,28 @@ export function AgentsSurface() {
   const pageLinks = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label="Tasks, outputs and access"><MoreHorizontal /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label={t('agents.pages.aria')}><MoreHorizontal /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => go('agents', 'tasks')}><LayoutList /> Tasks</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => go('agents', 'outputs')}><FileText /> Outputs</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => go('agents', 'access')}><KeyRound /> Access & connectors</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => go('agents', 'tasks')}><LayoutList /> {t('agents.tab.tasks')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => go('agents', 'outputs')}><FileText /> {t('agents.tab.outputs')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => go('agents', 'access')}><KeyRound /> {t('agents.access.page')}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
   const subPage = mode !== 'briefing' && tab !== 'feed' && (
     <Column width="composer" className="flex flex-col gap-4 py-6">
       <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents', 'feed')}>
-        <ArrowLeft /> Back to {mode === 'stream' ? 'stream' : 'console'}
+        <ArrowLeft /> {mode === 'stream' ? t('agents.pages.backStream') : t('agents.pages.backConsole')}
       </Button>
-      <h2 className="font-display text-xl capitalize">{tab === 'access' ? 'Access & connectors' : tab}</h2>
+      <h2 className="font-display text-xl capitalize">{t(SUB_PAGE_KEY[tab])}</h2>
       {tabBody(tab)}
     </Column>
   );
 
   if (mode === 'stream') {
     return (
-      <SurfaceLayout title="Agents" preview={previewBanner} actions={<><BackgroundDots onTask={onTask} tasks={live ? liveRuns : undefined} />{pageLinks}<AgentModeMenu /></>} inspectorTitle="Run" inspector={inspector}>
+      <SurfaceLayout title={t('agents.title')} preview={previewBanner} actions={<><BackgroundDots onTask={onTask} tasks={live ? liveRuns : undefined} />{pageLinks}<AgentModeMenu /></>} inspectorTitle={t('agents.console.run')} inspector={inspector}>
         {subPage || (
           <Column width="prose" className="flex flex-col gap-6 py-8">
             <StreamView onTask={onTask} onBrowser={() => openInspector('desktop')} live={live} feedItems={liveFeedItems} onDecideApproval={backend.decideApproval} />
@@ -1799,26 +1850,26 @@ export function AgentsSurface() {
 
   if (mode === 'console') {
     return (
-      <SurfaceLayout title="Agents · Operator Console" preview={previewBanner} actions={<>{pageLinks}<AgentModeMenu /></>} bare={!subPage} inspectorTitle="Run" inspector={subPage ? inspector : undefined}>
+      <SurfaceLayout title={t('agents.console.title')} preview={previewBanner} actions={<>{pageLinks}<AgentModeMenu /></>} bare={!subPage} inspectorTitle={t('agents.console.run')} inspector={subPage ? inspector : undefined}>
         {subPage || <ConsoleView focus={focusTask} tasks={live ? liveRuns : undefined} />}
       </SurfaceLayout>
     );
   }
 
   return (
-    <SurfaceLayout title="Agents" preview={previewBanner} actions={<AgentModeMenu />} inspectorTitle="Run" inspector={inspector}>
+    <SurfaceLayout title={t('agents.title')} preview={previewBanner} actions={unfinished ? <AgentModeMenu /> : undefined} inspectorTitle={t('agents.console.run')} inspector={inspector}>
       <Column width="composer" className="flex flex-col gap-6 py-8">
         {header}
         <Tabs value={tab} onValueChange={(v) => go('agents', v)}>
-          <TabsList>
-            <TabsTrigger value="feed">Feed {needsYou > 0 && <Badge>{needsYou}</Badge>}</TabsTrigger>
-            <TabsTrigger value="tasks">Tasks</TabsTrigger>
-            <TabsTrigger value="outputs">Outputs</TabsTrigger>
-            <TabsTrigger value="access">Access</TabsTrigger>
+          <TabsList className="max-w-full overflow-x-auto">
+            {tabs.includes('feed') && <TabsTrigger value="feed">{t('agents.tab.feed')}</TabsTrigger>}
+            <TabsTrigger value="tasks">{t('agents.tab.tasks')}</TabsTrigger>
+            {tabs.includes('outputs') && <TabsTrigger value="outputs">{t('agents.tab.outputs')}</TabsTrigger>}
+            <TabsTrigger value="access">{t('agents.tab.access')}</TabsTrigger>
           </TabsList>
-          <TabsContent value="feed">{tabBody('feed')}</TabsContent>
+          {tabs.includes('feed') && <TabsContent value="feed">{tabBody('feed')}</TabsContent>}
           <TabsContent value="tasks">{tabBody('tasks')}</TabsContent>
-          <TabsContent value="outputs">{tabBody('outputs')}</TabsContent>
+          {tabs.includes('outputs') && <TabsContent value="outputs">{tabBody('outputs')}</TabsContent>}
           <TabsContent value="access">{tabBody('access')}</TabsContent>
         </Tabs>
       </Column>

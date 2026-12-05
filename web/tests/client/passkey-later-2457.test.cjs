@@ -6,13 +6,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
+const { safeStorageModule } = require('./src-path.cjs');
 function load() {
   const store = new Map();
   const localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
   const exports_ = {};
-  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/passkey-later.ts'), 'utf8'), {
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/passkey-later.ts'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText, { exports: exports_, localStorage, Number, Date });
+  }).outputText, { exports: exports_, require: () => safeStorageModule({ localStorage }), localStorage, Number, Date });
   return { ...exports_, store };
 }
 const DAY = 24 * 60 * 60 * 1000;

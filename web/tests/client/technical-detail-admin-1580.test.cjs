@@ -35,55 +35,6 @@ async function withServer(fn) {
   }
 }
 
-test('#1580 an administrator sees the technical name, a member sees nothing (rendered component, both roles)', () => withServer(async (server) => {
-  const React = require('react');
-  const { renderToStaticMarkup } = require('react-dom/server');
-  const { TechnicalDetail } = await server.ssrLoadModule('/src/components/TechnicalDetail.tsx');
-  const render = (isAdmin) => renderToStaticMarkup(React.createElement(TechnicalDetail, { isAdmin, name: 'MCP_SERVERS', className: 'route-note' }));
-  const admin = render(true);
-  assert.match(admin, /Technical detail: MCP_SERVERS/, 'the administrator reads the variable');
-  assert.match(admin, /class="route-note"/);
-  assert.equal(render(false), '', 'a member gets no markup at all');
-  assert.equal(renderToStaticMarkup(React.createElement(TechnicalDetail, { isAdmin: true, name: '' })), '', 'nothing to show without a name');
-}));
-
-test('#1580 every technical name is rendered only through the administrator-only line, never in plain text', () => {
-  for (const rel of SURFACES) {
-    const src = read(rel);
-    const outsideProps = src.replace(/name="[A-Z_]+"/g, '').replace(/name=\{f\.env\}/g, '');
-    for (const env of ENV_NAMES) assert.doesNotMatch(outsideProps, new RegExp(`\\b${env}\\b`), `${rel} shows ${env} outside TechnicalDetail`);
-    assert.doesNotMatch(outsideProps, /\{f\.env\}/, `${rel} prints the variable name for every role`);
-  }
-});
-
-test('#1580 the Features rows take the role from Settings and show the variable only to an administrator', () => {
-  const rows = read('src/components/features/FeatureSettings.tsx');
-  assert.match(rows, /export function FeatureSettings\(\{ experimental = false, isAdmin = false \}/, 'a member is the default');
-  assert.match(rows, /<TechnicalDetail isAdmin=\{isAdmin\} name=\{f\.env\} className="set-row-desc" \/>/);
-  const shell = read('src/components/SettingsShell.tsx');
-  assert.match(shell, /<FeatureSettings key=\{section\} experimental=\{section === 'experimental'\} isAdmin=\{isAdmin\} \/>/);
-});
-
-test('#1580 the Connectors admin note shows the variable only to an administrator', () => {
-  const src = read('src/components/connectors/ConnectorsSettings.tsx');
-  assert.match(src, /<TechnicalDetail isAdmin=\{isAdmin\} name="GOOGLE_OAUTH_CLIENT_ID" className="row-desc" \/>/);
-  assert.match(src, /\{isAdmin \? t\('connectors\.drive\.unavailableAdmin'\) : t\('connectors\.drive\.unavailableMember'\)\}/);
-});
-
-test('#1580 the MCP note reads the role from the cached profile and shows the variable only to an administrator', () => {
-  const src = read('src/components/McpStatus.tsx');
-  assert.match(src, /fetchProfile\(\)\.then\(p=>\{if\(live\)setIsAdmin\(p\?\.user\?\.role==='admin'\);\}/);
-  assert.match(src, /<TechnicalDetail isAdmin=\{isAdmin\} name="MCP_SERVERS" className="route-note"\/>/);
-});
-
-test('#1580 the Code panel fetches the role only where its note needs it, and shows the variable only to an administrator', () => {
-  const src = read('src/components/code/CodePanel.tsx');
-  assert.match(src, /const needsAdmin = !!state && \(!state\.sandboxed \|\| state\.repositories\.length === 0 \|\| \(state\.network !== true && state\.networkState === 'unavailable'\)\);/);
-  assert.match(src, /fetchProfile\(\)\.then\(p => \{ if \(live\) setIsAdmin\(p\?\.user\?\.role === 'admin'\); \}/);
-  assert.match(src, /<TechnicalDetail isAdmin=\{isAdmin\} name="CODE_HARNESS_ENDPOINT"/);
-  assert.match(src, /<TechnicalDetail isAdmin=\{isAdmin\} name="CODE_REPOS"/);
-});
-
 test('#1580 every interface locale has the administrator line, with exactly one {name} placeholder', () => {
   for (const locale of LOCALES) {
     const text = catalogue(locale)['common.technicalDetail'];

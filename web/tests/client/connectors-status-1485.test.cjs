@@ -34,18 +34,3 @@ test('the three Live engine notes are translated in every locale', () => {
     }
   }
 });
-
-test('liveEngineNote names the reason for each empty state and stays silent when there is a reading', () => {
-  const { liveEngineNote } = load('live-engine-note');
-  const t = (key) => key;
-  assert.equal(liveEngineNote(t, null), 'serviceStatus.noReading', 'no poll result yet');
-  assert.equal(liveEngineNote(t, { up: false, tokensPerSecond: null }), 'serviceStatus.notResponding', 'the engine did not answer');
-  assert.equal(liveEngineNote(t, { up: true, tokensPerSecond: null }), 'serviceStatus.idle', 'up, but no speed reported');
-  assert.equal(liveEngineNote(t, { up: true, tokensPerSecond: 31.4 }), null, 'a reading is shown without a note');
-});
-
-test('Settings > Status renders that note above the Live engine figures', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/components/SettingsView.tsx'), 'utf8');
-  assert.match(src, /const liveNote = liveEngineNote\(t, stats\);/);
-  assert.match(src, /<h2>\{t\('serviceStatus\.liveEngine'\)\}<\/h2>\{liveNote && <p className="route-note" role="status">\{liveNote\}<\/p>\}<div className="settings-stat-row">/);
-});

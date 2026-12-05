@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Cpu, MoreHorizontal, Settings } from 'lucide-react';
+import { useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { Cpu, FolderKanban, Library, MoreHorizontal, Settings, SlidersHorizontal, Users } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { usePref } from '../lib/persist';
@@ -9,19 +10,43 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { AccountRow, RAIL_SEARCH_EVENT, Rail, RailSections, SURFACE_META } from './Rail';
-import { go, useSurface, type Surface } from './routes';
+import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
+import { go, hashIsUnknownSurface, useSurface, type Surface } from './routes';
+import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
+import { useNavFacts } from './nav-facts';
+import { useAgentsProbeSettled } from '../data/agents-availability';
+import { useAiProbeSettled } from '../data/ai-availability';
+import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
-import { SettingsDialog } from './SettingsDialog';
+import { Later, lazyNamed } from './lazy';
 import { DEFAULT_APPEARANCE, useTheme } from './theme';
+import { SessionContext } from '../data/session';
+import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
 import { ChatSurface } from '../surfaces/Chat';
-import { AgentsSurface } from '../surfaces/Agents';
-import { ProjectsSurface } from '../surfaces/Projects';
-import { DiarySurface } from '../surfaces/Diary';
-import { EngineSurface } from '../surfaces/Engine';
-import { useRadioGroupKeys } from '../lib/radio-keys';
 
-const TABS: Surface[] = ['chat', 'agents', 'projects', 'diary'];
+// Everything but Chat (the page people land on) is fetched the first time it is opened, so the first paint carries the shell and the chat only.
+const AgentsSurface = lazyNamed(() => import('../surfaces/Agents'), 'AgentsSurface');
+const ProjectsSurface = lazyNamed(() => import('../surfaces/Projects'), 'ProjectsSurface');
+const DiarySurface = lazyNamed(() => import('../surfaces/Diary'), 'DiarySurface');
+const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
+const AiSurface = lazyNamed(() => import('../surfaces/Ai'), 'AiSurface');
+const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
+const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
+const SettingsDialog = lazyNamed(() => import('./SettingsDialog'), 'SettingsDialog');
+import { useRadioGroupKeys } from '../lib/radio-keys';
+const ActiveTasksBanner = lazyNamed(() => import('../components/ActiveTasksBanner'), 'ActiveTasksBanner');
+const DownloadsTray = lazyNamed(() => import('../components/DownloadsTray'), 'DownloadsTray');
+import { safeLocal } from '../../shared/safe-storage';
+import '../i18n/common';
+import '../i18n/shell';
+import { useT } from '../i18n';
+import { surfaceLabel } from '../i18n/labels';
+
+// Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More. Projects lives under More.
+const TABS: Surface[] = ['chat', 'agents', 'diary'];
+/** Surfaces the phone's More button holds (the tab bar has no room for them). */
+const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'assistants', 'ai'];
 
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
@@ -29,22 +54,62 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'projects': return <ProjectsSurface />;
     case 'diary': return <DiarySurface />;
     case 'engine': return <EngineSurface />;
+    case 'ai': return <AiSurface />;
+    case 'spaces': return <SpacesSurface />;
+    case 'assistants': return <AssistantsSurface />;
     default: return <ChatSurface />;
   }
 }
 
 export function AppShell() {
+  const t = useT();
   useRadioGroupKeys();
-  const surface = useSurface();
+  const facts = useNavFacts();
+  // A surface with nothing real behind it (deep link, old bookmark, switch turned off) falls back to Chat.
+  const urlSurface = useSurface();
+  const surface = resolveSurface(urlSurface, facts);
+  const agentsProbed = useAgentsProbeSettled();
+  const aiProbed = useAiProbeSettled();
+  const areasSettled = useAreas().settled;
+  // A deep link to a surface the server may not have (Agents, Spaces, Assistants, AI) waits for that surface's probe instead of flashing Chat.
+  const probed = urlSurface === 'agents' ? agentsProbed : urlSurface === 'ai' ? aiProbed : urlSurface === 'spaces' || urlSurface === 'assistants' ? areasSettled : true;
+  // Keep the address honest too: `#/agents/tasks` would otherwise open Chat with a chat id of "tasks".
+  useEffect(() => {
+    // An old Assistants address (`#/<old>/<id>`) reads as Chat here, so apply the rename first: the check below would send it to Chat before the listener further down renames it.
+    const renamed = renamedHash(window.location.hash);
+    if (renamed) { window.location.replace(renamed); return; }
+    if ((urlSurface !== surface && probed) || hashIsUnknownSurface()) {
+      if (urlSurface !== surface && probed && (urlSurface === 'spaces' || urlSurface === 'assistants')) setEntryNotice(urlSurface === 'spaces' ? t('shell.notice.spaces') : t('shell.notice.assistants'));
+      window.location.replace('#/chat');
+    }
+  }, [urlSurface, surface, probed, t]);
+  // Pasting an unknown address (#/vault) into an open tab changes the hash without changing the surface.
+  useEffect(() => {
+    const fix = () => {
+      const renamed = renamedHash(window.location.hash); // an old Assistants address keeps its place, under the new name
+      if (renamed) window.location.replace(renamed); else if (hashIsUnknownSurface()) window.location.replace('#/chat');
+    };
+    window.addEventListener('hashchange', fix);
+    return () => window.removeEventListener('hashchange', fix);
+  }, []);
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
+  const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const themeState = useTheme();
+  // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
+  const sessionUser = useContext(SessionContext)?.user;
+  const setThemeChoice = themeState.setTheme;
+  useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The Settings code is fetched the first time Settings opens, and stays mounted after so closing it keeps its animation.
+  const [settingsOpened, setSettingsOpened] = useState(false);
+  if (settingsOpen && !settingsOpened) setSettingsOpened(true);
+  const [settingsCategory, setSettingsCategory] = useState<string | undefined>(undefined);
   const layoutState = useLayout();
   const { layout } = layoutState;
 
@@ -53,6 +118,21 @@ export function AppShell() {
     if (layout.inspector === 'pinned') setInspectorOpen(true);
     else if (layout.inspector === 'collapsed') setInspectorOpen(false);
   }, [layout.inspector, setInspectorOpen]);
+
+  // An old link to a Settings page (`#/settings/<page>`) or to the archived chats (`#/archived`) is a command, not a place: do it once, then put the address back
+  // to chat home so Back and reload do not repeat it. It runs when the shell first appears (after a sign-in) and when such an address is typed into an open tab.
+  useEffect(() => {
+    const run = () => {
+      const cmd = hashCommand(window.location.hash);
+      if (!cmd) return;
+      window.location.replace('#/chat');
+      if (cmd.kind === 'settings') { setSettingsCategory(cmd.category); setSettingsOpen(true); }
+      else { setRailCollapsed(false); requestArchivedList(); if (isMobile) setHistoryOpen(true); }
+    };
+    run();
+    window.addEventListener('hashchange', run);
+    return () => window.removeEventListener('hashchange', run);
+  }, [isMobile, setRailCollapsed]);
 
   // Global shortcuts (legacy parity): ⌘K search chats, ⌘, settings, ⌘⇧O new chat.
   useEffect(() => {
@@ -83,7 +163,7 @@ export function AppShell() {
     layoutState.setLayout(DEFAULT_LAYOUT);
     setRailCollapsed(false);
     setInspectorOpen(true);
-    clearUiPrefs(window.localStorage);
+    clearUiPrefs(safeLocal);
   };
 
   // Tablet keeps the rail collapsed; the inspector closes by default on small screens.
@@ -100,7 +180,8 @@ export function AppShell() {
     inspectorOpen: small ? smallInspector : inspectorOpen,
     setInspectorOpen: (open) => (small ? setSmallInspector(open) : setInspectorOpen(open)),
     openHistory: () => setHistoryOpen(true),
-    openSettings: () => setSettingsOpen(true),
+    openSettings: (category) => { setSettingsCategory(category); setSettingsOpen(true); },
+    closeSettings: () => { setSettingsOpen(false); setSettingsCategory(undefined); },
     layout,
     setLayout: layoutState.setLayout,
   }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout]);
@@ -108,7 +189,8 @@ export function AppShell() {
   return (
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
-        <div className="flex h-dvh-shell w-full flex-col bg-bg text-fg md:flex-row">
+        {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
+        <div className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile ? '' : 'md:flex-row')}>
           {!isMobile && (
             <Rail
               surface={surface}
@@ -119,11 +201,21 @@ export function AppShell() {
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <SurfaceView key={surface} surface={surface} />
+            {notice && (
+              <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
+                <span className="min-w-0 flex-1">{notice}</span>
+                <Button size="sm" variant="ghost" onClick={() => setEntryNotice('')}>{t('common.dismiss')}</Button>
+              </div>
+            )}
+            <Later fallback={null}><ActiveTasksBanner /></Later>
+            {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
+            {urlSurface === surface || probed ? <Later><SurfaceView key={surface} surface={surface} /></Later> : null}
+            {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
+            <Later fallback={null}><DownloadsTray /></Later>
           </main>
           {isMobile && !keyboardOpen && (
-            <nav aria-label="Main" className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
-              {TABS.map((s) => {
+            <nav aria-label={t('shell.nav.main')} className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
+              {TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {
                 const Icon = SURFACE_META[s].icon;
                 return (
                   <button
@@ -134,18 +226,18 @@ export function AppShell() {
                     className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', surface === s && 'text-fg')}
                   >
                     <Icon className="size-5" strokeWidth={1.75} />
-                    {SURFACE_META[s].label}
+                    {surfaceLabel(t, s)}
                   </button>
                 );
               })}
               <button
                 type="button"
                 onClick={() => setMoreOpen(true)}
-                aria-current={surface === 'engine' ? 'page' : undefined}
-                className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', surface === 'engine' && 'text-fg')}
+                aria-current={MORE_SURFACES.includes(surface) ? 'page' : undefined}
+                className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', MORE_SURFACES.includes(surface) && 'text-fg')}
               >
                 <MoreHorizontal className="size-5" strokeWidth={1.75} />
-                More
+                {t('shell.nav.more')}
               </button>
             </nav>
           )}
@@ -155,23 +247,47 @@ export function AppShell() {
           <>
             <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
               <SheetContent side="left">
-                <SheetTitle>Noevia</SheetTitle>
-                <SheetDescription>History and projects</SheetDescription>
+                <SheetTitle>{t('shell.openHistory')}</SheetTitle>
+                <SheetDescription>{t('shell.sheetDescription')}</SheetDescription>
                 <ScrollArea className="flex-1 px-2">
-                  <RailSections surface={surface} collapsed={false} rail={layout.rail} onNavigate={() => setHistoryOpen(false)} />
+                  {/* Chat, Agents, Diary and More live in the bottom bar, so the sidebar keeps only chats and projects. */}
+                  <RailSections surface={surface} collapsed={false} rail={layout.rail.filter((e) => e.id !== 'surfaces')} onNavigate={() => setHistoryOpen(false)} />
                 </ScrollArea>
+                <div className="border-t border-border p-3"><AccountRow collapsed={false} onSettings={() => { setHistoryOpen(false); setSettingsOpen(true); }} /></div>
               </SheetContent>
             </Sheet>
             <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
               <DrawerContent>
-                <DrawerTitle>More</DrawerTitle>
-                <DrawerDescription>Engine, settings and account</DrawerDescription>
+                <DrawerTitle>{t('shell.nav.more')}</DrawerTitle>
+                <DrawerDescription>{t('shell.moreDescription')}</DrawerDescription>
                 <div className="flex flex-col gap-1 p-2">
+                  <div className="px-3 pb-1 pt-2 text-xs font-medium text-fg-subtle">{t('shell.more.workspace')}</div>
+                  {surfaceVisible('projects', facts) && (
+                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('projects'); setMoreOpen(false); }}>
+                      <FolderKanban className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'projects')}
+                    </button>
+                  )}
+                  {surfaceVisible('spaces', facts) && (
+                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('spaces'); setMoreOpen(false); }}>
+                      <Library className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'spaces')}
+                    </button>
+                  )}
+                  {surfaceVisible('assistants', facts) && (
+                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('assistants'); setMoreOpen(false); }}>
+                      <Users className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'assistants')}
+                    </button>
+                  )}
+                  <div className="px-3 pb-1 pt-3 text-xs font-medium text-fg-subtle">{t('shell.more.app')}</div>
+                  {surfaceVisible('ai', facts) && (
+                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('ai'); setMoreOpen(false); }}>
+                      <SlidersHorizontal className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'ai')}
+                    </button>
+                  )}
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('engine'); setMoreOpen(false); }}>
-                    <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> Engine
+                    <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
                   </button>
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setMoreOpen(false); setSettingsOpen(true); }}>
-                    <Settings className="size-5 text-fg-muted" strokeWidth={1.75} /> Settings
+                    <Settings className="size-5 text-fg-muted" strokeWidth={1.75} /> {t('common.settings')}
                   </button>
                   <div className="border-t border-border px-3 pt-3"><AccountRow collapsed={false} onSettings={() => { setMoreOpen(false); setSettingsOpen(true); }} /></div>
                 </div>
@@ -180,7 +296,7 @@ export function AppShell() {
           </>
         )}
 
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} themeState={themeState} layoutState={layoutState} onResetUi={resetUi} />
+        {settingsOpened && <Later fallback={null}><SettingsDialog open={settingsOpen} category={settingsCategory} onOpenChange={(o) => { setSettingsOpen(o); if (!o) setSettingsCategory(undefined); }} themeState={themeState} layoutState={layoutState} onResetUi={resetUi} /></Later>}
       </ShellContext.Provider>
     </TooltipProvider>
   );

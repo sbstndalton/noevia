@@ -1,0 +1,14 @@
+{
+  "description": "A confirm card with only the required parts. The yes and no words come from the app.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "confirm",
+      "id": "ask",
+      "question": "Shall I continue with the plan?"
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

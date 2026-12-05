@@ -40,7 +40,7 @@ pub const NO_MATCHES: &str =
 pub const NO_FILES: &str =
     "No files yet. noevia only sees files it created or was given in this Drive.";
 pub const NOT_CONNECTED: &str =
-    "ERROR: Google Drive is not connected for this account. Connect it in Settings → Connectors.";
+    "ERROR: Google Drive is not connected for this account. Connect it in Settings → Integrations.";
 pub const NOT_READ_IN_FULL: &str = "ERROR: drive_update_file replaces the whole file, so it only runs on a file read in full with drive_read_file in this same reply (a read from an earlier message does not count). Read it again first. Nothing was changed.";
 pub const READ_PARTLY: &str = "ERROR: only part of this file was read, so replacing it would drop the rest. Nothing was changed.";
 pub const UNREACHABLE: &str = "Google Drive could not be reached.";

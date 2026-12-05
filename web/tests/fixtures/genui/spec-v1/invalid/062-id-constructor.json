@@ -1,0 +1,26 @@
+{
+  "description": "An id named like a property every object has (\"constructor\") is refused.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "constructor",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A"
+        },
+        {
+          "id": "b",
+          "label": "Option B"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_id",
+    "path": "spec.root.id"
+  }
+}

@@ -500,7 +500,8 @@ fn send(port: u16, raw: &[u8]) -> Outcome {
     Outcome::Reply { status, kind, body }
 }
 
-/// The worker PID differs between the two owners' engines; nothing else may.
+/// The worker PID differs between the two owners' engines; nothing else may. `/health`'s worker heartbeat
+/// (noevia#2244) is the native service's own; with requests sent one at a time it always says idle.
 fn without_pid(outcome: Outcome) -> Outcome {
     match outcome {
         Outcome::Reply {
@@ -510,6 +511,9 @@ fn without_pid(outcome: Outcome) -> Outcome {
         } => {
             if let Some(object) = body.as_object_mut() {
                 object.remove("pid");
+                if let Some(worker) = object.remove("worker") {
+                    assert_eq!(worker, serde_json::json!({"active": false, "idleMs": null}));
+                }
             }
             Outcome::Reply { status, kind, body }
         }

@@ -1,0 +1,23 @@
+{
+  "description": "A chart value is capped at 1e15 in size (here 1000000000000001).",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "chart",
+      "kind": "bar",
+      "xLabel": "Month",
+      "yLabel": "Sales",
+      "points": [
+        {
+          "label": "a",
+          "value": 1000000000000001
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "number_out_of_range",
+    "path": "spec.root.points[0].value"
+  }
+}

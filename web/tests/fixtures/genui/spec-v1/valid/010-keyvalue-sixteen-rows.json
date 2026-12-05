@@ -1,0 +1,79 @@
+{
+  "description": "A key-value list at the row cap (16).",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "keyvalue",
+      "rows": [
+        {
+          "key": "Key 1",
+          "value": "Value 1"
+        },
+        {
+          "key": "Key 2",
+          "value": "Value 2"
+        },
+        {
+          "key": "Key 3",
+          "value": "Value 3"
+        },
+        {
+          "key": "Key 4",
+          "value": "Value 4"
+        },
+        {
+          "key": "Key 5",
+          "value": "Value 5"
+        },
+        {
+          "key": "Key 6",
+          "value": "Value 6"
+        },
+        {
+          "key": "Key 7",
+          "value": "Value 7"
+        },
+        {
+          "key": "Key 8",
+          "value": "Value 8"
+        },
+        {
+          "key": "Key 9",
+          "value": "Value 9"
+        },
+        {
+          "key": "Key 10",
+          "value": "Value 10"
+        },
+        {
+          "key": "Key 11",
+          "value": "Value 11"
+        },
+        {
+          "key": "Key 12",
+          "value": "Value 12"
+        },
+        {
+          "key": "Key 13",
+          "value": "Value 13"
+        },
+        {
+          "key": "Key 14",
+          "value": "Value 14"
+        },
+        {
+          "key": "Key 15",
+          "value": "Value 15"
+        },
+        {
+          "key": "Key 16",
+          "value": "Value 16"
+        }
+      ],
+      "title": "Details"
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

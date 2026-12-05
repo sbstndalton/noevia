@@ -155,9 +155,26 @@ impl<H: Host> Turn<'_, H> {
         })
     }
 
-    fn effects(&self, out: Vec<Effect>) {
+    fn effects(&mut self, out: Vec<Effect>) {
         for e in out {
             match e {
+                // #948: a round that offers no tools sends its answer text through the tool-call check.
+                Effect::Event(v)
+                    if self.markup.is_some() && v.get("type").as_str() == Some("delta") =>
+                {
+                    let text = js_json::to_js_string(v.get("text")).unwrap_or_default();
+                    let shown = self
+                        .markup
+                        .as_mut()
+                        .map(|g| g.push(&text))
+                        .unwrap_or_default();
+                    if shown == text {
+                        self.host.emit(&v);
+                    } else if !shown.is_empty() {
+                        self.host
+                            .emit(&event("delta", vec![("text", js::s(shown))]));
+                    }
+                }
                 Effect::Event(v) => self.host.emit(&v),
                 Effect::Usage(reported) => self.host.record_usage(&self.p.model, &reported),
                 Effect::PrefillSample {
@@ -353,39 +370,30 @@ impl<H: Host> Turn<'_, H> {
         }
         // chat.cjs offers the tools here even on the final-answer round (requestTools() only).
         if let Some(tools) = tools {
-            js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));
-        }
-        if let Some(tool) = forced {
-            js::set(
-                &mut request,
-                "tool_choice",
-                js::obj([
-                    ("type", js::s("function")),
-                    ("function", js::obj([("name", js::s(tool))])),
-                ]),
-            );
+            if forced.is_none_or(|tool| !super::narrow_to_forced(tools, tool, &mut request)) {
+                js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));
+            }
         }
         let shown = self.exchange.shown_text;
-        let error = |text: String| event("error", vec![("text", js::s(text))]);
         let answer = match self
             .request(&request, &p.effort, cap, true, Some(300_000), None)
             .await
         {
             Ok(a) => a,
             Err(e) => {
-                self.host
-                    .emit(&error(provider_error(&js::s(e), None, shown)));
+                self.host.emit(&error_event(
+                    &provider_error(&js::s(e), None, shown),
+                    None,
+                    None,
+                ));
                 return;
             }
         };
         let Some(reply) = answer.body else {
             let detail = answer.detail.unwrap_or_default();
-            self.host.emit(&error(provider_failure_text(
-                answer.status,
-                &answer.headers,
-                &detail,
-                shown,
-            )));
+            self.host.emit(
+                &provider_failure(answer.status, &answer.headers, &detail, shown).into_event(),
+            );
             return;
         };
         let (text, capped) = self.host.text(reply, FALLBACK_REPLY_CAP).await;
@@ -398,8 +406,11 @@ impl<H: Host> Turn<'_, H> {
         let full = match full {
             Ok(f) => f,
             Err(e) => {
-                self.host
-                    .emit(&error(provider_error(&js::s(e), None, shown)));
+                self.host.emit(&error_event(
+                    &provider_error(&js::s(e), None, shown),
+                    None,
+                    None,
+                ));
                 return;
             }
         };

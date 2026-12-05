@@ -4,7 +4,7 @@
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 const read = (file) => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
 const load = (file) => { const exports = {}; vm.runInNewContext(ts.transpileModule(read(file), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports, require }); return exports; };
-const { startDraft, frameChips, frameDraftReducer, acceptedFrame, acceptPlan, parseTags, cleanTag, MAX_FRAME_TAGS, chatDestinationIds, chatDestinations } = load('src/chat-frame.ts');
+const { startDraft, frameChips, frameDraftReducer, acceptedFrame, acceptPlan, parseTags, cleanTag, MAX_FRAME_TAGS, chatDestinationIds, chatDestinations } = load('src/shared/chat-frame.ts');
 
 const projects = [{ id: 'p-trip', name: 'Synthetic trip' }, { id: 'p-work', name: 'Synthetic work' }];
 const suggestion = { projectId: 'p-trip', kind: 'search', tags: ['flights', '#budget'], links: ['c1', 'c2'], confirmed: false, source: 'suggested' };
@@ -81,27 +81,4 @@ test('accept confirms as the user; the chat moves only into a different, named p
   assert.deepEqual(plain(acceptPlan(accepted, 'p-work')), { move: true, projectId: 'p-trip' });
   assert.deepEqual(plain(acceptPlan(accepted, 'p-trip')), { move: false, projectId: 'p-trip' });
   assert.deepEqual(plain(acceptPlan({ ...accepted, projectId: null }, 'p-work')), { move: false, projectId: 'p-work' }, 'a removed project leaves the chat where it is');
-});
-
-test('App asks for a frame only on a new chat, behind the flag, without awaiting it in the send path', () => {
-  const app = read('src/App.tsx');
-  assert.match(app, /framingOn\.current = featureFlags\.chatFraming === true/);
-  assert.match(app, /if \(framingOn\.current && existing\.length === 0 && !framingAsked\.current\.has\(chatId\)\)/);
-  assert.match(app, /void suggestFrameRef\.current\(chatId, text\)/, 'fire and forget: the reply never waits for it');
-  assert.match(app, /moveChatToProject\(chatId, plan\.projectId, frame\)/, 'accept goes through the one move path');
-});
-
-test('a suggestion may name any live project, once Code- or Cowork-only included; an archived one gets no project (#810, #1576)', () => {
-  const mine = [{ id: 'p-chat', name: 'Chat', modes: ['chat', 'code'] }, { id: 'p-legacy', name: 'Legacy' }, { id: 'p-empty', name: 'Empty', modes: [] },
-    { id: 'p-code', name: 'Code', modes: ['code'] }, { id: 'p-cowork', name: 'Cowork', modes: ['cowork'] }, { id: 'p-old', name: 'Old', modes: ['chat'], archived: true }];
-  const ids = chatDestinationIds(mine);
-  assert.deepEqual(plain(ids), ['p-chat', 'p-legacy', 'p-empty', 'p-code', 'p-cowork'], 'every project is a chat project since #1576, as on the server');
-  assert.deepEqual(plain(chatDestinations(mine).map((p) => p.name)), ['Chat', 'Legacy', 'Empty', 'Code', 'Cowork'], 'the Edit picker list keeps the project objects');
-  assert.equal(startDraft({ ...suggestion, projectId: 'p-old' }, ids).frame.projectId, null, 'p-old');
-  assert.equal(startDraft({ ...suggestion, projectId: 'p-cowork' }, ids).frame.projectId, 'p-cowork');
-  assert.equal(startDraft({ ...suggestion, projectId: 'p-chat' }, ids).frame.projectId, 'p-chat');
-  // App.tsx hands startDraft exactly this filter, not every project id.
-  assert.match(read('src/App.tsx'), /startDraft\(suggestion, chatDestinationIds\(projectsRef\.current\)\)/);
-  // ...and the Edit picker offers only the same projects.
-  assert.match(read('src/App.tsx'), /<FrameChips draft=\{frameDrafts\[view\.chatId\]\} projects=\{chatDestinations\(projects\)\.map/);
 });

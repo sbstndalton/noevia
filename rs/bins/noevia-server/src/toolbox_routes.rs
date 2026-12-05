@@ -40,11 +40,11 @@ const CODE_BOX: &str = "code";
 const REASONS: [(&str, &str); 11] = [
     (
         "connect",
-        "Connect this account in Settings → Connected apps first.",
+        "Connect this account in Settings → Integrations first.",
     ),
     (
         "signIn",
-        "Sign in to this service in Settings → Connected apps first.",
+        "Sign in to this service in Settings → Integrations first.",
     ),
     ("diaryOff", "The Diary add-on is off for this account."),
     ("blocked", "Blocked in your tool permissions."),
@@ -629,7 +629,8 @@ pub async fn serve(
 /// catalogue as the publisher projects it, the account's facts as the front gathers them), `compute` runs,
 /// and the hash of its key-sorted JSON is the frozen `catalogue.live` one.
 ///
-/// Three presentation differences are the publisher's by design, and are put back on the output before the
+/// Three presentation differences are the publisher's by design, and (since #3493) the reworded setup
+/// sentences in `reason` are put back the same way, on the output before the
 /// hash, tool by tool, so that everything else (every state, permission, reason and flag) is compared
 /// exactly: a tool's `write` is the flag `!!isWriteTool(name)` (the JS printed whatever the callback
 /// returned), a name is a text (a tool named by a number is the number's text here, and printed as the
@@ -877,7 +878,33 @@ mod differential {
                 }
             }
         }
-        Some(JValue::Arr(out))
+        // #3493: the two setup-reason sentences name Settings → Integrations now; the frozen JS answers carry the
+        // old wording, so it is put back (the frozen file is pinned and is never regenerated through this path).
+        let mut out = JValue::Arr(out);
+        old_reason_wording(&mut out);
+        Some(out)
+    }
+
+    /// #3493: every `reason` text that is one of the two reworded setup sentences, as the frozen JS printed it.
+    fn old_reason_wording(v: &mut JValue) {
+        match v {
+            JValue::Arr(items) => items.iter_mut().for_each(old_reason_wording),
+            JValue::Obj(pairs) => {
+                for (k, val) in pairs.iter_mut() {
+                    if k == "reason" {
+                        if let JValue::Str(t) = val {
+                            *t = t.replace(
+                                "Settings → Integrations first.",
+                                "Settings → Connected apps first.",
+                            );
+                        }
+                    } else {
+                        old_reason_wording(val);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     #[test]
@@ -984,5 +1011,54 @@ mod differential {
             find(&on, "nextcloud-files").get("state").as_str(),
             Some("available")
         );
+    }
+}
+
+/// sbstndalton/noevia#3493: every connector and storage setup hint the person sees names one Settings path
+/// (Settings → Integrations, and its Storage section for the storage connection) and no server setting.
+#[cfg(test)]
+mod setup_hints {
+    use super::REASONS;
+
+    const WRONG: [&str; 9] = [
+        "MCP_",
+        "_TOKEN",
+        "_ORIGINS",
+        "Connected apps",
+        "Connectors",
+        "Diary & storage",
+        "Settings → Storage",
+        "Settings > Storage",
+        "MCP settings",
+    ];
+
+    fn check(hint: &str, path: &str) {
+        assert!(hint.contains(path), "{hint:?} does not name {path}");
+        for w in WRONG {
+            assert!(!hint.contains(w), "{hint:?} names {w:?}");
+        }
+    }
+
+    #[test]
+    fn connector_and_storage_hints_name_one_settings_path_and_no_server_setting() {
+        for code in ["connect", "signIn"] {
+            let (_, hint) = REASONS
+                .iter()
+                .find(|(c, _)| *c == code)
+                .copied()
+                .unwrap_or_default();
+            check(hint, "Settings → Integrations");
+        }
+        check(
+            crate::gdrive_tools::NOT_CONNECTED,
+            "Settings → Integrations",
+        );
+        check(drive_tools::NOT_CONNECTED, "Settings → Integrations");
+        for hint in [
+            crate::storage_tools_call::NO_STORAGE,
+            crate::storage_tools_call::DIARY_AT_ROOT,
+        ] {
+            check(hint, "Settings → Integrations → Storage");
+        }
     }
 }

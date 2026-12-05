@@ -116,7 +116,10 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
     )
     .await;
     assert_eq!((status, body), (409, json!({"fenced": true})));
-    assert_eq!(mine.list_pages(&space, None, None, 0).unwrap().total, 0);
+    assert_eq!(
+        mine.list_pages(&space, None, None, 0, None).unwrap().total,
+        0
+    );
     let (status, _) = post(
         addr,
         Some(TOKEN),
@@ -137,7 +140,10 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
             (409, json!({"fenced": true, "error": "missing writeFence"}))
         );
     }
-    assert_eq!(mine.list_pages(&space, None, None, 0).unwrap().total, 0);
+    assert_eq!(
+        mine.list_pages(&space, None, None, 0, None).unwrap().total,
+        0
+    );
     let root = dir.path().to_path_buf();
     let save = |body: &Value| {
         let mut body = body.clone();
@@ -192,7 +198,10 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
         (status, again["pageId"].as_str()),
         (200, Some(page.as_str()))
     );
-    assert_eq!(mine.list_pages(&space, None, None, 0).unwrap().total, 1);
+    assert_eq!(
+        mine.list_pages(&space, None, None, 0, None).unwrap().total,
+        1
+    );
 
     // A Space the coworker was not given, and one that does not exist: refused, nothing written.
     for s in [secret.as_str(), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] {
@@ -203,7 +212,10 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
             .unwrap()
             .contains("nothing was saved"));
     }
-    assert_eq!(mine.list_pages(&secret, None, None, 0).unwrap().total, 0);
+    assert_eq!(
+        mine.list_pages(&secret, None, None, 0, None).unwrap().total,
+        0
+    );
 
     // Another account naming this conversation, or this account naming another's: 404, no page.
     let (status, _) = save(&call(B, &project, &chat, json!({"spaceId": space}))).await;
@@ -215,7 +227,10 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
     ] {
         assert_eq!(save(&call(A, p, c, json!({}))).await.0, 404);
     }
-    assert_eq!(mine.list_pages(&space, None, None, 0).unwrap().total, 1);
+    assert_eq!(
+        mine.list_pages(&space, None, None, 0, None).unwrap().total,
+        1
+    );
 
     // A page of control characters is 6 JSON bytes each: 3 MiB on the wire, still a normal save.
     let heavy = "\u{1}".repeat(server_specialists::MAX_PAGE_BYTES);
@@ -233,7 +248,7 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
     );
     // The fence as core answers it: asked once, right before the write; closed, nothing; open, the page.
     for open in [false, true] {
-        let before = mine.list_pages(&space, None, None, 0).unwrap().total;
+        let before = mine.list_pages(&space, None, None, 0, None).unwrap().total;
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = std::sync::Arc::clone(&asked);
         let raw = call(
@@ -255,7 +270,7 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
             },
         )
         .await;
-        let after = mine.list_pages(&space, None, None, 0).unwrap().total;
+        let after = mine.list_pages(&space, None, None, 0, None).unwrap().total;
         assert_eq!(res.status().as_u16(), if open { 200 } else { 409 });
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         if !open {

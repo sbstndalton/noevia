@@ -11,12 +11,6 @@ const { catalogue, LOCALES } = require('./i18n-catalogue.cjs');
 
 const ENV_LIKE = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
 
-test('#1489 the Features row no longer passes the variable name into the lock line', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/components/features/FeatureSettings.tsx'), 'utf8');
-  assert.match(src, /t\('features\.lockedBy'\)/);
-  assert.doesNotMatch(src, /features\.lockedBy', \{ env/);
-});
-
 test('#1489 every locale names the operator lock without a {env} placeholder or a variable name', () => {
   for (const locale of LOCALES) {
     const cat = catalogue(locale);

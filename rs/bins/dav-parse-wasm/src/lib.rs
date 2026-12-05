@@ -1,8 +1,9 @@
 //! `dav-parse.wasm`: the WebAssembly face of noevia-rs's storage parsers: `dav-parse` (noevia#967),
 //! `s3-list-parse` (noevia#976), `storage-path` (noevia#978), `upload-sniff` (noevia#977) and
 //! `secret-envelope` (noevia#979). One module, one pin: noevia-core's `server/dav-parse.lock` names
-//! its sha256 and every switch (`DAV_PARSE_IMPL`, `S3_PARSE_IMPL`, `STORAGE_PATH_IMPL`,
-//! `UPLOAD_SNIFF_IMPL`, `SECRET_ENVELOPE_IMPL`) loads the same bytes.
+//! its sha256 and every parser that uses it (the former `DAV_PARSE_IMPL`, `S3_PARSE_IMPL`,
+//! `STORAGE_PATH_IMPL`, `UPLOAD_SNIFF_IMPL` and `SECRET_ENVELOPE_IMPL` switches are all retired)
+//! loads the same bytes.
 //!
 //! A deliberately tiny ABI with no `unsafe` block and no imports (no WASI, no wasm-bindgen glue):
 //!
@@ -25,7 +26,9 @@
 //!    - `secret_open()`: input `n(1|2) key*n user value`, where each key is 32 bytes, `user` is
 //!      `0` (no user) or `1 u32le(len) utf8`, and `value` is the stored text as UTF-16LE units; on
 //!      status 0 the reply is NOT JSON but one byte (0 = not an envelope, 1 = opened with the
-//!      first key, 2 = with the second) followed by the plaintext bytes (none for 0).
+//!      first key, 2 = with the second) followed by the plaintext bytes (none for 0). A `user`
+//!      that starts with `bind1|` (a provider-key binding, noevia#2996) is refused
+//!      (`{"error":"unopenable"}`): bound keys open only through the front's `open_bound`.
 //!    - `secret_seal()`: input `key(32) nonce(12) user plaintext`, `user` as above; reply the
 //!      ASCII envelope `enc:v1:…` (no user) or `enc:v2:…`. The nonce comes from the host's CSPRNG.
 //!
@@ -405,6 +408,13 @@ pub fn run_secret_open(input: &[u8]) -> (u32, Vec<u8>) {
     let Some((user, value)) = secret_user(rest) else {
         return shape();
     };
+    // A `bind1|` user (a provider-key binding, noevia#2996) is refused as `{"error":"unopenable"}`
+    // before the value's size or shape is looked at (sbstndalton/noevia-rs#843 R-b), so the code is
+    // the same however the value is built; `secret_envelope::open` refuses it too. Bound keys open
+    // only through the front's `open_bound`.
+    if user.is_some_and(secret_envelope::is_binding_context) {
+        return secret_error(secret_envelope::Error::Unopenable);
+    }
     if value.len() / 2 > secret_envelope::MAX_ENVELOPE_UNITS {
         return secret_error(secret_envelope::Error::TooLarge);
     }
@@ -1387,6 +1397,85 @@ mod tests {
         bad_user.extend_from_slice(&[1, 9, 0, 0, 0, b'a']);
         assert_eq!(run_secret_seal(&bad_user).0, 2);
         assert_eq!(run_secret_seal(&k[..20]).0, 2);
+    }
+
+    /// sbstndalton/noevia-rs#843 R-b: a `bind1|` user is `unopenable` even when the value is also
+    /// oversized or malformed (it was `too_large` / the `input` shape before).
+    #[test]
+    fn secret_open_refuses_a_binding_context_user_before_size_and_shape() {
+        let k = [3u8; 32];
+        let unopenable = (1, br#"{"error":"unopenable"}"#.to_vec());
+        // Oversized: one UTF-16 unit past MAX_ENVELOPE_UNITS.
+        let mut big = vec![1u8];
+        big.extend_from_slice(&k);
+        push_user(&mut big, Some(b"bind1|x"));
+        big.resize(
+            big.len() + 2 * (secret_envelope::MAX_ENVELOPE_UNITS + 1),
+            b'a',
+        );
+        assert_eq!(run_secret_open(&big), unopenable);
+        // The same value with an account user is still too large.
+        let mut big_account = vec![1u8];
+        big_account.extend_from_slice(&k);
+        push_user(&mut big_account, Some(b"u1"));
+        big_account.resize(
+            big_account.len() + 2 * (secret_envelope::MAX_ENVELOPE_UNITS + 1),
+            b'a',
+        );
+        assert_eq!(
+            run_secret_open(&big_account),
+            (1, br#"{"error":"too_large"}"#.to_vec())
+        );
+        // Malformed: an odd byte count is not UTF-16 units.
+        let mut odd = secret_input(&[k], Some(b"bind1|x"), "enc:v2:AAAA");
+        odd.push(0);
+        assert_eq!(run_secret_open(&odd), unopenable);
+        let mut odd_account = secret_input(&[k], Some(b"u1"), "enc:v2:AAAA");
+        odd_account.push(0);
+        assert_eq!(run_secret_open(&odd_account).0, 2);
+        // A bare binding prefix as the user, with an empty value.
+        assert_eq!(
+            run_secret_open(&secret_input(&[k], Some(b"bind1|"), "")),
+            unopenable
+        );
+    }
+
+    /// noevia#2996 review residual 1: a `bind1|` user names a provider-key binding, which only
+    /// `open_bound` may open. The wasm open refuses it (secret-envelope's `open` does, R3), so a
+    /// Node caller cannot open another row's bound key by passing its context as the user.
+    #[test]
+    fn secret_open_refuses_a_binding_context_user() {
+        let k = [3u8; 32];
+        let binding = secret_envelope::Binding::provider_key(
+            secret_envelope::Owner::Account("6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5"),
+            "row-1",
+        )
+        .unwrap();
+        let env = secret_envelope::seal_bound(&k, &[9; 12], b"synthetic-key", &binding).unwrap();
+        assert_eq!(
+            run_secret_open(&secret_input(&[k], Some(binding.as_bytes()), &env)),
+            (1, br#"{"error":"unopenable"}"#.to_vec())
+        );
+        // An `enc:v1` value is refused too: the `bind1|` user alone is the refusal.
+        let mut v1_in = k.to_vec();
+        v1_in.extend_from_slice(&[9; 12]);
+        push_user(&mut v1_in, None);
+        v1_in.extend_from_slice(b"synthetic-key");
+        let v1 = String::from_utf8(run_secret_seal(&v1_in).1).unwrap();
+        assert_eq!(
+            run_secret_open(&secret_input(&[k], Some(b"bind1|x"), &v1)),
+            (1, br#"{"error":"unopenable"}"#.to_vec())
+        );
+        // An account id still opens its own account-only value.
+        let mut seal_in = k.to_vec();
+        seal_in.extend_from_slice(&[9; 12]);
+        push_user(&mut seal_in, Some(b"u1"));
+        seal_in.extend_from_slice(b"synthetic-key");
+        let env2 = String::from_utf8(run_secret_seal(&seal_in).1).unwrap();
+        assert_eq!(
+            run_secret_open(&secret_input(&[k], Some(b"u1"), &env2)),
+            (0, b"\x01synthetic-key".to_vec())
+        );
     }
 
     #[test]

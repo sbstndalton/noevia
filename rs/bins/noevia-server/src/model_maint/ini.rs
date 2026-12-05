@@ -12,6 +12,14 @@
 //! #339): committed is a success, still the base is a retryable 503, anything else a 409 that never
 //! overwrites it.
 //!
+//! A maintenance write is fenced on its hold (sbstndalton/noevia#2356). The web writer checks the
+//! fence again right before its rename. A model-loader write carries a fencing token (noevia-rs#862):
+//! this process's epoch and the fence generation read before the check. When the memory watchdog
+//! preempts the hold it raises the generation and sends it to the model-loader before it unloads
+//! ([`Store::raise_write_fence`], [`Store::send_write_fence`]); from then on the model-loader refuses
+//! a write fenced below it, so a preemption that lands after the check writes nothing. Unfenced
+//! writes (Node's writers, restores) carry no token and are never refused by it.
+//!
 //! The Rust front is the only process that writes models.ini for the routes it owns; Node's
 //! remaining writers (the preset editor, the folder sync, auto-tune) write through the model-loader
 //! too, whose compare-and-swap is the arbiter between them.
@@ -22,6 +30,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub(crate) type WriteAllowed = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
@@ -101,12 +110,26 @@ pub struct Candidate {
     pub before: String,
 }
 
+/// How long the memory watchdog waits for the model-loader to take a raised fence before it
+/// unloads anyway (memory first).
+const FENCE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The fencing token of this process's model-loader writes (noevia-rs#862).
+#[derive(Debug)]
+struct WriteFence {
+    /// This process start's identity: a restarted front starts again at generation 0.
+    epoch: String,
+    generation: AtomicU64,
+}
+
 /// The model-loader's single-writer endpoint.
 #[derive(Clone)]
 pub struct LoaderWriter {
     endpoint: String,
+    fence_endpoint: String,
     token: Option<String>,
     client: reqwest::Client,
+    fence: std::sync::Arc<WriteFence>,
 }
 
 impl LoaderWriter {
@@ -117,24 +140,38 @@ impl LoaderWriter {
             .no_proxy()
             .build()
             .map_err(|e| format!("model-loader client: {e}"))?;
+        let mut epoch = [0u8; 16];
+        {
+            use rand_core::RngCore;
+            rand_core::OsRng
+                .try_fill_bytes(&mut epoch)
+                .map_err(|e| format!("model-loader write fence: {e}"))?;
+        }
+        let base = url.trim_end_matches('/');
         Ok(LoaderWriter {
-            endpoint: format!("{}/api/v1/models-ini", url.trim_end_matches('/')),
+            endpoint: format!("{base}/api/v1/models-ini"),
+            fence_endpoint: format!("{base}/api/v1/models-ini/fence"),
             token: token.filter(|t| !t.is_empty()).map(str::to_owned),
             client,
+            fence: std::sync::Arc::new(WriteFence {
+                epoch: epoch.iter().map(|b| format!("{b:02x}")).collect(),
+                generation: AtomicU64::new(0),
+            }),
         })
     }
 
-    async fn write(&self, c: &Candidate, backup: bool) -> Result<(), IniError> {
-        let body = if backup {
-            serde_json::json!({ "baseRevision": c.base_revision, "text": c.text })
-        } else {
-            serde_json::json!({ "baseRevision": c.base_revision, "text": c.text, "backup": false })
-        };
+    fn request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> reqwest::RequestBuilder {
         let mut req = self
             .client
-            .put(&self.endpoint)
+            .request(method, url)
             .header("content-type", "application/json")
-            .timeout(Duration::from_secs(30))
+            .timeout(timeout)
             .body(body.to_string());
         if let Some(mut t) = self
             .token
@@ -144,6 +181,64 @@ impl LoaderWriter {
             t.set_sensitive(true);
             req = req.header(HeaderName::from_static("x-model-loader-token"), t);
         }
+        req
+    }
+
+    /// The fence generation a fenced write carries, read before its check.
+    fn generation(&self) -> u64 {
+        self.fence.generation.load(Ordering::SeqCst)
+    }
+
+    fn raise(&self) {
+        self.fence.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// `POST /api/v1/models-ini/fence {epoch, generation}`: true once the model-loader has it.
+    async fn send_fence(&self) -> bool {
+        let body =
+            serde_json::json!({ "epoch": self.fence.epoch, "generation": self.generation() });
+        let Ok(res) = self
+            .request(
+                reqwest::Method::POST,
+                &self.fence_endpoint,
+                &body,
+                FENCE_TIMEOUT,
+            )
+            .send()
+            .await
+        else {
+            return false;
+        };
+        if !res.status().is_success() {
+            return false;
+        }
+        res.bytes()
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|b| b.get("ok") == Some(&Value::Bool(true)))
+    }
+
+    /// `fence`: the generation of a fenced write ([`Self::generation`] before its check).
+    async fn write(&self, c: &Candidate, backup: bool, fence: Option<u64>) -> Result<(), IniError> {
+        let mut body = serde_json::json!({ "baseRevision": c.base_revision, "text": c.text });
+        if let Some(fields) = body.as_object_mut() {
+            if !backup {
+                fields.insert("backup".into(), Value::Bool(false));
+            }
+            if let Some(generation) = fence {
+                fields.insert(
+                    "fence".into(),
+                    serde_json::json!({ "epoch": self.fence.epoch, "generation": generation }),
+                );
+            }
+        }
+        let req = self.request(
+            reqwest::Method::PUT,
+            &self.endpoint,
+            &body,
+            Duration::from_secs(30),
+        );
         let uncertain = || IniError {
             status: 503,
             message: UNCERTAIN.into(),
@@ -236,17 +331,49 @@ impl Store {
         })
     }
 
-    /// `commit(candidate, { backup })`.
-    pub async fn commit(&self, c: &Candidate, backup: bool) -> Result<(), IniError> {
-        self.commit_if(c, backup, std::sync::Arc::new(|| true))
-            .await
+    /// noevia-rs#862: a maintenance hold was just preempted (after it was fenced). Raises the
+    /// fencing token of the model-loader writes past every fenced write whose check ran before.
+    /// Synchronous, never waiting. False with the web writer, whose check right before its rename
+    /// is its fence.
+    pub fn raise_write_fence(&self) -> bool {
+        let Some(w) = &self.writer else {
+            return false;
+        };
+        w.raise();
+        true
     }
 
+    /// noevia-rs#862: sends the raised fence to the model-loader; once it has answered, it refuses
+    /// every write fenced below it (a write it applied before came before the preemption). Bounded
+    /// by [`FENCE_TIMEOUT`]; true with the web writer. False: not confirmed, so a write already on
+    /// its way may still land (the profile recovery then puts it back).
+    pub async fn send_write_fence(&self) -> bool {
+        match &self.writer {
+            Some(w) => w.send_fence().await,
+            None => true,
+        }
+    }
+
+    /// `commit(candidate, { backup })`, unfenced.
+    pub async fn commit(&self, c: &Candidate, backup: bool) -> Result<(), IniError> {
+        self.commit_with(c, backup, None).await
+    }
+
+    /// A commit fenced on `allowed` (a maintenance hold's write fence).
     pub(super) async fn commit_if(
         &self,
         c: &Candidate,
         backup: bool,
         allowed: WriteAllowed,
+    ) -> Result<(), IniError> {
+        self.commit_with(c, backup, Some(allowed)).await
+    }
+
+    async fn commit_with(
+        &self,
+        c: &Candidate,
+        backup: bool,
+        allowed: Option<WriteAllowed>,
     ) -> Result<(), IniError> {
         let store = self.clone();
         let base = c.base_revision.clone();
@@ -259,12 +386,18 @@ impl Store {
                 "Presets changed while applying. Reload before retrying.",
             ));
         }
-        if !allowed() {
+        // Read before the check: a preemption that lands after the check raises the fence past it.
+        let token = allowed
+            .as_ref()
+            .and(self.writer.as_ref())
+            .map(LoaderWriter::generation);
+        if allowed.as_ref().is_some_and(|a| !a()) {
             return Err(IniError::new(409, "Calibration finalization failed."));
         }
         if let Some(w) = &self.writer {
-            return w.write(c, backup).await;
+            return w.write(c, backup, token).await;
         }
+        let allowed = allowed.unwrap_or_else(|| std::sync::Arc::new(|| true));
         let store = self.clone();
         let c = c.clone();
         let before = current.text;
@@ -403,7 +536,18 @@ impl Store {
 
     /// `commitReconciled`: settles an uncertain model-loader write by reading the file back (#339).
     pub async fn commit_reconciled(&self, c: &Candidate, backup: bool) -> Result<(), IniError> {
-        let err = match self.commit(c, backup).await {
+        self.commit_reconciled_if(c, backup, std::sync::Arc::new(|| true))
+            .await
+    }
+
+    /// [`Self::commit_reconciled`], written only while `allowed` (a maintenance hold's write fence).
+    pub(super) async fn commit_reconciled_if(
+        &self,
+        c: &Candidate,
+        backup: bool,
+        allowed: WriteAllowed,
+    ) -> Result<(), IniError> {
+        let err = match self.commit_if(c, backup, allowed).await {
             Ok(()) => return Ok(()),
             Err(e) => e,
         };
@@ -885,5 +1029,111 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A synthetic model-loader with the fence protocol: a fence raises the floor of its epoch, a
+    /// write fenced below the floor of its epoch is refused. Each write waits for `go` once it
+    /// has arrived, so a test can land a preemption while the write is on its way.
+    #[derive(Default)]
+    struct FencedLoader {
+        floor: std::sync::Mutex<Option<(String, u64)>>,
+        arrived: tokio::sync::Notify,
+        go: tokio::sync::Notify,
+    }
+
+    async fn fenced_loader(file: PathBuf) -> (String, std::sync::Arc<FencedLoader>) {
+        use axum::{body::Bytes, http::StatusCode, routing::post, routing::put, Router};
+        let loader = std::sync::Arc::new(FencedLoader::default());
+        let app = Router::new()
+            .route(
+                "/api/v1/models-ini/fence",
+                post({
+                    let loader = std::sync::Arc::clone(&loader);
+                    move |body: Bytes| async move {
+                        let b: Value = serde_json::from_slice(&body).unwrap();
+                        let epoch = b["epoch"].as_str().unwrap().to_owned();
+                        let generation = b["generation"].as_u64().unwrap();
+                        let mut floor = loader.floor.lock().unwrap();
+                        let raised = match floor.take() {
+                            Some((e, g)) if e == epoch => (e, g.max(generation)),
+                            _ => (epoch, generation),
+                        };
+                        *floor = Some(raised);
+                        (StatusCode::OK, r#"{"ok":true}"#)
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/models-ini",
+                put({
+                    let loader = std::sync::Arc::clone(&loader);
+                    move |body: Bytes| async move {
+                        loader.arrived.notify_one();
+                        loader.go.notified().await;
+                        let b: Value = serde_json::from_slice(&body).unwrap();
+                        let stale = match (&b["fence"], &*loader.floor.lock().unwrap()) {
+                            (Value::Object(f), Some((epoch, floor))) => {
+                                f["epoch"].as_str() == Some(epoch.as_str())
+                                    && f["generation"].as_u64().unwrap() < *floor
+                            }
+                            _ => false,
+                        };
+                        if stale {
+                            return (StatusCode::CONFLICT, r#"{"detail":"fenced"}"#);
+                        }
+                        std::fs::write(&file, b["text"].as_str().unwrap()).unwrap();
+                        (StatusCode::OK, r#"{"ok":true}"#)
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (url, loader)
+    }
+
+    /// noevia-rs#862: a preemption that lands after a fenced model-loader write passed its check,
+    /// while the write is on its way, writes nothing: the write carries the fence generation read
+    /// before the check, and the model-loader, told the raised fence before the watchdog unloads,
+    /// refuses it. A write checked after the preemption carries the raised generation and lands.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_preemption_after_the_check_writes_nothing_through_the_model_loader() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("models.ini");
+        let before = "[a]\nmodel = /models/a.gguf\n";
+        std::fs::write(&file, before).unwrap();
+        let (url, loader) = fenced_loader(file.clone()).await;
+        let s = Store::new(file.clone(), Some(LoaderWriter::new(&url, None).unwrap()));
+        let snap = s.snapshot().unwrap();
+        let c = Candidate {
+            base_revision: snap.revision.clone(),
+            text: "[a]\nmodel = /models/a.gguf\nctx-size = 4096\n".into(),
+            before: snap.text.clone(),
+        };
+        let write = |s: &Store| {
+            let (s, c) = (s.clone(), c.clone());
+            tokio::spawn(async move { s.commit_if(&c, true, std::sync::Arc::new(|| true)).await })
+        };
+        let first = write(&s);
+        loader.arrived.notified().await;
+        // The memory watchdog preempts the hold now, then tells the model-loader before it unloads.
+        let raised = s.raise_write_fence();
+        let sent = s.send_write_fence().await;
+        loader.go.notify_one();
+        let result = first.await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            before,
+            "the preempted write landed"
+        );
+        assert_eq!(result.unwrap_err().status, 409);
+        assert!(raised && sent, "raised={raised} sent={sent}");
+        let second = write(&s);
+        loader.arrived.notified().await;
+        loader.go.notify_one();
+        second.await.unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), c.text);
     }
 }

@@ -1,0 +1,86 @@
+{
+  "description": "The most parts one card may have (6): a list of nodes instead of one root.",
+  "spec": {
+    "v": 1,
+    "nodes": [
+      {
+        "type": "choices",
+        "id": "c1",
+        "mode": "single",
+        "options": [
+          {
+            "id": "a",
+            "label": "Option A"
+          },
+          {
+            "id": "b",
+            "label": "Option B"
+          }
+        ]
+      },
+      {
+        "type": "confirm",
+        "id": "c2",
+        "question": "Shall I continue with the plan?"
+      },
+      {
+        "type": "form",
+        "id": "f1",
+        "fields": [
+          {
+            "id": "n",
+            "kind": "text",
+            "label": "Name"
+          }
+        ]
+      },
+      {
+        "type": "table",
+        "columns": [
+          {
+            "id": "a",
+            "label": "A"
+          },
+          {
+            "id": "b",
+            "label": "B"
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "2"
+          ]
+        ]
+      },
+      {
+        "type": "chart",
+        "kind": "bar",
+        "xLabel": "Month",
+        "yLabel": "Sales",
+        "points": [
+          {
+            "label": "Jan",
+            "value": 3
+          },
+          {
+            "label": "Feb",
+            "value": 5
+          }
+        ]
+      },
+      {
+        "type": "keyvalue",
+        "rows": [
+          {
+            "key": "A",
+            "value": "B"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "valid": true
+  }
+}

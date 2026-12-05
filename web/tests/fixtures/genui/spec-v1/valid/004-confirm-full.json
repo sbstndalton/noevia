@@ -1,0 +1,26 @@
+{
+  "description": "A confirm card with rows and neutral button words.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "confirm",
+      "id": "ask",
+      "question": "Shall I go ahead and archive these 3 files?",
+      "rows": [
+        {
+          "key": "Folder",
+          "value": "Projects/Old"
+        },
+        {
+          "key": "Count",
+          "value": "3"
+        }
+      ],
+      "yesLabel": "Go ahead",
+      "noLabel": "Not now"
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

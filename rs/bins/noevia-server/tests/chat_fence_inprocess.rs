@@ -405,6 +405,13 @@ async fn after_a_restart_the_revoke_floor_starts_at_the_front_s_start_time() {
 
 // ---- Node absent -------------------------------------------------------------------------------------------
 
+/// An empty process table (sbstndalton/noevia#3274): the build host's processes are not the container's.
+fn no_procs() -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("qa-chat-fence-procs-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_notifier_counts_a_provably_absent_node_as_acknowledged() {
     let inner_calls = Arc::new(AtomicUsize::new(0));
@@ -419,6 +426,7 @@ async fn the_notifier_counts_a_provably_absent_node_as_acknowledged() {
     let gone = Arc::new(NodePresence::with_settle(
         &dead_authority().await,
         Duration::from_millis(100),
+        &no_procs(),
     ));
     let owner_gone = owner(counted.clone().with_node_absent(Arc::clone(&gone)));
     let r = router(Arc::clone(&owner_gone));
@@ -444,6 +452,7 @@ async fn the_notifier_counts_a_provably_absent_node_as_acknowledged() {
     let present = Arc::new(NodePresence::with_settle(
         &listener.local_addr().unwrap().to_string(),
         Duration::ZERO,
+        &no_procs(),
     ));
     inner_calls.store(0, Ordering::SeqCst);
     let owner_present = owner(counted.with_node_absent(present));
@@ -485,7 +494,15 @@ mod app_revoke {
         for (k, v) in extra {
             env.insert((*k).to_owned(), (*v).to_owned());
         }
-        App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap())
+        // The build host's own processes are not this front's container: an empty process table.
+        let config = Config::from_lookup(|k| env.get(k).cloned())
+            .unwrap()
+            .with_node_presence(Arc::new(NodePresence::with_settle(
+                authority,
+                noevia_server::node_presence::SETTLE,
+                &no_procs(),
+            )));
+        App::new(config)
     }
 
     async fn held_open(app: &App, chat: &str, token: &str, at: i64) -> bool {

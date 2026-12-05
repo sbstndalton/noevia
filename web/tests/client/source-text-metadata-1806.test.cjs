@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // #1806: GET /api/workspace lists a project's sources without their text (`chars` and a `textRef`
 // pointer instead; the text is GET /api/projects/{id}/sources/text). The Sources status reads the
 // length, not the text, and the project limits shown are the server's new defaults. Synthetic data.
@@ -9,10 +10,11 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
+const { safeStorageModule } = require('./src-path.cjs');
 function load(name) {
   const exports_ = {};
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src', name), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  vm.runInNewContext(code, { exports: exports_, require: (id) => { throw Error(`unexpected require ${id}`); }, JSON, Object, Error, Math, Number, String, Array });
+  const code = ts.transpileModule(fs.readFileSync(srcPath(name), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  vm.runInNewContext(code, { exports: exports_, require: (id) => { if (id === './safe-storage') return safeStorageModule({}); throw Error(`unexpected require ${id}`); }, JSON, Object, Error, Math, Number, String, Array });
   return exports_;
 }
 

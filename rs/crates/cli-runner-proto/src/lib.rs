@@ -1,0 +1,448 @@
+//! The private protocol between `noevia-server` (web) and the CLI runner (`bins/cli-runner`),
+//! subscription sign-in slice 1 (plan 2026-12-04 §D; contract `2026-12-04-cli-runner-contract.md`).
+//!
+//! - [`Cli`]: the three official programs the runner may start (`claude`, `agy`, `freebuff`).
+//! - [`Capability`]: what web signs for every request, `{userId, op, cli, exp}` under an HMAC-SHA256
+//!   key the runner makes at each start ([`sign`], [`verify`]). The runner takes the account only from
+//!   a capability that verifies, never from anything else in a request.
+//! - [`Request`] / [`Answer`] / [`Event`]: one JSON line each over the runner's Unix socket.
+//! - [`sign_in_url`]: the `https` sign-in URL allowlist (contract §6).
+//!
+//! Nothing here reads, stores or forwards a CLI credential: the runner only starts the programs and
+//! reads their own status output.
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+/// The capability key's length in bytes (a fresh random key each time the runner starts).
+pub const KEY_LEN: usize = 32;
+/// The longest a capability may live (web signs 30 s; the runner refuses anything longer).
+pub const MAX_CAP_MS: i64 = 5 * 60 * 1000;
+/// The largest request line the runner reads (an `input` of 4 KiB, JSON-escaped, fits).
+pub const MAX_REQUEST_LINE: usize = 64 * 1024;
+/// An `input` body over this many bytes is refused (contract §5.2: 413 `too_large`).
+pub const MAX_INPUT_BYTES: usize = 4 * 1024;
+/// The replay buffer of one login's PTY output (contract §5.1).
+pub const REPLAY_BYTES: usize = 64 * 1024;
+/// A login PTY's life (contract §4, §9).
+pub const LOGIN_TTL_MS: i64 = 10 * 60 * 1000;
+
+/// One of the official programs. Anything else is 404 (contract §0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Cli {
+    Claude,
+    Agy,
+    Freebuff,
+}
+
+impl Cli {
+    pub const ALL: [Cli; 3] = [Cli::Claude, Cli::Agy, Cli::Freebuff];
+
+    /// The path segment (lower case, exact).
+    pub fn parse(segment: &str) -> Option<Cli> {
+        match segment {
+            "claude" => Some(Cli::Claude),
+            "agy" => Some(Cli::Agy),
+            "freebuff" => Some(Cli::Freebuff),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Cli::Claude => "claude",
+            Cli::Agy => "agy",
+            Cli::Freebuff => "freebuff",
+        }
+    }
+}
+
+/// The runner's operations (plan §D "Ops").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Op {
+    /// The caller's cached status, every cli (or one).
+    Status,
+    /// Re-read one cli's status from its own command (at most once per 10 s).
+    Refresh,
+    /// Start the cli's own login in a PTY.
+    Login,
+    /// Attach to a login's events (the answer line is followed by event lines).
+    Events,
+    Input,
+    Resize,
+    Cancel,
+    /// The cli's own logout, then its home is deleted.
+    Logout,
+    /// Account deletion: every login cancelled, every home deleted, the uid retired.
+    Wipe,
+}
+
+/// What web signs. `user_id` is the Noevia account id; the runner never takes it from anywhere else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capability {
+    #[serde(rename = "userId")]
+    pub user_id: String,
+    pub op: Op,
+    pub cli: Option<Cli>,
+    /// Expiry, epoch milliseconds.
+    pub exp: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapError {
+    /// Not `<payload>.<mac>`, or the payload is not a capability.
+    Malformed,
+    /// The MAC does not match (forged, or signed under another start's key).
+    BadMac,
+    Expired,
+    /// Lives longer than [`MAX_CAP_MS`].
+    TooLong,
+}
+
+fn mac_of(key: &[u8], payload: &[u8]) -> Option<Hmac<Sha256>> {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).ok()?;
+    mac.update(b"noevia-cli-runner/v1\n");
+    mac.update(payload);
+    Some(mac)
+}
+
+/// `<base64url(json)>.<base64url(hmac)>`.
+pub fn sign(key: &[u8], cap: &Capability) -> Option<String> {
+    let payload = serde_json::to_vec(cap).ok()?;
+    let mac = mac_of(key, &payload)?.finalize().into_bytes();
+    Some(format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(&payload),
+        URL_SAFE_NO_PAD.encode(mac)
+    ))
+}
+
+/// The capability in `token` if its MAC verifies under `key` (constant time) and it is current.
+pub fn verify(key: &[u8], token: &str, now_ms: i64) -> Result<Capability, CapError> {
+    let (p, m) = token.split_once('.').ok_or(CapError::Malformed)?;
+    let payload = URL_SAFE_NO_PAD
+        .decode(p.as_bytes())
+        .map_err(|_| CapError::Malformed)?;
+    let tag = URL_SAFE_NO_PAD
+        .decode(m.as_bytes())
+        .map_err(|_| CapError::Malformed)?;
+    let mac = mac_of(key, &payload).ok_or(CapError::Malformed)?;
+    mac.verify_slice(&tag).map_err(|_| CapError::BadMac)?;
+    let cap: Capability = serde_json::from_slice(&payload).map_err(|_| CapError::Malformed)?;
+    if cap.user_id.is_empty() {
+        return Err(CapError::Malformed);
+    }
+    if cap.exp < now_ms {
+        return Err(CapError::Expired);
+    }
+    if cap.exp - now_ms > MAX_CAP_MS {
+        return Err(CapError::TooLong);
+    }
+    Ok(cap)
+}
+
+/// One request line. Only `cap` says who is asking; `op` and `cli` must equal the capability's.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    pub cap: String,
+    pub op: Option<Op>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<Cli>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_id: Option<String>,
+    /// `events`: resume after this event id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+    /// `input`: the bytes for the PTY, as typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cols: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u16>,
+}
+
+/// What the runner reports about one cli for one account. `email` is the cli's own status output,
+/// unmasked: web masks it (`server_chatgpt_status::mask_email`) before anything leaves the server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Facts {
+    pub cli: Cli,
+    pub installed: bool,
+    pub version: Option<String>,
+    /// `checking`, `not_installed`, `signed_out`, `signed_in`, `needs_attention`, `unavailable`, `unknown`.
+    pub state: String,
+    pub plan: Option<String>,
+    pub email: Option<String>,
+    pub checked_at: Option<i64>,
+    pub login_id: Option<String>,
+}
+
+/// The runner's refusals (web maps each to the contract's status and code).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// Unsigned, forged, expired, or op/cli not the capability's.
+    Forbidden,
+    /// Unknown login, or another account's (never told apart).
+    NotFound,
+    BadRequest,
+    LoginInProgress,
+    NotInstalled,
+    TerminalOnly,
+    LoginEnded,
+    TooLarge,
+    /// Admission refused (memory or process caps).
+    Busy,
+    Internal,
+}
+
+/// The first line the runner writes for every request.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Answer {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<Refusal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub providers: Option<Vec<Facts>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+impl Answer {
+    pub fn ok() -> Self {
+        Answer {
+            ok: true,
+            ..Answer::default()
+        }
+    }
+
+    pub fn refused(r: Refusal) -> Self {
+        Answer {
+            ok: false,
+            refusal: Some(r),
+            ..Answer::default()
+        }
+    }
+}
+
+/// `exit` reasons (contract §5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitReason {
+    Done,
+    Cancelled,
+    Timeout,
+    Error,
+}
+
+/// One login event line, after the `events` answer. `id` is the login's own sequence (1, 2, …),
+/// one more for every event of any kind. `End` closes the stream and has no id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+pub enum Event {
+    Out {
+        id: u64,
+        d: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replay: bool,
+    },
+    Url {
+        id: u64,
+        href: String,
+        host: String,
+    },
+    Exit {
+        id: u64,
+        code: i32,
+        reason: ExitReason,
+    },
+    /// Web nests the §2 provider object built from these facts (`{"t":"status","provider":{…}}`).
+    Status {
+        id: u64,
+        facts: Facts,
+    },
+    End,
+}
+
+impl Event {
+    pub fn id(&self) -> Option<u64> {
+        match self {
+            Event::Out { id, .. }
+            | Event::Url { id, .. }
+            | Event::Exit { id, .. }
+            | Event::Status { id, .. } => Some(*id),
+            Event::End => None,
+        }
+    }
+
+    /// The same event under another id (a replay sends kept events under fresh ids).
+    pub fn with_id(&self, new: u64) -> Event {
+        let mut e = self.clone();
+        match &mut e {
+            Event::Out { id, .. }
+            | Event::Url { id, .. }
+            | Event::Exit { id, .. }
+            | Event::Status { id, .. } => *id = new,
+            Event::End => {}
+        }
+        e
+    }
+}
+
+/// Contract §6: the only hosts a sign-in URL may have.
+pub const SIGN_IN_HOSTS: [&str; 4] = [
+    "claude.ai",
+    "platform.claude.com",
+    "console.anthropic.com",
+    "accounts.google.com",
+];
+
+/// Every allowlisted `https` sign-in URL in `text`, as `(href, host)`, in order. A URL is a run of
+/// non-space, non-control characters starting at `https://`; its host must be exactly one of
+/// [`SIGN_IN_HOSTS`] (no user info, no port but 443).
+pub fn sign_in_url(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("https://") {
+        let tail = rest.get(at..).unwrap_or_default();
+        let end = tail
+            .find(|c: char| {
+                c.is_whitespace() || c.is_control() || c == '"' || c == '\'' || c == '<' || c == '>'
+            })
+            .unwrap_or(tail.len());
+        let candidate = tail.get(..end).unwrap_or_default();
+        if let Some(host) = allowed_host(candidate) {
+            out.push((candidate.to_owned(), host));
+        }
+        rest = tail.get(end.max(1)..).unwrap_or_default();
+    }
+    out
+}
+
+/// The URL's host when it is an allowlisted `https` sign-in URL.
+pub fn allowed_host(href: &str) -> Option<String> {
+    if href.len() > 4096 {
+        return None;
+    }
+    let url = url::Url::parse(href).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    if url.port().is_some_and(|p| p != 443) {
+        return None;
+    }
+    let host = url.host_str()?;
+    SIGN_IN_HOSTS.contains(&host).then(|| host.to_owned())
+}
+
+/// A login id: `lg_` and 32 lower-case hex characters.
+pub fn is_login_id(s: &str) -> bool {
+    s.len() == 35
+        && s.starts_with("lg_")
+        && s.bytes()
+            .skip(3)
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn cap(exp: i64) -> Capability {
+        Capability {
+            user_id: "u1".into(),
+            op: Op::Login,
+            cli: Some(Cli::Claude),
+            exp,
+        }
+    }
+
+    #[test]
+    fn a_signed_capability_verifies_and_a_forged_one_does_not() {
+        let key = [7u8; KEY_LEN];
+        let t = sign(&key, &cap(10_000)).unwrap();
+        assert_eq!(verify(&key, &t, 9_000).unwrap(), cap(10_000));
+        // Another key (another start, or a guess).
+        assert_eq!(verify(&[8u8; KEY_LEN], &t, 9_000), Err(CapError::BadMac));
+        // The payload changed to another account, MAC kept.
+        let (_, m) = t.split_once('.').unwrap();
+        let mut other = cap(10_000);
+        other.user_id = "u2".into();
+        let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&other).unwrap());
+        assert_eq!(
+            verify(&key, &format!("{p}.{m}"), 9_000),
+            Err(CapError::BadMac)
+        );
+        assert_eq!(verify(&key, "", 9_000), Err(CapError::Malformed));
+        assert_eq!(verify(&key, "abc", 9_000), Err(CapError::Malformed));
+        assert_eq!(verify(&key, &t, 10_001), Err(CapError::Expired));
+        let long = sign(&key, &cap(10_000 + MAX_CAP_MS + 1)).unwrap();
+        assert_eq!(verify(&key, &long, 10_000), Err(CapError::TooLong));
+    }
+
+    #[test]
+    fn only_allowlisted_https_hosts_are_sign_in_urls() {
+        let text = "Open https://claude.ai/oauth/authorize?code=true&state=x then\r\n\
+                    http://claude.ai/x https://evil.example.com/p https://claude.ai.evil.com/ \
+                    https://user@claude.ai/ https://claude.ai:8443/ \x1b[1mhttps://accounts.google.com/o/oauth2/auth?x=1\x1b[0m";
+        let got = sign_in_url(text);
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "https://claude.ai/oauth/authorize?code=true&state=x".to_owned(),
+                    "claude.ai".to_owned()
+                ),
+                (
+                    "https://accounts.google.com/o/oauth2/auth?x=1".to_owned(),
+                    "accounts.google.com".to_owned()
+                ),
+            ]
+        );
+        for h in SIGN_IN_HOSTS {
+            assert!(allowed_host(&format!("https://{h}/a")).is_some(), "{h}");
+        }
+        assert!(allowed_host("https://anthropic.com/").is_none());
+    }
+
+    #[test]
+    fn login_ids_are_lg_and_32_hex() {
+        assert!(is_login_id("lg_0123456789abcdef0123456789abcdef"));
+        assert!(!is_login_id("lg_0123456789ABCDEF0123456789abcdef"));
+        assert!(!is_login_id("lg_0123"));
+        assert!(!is_login_id("xx_0123456789abcdef0123456789abcdef"));
+    }
+
+    #[test]
+    fn events_serialize_with_their_kind_tag() {
+        let e = Event::Url {
+            id: 3,
+            href: "https://claude.ai/x".into(),
+            host: "claude.ai".into(),
+        };
+        let s = serde_json::to_string(&e).unwrap();
+        assert_eq!(
+            s,
+            r#"{"t":"url","id":3,"href":"https://claude.ai/x","host":"claude.ai"}"#
+        );
+        assert_eq!(e.with_id(9).id(), Some(9));
+        let o = serde_json::to_string(&Event::Out {
+            id: 1,
+            d: "x".into(),
+            replay: false,
+        })
+        .unwrap();
+        assert_eq!(o, r#"{"t":"out","id":1,"d":"x"}"#);
+    }
+}

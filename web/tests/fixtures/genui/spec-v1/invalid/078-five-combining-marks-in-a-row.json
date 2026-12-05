@@ -1,0 +1,30 @@
+{
+  "description": "More than 4 combining accents in a row (stacked \"zalgo\" text).",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "á́́́́",
+          "2"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "too_many_marks",
+    "path": "spec.root.rows[0][0]"
+  }
+}

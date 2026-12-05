@@ -1,0 +1,53 @@
+{
+  "description": "Labels that contain letters of refused words without being those words. They must stay valid (whole words, not loose substrings; the plural \"tokens\" is a count, not a secret).",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "form",
+      "id": "f",
+      "fields": [
+        {
+          "id": "a",
+          "kind": "text",
+          "label": "Pinned items"
+        },
+        {
+          "id": "b",
+          "kind": "text",
+          "label": "Secretary name"
+        },
+        {
+          "id": "c",
+          "kind": "text",
+          "label": "Passenger name"
+        },
+        {
+          "id": "d",
+          "kind": "number",
+          "label": "Discard number",
+          "min": 0
+        },
+        {
+          "id": "e",
+          "kind": "text",
+          "label": "Keyboard layout"
+        },
+        {
+          "id": "f",
+          "kind": "number",
+          "label": "Max tokens",
+          "min": 1,
+          "max": 100000
+        },
+        {
+          "id": "g",
+          "kind": "text",
+          "label": "Spinach recipe"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

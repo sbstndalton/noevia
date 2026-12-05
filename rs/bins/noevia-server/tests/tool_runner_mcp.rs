@@ -1707,7 +1707,7 @@ async fn cross_account_session_user_never_overridden_by_arguments() {
         panic!("expected Done, got {:?}", ended1.ran);
     };
     assert!(
-        text1.contains("needs your Nextcloud account"),
+        text1.contains("needs your storage account"),
         "session A without Nextcloud storage must be refused even when args name B: {text1}"
     );
     assert_eq!(
@@ -1895,7 +1895,7 @@ async fn mcp_secrets_stderr_probe_child() {
     let Ran::Done { text: t3, .. } = e3.ran else {
         panic!("expected Done");
     };
-    assert!(t3.contains("needs your Nextcloud account"));
+    assert!(t3.contains("needs your storage account"));
 
     // 4. Debug-print a Request carrying Nextcloud headers to stderr -> must stay redacted.
     let req = noevia_server::mcp_call::Request {

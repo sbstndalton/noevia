@@ -196,6 +196,16 @@ impl Seen {
     }
 }
 
+/// The roles the decider chooses among: the ones the turn was prepared with when some role fell back to a
+/// served model (the frame's `autoRoles`, #3505), else the account's file. A role whose saved model is gone
+/// is never a candidate, so the pick is never a model the engine does not serve.
+fn turn_roles(auto_roles: &JValue, file: impl FnOnce() -> JValue) -> JValue {
+    match auto_roles {
+        JValue::Obj(_) => auto_roles.clone(),
+        _ => file(),
+    }
+}
+
 /// The decision for one handed-off turn, or why none is read. `roles` is the account's `auto-roles.json` as core
 /// reads it (`null` when none), `last_loaded` the model the front last saw loaded.
 fn evaluate(
@@ -233,7 +243,8 @@ fn evaluate(
             id: role,
             names,
             role: Some(*hint),
-            // Core answers 409 for a role whose model is gone before it hands a turn off.
+            // The roles are the turn's own (see [`turn_roles`]): a role whose model is gone has a served
+            // model in its place, or core answered 409 before the hand-off.
             served: true,
             loaded: last_loaded.is_some_and(|l| names.contains(&l)),
             cloud: false,
@@ -346,8 +357,11 @@ pub(crate) async fn apply(
         return;
     }
     let last_loaded = app.config.maint.last_loaded();
+    let auto_roles = frame.get("autoRoles").clone();
     let done = tokio::task::spawn_blocking(move || {
-        let roles = crate::auto_roles_routes::read_roles(&user_dir);
+        let roles = turn_roles(&auto_roles, || {
+            crate::auto_roles_routes::read_roles(&user_dir)
+        });
         let state = match table() {
             Ok(t) => TableState::Ready(t),
             Err(e) => TableState::Malformed(*e),
@@ -386,9 +400,12 @@ pub(crate) fn spawn(app: &Arc<App>, user_dir: PathBuf, frame: &JValue) {
     }
     let seen = Seen::of(frame);
     let last_loaded = app.config.maint.last_loaded();
+    let auto_roles = frame.get("autoRoles").clone();
     drop(tokio::spawn(async move {
         let _ = tokio::task::spawn_blocking(move || {
-            let roles = crate::auto_roles_routes::read_roles(&user_dir);
+            let roles = turn_roles(&auto_roles, || {
+                crate::auto_roles_routes::read_roles(&user_dir)
+            });
             let state = match table() {
                 Ok(t) => TableState::Ready(t),
                 Err(e) => TableState::Malformed(*e),
@@ -558,6 +575,38 @@ mod tests {
             choice(&manual_turn, &roles(), TableState::Ready(table)).0,
             None
         );
+    }
+
+    /// #3505: the file still names a model the engine no longer serves (Smart's), and the table has measured it.
+    /// The turn was prepared with the served model (Fast's) in its place; the decider chooses among those, so its
+    /// pick is never the model that is gone. Both names are measured, as the table only picks measured models.
+    #[test]
+    fn a_role_that_fell_back_never_puts_the_gone_model_back() {
+        let table = table().as_ref().unwrap();
+        let file = roles(); // fast = FAST (served), smart = SMART (gone)
+        let turn = JValue::obj([("fast", JValue::from(FAST)), ("smart", JValue::from(FAST))]);
+        let f = with_source(
+            frame(HARD, "fast", true, true),
+            "decision_model_unavailable",
+        );
+        // Without the turn's roles the decider reads the file: its pick is the gone model.
+        let from_file = turn_roles(&JValue::Null, || file.clone());
+        assert_eq!(from_file, file);
+        let (picked, _) = choice(&f, &from_file, TableState::Ready(table));
+        assert_eq!(picked, Some(("smart", SMART.to_string())));
+        // With them it picks the same role, on the served model.
+        let from_turn = turn_roles(&turn, || file.clone());
+        assert_eq!(from_turn, turn);
+        let (picked, line) = choice(&f, &from_turn, TableState::Ready(table));
+        assert_eq!(picked, Some(("smart", FAST.to_string())), "{line}");
+        // A gone Creative the turn left out is not a candidate either.
+        let no_creative = JValue::obj([
+            ("fast", JValue::from(FAST)),
+            ("smart", JValue::from(FAST)),
+            ("creative", JValue::Null),
+        ]);
+        let (picked, line) = choice(&f, &no_creative, TableState::Ready(table));
+        assert_eq!(picked.map(|(_, m)| m), Some(FAST.to_string()), "{line}");
     }
 
     #[test]

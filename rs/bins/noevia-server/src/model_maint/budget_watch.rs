@@ -18,8 +18,11 @@
 //!   a forced unload that may end a request in progress, without one a plain unload the gate refuses for a model
 //!   in use. Like Node's, it takes no maintenance lease and does not wait behind maintenance (memory is running
 //!   out); its exclusion is the inference gate's own scheduling, the one every calibration, auto-tune, preset
-//!   reload and chat admission of every client goes through. An unload whose request did not settle counts as
-//!   done, as in Node (`r?.ok !== false`).
+//!   reload and chat admission of every client goes through. It does not bypass a maintenance owner either
+//!   (sbstndalton/noevia#2356): before each unload is sent it preempts the owner
+//!   ([`Maint::preempt_maintenance`], synchronous, never waiting), so a running calibration or auto-tune finds
+//!   its lease lost as preempted, its later steps and writes are refused, and it ends as preempted. An unload
+//!   whose request did not settle counts as done, as in Node (`r?.ok !== false`).
 //! - Each model it unloaded goes to Core's quarantine with the budget (`modelManager.quarantine`, over the
 //!   loopback bridge `/internal/budget-watch`): the load guard that refuses it until its preset revision or the
 //!   budget changes is Core's. A shared fsynced admission fence is installed before unloading, retained
@@ -1079,15 +1082,23 @@ impl Io for NativeIo {
             at: self.now_ms(),
             recorded: false,
         };
+        // The free-RAM check must not take this model as held any more.
+        self.maint.loads.forget_held(model_name);
         // Synchronous atomic replace + file/directory fsync precedes any await that may send the unload.
         // An accepted-but-unanswered unload or a cancelled tick therefore leaves a durable admission fence.
         if journal::save(dir, &entry).is_err() {
             return Some(false);
         }
+        // #2356: coordinated preemption, never waiting: the maintenance owner is fenced and told before the
+        // engine can lose the model under it. noevia-rs#862: the model-loader is told too (bounded), so a
+        // models.ini write of the owner still on its way is refused.
+        if self.maint.preempt_maintenance() && !self.maint.send_write_fence().await {
+            (self.log)(&format!(
+                "{LOG_PREFIX}the model-loader did not confirm the write fence; unloading anyway"
+            ));
+        }
         let admin = self.gate.as_ref().and_then(|g| g.admin_header());
         let reply = match admin {
-            // Deliberate Node emergencyUnload parity: this can preempt another maintenance owner.
-            // Coordinated preemption: https://github.com/sbstndalton/noevia/issues/2356.
             // `forcedUnload(model, 60000)`: the admin header and `force` for the gate.
             Some(header) => {
                 self.router

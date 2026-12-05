@@ -219,7 +219,6 @@ async fn gate_flag_tenant_and_node_answers_through_the_front() {
     let residual = cfg!(feature = "rust-storage-reads");
     for (m, p) in [
         ("POST", PATH),
-        ("HEAD", PATH),
         ("GET", "/api/providers/chatgpt/"),
         ("POST", "/api/providers/chatgpt/models"),
         ("GET", "/api/providers/chatgpt/device"),
@@ -228,9 +227,7 @@ async fn gate_flag_tenant_and_node_answers_through_the_front() {
         let (s, _, b) = call(addr, m, p, MEMBER, Some("csrf")).await;
         if residual {
             assert_eq!(s, 405, "{m} {p}");
-            if m != "HEAD" {
-                assert_eq!(b, r#"{"error":"method not allowed"}"#, "{m} {p}");
-            }
+            assert_eq!(b, r#"{"error":"method not allowed"}"#, "{m} {p}");
         } else {
             assert_eq!(s, 502, "{m} {p}");
         }

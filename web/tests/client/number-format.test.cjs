@@ -1,10 +1,11 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // #587: sizes, chart axes and rates in the Models area are written in the interface locale, not
 // with toFixed's always-English "3.3". Covers the shared helper and the model-size formatter.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 function load(file) {
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src', file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(fs.readFileSync(srcPath(file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports_ = {}; vm.runInNewContext(code, { exports: exports_, Intl, Map, Number }); return exports_;
 }
 const { formatNumber, localizeLeadingNumber, formatCompact } = load('number-format.ts');
@@ -58,7 +59,7 @@ test('model sizes use the locale separators', () => {
 
 // #592/#597: percent and duration helpers, in en-GB, de-DE and fr-FR.
 const { formatPercent, formatDuration } = load('number-format.ts');
-const NUMBER_FORMAT_CODE = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/number-format.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+const NUMBER_FORMAT_CODE = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/number-format.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 function loadWith(intl) { const out = {}; vm.runInNewContext(NUMBER_FORMAT_CODE, { exports: out, Intl: intl, Map, Number, Object, Math }); return out; }
 
 test('percent uses the locale percent format', () => {

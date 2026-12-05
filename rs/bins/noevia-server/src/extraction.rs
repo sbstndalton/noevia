@@ -48,6 +48,9 @@ pub struct HttpEngine {
     /// How often a request that is waiting for its answer asks `/health` whether the service is
     /// still there, and how many asks in a row may go unanswered before the request is given up.
     liveness: (Duration, u32),
+    /// How long the service's worker may show no progress (its `/health` heartbeat) before the request is
+    /// given up on (noevia#2244).
+    stall: Duration,
     background_control: Option<embedding_worker::Control>,
 }
 
@@ -57,12 +60,15 @@ pub struct HttpEngine {
 /// [`LIVENESS_EVERY`]; [`LIVENESS_MISSES`] asks in a row without a 2xx answer (5 minutes of silence)
 /// end the wait. That catches a dead host, container, network or HTTP front (#2240: a service that
 /// accepted the request and never answered held the account's upload slots for the 30 minutes of the
-/// job bound; Node gave up after 5 minutes). It does NOT catch a worker that hangs while the HTTP front
-/// still answers `/health`: that needs a heartbeat from the worker, and such a request is bounded only by
-/// its own deadline and the job bound. The window is generous on purpose: the service stops its worker
-/// when the connection goes, so giving up on a healthy long document restarts it from zero.
+/// job bound; Node gave up after 5 minutes). A worker that hangs while the HTTP front still answers is
+/// caught by the heartbeat in the same answer (#2244: `worker.active` and `worker.idleMs`, the time since
+/// the worker last sent a frame or used CPU): idle for [`STALL`] ends the wait. A service without the
+/// heartbeat (an older image) is waited for as before. The windows are generous on purpose: the service
+/// stops its worker when the connection goes, so giving up on a healthy long document restarts it from zero.
 pub const LIVENESS_EVERY: Duration = Duration::from_secs(30);
 pub const LIVENESS_MISSES: u32 = 10;
+/// `DOCLING_STALL_SECONDS`: how long the worker may show no progress.
+pub const STALL: Duration = Duration::from_secs(5 * 60);
 /// One `/health` ask must answer within this.
 const LIVENESS_ASK: Duration = Duration::from_secs(10);
 
@@ -80,6 +86,29 @@ fn liveness_from_env() -> (Duration, u32) {
     )
 }
 
+/// `DOCLING_STALL_SECONDS`: a whole number of seconds from 1 to 3600, else [`STALL`].
+fn stall_from_env() -> Duration {
+    std::env::var("DOCLING_STALL_SECONDS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| *n > 0 && *n <= 3600)
+        .map_or(STALL, Duration::from_secs)
+}
+
+/// noevia#2244: whether a `/health` answer's worker heartbeat says the active conversion has shown no
+/// progress for `stall` or longer. An answer without the heartbeat never says so.
+fn stalled(health: &[u8], stall: Duration) -> bool {
+    let Ok(value) = wtf16::parse(&String::from_utf8_lossy(health)) else {
+        return false;
+    };
+    let worker = value.get("worker");
+    worker.get("active").as_bool() == Some(true)
+        && worker
+            .get("idleMs")
+            .as_num()
+            .is_some_and(|ms| ms >= stall.as_millis() as f64)
+}
+
 impl HttpEngine {
     pub fn new(rt: tokio::runtime::Handle, data_dir: Option<PathBuf>) -> Option<Arc<Self>> {
         let client = reqwest::Client::builder()
@@ -95,6 +124,7 @@ impl HttpEngine {
             caps: Mutex::new(None),
             waits: vec![Duration::from_secs(5), Duration::from_secs(15)],
             liveness: liveness_from_env(),
+            stall: stall_from_env(),
             background_control: None,
         }))
     }
@@ -108,6 +138,7 @@ impl HttpEngine {
             caps: Mutex::new(None),
             waits: self.waits.clone(),
             liveness: self.liveness,
+            stall: self.stall,
             background_control: Some(control),
         })
     }
@@ -219,6 +250,7 @@ impl HttpEngine {
             return Err(EngineError::new("fetch failed"));
         }
         let (every, limit) = self.liveness;
+        let stall = self.stall;
         let client = self.client.clone();
         let health = format!("{}/health", url.trim_end_matches('/'));
         if self.cancelled() {
@@ -234,15 +266,27 @@ impl HttpEngine {
                     done = &mut work => return done,
                     _ = ticks.tick() => {
                         // The ask races the request: a reply that arrives meanwhile is kept, not thrown away.
-                        let mut probe = client.get(&health).timeout(LIVENESS_ASK.min(every));
-                        if let Some(ref auth) = health_auth {
-                            probe = probe.header(reqwest::header::AUTHORIZATION, auth);
-                        }
-                        let ask = probe.send();
-                        let alive = tokio::select! {
-                            done = &mut work => return done,
-                            asked = ask => asked.is_ok_and(|r| r.status().is_success()),
+                        let ask = async {
+                            let mut req = client.get(&health).timeout(LIVENESS_ASK.min(every));
+                            if let Some(ref auth) = health_auth {
+                                req = req.header(reqwest::header::AUTHORIZATION, auth);
+                            }
+                            match fetch(req, HEALTH_CAP).await {
+                                Ok((200..=299, body)) => (true, body.is_some_and(|b| stalled(&b, stall))),
+                                _ => (false, false),
+                            }
                         };
+                        let (alive, stuck) = tokio::select! {
+                            done = &mut work => return done,
+                            asked = ask => asked,
+                        };
+                        if stuck {
+                            return Err(EngineError {
+                                message: "Document extraction stopped: the document service's worker stopped making progress; it will be retried.".into(),
+                                timed_out: true,
+                                ..Default::default()
+                            });
+                        }
                         missed = if alive { 0 } else { missed + 1 };
                         if missed >= limit {
                             return Err(EngineError {

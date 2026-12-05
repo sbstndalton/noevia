@@ -14,6 +14,13 @@
 @import "tw-animate-css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+/* #230 phone: the layout the shell calls mobile (src/v2/lib/use-mobile.ts): a window under 768 px wide, or the phone layout chosen or detected
+   (public/layout-mode.js sets data-layout="mobile"). Everything that makes a hit area bigger for a thumb is written `phone:` and nothing else,
+   so the desktop layout does not move by a pixel. */
+@custom-variant phone {
+  @media (max-width: 767px) { @slot; }
+  &:where(:root[data-layout="mobile"] *) { @slot; }
+}
 
 :root,
 [data-theme="dark"] {
@@ -36,8 +43,33 @@
   --overlay: #00000080;
   --ambient-pct: 16%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
-  --shadow-raised: 0 0 0 1px var(--border), 0 2px 8px #0000001f;
-  --shadow-overlay: 0 0 0 0.5px #ffffff14, 0 4px 12px #00000066, 0 16px 40px #00000080;
+  /* Shapes are told apart by TONE, never by an outline (2026-11-30, owner): --surface and --elevated are solid steps up from --bg,
+     --field is a translucent wash (inputs, chips, tonal buttons) that lifts off whatever it sits on. Only floating layers get a shadow. */
+  --field: color-mix(in oklab, var(--text) 7%, transparent);
+  --field-hover: color-mix(in oklab, var(--text) 11%, transparent);
+  --shadow-raised: 0 2px 8px #0000001f;
+  --shadow-overlay: 0 4px 12px #00000066, 0 16px 40px #00000080;
+  /* Engine Live bars (stacked memory segments): two tones, never an outline. Each must reach 3:1 against the track (the --field wash over the card) and
+     against the card (the legend swatch), and the two against each other (WCAG 1.4.11). A fixed share of the accent cannot do that on ten palettes
+     (a bright accent leaves no room for a lighter neighbour), so the tones are taken from the preset's own text and card with a little of its accent in
+     them: dark and true black use a mid tone and the text tone, light uses the text tone and a mid tone. Checked in
+     tests/client/v2-engine-seg-contrast.test.cjs for dark, light and true black across every curated preset. A Theme Studio palette is the person's own
+     pick of four colours, which these mixes cannot be promised to work for (text near the card, a mid-grey card): theme.ts sets --seg-model and --seg-kv
+     inline for it, worked out by src/v2/lib/seg-tones.ts (and --seg-track when the wash leaves no room for two tones); the same test measures a battery of
+     such palettes. --seg-track is the bar's unfilled part: the --field wash, unless Theme Studio sets it. The words next to a bar name each segment and
+     the legend swatches differ in shape, so colour is never the only key. */
+  --seg-model: color-mix(in oklab, var(--accent) 10%, color-mix(in oklab, var(--text) 47.5%, var(--surface)));
+  --seg-kv: var(--text);
+  --seg-track: var(--field);
+  /* Engine Live layer strip: devices 1 and 2 use the two tones above (the only pair that can be 3:1 apart on a dark or a light card); devices 3 to 6 are
+     a hue each (blue, green, amber, violet), the same in every preset so that no accent can give two devices one hue, light enough on dark cards and dark
+     enough on light ones to be 3:1 from the card and the track. Hue and a mark cut into each cell tell the devices apart: no set of six tones can all be 3:1
+     from each other. These are what src/v2/lib/seg-tones.ts works out for the default palette; tests/client/v2-engine-layer-tones.test.cjs measures them on
+     every preset (dark, light, true black) and Theme Studio sets its own inline. */
+  --seg-dev-3: #7cbdff;
+  --seg-dev-4: #85cc87;
+  --seg-dev-5: #dbb155;
+  --seg-dev-6: #d99ee7;
 }
 
 [data-theme="light"] {
@@ -54,14 +86,22 @@
   --text-subtle: #6b6962;
   --accent: #8a2a3b;
   --accent-fg: #ffffff;
-  --success: #1f7a45;
+  --success: #19693b;
   --warning: #8a5a00;
   --danger: #b3261e;
   --overlay: #0000004d;
   --ambient-pct: 9%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
-  --shadow-raised: 0 0 0 1px var(--border), 0 1px 4px #0000000f;
-  --shadow-overlay: 0 0 0 0.5px #0000001f, 0 4px 12px #0000001a, 0 16px 40px #0000001f;
+  --field: color-mix(in oklab, var(--text) 5.5%, transparent);
+  --field-hover: color-mix(in oklab, var(--text) 9%, transparent);
+  --shadow-raised: 0 1px 4px #0000000f;
+  --shadow-overlay: 0 4px 12px #0000001a, 0 16px 40px #0000001f;
+  --seg-model: color-mix(in oklab, var(--accent) 10%, var(--text));
+  --seg-kv: color-mix(in oklab, var(--accent) 10%, color-mix(in oklab, var(--text) 52.5%, var(--surface)));
+  --seg-dev-3: #0e5794;
+  --seg-dev-4: #1e6626;
+  --seg-dev-5: #6d5000;
+  --seg-dev-6: #723c7e;
 }
 
 /* Curated presets. "burgundy" (the default) is the two blocks above. Contrast floors for every block
@@ -283,6 +323,26 @@
   --accent-fg: #ffffff;
 }
 
+/* Tone ladder for every curated preset (and the default), derived from the preset's own canvas and text so each of the ten reads the
+   same: a card is a clear but soft step above the page, a floating layer one step more. Theme Studio keeps its own picked surface. */
+[data-theme="dark"]:not([data-custom]) {
+  --surface: color-mix(in oklab, var(--bg) 95%, var(--text));
+  --elevated: color-mix(in oklab, var(--bg) 91%, var(--text));
+}
+[data-theme="light"]:not([data-custom]) {
+  --surface: color-mix(in oklab, var(--bg) 95%, var(--text));
+}
+
+/* True black (Settings > Appearance, dark only): the canvas is #000 for every preset and for Theme Studio colours; only the background role
+   changes. Surfaces step up from black in the preset's own text tint (the oklab mix is perceptual, so 20% and 26% land near sRGB 20 and 34, about 8% and
+   13% lighter than black), still told apart by tone and never by an outline. */
+:root[data-theme="dark"][data-oled] {
+  --bg: #000000;
+  --surface: color-mix(in oklab, #000000 80%, var(--text));
+  --elevated: color-mix(in oklab, #000000 74%, var(--text));
+  --border: color-mix(in oklab, #000000 78%, var(--text));
+}
+
 /* Theme Studio: four picked colours (inline on :root), everything else derived so text stays legible. */
 :root[data-custom] {
   --elevated: color-mix(in oklab, var(--surface) 90%, var(--text));
@@ -312,7 +372,7 @@
 
   /* Font roles (Settings → Appearance). Faces are used when installed; each stack falls back cleanly. */
   --ui-font: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --display-font: "Fraunces Variable", Fraunces, "Iowan Old Style", Georgia, serif;
+  --display-font: "Fraunces Variable", Fraunces, "Source Serif 4 Variable", "Iowan Old Style", Georgia, serif;
   --mono-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Layout measures (§2.4) */
@@ -362,6 +422,8 @@
 
 @media (pointer: coarse) {
   :root { --control-h: 44px; }
+  /* iOS Safari zooms the page on focus when a text field's font is under 16px (the v2 inputs use text-sm). */
+  input, textarea, select { font-size: max(16px, 1em); }
 }
 
 /* Print (a chat as a document): let the page grow past the viewport instead of clipping to one screen. */
@@ -376,6 +438,8 @@
 /* Forced colours (Windows high contrast): borders carry what background fills lose. */
 @media (forced-colors: active) {
   .forced-outline { border: 1px solid CanvasText; }
+  /* Tone-only fields have no border of their own, and a fill is dropped in this mode: give the shapes back their edge. */
+  input, select, textarea, [data-slot="button"], [role="radio"] { border: 1px solid ButtonBorder; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -388,6 +452,15 @@
   *, *::before, *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; }
 }
 
+/* Settings → Appearance → Reduce motion: the same rules as the system setting, switched on by the person. */
+:root[data-motion="reduce"] {
+  --dur-instant: 0ms;
+  --dur-fast: 0ms;
+  --dur-base: 0ms;
+  --dur-sheet: 0ms;
+}
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; }
+
 @theme inline {
   /* Noevia names */
   --color-bg: var(--bg);
@@ -395,6 +468,8 @@
   --color-elevated: var(--elevated);
   --color-hover: var(--hover);
   --color-selected: var(--selected);
+  --color-field: var(--field);
+  --color-field-hover: var(--field-hover);
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
   --color-fg: var(--text);
@@ -406,6 +481,13 @@
   --color-warning: var(--warning);
   --color-danger: var(--danger);
   --color-overlay: var(--overlay);
+  --color-seg-model: var(--seg-model);
+  --color-seg-kv: var(--seg-kv);
+  --color-seg-track: var(--seg-track);
+  --color-seg-dev-3: var(--seg-dev-3);
+  --color-seg-dev-4: var(--seg-dev-4);
+  --color-seg-dev-5: var(--seg-dev-5);
+  --color-seg-dev-6: var(--seg-dev-6);
 
   /* shadcn aliases, so generated primitives work unchanged */
   --color-background: var(--bg);
@@ -462,6 +544,7 @@
   --container-composer: var(--composer-max);
   --container-diary: var(--diary-max);
   --container-page: var(--page-max);
+  --container-menu: calc(100vw - 1rem); /* popup menus never wider than the screen minus an 8px margin each side (#154) */
   --spacing-rail: var(--rail-w);
   --spacing-rail-collapsed: var(--rail-collapsed);
   --spacing-topbar: var(--topbar-h);
@@ -490,13 +573,17 @@
 @utility transition-width { transition-property: width; transition-timing-function: var(--ease-snap); }
 @utility z-sticky { z-index: var(--z-sticky); }
 @utility z-overlay { z-index: var(--z-overlay); }
-@utility h-dvh-shell { height: 100dvh; }
-/* Chat/Diary empty state: greeting centred at about 38% of the viewport (§4.1). */
-@utility pt-greeting { padding-top: max(24px, calc(38dvh - 120px)); }
+/* The visible viewport as public/viewport.js measures it (a phone keyboard shrinks it); 100dvh where that script has not run. */
+@utility h-dvh-shell { height: var(--visible-viewport-height, 100dvh); }
+/* Chat/Diary empty state: greeting centred at about 38% of the viewport (§4.1). The VISIBLE viewport, not 100dvh: on iOS Safari the on-screen keyboard
+   does not change dvh, so a padding of 38dvh left the composer's bottom row (the model chip, Send) below the keyboard on a new chat (#223, real iOS check).
+   public/viewport.js keeps --visible-viewport-height at the visible height; where it has not run, 100dvh is the same as before. */
+@utility pt-greeting { padding-top: max(24px, calc(var(--visible-viewport-height, 100dvh) * 0.38 - 120px)); }
 /* Empty-home ambient glow behind the composer (Gemini home, 2026-11-28): a plain radial gradient,
    token-coloured, no blur filter. */
 @utility bg-ambient { background: radial-gradient(ellipse 60% 42% at 50% 46%, var(--ambient) 0%, color-mix(in oklab, var(--ambient) 38%, transparent) 42%, transparent 72%); }
-@utility max-h-sheet { max-height: 85dvh; }
+@utility max-h-sheet { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.85); }
+@utility max-h-composer-mobile { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.3); }
 @utility rounded-inherit { border-radius: inherit; }
 @utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 @utility pt-safe { padding-top: env(safe-area-inset-top); }
@@ -529,8 +616,64 @@
 }
 /* Lint-sweep utilities (2026-11-29): same values the components used as arbitrary classes. */
 @utility min-h-touch { min-height: 44px; }
+@utility min-w-touch { min-width: 44px; }
+/* #230 tap: the hit area grows to at least 44 x 44 around the control's centre without moving or painting anything (an ::after, centred, as big
+   as the control or 44 px, whichever is more). Always written `phone:tap`. Not for elements that are positioned absolute/fixed themselves. */
+@utility tap {
+  position: relative;
+  &::after { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+}
 @utility h-dialog { height: min(40rem, 85dvh); }
 @utility min-w-chart { min-width: 30rem; }
 @utility min-w-diagram { min-width: 31.25rem; }
 @utility accent-brand { accent-color: var(--accent); }
 @utility grid-cols-label-value { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
+/* A12: the mark's spark takes the season's colour (src/v2/lib/season.ts sets --logo-spark); without one it is the accent. */
+@utility fill-spark { fill: var(--logo-spark, var(--accent)); }
+/* A5: a computer showing the phone layout (Settings > Appearance > Screen layout, public/layout-mode.js sets these attributes) shows it in a phone-wide column,
+   the same honest preview classic draws, while the shell's own phone chrome (src/v2/lib/use-mobile.ts) takes over. */
+:root[data-layout="mobile"][data-device="desktop"] body { display: flex; justify-content: center; background: var(--surface); }
+:root[data-layout="mobile"][data-device="desktop"] #root { width: min(100%, 430px); border-inline: 1px solid var(--border); overflow: hidden; }
+
+/* S3a AI Providers card: stacked below 48rem container width, 17rem list + detail beside it at >= 48rem (T3 pattern). */
+.ai-providers-container {
+  container-type: inline-size;
+  container-name: ai-providers;
+}
+@container ai-providers (min-width: 48rem) {
+  .ai-providers-grid {
+    display: grid;
+    grid-template-columns: 17rem minmax(0, 1fr);
+    height: min(44rem, calc(100dvh - 11rem));
+    min-height: 32rem;
+  }
+  .ai-providers-list {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--border);
+    border-bottom: 0;
+  }
+  .ai-providers-scroll {
+    min-height: 0;
+    flex: 1 1 0%;
+  }
+  .ai-providers-detail {
+    min-height: 0;
+  }
+  .ai-providers-detail-scroll {
+    height: 100%;
+  }
+}
+/* #230 Phone baseline: every control a thumb can hit is at least 44 x 44 px (WCAG 2.5.5, Apple 44 pt), whatever class it was written with.
+   Low specificity and inside the base layer, so a utility on the control (`phone:min-h-0`, `phone:size-11`) still wins. Opt out with
+   data-tap="own" where the control makes its own bigger hit area (a `phone:tap` ::after) because a bigger box would look wrong, e.g. the small
+   remove buttons inside a chip. Desktop: nothing here applies. */
+@layer base {
+  :where(button, [role="button"], [role="tab"], [role="radio"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], summary, select, a[href]):not([data-tap="own"], [data-slot="radio-group-item"], [data-slot="switch"]) {
+    @variant phone { min-height: 44px; min-width: 44px; }
+  }
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"], [type="file"], [type="color"]), textarea):not([data-tap="own"]) {
+    @variant phone { min-height: 44px; }
+  }
+}

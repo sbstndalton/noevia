@@ -285,6 +285,13 @@ pub trait Backend: Send + Sync {
     ) -> Option<String>;
     /// Whether a directory server's address is still a public host.
     fn url_public(&self, url: &str) -> impl Future<Output = bool> + Send;
+    /// Whether the front's storage-tools hook is on (`NOEVIA_RUST_STORAGE_TOOLS`), so that it claims a storage-named
+    /// call before the server-wide back-off is read (noevia#3003). With the hook off such a call is refused
+    /// during a back-off like any other tool, at once, without entering the in-app hooks (noevia#3034). The default
+    /// is on, for a backend that answers its own storage tools.
+    fn storage_tools_enabled(&self) -> bool {
+        true
+    }
     /// Track R14: the in-app server's result for one of its project write tools, answered by this
     /// front (inapp_writes.rs, behind NOEVIA_RUST_INAPP_WRITES), or `None`: then [`Backend::inapp_read`]
     /// is asked, and the server as before. `uid`/`pid`/`target` are what the call's token carries.
@@ -413,7 +420,14 @@ fn limited<T>(limits: &Mutex<RateLimit>, f: impl FnOnce(&mut RateLimit) -> T) ->
 /// core `executeMcpToolCall(name, args, signal, serverId)` from the routed server on (see the module docs).
 pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request) -> Answer {
     let name = req.name.as_str();
-    // core `new Map(MCP_SERVERS.map(...))`: of two servers with one id, the later (the directory's) wins.
+    // noevia-rs#963 (privacy): a web egress tool of an account whose relayed turn has the Web chip OFF is
+    // never sent (web_chip_turns.rs); core and the native executor both call through here.
+    if let Some(text) = crate::web_chip_turns::refused(&req.user, name) {
+        eprintln!("[tools] {name} not run: the Web chip is off for this turn");
+        return Answer::plain(text);
+    }
+    // core `new Map(MCP_SERVERS.map(...))`: of two servers with one id, the later wins. The live list never
+    // holds two (a directory server cannot take an operator server's id, #2535: `with_directory`).
     let servers = b.servers().await;
     let Some(server) = servers.iter().rev().find(|s| s.id == req.server).cloned() else {
         return Answer::plain(format!(
@@ -470,9 +484,9 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
         "bearer" => match server.token_env.as_deref().and_then(|e| b.static_token(e)) {
             Some(token) => bearer(&Zeroizing::new(token)),
             None => {
+                // #3493: the person is not shown the operator's setting name.
                 return Answer::plain(format!(
-                    "ERROR: {name} needs {}, which is not configured on this deployment.",
-                    server.token_env.as_deref().unwrap_or("undefined")
+                    "ERROR: {name} is not set up on this server yet: an administrator must add its access key."
                 ))
             }
         },
@@ -499,7 +513,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
                 .iter()
                 .map(|(k, v)| (k.clone(), (**v).clone()))
                 .collect(),
-            _ => return Answer::plain("ERROR: this tool needs your Nextcloud account. Connect Nextcloud in Settings → Storage, then try again. (If it is already connected, the administrator has not listed its address in MCP_NEXTCLOUD_ORIGINS.)".into()),
+            _ => return Answer::plain("ERROR: this tool needs your storage account. Connect it in Settings → Integrations → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools.".into()),
         },
         _ => Vec::new(),
     });
@@ -518,9 +532,11 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
         }
     );
     // noevia#3003: the server-wide back-off of the in-process server does not hold its storage
-    // tools; the front's storage hook claims them first, and only another tool is refused.
+    // tools; the front's storage hook claims them first, and only another tool is refused. With
+    // that hook off nothing claims them, so the refusal comes at once (noevia#3034): the hooks are
+    // not entered, no project read is queued, no tool server is called.
     let cooling = limited(limits, |l| l.remaining(&rate_key, b.now_ms()));
-    if cooling > 0.0 && !(inapp.is_some() && own_storage_tool(name)) {
+    if cooling > 0.0 && !(inapp.is_some() && own_storage_tool(name) && b.storage_tools_enabled()) {
         return Answer::plain(tool_rate_limit::cooling_down_text(name, cooling));
     }
     let native = match &inapp {
@@ -753,6 +769,17 @@ impl Backend for AppBackend {
         crate::identity::now_ms() as f64
     }
 
+    fn storage_tools_enabled(&self) -> bool {
+        #[cfg(feature = "rust-storage-browse")]
+        {
+            crate::storage_tools_call::enabled()
+        }
+        #[cfg(not(feature = "rust-storage-browse"))]
+        {
+            false
+        }
+    }
+
     async fn inapp_write(
         &self,
         uid: &str,
@@ -935,47 +962,63 @@ impl Backend for AppBackend {
         name: &str,
         arguments: &JValue,
     ) -> Result<JValue, Failed> {
-        if self
-            .fence
-            .as_ref()
-            .is_some_and(crate::write_fence::WriteFence::refused)
-        {
-            return Err(Failed {
-                http_status: None,
-                retry_after: None,
-                message: CallFailure::Fenced.text(),
-            });
-        }
         let egress = if server.directory {
             &self.calls.guarded
         } else {
             &self.calls.open
         };
         let stop = self.stop.clone_signal();
-        let stopped = stop.wait();
-        crate::mcp_egress::call_tool(
+        send(
             egress,
             &server.url,
             headers,
             name,
             arguments,
             &self.mcp.rpc_id,
-            stopped,
+            stop.wait(),
             self.fence.as_ref(),
         )
         .await
-        .map_err(|f| Failed {
-            http_status: match &f {
-                CallFailure::Rpc(RpcFailure::Http { status, .. }) => Some(*status),
-                _ => None,
-            },
-            retry_after: match &f {
-                CallFailure::Rpc(RpcFailure::Http { retry_after, .. }) => retry_after.clone(),
-                _ => None,
-            },
-            message: f.text(),
-        })
     }
+}
+
+/// One round of a call ([`Backend::call`]) over `egress`: a fence already found closed sends nothing, and
+/// otherwise the fence is carried to `tools/call`, asked as its body is written (noevia-rs#425/#566), so a
+/// revoke that lands during the credential, the handshake or the address checks of this round (the OAuth
+/// retry is another round) sends no call.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send(
+    egress: &Egress,
+    url: &str,
+    headers: &[(String, String)],
+    name: &str,
+    arguments: &JValue,
+    rpc_id: &std::sync::atomic::AtomicI64,
+    stopped: impl Future<Output = ()>,
+    fence: Option<&crate::write_fence::WriteFence>,
+) -> Result<JValue, Failed> {
+    if fence.is_some_and(crate::write_fence::WriteFence::refused) {
+        return Err(Failed {
+            http_status: None,
+            retry_after: None,
+            message: CallFailure::Fenced.text(),
+        });
+    }
+    crate::mcp_egress::call_tool(
+        egress, url, headers, name, arguments, rpc_id, stopped, fence,
+    )
+    .await
+    .map_err(|f| Failed {
+        http_status: match &f {
+            CallFailure::Rpc(RpcFailure::Http { status, .. }) => Some(*status),
+            _ => None,
+        },
+        retry_after: match &f {
+            CallFailure::Rpc(RpcFailure::Http { retry_after, .. }) => retry_after.clone(),
+            _ => None,
+        },
+        message: f.text(),
+    })
 }
 
 impl<T> Credential<T> {
@@ -1144,10 +1187,7 @@ pub fn resolve_nextcloud_headers(
     {
         return None;
     }
-    let origin_ok = url::Url::parse(&conn.base_url)
-        .map(|u| u.origin().ascii_serialization())
-        .is_ok_and(|origin| origins.contains(&origin));
-    if !origin_ok {
+    if !crate::nextcloud_routes::origin_allowed(origins, &conn.base_url) {
         eprintln!(
             "[mcp] refusing to forward Nextcloud credentials: origin not in MCP_NEXTCLOUD_ORIGINS"
         );

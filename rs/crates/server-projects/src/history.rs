@@ -26,9 +26,11 @@
 //!   with no `partial`, as the context meter does (#554); Node served whatever a late writer or a
 //!   delete that could not remove the files had left (sbstndalton/noevia#2147).
 //!
-//! Stricter than Node, as a refusal (500): a transcript or tombstone list this port cannot hold (a
-//! character the lossless reader refuses, see [`store::read_json`]). Such a partial is left out
-//! instead, as if still running, so the transcript itself stays readable.
+//! Stricter than Node, as a refusal: a transcript or tombstone list this port cannot hold (a
+//! character or nesting the lossless reader refuses, see [`store::read_json`]) is 422 with a reason
+//! the client can show, on read and on save, and the file is never overwritten from here
+//! (sbstndalton/noevia#2156). Such a partial is left out instead, as if still running, so the
+//! transcript itself stays readable.
 
 use crate::chats::TOMBSTONES_FILE;
 use crate::js;
@@ -50,6 +52,13 @@ pub(crate) fn safe_chat_id(id: &str) -> String {
 /// workspace.cjs `historyPath(id)` for an id already reduced by [`safe_chat_id`].
 pub fn history_file(dir: &Path, safe_id: &str) -> PathBuf {
     dir.join(format!("history-{safe_id}.json"))
+}
+
+/// The chat's archive, next to its transcript: the oldest entries the chat cap moved out of the
+/// transcript, one compact JSON entry a line, oldest first ([`crate::transcript`], #763). Never
+/// read by a route yet; removed with the chat.
+pub fn archive_file(dir: &Path, safe_id: &str) -> PathBuf {
+    dir.join(format!("history-{safe_id}.archive.jsonl"))
 }
 
 /// The revision Node's history routes answer: sha256 hex of `JSON.stringify(history)`.
@@ -119,7 +128,7 @@ pub fn get(ctx: Ctx<'_>, raw_chat: &str, start_id: &str) -> Reply {
     };
     let tombstones = match store::read_json(&dir.join(TOMBSTONES_FILE)) {
         Ok(v) => v,
-        Err(_) => return Reply::internal(),
+        Err(e) => return store_failure(&e),
     };
     if let Some(JValue::Arr(ids)) = &tombstones {
         if ids.iter().any(|t| t.as_str() == Some(safe.as_str())) {
@@ -128,7 +137,7 @@ pub fn get(ctx: Ctx<'_>, raw_chat: &str, start_id: &str) -> Reply {
     }
     let history = match read_history(&dir, &safe) {
         Ok(h) => h,
-        Err(_) => return Reply::internal(),
+        Err(e) => return store_failure(&e),
     };
     answer(history, offered_partial(&dir, &safe, start_id))
 }
@@ -140,14 +149,26 @@ fn deleted() -> Reply {
     Reply::error(410, "This chat was deleted.")
 }
 
+/// The 422 reason for a stored transcript this port cannot hold (see
+/// [`store::StoreError::Unsupported`]): Node wrote it before the port, so it is not a server fault,
+/// and it is never overwritten from here.
+pub const UNSUPPORTED_TRANSCRIPT: &str =
+    "This chat has content that cannot be opened or saved here.";
+
 fn store_failure(e: &store::StoreError) -> Reply {
     match e {
         store::StoreError::Gone => Reply::error(410, "account no longer exists"),
+        // An existing transcript this port cannot hold: a clear reason, not a 500 (noevia#2156).
+        store::StoreError::Unsupported => Reply::error(422, UNSUPPORTED_TRANSCRIPT),
         // The same 503 PROJECTS_BUSY with Retry-After: 1 as the other project routes (#1406/#1419).
         store::StoreError::Busy => crate::chats::save_failure(e, ""),
         _ => Reply::internal(),
     }
 }
+
+/// The 400 reason for a save body this port cannot hold: a code point above U+10F800, or JSON
+/// nested deeper than the reader allows.
+const UNSUPPORTED_BODY: &str = "This chat has content that cannot be saved.";
 
 /// POST /api/chats/{chatId}/history: `body` was read up to [`BODY_LIMIT`] (`over` when longer);
 /// `start_id` as for [`get`]. Node's answers, in Node's order:
@@ -170,6 +191,8 @@ fn store_failure(e: &store::StoreError) -> Reply {
 ///   transcript, erasing the chat.
 /// - A store failure is answered as one (410 for a removed account, 503 busy, 500), not as Node's
 ///   400 `invalid JSON`.
+/// - A body this port cannot hold (see `UNSUPPORTED_BODY`) is 400 with that reason
+///   (sbstndalton/noevia#2156), not a 500.
 pub fn post(ctx: Ctx<'_>, raw_chat: &str, body: &[u8], over: bool, start_id: &str) -> Reply {
     let Some(id) = js::decode_uri_component(raw_chat) else {
         return Reply::error(400, "invalid chat id");
@@ -196,8 +219,9 @@ pub fn post(ctx: Ctx<'_>, raw_chat: &str, body: &[u8], over: bool, start_id: &st
     let parsed = match wtf16::parse(&String::from_utf8_lossy(body)) {
         Ok(v) => v,
         Err(wtf16::Refusal::Invalid) => return Reply::error(400, "invalid JSON"),
-        // JSON.parse would take it; this port cannot hold it (see the module).
-        Err(wtf16::Refusal::Unsupported) => return Reply::internal(),
+        // JSON.parse would take it; this port cannot hold it (see the module). That is the
+        // caller's body, not a server fault (sbstndalton/noevia#2156): a clear 4xx the client can show.
+        Err(wtf16::Refusal::Unsupported) => return Reply::error(400, UNSUPPORTED_BODY),
     };
     if !matches!(parsed, JValue::Obj(_)) {
         return Reply::error(400, "request body must be a JSON object");
@@ -239,12 +263,13 @@ pub fn post(ctx: Ctx<'_>, raw_chat: &str, body: &[u8], over: bool, start_id: &st
         Ok(Saved::Deleted) => deleted(),
         Err(TranscriptError::InvalidChat) => Reply::error(400, "invalid chat id"),
         Err(TranscriptError::Unsanitisable) => Reply::error(400, "invalid JSON"),
+        Err(TranscriptError::TooLong) => Reply::error(413, crate::transcript::TOO_LONG),
         Err(TranscriptError::Store(e)) => store_failure(&e),
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -537,7 +562,36 @@ mod tests {
         write_partial(&dir, "c1", "{\"content\":\"\u{10F800}\"}");
         assert_eq!(call(root.path(), "c1"), empty());
         std::fs::write(history_file(&dir, "c1"), "{\"history\":[\"\u{10F800}\"]}").unwrap();
-        assert_eq!(call(root.path(), "c1"), Reply::internal());
+        assert_eq!(call(root.path(), "c1"), unsupported_transcript());
+    }
+
+    fn unsupported_transcript() -> Reply {
+        Reply::error(
+            422,
+            "This chat has content that cannot be opened or saved here.",
+        )
+    }
+
+    #[test]
+    fn an_existing_transcript_this_port_cannot_hold_is_a_422_on_read_and_save_never_a_500() {
+        // sbstndalton/noevia#2156: Node wrote these before the port (a code point from U+10F800,
+        // nesting past the reader's limit). Reading and saving answer a reason the client can
+        // show, and the stored file is left exactly as it was.
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        for stored in [
+            "{\"history\":[{\"role\":\"user\",\"content\":\"qa \u{10F800}\"}]}".to_string(),
+            format!("{{\"history\":[{deep}]}}"),
+        ] {
+            let (root, dir) = setup();
+            std::fs::write(history_file(&dir, "c1"), &stored).unwrap();
+            assert_eq!(call(root.path(), "c1"), unsupported_transcript());
+            let body = r#"{"history":[{"role":"user","content":"qa new"}]}"#;
+            assert_eq!(save(root.path(), "c1", body), unsupported_transcript());
+            assert_eq!(
+                std::fs::read_to_string(history_file(&dir, "c1")).unwrap(),
+                stored
+            );
+        }
     }
 
     fn save(root: &Path, raw: &str, body: &str) -> Reply {
@@ -612,6 +666,24 @@ mod tests {
             save(root.path(), "c1", r#"{"history":[3],"baseRevision":5}"#),
             saved("[3]")
         );
+    }
+
+    #[test]
+    fn a_body_this_port_cannot_hold_is_a_400_not_a_500() {
+        let (root, _dir) = setup();
+        // U+10F800 is outside the reader's range; depth past the reader's limit likewise.
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        for body in [
+            "{\"history\":[{\"role\":\"user\",\"content\":\"\u{10F800}\"}]}".to_string(),
+            format!("{{\"history\":[{deep}]}}"),
+        ] {
+            assert_eq!(
+                save(root.path(), "c1", &body),
+                Reply::error(400, "This chat has content that cannot be saved.")
+            );
+        }
+        // Nothing was written for the refused saves.
+        assert_eq!(call(root.path(), "c1"), empty());
     }
 
     #[test]
@@ -725,5 +797,381 @@ mod tests {
         assert!(!std::fs::read_to_string(history_file(&dir, "c1"))
             .unwrap()
             .contains("skill_x"));
+    }
+    // ---- B5a: what the save route stores beyond the fields the app knows (history_bounds) ----
+
+    /// A chat as the app really saves one: `pairs` question/answer turns, each answer with its reasoning,
+    /// `calls` tool calls carrying `result_bytes` of output, stats and sources; each question with
+    /// a pinned skill; every tenth turn with a regenerated answer and an edited version. Nothing in it
+    /// is an unknown field.
+    fn legit_chat(pairs: usize, calls: usize, result_bytes: usize) -> String {
+        let result = "r".repeat(result_bytes);
+        let mut entries = Vec::new();
+        for i in 0..pairs {
+            let extra = if i % 10 == 0 {
+                format!(
+                    r#","answers":[{{"content":"first try {i}","reasoning":"{r}","toolCalls":[{{"id":"c0","name":"web_search","status":"done","result":"{result}"}}],"stats":{{"outputTokens":9}}}},{{"content":"second try {i}"}}],"answer":1,"branches":[{{"content":"older wording {i}","tail":[{{"role":"assistant","content":"older reply {i}","toolCalls":[{{"id":"c1","name":"read_project_file","status":"done","result":"{result}"}}]}}]}}],"branch":1"#,
+                    r = "t".repeat(3000)
+                )
+            } else {
+                String::new()
+            };
+            entries.push(format!(
+                r#"{{"role":"user","content":"question {i} {pad}","skill":"skill_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"{extra}}}"#,
+                pad = "q".repeat(400)
+            ));
+            let tool_calls = (0..calls)
+                .map(|c| {
+                    format!(
+                        r#"{{"id":"call_{i}_{c}","name":"read_project_file","args":"{{\"file\":\"doc-{c}.md\"}}","status":"done","result":"{result}"}}"#
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            entries.push(format!(
+                r#"{{"role":"assistant","content":"answer {i} {pad}","model":"qa-model","routingDecision":{{"target":"local","reason":"qa"}},"reasoning":"{r}","reasoningMs":1234,"toolCalls":[{tool_calls}],"stats":{{"inputTokens":1200,"outputTokens":400,"elapsedMs":8000}},"sources":[{{"id":"s{i}","file":"doc-{i}.md","snippet":"a short excerpt","kind":"excerpt","score":0.5}}]}}"#,
+                pad = "a".repeat(1500),
+                r = "t".repeat(3000)
+            ));
+        }
+        format!("[{}]", entries.join(","))
+    }
+
+    fn stored_text(dir: &Path, id: &str) -> String {
+        std::fs::read_to_string(history_file(dir, id)).unwrap()
+    }
+
+    /// The history a GET serves for `id`, as parsed values.
+    fn got(root: &Path, id: &str) -> Vec<JValue> {
+        let Reply { body, .. } = call(root, id);
+        let text = match body {
+            crate::Body::Json(text) => text,
+            crate::Body::Bytes { bytes, .. } => String::from_utf8(bytes).unwrap(),
+        };
+        match wtf16::parse(&text).unwrap().get("history") {
+            JValue::Arr(items) => items.clone(),
+            _ => panic!("no history"),
+        }
+    }
+
+    #[test]
+    fn a_long_chat_with_many_tool_calls_and_skills_saves_and_reads_back_whole() {
+        let (root, dir) = setup();
+        // 600 entries, 25 tool calls of 1.5 KiB each per answer: about 11 MiB of known fields.
+        let h = legit_chat(300, 25, 1500);
+        assert!(h.len() > 10 * 1024 * 1024, "{}", h.len());
+        let input = match wtf16::parse(&h).unwrap() {
+            JValue::Arr(items) => items,
+            _ => panic!("not a list"),
+        };
+        let sanitised = crate::history_sanitize::sanitize_history(&input).unwrap();
+        // What the sanitiser (which ran before the bounds existed) stores is exactly what is stored now.
+        let want = revision_of(&JValue::Arr(sanitised.clone())).unwrap();
+        let reply = save(root.path(), "long", &format!(r#"{{"history":{h}}}"#));
+        assert_eq!(
+            reply,
+            Reply::json(200, format!("{{\"ok\":true,\"revision\":\"{want}\"}}"))
+        );
+        let back = got(root.path(), "long");
+        assert_eq!(back.len(), 600);
+        assert_eq!(back, sanitised);
+        // The fields the app owns come back value for value, whatever their size.
+        for (a, b) in input.iter().zip(back.iter()) {
+            for key in [
+                "role",
+                "content",
+                "model",
+                "routingDecision",
+                "reasoning",
+                "reasoningMs",
+                "toolCalls",
+                "stats",
+                "skill",
+                "sources",
+                "answers",
+                "answer",
+                "branches",
+                "branch",
+            ] {
+                assert_eq!(a.get(key), b.get(key), "{key}");
+            }
+        }
+        // And nothing was cut on disk: the file holds every tool result.
+        assert!(stored_text(&dir, "long").len() > h.len());
+        // Saving it again (the client's next save) changes nothing.
+        let again = save(root.path(), "long", &format!(r#"{{"history":{h}}}"#));
+        assert_eq!(
+            again,
+            Reply::json(200, format!("{{\"ok\":true,\"revision\":\"{want}\"}}"))
+        );
+    }
+
+    #[test]
+    fn a_save_of_unknown_junk_stores_at_most_a_mib_of_extras() {
+        let (root, dir) = setup();
+        // 1,000 entries each with 16 unknown 1 KiB keys: 16 MiB of junk in a save under the 32 MiB limit.
+        let keys = (0..16)
+            .map(|k| format!(r#""j{k:02}":"{}""#, "x".repeat(1024)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let entry = format!(r#"{{"role":"user","content":"hi",{keys}}}"#);
+        let h = format!("[{}]", vec![entry; 1000].join(","));
+        let reply = save(root.path(), "junk", &format!(r#"{{"history":{h}}}"#));
+        assert_eq!(reply.status, 200);
+        let stored = stored_text(&dir, "junk");
+        assert!(stored.len() < 2 * 1024 * 1024, "{}", stored.len());
+        let back = got(root.path(), "junk");
+        assert_eq!(back.len(), 1000);
+        assert!(back.iter().all(|e| e.get("content").as_str() == Some("hi")));
+        // The newest turns kept their extras, the oldest none.
+        assert!(back[999].get("j00").as_str().is_some());
+        assert_eq!(back[0].get("j00"), &JValue::Undefined);
+    }
+
+    #[test]
+    fn a_chat_saved_before_the_bounds_stays_readable_and_is_never_cut_by_a_save_that_sends_it_back()
+    {
+        let (root, dir) = setup();
+        // Written the way the old server wrote it: a 3 MiB unknown field, and 40 unknown keys on one entry.
+        let big = "z".repeat(3 * 1024 * 1024);
+        let many = (0..40)
+            .map(|k| format!(r#""old{k:02}":{k}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let old = format!(
+            r#"[{{"role":"user","content":"first","legacy":"{big}",{many}}},{{"role":"assistant","content":"reply","note":"{big}"}}]"#
+        );
+        std::fs::write(
+            history_file(&dir, "old"),
+            format!("{{\n  \"history\": {old}\n}}"),
+        )
+        .unwrap();
+        // A read serves all of it and never fails on size.
+        let want = revision_of(&wtf16::parse(&old).unwrap()).unwrap();
+        let first = call(root.path(), "old");
+        assert_eq!(first.status, 200);
+        let before = got(root.path(), "old");
+        assert_eq!(
+            before[0].get("legacy").as_str().map(str::len),
+            Some(big.len())
+        );
+        assert_eq!(before[0].get("old39"), &JValue::Num(39.0));
+        // The client sends the chat back with a new turn that carries a new oversize key of its own.
+        let fresh = "n".repeat(100 * 1024);
+        let next = format!(
+            r#"{},{{"role":"user","content":"second","fresh":"{fresh}"}}]"#,
+            old.trim_end_matches(']')
+        );
+        let reply = save(
+            root.path(),
+            "old",
+            &format!(r#"{{"history":{next},"baseRevision":"{want}"}}"#),
+        );
+        assert_eq!(reply.status, 200);
+        let after = got(root.path(), "old");
+        assert_eq!(after.len(), 3);
+        // Everything the chat already stored is still there, byte for byte.
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1], before[1]);
+        // The new turn's text is kept; the new oversize key is not.
+        assert_eq!(after[2].get("content").as_str(), Some("second"));
+        assert_eq!(after[2].get("fresh"), &JValue::Undefined);
+        // Sending the stored chat back unchanged is a no-op: the same revision.
+        let current = revision_of(&JValue::Arr(after.clone())).unwrap();
+        let stored = format!(
+            r#"{{"history":{},"baseRevision":"{current}"}}"#,
+            wtf16::stringify(&JValue::Arr(after)).unwrap()
+        );
+        assert_eq!(
+            save(root.path(), "old", &stored),
+            Reply::json(200, format!("{{\"ok\":true,\"revision\":\"{current}\"}}"))
+        );
+    }
+
+    // ---- #763: the known fields and the whole chat have caps too (history_known) ----
+
+    /// The real-shaped long chat, built once: 600 entries, 25 tool calls on every answer, each with a
+    /// 3,000-unit result (the record keeps up to 4,000), plus reasoning, stats, sources, skills and
+    /// stored alternatives (about 25 MiB, see [`crate::history_known`] for why the caps sit above it).
+    fn long_chat() -> &'static String {
+        static CHAT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        CHAT.get_or_init(|| legit_chat(300, 25, 3000))
+    }
+
+    /// A 32 MiB-limit save made only of known fields, built once: 1,800 entries with 16 KiB of
+    /// `content`, 2 KiB of `reasoning` and a tool call each (about 31.9 MiB).
+    fn known_junk() -> &'static String {
+        static BODY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        BODY.get_or_init(|| {
+            let content = "k".repeat(16 * 1024);
+            let reasoning = "r".repeat(2 * 1024);
+            let entries = (0..1800)
+                .map(|i| {
+                    format!(
+                        r#"{{"role":"assistant","content":"{i:04} {content}","reasoning":"{reasoning}","toolCalls":[{{"name":"t","args":"{{}}","result":"x","status":"done"}}],"stats":{{"elapsedMs":{i}}}}}"#
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(r#"{{"history":[{entries}]}}"#)
+        })
+    }
+
+    #[test]
+    fn a_real_shaped_long_chat_is_stored_unchanged_under_the_known_caps() {
+        let (root, dir) = setup();
+        let h = long_chat();
+        assert!(h.len() > 20 * 1024 * 1024, "{}", h.len());
+        assert!(
+            h.len() < crate::history_known::CHAT_MAX_BYTES,
+            "{}",
+            h.len()
+        );
+        let input = match wtf16::parse(h).unwrap() {
+            JValue::Arr(items) => items,
+            _ => panic!("not a list"),
+        };
+        let sanitised = crate::history_sanitize::sanitize_history(&input).unwrap();
+        let mut bounded = sanitised.clone();
+        let report = crate::history_bounds::bound(&mut bounded, None);
+        assert!(!report.changed(), "{report:?}");
+        assert_eq!(bounded, sanitised);
+        let want = revision_of(&JValue::Arr(sanitised.clone())).unwrap();
+        let body = format!(r#"{{"history":{h}}}"#);
+        assert!(body.len() < BODY_LIMIT);
+        assert_eq!(
+            save(root.path(), "long2", &body),
+            Reply::json(200, format!("{{\"ok\":true,\"revision\":\"{want}\"}}"))
+        );
+        let back = got(root.path(), "long2");
+        assert_eq!(back.len(), 600);
+        assert_eq!(back, sanitised);
+        // Every tool result is on disk, whole.
+        let JValue::Arr(calls) = back[1].get("toolCalls") else {
+            panic!("no tool calls")
+        };
+        assert_eq!(calls.len(), 25);
+        assert_eq!(calls[24].get("result").as_str().map(str::len), Some(3000));
+        assert!(stored_text(&dir, "long2").len() > h.len());
+    }
+
+    #[test]
+    fn a_32_mib_save_through_known_fields_is_stored_within_the_chat_cap() {
+        let (root, dir) = setup();
+        let body = known_junk();
+        assert!(body.len() > 31 * 1024 * 1024, "{}", body.len());
+        assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+        let reply = save(root.path(), "heavy", body);
+        assert_eq!(reply.status, 200);
+        let back = got(root.path(), "heavy");
+        let stored = wtf16::stringify(&JValue::Arr(back.clone())).unwrap().len();
+        assert!(stored <= crate::history_known::CHAT_MAX_BYTES, "{stored}");
+        assert!(
+            stored > crate::history_known::CHAT_MAX_BYTES - 64 * 1024,
+            "{stored}"
+        );
+        // The newest turns are the ones kept, each whole.
+        assert!(back.len() < 1800);
+        let last = back.last().unwrap();
+        assert!(last.get("content").as_str().unwrap().starts_with("1799 "));
+        assert_eq!(
+            last.get("content").as_str().map(str::len),
+            Some(16 * 1024 + 5)
+        );
+        let first = back[0].get("content").as_str().unwrap();
+        assert_eq!(
+            first.get(..4).and_then(|n| n.parse::<usize>().ok()),
+            Some(1800 - back.len())
+        );
+        // The oldest ones are archived, not deleted: every one of them, whole and in order.
+        let archive = std::fs::read_to_string(archive_file(&dir, "heavy")).unwrap();
+        let lines: Vec<JValue> = archive.lines().map(|l| wtf16::parse(l).unwrap()).collect();
+        assert_eq!(lines.len() + back.len(), 1800);
+        for (i, entry) in lines.iter().enumerate() {
+            let content = entry.get("content").as_str().unwrap();
+            assert!(content.starts_with(&format!("{i:04} ")), "{i}");
+            assert_eq!(content.len(), 16 * 1024 + 5);
+        }
+    }
+
+    #[test]
+    fn a_save_whose_newest_entry_alone_is_over_the_chat_cap_is_a_413_and_keeps_the_file() {
+        let (root, dir) = setup();
+        let h = r#"[{"role":"user","content":"q"},{"role":"assistant","content":"a"}]"#;
+        save(root.path(), "c413", &format!(r#"{{"history":{h}}}"#));
+        let before = stored_text(&dir, "c413");
+        // Within every field cap and the 32 MiB body limit, over the whole chat's cap: four stored
+        // answers of 40 tool calls with 200 Ki-unit results (about 31.3 MiB).
+        let call = format!(r#"{{"name":"t","result":"{}"}}"#, "r".repeat(200 * 1024));
+        let calls = format!("[{}]", [call.as_str(); 40].join(","));
+        let answer = format!(r#"{{"content":"a","toolCalls":{calls}}}"#);
+        let newest = format!(
+            r#"{{"role":"user","content":"q2","answers":[{}],"answer":0}}"#,
+            [answer.as_str(); 4].join(",")
+        );
+        let body = format!(r#"{{"history":{},{newest}]}}"#, h.trim_end_matches(']'));
+        assert!(newest.len() > crate::history_known::CHAT_MAX_BYTES);
+        assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+        let reply = save(root.path(), "c413", &body);
+        assert_eq!(
+            reply,
+            Reply::error(413, "this chat is too long, start a new chat")
+        );
+        assert_eq!(stored_text(&dir, "c413"), before);
+        assert!(!archive_file(&dir, "c413").exists());
+    }
+
+    #[test]
+    fn an_old_oversized_chat_on_disk_keeps_what_it_holds_when_saved_back() {
+        let (root, dir) = setup();
+        // Written by the old server, over every cap: 11 entries with 2.75 Mi units of content (over
+        // the 2 Mi `content` cap), about 30.3 MiB in all (over the 30 MiB chat cap, under the 32 MiB save limit).
+        let big = "o".repeat(2 * 1024 * 1024 + 768 * 1024);
+        let old = format!(
+            "[{}]",
+            (0..11)
+                .map(|i| format!(r#"{{"role":"user","content":"{i:02}{big}"}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(old.len() > crate::history_known::CHAT_MAX_BYTES);
+        assert!(old.len() < BODY_LIMIT);
+        std::fs::write(
+            history_file(&dir, "big"),
+            format!("{{\n  \"history\": {old}\n}}"),
+        )
+        .unwrap();
+        // A read serves all of it.
+        let before = got(root.path(), "big");
+        assert_eq!(before.len(), 11);
+        assert_eq!(
+            before[0].get("content").as_str().map(str::len),
+            Some(big.len() + 2)
+        );
+        // Sent back unchanged: stored unchanged, the same revision.
+        let want = revision_of(&JValue::Arr(before.clone())).unwrap();
+        let reply = save(
+            root.path(),
+            "big",
+            &format!(r#"{{"history":{old},"baseRevision":"{want}"}}"#),
+        );
+        assert_eq!(
+            reply,
+            Reply::json(200, format!("{{\"ok\":true,\"revision\":\"{want}\"}}"))
+        );
+        assert_eq!(got(root.path(), "big"), before);
+    }
+
+    #[test]
+    fn a_card_is_stored_as_text_and_only_on_assistant_turns() {
+        let (root, _dir) = setup();
+        let h = r#"[{"role":"user","content":"q","ui":{"v":1,"uiId":"ui_a","fallback":"x"}},{"role":"assistant","content":"r","ui":{"v":1,"uiId":"ui_a","spec":{"v":1,"nodes":[]},"fallback":"1. A\n2. B"}}]"#;
+        save(root.path(), "card", &format!(r#"{{"history":{h}}}"#));
+        let back = got(root.path(), "card");
+        assert_eq!(back[0].get("ui"), &JValue::Undefined);
+        assert_eq!(
+            wtf16::stringify(back[1].get("ui")).unwrap(),
+            r#"{"v":1,"uiId":"ui_a","fallback":"1. A\n2. B"}"#
+        );
     }
 }

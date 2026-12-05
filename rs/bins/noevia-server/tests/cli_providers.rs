@@ -1,0 +1,930 @@
+//! Subscription sign-in slice 1 (contract `2026-12-04-cli-runner-contract.md`): `/api/cli-providers/*`
+//! over HTTP, against the real CLI runner (in process, unprivileged test mode) and its fake CLIs
+//! (`bins/cli-runner/tests/fixtures/bin`). Synthetic accounts and loopback only.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    dead_code
+)]
+
+use noevia_server::{
+    config::Config,
+    serve::{serve, Limits},
+    App,
+};
+use serde_json::Value;
+use server_store::rusqlite::Connection;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const A: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+const B: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+const ADMIN: &str = "cowork_session=admin-token; cowork_csrf=csrf";
+const MEMBER: &str = "cowork_session=member-token; cowork_csrf=csrf";
+const ANON: &str = "";
+const KEY: [u8; 32] = [7; 32];
+/// The runner gives uids from 20001 in order of first use.
+const FIRST_UID: u32 = 20001;
+
+fn hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn seed(dir: &Path) {
+    std::fs::write(dir.join("secrets.key"), KEY).unwrap();
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
+    db.execute_batch(include_str!(
+        "../../../crates/server-store/tests/fixtures/node-schema.sql"
+    ))
+    .unwrap();
+    let now = noevia_server::identity::now_ms();
+    for (uid, role, t) in [(A, "admin", "admin-token"), (B, "member", "member-token")] {
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic',?2,'x',?1,1,1)",
+            (uid, role),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+            (hex(t), uid, hex("csrf"), now, now + 86_400_000),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("users").join(uid)).unwrap();
+    }
+}
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../cli-runner/tests/fixtures/bin")
+}
+
+/// A test's directories: the front's data dir, the runner's homes and run dir, the fake meminfo.
+struct World {
+    _t: tempfile::TempDir,
+    data: PathBuf,
+    homes: PathBuf,
+    run: PathBuf,
+    meminfo: PathBuf,
+}
+
+impl World {
+    fn new() -> World {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        seed(&data);
+        World {
+            data,
+            homes: t.path().join("homes"),
+            run: t.path().join("run"),
+            meminfo: t.path().join("meminfo"),
+            _t: t,
+        }
+    }
+
+    async fn runner(&self) -> cli_runner::Handle {
+        let mut cfg =
+            cli_runner::config::Config::defaults(self.homes.clone(), self.run.clone(), fixtures());
+        cfg.admission.meminfo = self.meminfo.clone();
+        cfg.admission.cgroup_dir = self.run.join("no-cgroup");
+        cli_runner::start(cfg).await.unwrap()
+    }
+
+    fn token(&self, uid: u32, cli: &str) -> String {
+        std::fs::read_to_string(self.homes.join(format!("{uid}/{cli}/token.canary"))).unwrap()
+    }
+}
+
+async fn front(w: &World, flag: bool) -> std::net::SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let env = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", w.data.display().to_string()),
+        ("PUBLIC_ORIGIN", format!("http://{addr}")),
+        (
+            "NOEVIA_START_ID",
+            "0123456789abcdef0123456789abcdef".to_string(),
+        ),
+        (
+            "NOEVIA_PROJECT_STORE_TOKEN",
+            "synthetic-store-token".to_string(),
+        ),
+        (
+            "NOEVIA_FEATURE_CLI_SIGN_IN",
+            if flag { "1" } else { "0" }.to_string(),
+        ),
+        (
+            "NOEVIA_CLI_RUNNER_SOCKET",
+            w.run.join("runner.sock").display().to_string(),
+        ),
+    ]);
+    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    {
+        use server_account::feature_context::{
+            source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ChoiceReason,
+            ContextSource, Control, Registration, Reply, Snapshot, Uuid,
+        };
+        let layer = app.feature_context.clone().unwrap();
+        let controller = layer.controller();
+        let writer = app.writes.writer().unwrap();
+        let initial_snapshot = writer
+            .read(|r| {
+                Ok(Snapshot {
+                    decision: source_fingerprint(r, ContextSource::Decision)?,
+                    machines: source_fingerprint(r, ContextSource::InferenceMachines)?,
+                    choice: Some(ChoiceReason::Unconfigured),
+                    system_one_unconfigured: true,
+                })
+            })
+            .unwrap();
+        let facts = BootFacts {
+            env: server_features::Feature::ALL.map(|_| None),
+            restart: [false, false],
+            browser: BrowserFact::Available,
+            code: false,
+            trust_proxy: false,
+        };
+        let cancel = Cancellation::default();
+        let control = Control {
+            request: Uuid::new_v4(),
+            deadline: std::time::Instant::now() + Duration::from_secs(5),
+            cancelled: cancel.signal(),
+        };
+        let reg = Registration {
+            boot: Uuid::new_v4(),
+            session: Uuid::new_v4(),
+            facts: facts.clone(),
+            snapshot: initial_snapshot,
+        };
+        assert!(matches!(
+            controller
+                .register(&writer, &control, reg, |tx| {
+                    startup::initialize(tx, &facts, 1_700_000_000_000)
+                })
+                .unwrap(),
+            Reply::Ready(_)
+        ));
+    }
+    tokio::spawn(serve(
+        listener,
+        Arc::clone(&app),
+        Limits::default(),
+        std::future::pending(),
+    ));
+    addr
+}
+
+fn request(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    extra: &str,
+    body: &str,
+    csrf: bool,
+) -> String {
+    let csrf = if csrf && method != "GET" {
+        format!("Origin: http://{addr}\r\nX-CSRF-Token: csrf\r\n")
+    } else {
+        String::new()
+    };
+    format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nCookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{csrf}{extra}\r\n{body}",
+        body.len()
+    )
+}
+
+struct Reply {
+    status: u16,
+    headers: String,
+    body: String,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+async fn raw(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    body: &str,
+    csrf: bool,
+) -> Reply {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(request(addr, method, path, cookie, "", body, csrf).as_bytes())
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(20), s.read_to_end(&mut bytes)).await;
+    let text = String::from_utf8(bytes).unwrap();
+    let (h, b) = text.split_once("\r\n\r\n").unwrap();
+    Reply {
+        status: h.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        headers: h.to_ascii_lowercase(),
+        body: b.to_owned(),
+    }
+}
+
+async fn call(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    body: &str,
+) -> Reply {
+    raw(addr, method, path, cookie, body, true).await
+}
+
+/// An SSE read: everything that arrives until `until` is in it (or the stream ends, or `secs`).
+async fn sse(
+    addr: std::net::SocketAddr,
+    path: &str,
+    cookie: &str,
+    extra: &str,
+    until: &str,
+    secs: u64,
+) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(request(addr, "GET", path, cookie, extra, "", false).as_bytes())
+        .await
+        .unwrap();
+    let mut got = Vec::new();
+    let end = Instant::now() + Duration::from_secs(secs);
+    let mut buf = [0u8; 8192];
+    while Instant::now() < end {
+        match tokio::time::timeout(Duration::from_millis(100), s.read(&mut buf)).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => {
+                got.extend_from_slice(&buf[..n]);
+                if String::from_utf8_lossy(&got).contains(until) {
+                    break;
+                }
+            }
+            Ok(Err(_)) => break,
+            Err(_) => {}
+        }
+    }
+    let text = String::from_utf8_lossy(&got).into_owned();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, text)
+}
+
+/// `(id, data)` of every SSE event in `text`.
+fn frames(text: &str) -> Vec<(u64, Value)> {
+    let mut out = Vec::new();
+    let mut id = None;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("id: ") {
+            id = v.trim().parse().ok();
+        } else if let Some(v) = line.strip_prefix("data: ") {
+            if let (Some(i), Ok(d)) = (id.take(), serde_json::from_str::<Value>(v)) {
+                out.push((i, d));
+            }
+        }
+    }
+    out
+}
+
+fn events_path(cli: &str, id: &str) -> String {
+    format!("/api/cli-providers/{cli}/login/{id}/events")
+}
+
+/// Starts `cli`'s login for `cookie`, waits for its prompt and answers it with `code`. Returns the
+/// login id and every response body seen.
+async fn sign_in(
+    addr: std::net::SocketAddr,
+    cookie: &str,
+    cli: &str,
+    code: &str,
+) -> (String, String) {
+    let mut seen = String::new();
+    let r = call(
+        addr,
+        "POST",
+        &format!("/api/cli-providers/{cli}/login"),
+        cookie,
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    seen.push_str(&r.body);
+    let login = r.json()["loginId"].as_str().unwrap().to_owned();
+    assert_eq!(r.json()["events"], events_path(cli, &login));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (_, text) = sse(addr, &events_path(cli, &login), cookie, "", "> ", 1).await;
+        seen.push_str(&text);
+        if text.contains("code here if prompted > ") || text.contains("authorization code: ") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no prompt: {text}");
+    }
+    let body = serde_json::json!({ "d": format!("{code}\n") }).to_string();
+    let r = call(
+        addr,
+        "POST",
+        &format!("/api/cli-providers/{cli}/login/{login}/input"),
+        cookie,
+        &body,
+    )
+    .await;
+    assert_eq!(r.status, 204, "{}", r.body);
+    (login, seen)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_comes_first_then_the_flag_then_unknown_paths_then_methods() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    let off = front(&w, false).await;
+    let on = front(&w, true).await;
+    let id = "lg_0123456789abcdef0123456789abcdef";
+    for addr in [off, on] {
+        // No session: 401 whatever the flag, method or path.
+        for (m, p) in [
+            ("GET", "/api/cli-providers".to_owned()),
+            ("POST", "/api/cli-providers/claude/login".to_owned()),
+            ("GET", "/api/cli-providers/nope".to_owned()),
+            ("PUT", "/api/cli-providers".to_owned()),
+        ] {
+            assert_eq!(call(addr, m, &p, ANON, "{}").await.status, 401, "{m} {p}");
+        }
+        // A POST without the CSRF header: 403, before the flag.
+        let r = raw(
+            addr,
+            "POST",
+            "/api/cli-providers/claude/login",
+            MEMBER,
+            "{}",
+            false,
+        )
+        .await;
+        assert_eq!(r.status, 403, "{}", r.body);
+        let r = raw(
+            addr,
+            "DELETE",
+            &format!("/api/cli-providers/claude/login/{id}"),
+            MEMBER,
+            "",
+            false,
+        )
+        .await;
+        assert_eq!(r.status, 403);
+    }
+    // Flag off: 404 for every method, signed in.
+    for (m, p) in [
+        ("GET", "/api/cli-providers".to_owned()),
+        ("POST", "/api/cli-providers/claude/login".to_owned()),
+        ("PUT", "/api/cli-providers".to_owned()),
+        ("GET", events_path("claude", id)),
+    ] {
+        let r = call(off, m, &p, MEMBER, "{}").await;
+        assert_eq!(r.status, 404, "{m} {p}: {}", r.body);
+        assert_eq!(r.json(), serde_json::json!({"error": "not found"}));
+    }
+    // Flag on: unknown cli, path or login id 404; then 405.
+    for (m, p) in [
+        ("POST", "/api/cli-providers/gemini/login".to_owned()),
+        ("POST", "/api/cli-providers/Claude/login".to_owned()),
+        ("GET", "/api/cli-providers/claude".to_owned()),
+        ("GET", "/api/cli-providers/".to_owned()),
+        ("GET", events_path("claude", "lg_123")),
+        ("GET", events_path("claude", id)),
+        (
+            "POST",
+            format!("/api/cli-providers/claude/login/{id}/input"),
+        ),
+    ] {
+        let body = if p.ends_with("input") {
+            r#"{"d":"x"}"#
+        } else {
+            "{}"
+        };
+        let r = call(on, m, &p, MEMBER, body).await;
+        assert_eq!(r.status, 404, "{m} {p}: {}", r.body);
+    }
+    for (m, p, allow) in [
+        ("PUT", "/api/cli-providers".to_owned(), "get"),
+        ("POST", "/api/cli-providers".to_owned(), "get"),
+        ("GET", "/api/cli-providers/claude/login".to_owned(), "post"),
+        (
+            "DELETE",
+            "/api/cli-providers/claude/logout".to_owned(),
+            "post",
+        ),
+        ("POST", events_path("claude", id), "get"),
+        (
+            "GET",
+            format!("/api/cli-providers/claude/login/{id}"),
+            "delete",
+        ),
+    ] {
+        let r = call(on, m, &p, MEMBER, "{}").await;
+        assert_eq!(r.status, 405, "{m} {p}: {}", r.body);
+        assert!(
+            r.headers.contains(&format!("allow: {allow}")),
+            "{}",
+            r.headers
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    let addr = front(&w, true).await;
+    let mut seen = String::new();
+    // Before any sign-in: claude signed out, agy unknown, freebuff not installed here.
+    let r = call(addr, "GET", "/api/cli-providers", MEMBER, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let list = r.json()["providers"].as_array().unwrap().clone();
+    let row = |l: &Vec<Value>, c: &str| l.iter().find(|p| p["cli"] == c).unwrap().clone();
+    assert_eq!(row(&list, "claude")["state"], "signed_out");
+    assert_eq!(row(&list, "claude")["title"], "Claude (your subscription)");
+    // The version is read once at the runner's start (it may not be in yet).
+    assert!(matches!(
+        row(&list, "claude")["version"].as_str(),
+        None | Some("9.9.9")
+    ));
+    assert_eq!(row(&list, "agy")["state"], "unknown");
+    assert_eq!(row(&list, "freebuff")["state"], "not_installed");
+    assert_eq!(row(&list, "freebuff")["canSignIn"], false);
+    // Freebuff signs in in its own terminal.
+    let r = call(
+        addr,
+        "POST",
+        "/api/cli-providers/freebuff/login",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.json()["code"].as_str()),
+        (409, Some("terminal_only"))
+    );
+
+    let r = call(
+        addr,
+        "POST",
+        "/api/cli-providers/claude/login",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    seen.push_str(&r.body);
+    let login = r.json()["loginId"].as_str().unwrap().to_owned();
+    assert!(
+        r.json()["expiresAt"].as_i64().unwrap() > noevia_server::identity::now_ms() + 9 * 60_000
+    );
+    // One sign-in per account and cli: a second start says where to reattach.
+    let again = call(
+        addr,
+        "POST",
+        "/api/cli-providers/claude/login",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(again.status, 409);
+    assert_eq!(again.json()["code"], "login_in_progress");
+    assert_eq!(again.json()["loginId"], login.as_str());
+    assert_eq!(again.json()["events"], events_path("claude", &login));
+    // The list shows it running.
+    let r = call(addr, "GET", "/api/cli-providers", MEMBER, "").await;
+    assert_eq!(
+        row(&r.json()["providers"].as_array().unwrap().clone(), "claude")["loginId"],
+        login.as_str()
+    );
+
+    // Wait for the prompt, then attach fresh: the url first, then the whole buffer as a replay.
+    let ev = events_path("claude", &login);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (status, text) = sse(addr, &ev, MEMBER, "", "code here if prompted > ", 2).await;
+        assert_eq!(status, 200);
+        if text.contains("code here if prompted > ") {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    // That attach may have started before any output; attach afresh now that the url is out.
+    let (_, first) = sse(addr, &ev, MEMBER, "", "code here if prompted > ", 5).await;
+    assert!(first
+        .to_ascii_lowercase()
+        .contains("content-type: text/event-stream"));
+    seen.push_str(&first);
+    let f = frames(&first);
+    assert_eq!(f[0].1["t"], "url", "{first}");
+    assert_eq!(f[0].1["host"], "claude.ai");
+    assert!(f[0].1["href"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://claude.ai/oauth/authorize"));
+    assert_eq!(f[1].1["t"], "out");
+    assert_eq!(f[1].1["replay"], true);
+    // Only the allowlisted https URL is a url event; the others stay text.
+    assert_eq!(f.iter().filter(|(_, d)| d["t"] == "url").count(), 1);
+    assert!(f[1].1["d"]
+        .as_str()
+        .unwrap()
+        .contains("https://evil.example.com/phish"));
+
+    // Input over 4 KiB: 413; resize out of range: 400; in range: 204.
+    let big = serde_json::json!({ "d": "x".repeat(4097) }).to_string();
+    let r = call(
+        addr,
+        "POST",
+        &format!("/api/cli-providers/claude/login/{login}/input"),
+        MEMBER,
+        &big,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.json()["code"].as_str()),
+        (413, Some("too_large"))
+    );
+    let r = call(
+        addr,
+        "POST",
+        &format!("/api/cli-providers/claude/login/{login}/resize"),
+        MEMBER,
+        r#"{"cols":10,"rows":24}"#,
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    let r = call(
+        addr,
+        "POST",
+        &format!("/api/cli-providers/claude/login/{login}/resize"),
+        MEMBER,
+        r#"{"cols":120,"rows":40}"#,
+    )
+    .await;
+    assert_eq!(r.status, 204, "{}", r.body);
+
+    // The code; the stream then carries exit and the nested status, and ends.
+    let r = call(
+        addr,
+        "POST",
+        &format!("/api/cli-providers/claude/login/{login}/input"),
+        MEMBER,
+        r#"{"d":"good-code\n"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 204, "{}", r.body);
+    let (_, done) = sse(addr, &ev, MEMBER, "", "\"t\":\"status\"", 15).await;
+    seen.push_str(&done);
+    let d = frames(&done);
+    let ids: Vec<u64> = d.iter().map(|(i, _)| *i).collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "ids increase: {ids:?}");
+    let exit = d.iter().find(|(_, e)| e["t"] == "exit").unwrap();
+    assert_eq!(
+        (exit.1["code"].as_i64(), exit.1["reason"].as_str()),
+        (Some(0), Some("done"))
+    );
+    let status = d.iter().find(|(_, e)| e["t"] == "status").unwrap();
+    assert_eq!(status.1["provider"]["state"], "signed_in", "{done}");
+    assert_eq!(status.1["provider"]["email"], "s\u{2026}@example.com");
+    assert_eq!(status.1["provider"]["plan"], "Max");
+    assert!(
+        status.1.get("state").is_none(),
+        "the status is nested, never flat"
+    );
+    assert!(d.iter().all(|(_, e)| e.get("id").is_none()));
+    // Ids are unique across both attaches' events.
+    let all_ids: Vec<u64> = frames(&first)
+        .iter()
+        .chain(d.iter())
+        .map(|(i, _)| *i)
+        .collect();
+    let mut uniq = all_ids.clone();
+    uniq.sort_unstable();
+    uniq.dedup();
+    assert_eq!(uniq.len(), all_ids.len());
+
+    // Resume: Last-Event-ID gives exactly the later events.
+    let before_exit = exit.0 - 1;
+    let (_, resumed) = sse(
+        addr,
+        &ev,
+        MEMBER,
+        &format!("Last-Event-ID: {before_exit}\r\n"),
+        "\"t\":\"status\"",
+        10,
+    )
+    .await;
+    seen.push_str(&resumed);
+    let rf = frames(&resumed);
+    assert_eq!(rf[0].0, exit.0, "{resumed}");
+    assert_eq!(rf[0].1["t"], "exit");
+    assert_eq!(rf.last().unwrap().1["t"], "status");
+    assert!(rf.iter().all(|(i, _)| *i > before_exit));
+    let (_, by_query) = sse(
+        addr,
+        &format!("{ev}?after={before_exit}"),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        10,
+    )
+    .await;
+    assert_eq!(frames(&by_query)[0].0, exit.0);
+    // A reattach after it finished: url, replay, exit, status.
+    let (_, re) = sse(addr, &ev, MEMBER, "", "\"t\":\"status\"", 10).await;
+    seen.push_str(&re);
+    let kinds: Vec<String> = frames(&re)
+        .iter()
+        .map(|(_, e)| e["t"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["url", "out", "exit", "status"], "{re}");
+
+    // Input after the end: 409 login_ended; cancel and DELETE of a finished login: 204.
+    let r = call(
+        addr,
+        "POST",
+        &format!("/api/cli-providers/claude/login/{login}/input"),
+        MEMBER,
+        r#"{"d":"x"}"#,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.json()["code"].as_str()),
+        (409, Some("login_ended"))
+    );
+    assert_eq!(
+        call(
+            addr,
+            "POST",
+            &format!("/api/cli-providers/claude/login/{login}/cancel"),
+            MEMBER,
+            ""
+        )
+        .await
+        .status,
+        204
+    );
+    assert_eq!(
+        call(
+            addr,
+            "DELETE",
+            &format!("/api/cli-providers/claude/login/{login}"),
+            MEMBER,
+            ""
+        )
+        .await
+        .status,
+        204
+    );
+    assert_eq!(
+        call(
+            addr,
+            "DELETE",
+            "/api/cli-providers/claude/login/lg_ffffffffffffffffffffffffffffffff",
+            MEMBER,
+            ""
+        )
+        .await
+        .status,
+        204
+    );
+
+    // Refresh and the list: signed in, email masked; refresh repeated within 10 s is the cache.
+    for (m, p) in [
+        ("POST", "/api/cli-providers/claude/refresh"),
+        ("POST", "/api/cli-providers/claude/refresh"),
+        ("GET", "/api/cli-providers"),
+    ] {
+        let r = call(addr, m, p, MEMBER, "{}").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        seen.push_str(&r.body);
+    }
+    let r = call(addr, "GET", "/api/cli-providers", MEMBER, "").await;
+    let c = row(&r.json()["providers"].as_array().unwrap().clone(), "claude");
+    assert_eq!(
+        (
+            c["state"].as_str(),
+            c["email"].as_str(),
+            c["loginId"].is_null()
+        ),
+        (Some("signed_in"), Some("s\u{2026}@example.com"), true)
+    );
+    assert_eq!(c["version"], "9.9.9");
+    // The full address never leaves the server.
+    assert!(!seen.contains("synthetic.user@"));
+
+    // The canary in the CLI's token file is in no response, error body or event, and its
+    // token-shaped copy (printed to the terminal) was redacted.
+    let canary = w.token(FIRST_UID, "claude");
+    assert_eq!(canary.len(), 24);
+    assert!(!seen.contains(&canary), "the canary left the home");
+    assert!(seen.contains("[redacted]"));
+
+    // Logout: the CLI's own logout, then the home is gone; the row says signed out.
+    let r = call(
+        addr,
+        "POST",
+        "/api/cli-providers/claude/logout",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["state"], "signed_out");
+    assert!(!w.homes.join(format!("{FIRST_UID}/claude")).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_accounts_login_is_not_found_for_every_route() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    let addr = front(&w, true).await;
+    let r = call(addr, "POST", "/api/cli-providers/claude/login", ADMIN, "{}").await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    let login = r.json()["loginId"].as_str().unwrap().to_owned();
+    // The member, and the same id under another cli of its owner.
+    for (cookie, cli) in [(MEMBER, "claude"), (ADMIN, "agy")] {
+        let base = format!("/api/cli-providers/{cli}/login/{login}");
+        let (status, text) = sse(addr, &format!("{base}/events"), cookie, "", "\r\n\r\n", 5).await;
+        assert_eq!(status, 404, "{text}");
+        for (m, p, b) in [
+            ("POST", format!("{base}/input"), r#"{"d":"x"}"#),
+            ("POST", format!("{base}/resize"), r#"{"cols":80,"rows":24}"#),
+            ("POST", format!("{base}/cancel"), ""),
+            ("DELETE", base.clone(), ""),
+        ] {
+            let r = call(addr, m, &p, cookie, b).await;
+            assert_eq!(r.status, 404, "{m} {p}: {}", r.body);
+        }
+    }
+    // The owner's login is untouched (an administrator cannot end a member's, nor the reverse).
+    let r = call(addr, "GET", "/api/cli-providers", ADMIN, "").await;
+    let claude = r.json()["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["cli"] == "claude")
+        .unwrap()
+        .clone();
+    assert_eq!(claude["loginId"], login.as_str());
+    let r = call(addr, "GET", "/api/cli-providers", MEMBER, "").await;
+    let claude = r.json()["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["cli"] == "claude")
+        .unwrap()
+        .clone();
+    assert!(claude["loginId"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn admission_refuses_with_429_and_retry_after() {
+    let w = World::new();
+    std::fs::write(&w.meminfo, "MemTotal: 1000 kB\nMemAvailable: 250 kB\n").unwrap();
+    let _runner = w.runner().await;
+    let addr = front(&w, true).await;
+    let r = call(
+        addr,
+        "POST",
+        "/api/cli-providers/claude/login",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 429, "{}", r.body);
+    assert_eq!(r.json()["code"], "busy");
+    assert!(r.headers.contains("retry-after: 5"), "{}", r.headers);
+    std::fs::write(&w.meminfo, "MemTotal: 1000 kB\nMemAvailable: 900 kB\n").unwrap();
+    let r = call(
+        addr,
+        "POST",
+        "/api/cli-providers/claude/login",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_down_runner_is_503_and_never_a_leak() {
+    let w = World::new();
+    let addr = front(&w, true).await;
+    for (m, p) in [
+        ("GET", "/api/cli-providers"),
+        ("POST", "/api/cli-providers/claude/login"),
+    ] {
+        let r = call(addr, m, p, MEMBER, "{}").await;
+        assert_eq!(r.status, 503, "{}", r.body);
+        assert_eq!(r.json()["code"], "runner_unavailable");
+        assert!(!r.body.contains("/homes") && !r.body.contains(".sock"));
+    }
+}
+
+/// Contract §13: a sign-in survives recreating the runner and the front (homes are the only state
+/// the runner keeps, on the persistent volume).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_survives_recreating_the_runner_and_the_front() {
+    let w = World::new();
+    let runner = w.runner().await;
+    let addr = front(&w, true).await;
+    let (login, _) = sign_in(addr, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        addr,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    let (login, _) = sign_in(addr, MEMBER, "agy", "good-code").await;
+    let (_, done) = sse(
+        addr,
+        &events_path("agy", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    // Recreate: the runner process state and its run dir go; a new front starts.
+    runner.shutdown();
+    std::fs::remove_dir_all(&w.run).unwrap();
+    let _runner2 = w.runner().await;
+    let addr2 = front(&w, true).await;
+    let r = call(addr2, "GET", "/api/cli-providers", MEMBER, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let list = r.json()["providers"].as_array().unwrap().clone();
+    for cli in ["claude", "agy"] {
+        let p = list.iter().find(|p| p["cli"] == cli).unwrap();
+        assert_eq!(p["state"], "signed_in", "{cli}: {}", r.body);
+    }
+    // And the CLI itself still says so.
+    let r = call(
+        addr2,
+        "POST",
+        "/api/cli-providers/claude/refresh",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r.json()["state"], "signed_in", "{}", r.body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_an_account_wipes_its_sign_ins() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    let addr = front(&w, true).await;
+    let (login, _) = sign_in(addr, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        addr,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    assert!(w.homes.join(FIRST_UID.to_string()).exists());
+    let body = serde_json::json!({ "username": B }).to_string();
+    let r = call(
+        addr,
+        "DELETE",
+        &format!("/api/admin/users/{B}"),
+        ADMIN,
+        &body,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(
+        !w.homes.join(FIRST_UID.to_string()).exists(),
+        "the account's homes are gone"
+    );
+    let state = std::fs::read_to_string(w.homes.join(".runner/state.json")).unwrap();
+    assert!(!state.contains(&hex(B)), "the uid is retired");
+}

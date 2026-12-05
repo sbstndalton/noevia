@@ -87,6 +87,10 @@ async fn route_method_role_and_invalid_body_oracle() {
         serde_json::from_str(include_str!("fixtures/machines-routes-node.json")).unwrap();
     for case in cases.as_array().unwrap() {
         let method = case["method"].as_str().unwrap();
+        if method == "HEAD" {
+            // #2398: HEAD is GET's (tests/head_mirrors_get.rs), not Node's recorded 405.
+            continue;
+        }
         let path = format!("{}{}", PATH, case["query"].as_str().unwrap());
         let cookie = match case["role"].as_str() {
             Some("admin") => ADMIN,
@@ -100,9 +104,7 @@ async fn route_method_role_and_invalid_body_oracle() {
         };
         let (status, output) = write(front.addr, method, &path, cookie, &body).await;
         assert_eq!(status, case["status"].as_u64().unwrap() as u16, "{case}");
-        if method != "HEAD" {
-            assert_eq!(output, case["output"], "{case}");
-        }
+        assert_eq!(output, case["output"], "{case}");
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

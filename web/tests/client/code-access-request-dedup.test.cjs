@@ -2,11 +2,11 @@
 // instance for the same computed project id, and each used to call fetchCode(projectId)
 // independently — doubling every request in the probe sequence #450 documented (a placeholder-id
 // 404 and a real-id 200, each x2). Same architectural gap as #422/#425 (fetchProfile/
-// fetchFeatureFlags): apps/web/src/components/code/api.ts now exposes fetchCodeAccess(projectId),
+// fetchFeatureFlags): apps/web/src/shared/code/api.ts now exposes fetchCodeAccess(projectId),
 // a thin cached() wrapper (request-cache.ts) around fetchCode, and useCodeAccess.ts's own effect
 // calls that instead of fetchCode directly. This test exercises the same shared cache
 // tests/client/profile-features-request-dedup.test.cjs uses for /api/profile and /api/features, loading
-// the real src/components/code/api.ts through Vite's SSR pipeline with a synthetic fetch — no
+// the real src/shared/code/api.ts through Vite's SSR pipeline with a synthetic fetch — no
 // React, no browser (the end-to-end network-count proof against a real page load is
 // qa/code-access-flash-450.cjs).
 'use strict';
@@ -32,7 +32,7 @@ async function withCodeApi(fn) {
     throw new Error(`unexpected synthetic fetch: GET ${url}`);
   };
   try {
-    const codeApi = await server.ssrLoadModule('/src/components/code/api.ts');
+    const codeApi = await server.ssrLoadModule('/src/shared/code/api.ts');
     return await fn({ codeApi, calls, state });
   } finally {
     delete global.window; delete global.document; delete global.localStorage; delete global.fetch;

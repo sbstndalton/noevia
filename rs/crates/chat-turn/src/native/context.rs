@@ -20,17 +20,6 @@ pub(crate) struct Fit {
     pub covered: usize,
 }
 
-fn gate_error(text: &str, code: Option<&str>, retryable: Option<bool>) -> JValue {
-    let mut pairs = vec![("text", js::s(text))];
-    if let Some(c) = code {
-        pairs.push(("code", js::s(c)));
-    }
-    if let Some(r) = retryable {
-        pairs.push(("retryable", JValue::Bool(r)));
-    }
-    event("error", pairs)
-}
-
 /// One preparation's hold on its state file (chat-context.cjs `busy`).
 struct Preparing<'a> {
     set: &'a std::sync::Mutex<std::collections::HashSet<String>>,
@@ -84,7 +73,7 @@ impl<H: Host> Turn<'_, H> {
             match host.lease(&p.model).await {
                 Ok(headers) => self.lease = headers.unwrap_or_default(),
                 Err(g) => {
-                    host.emit(&gate_error(&g.text, g.code.as_deref(), g.retryable));
+                    host.emit(&error_event(&g.text, g.code.as_deref(), g.retryable));
                     return Err(if host.left() {
                         Ended::Left
                     } else {
@@ -101,6 +90,9 @@ impl<H: Host> Turn<'_, H> {
                 Ok(found) => found,
                 Err(text) => return Err(self.fail(&text)),
             }
+        } else if let Some(hosted) = &p.runtime_limit {
+            // A provider row's turn: chat-context.cjs `hostedLimit`, as core settled it.
+            hosted.clone()
         } else {
             (
                 8192,

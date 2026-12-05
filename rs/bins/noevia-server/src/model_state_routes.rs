@@ -115,7 +115,7 @@ async fn budget_figure(
     )>,
 ) -> Option<JValue> {
     if let Some((crate::inference_budget::Mode::Native, reader)) = source {
-        return Some(reader.get_async().await?.to_json());
+        return reader.get_json_async().await;
     }
     let facts = node_facts_via(research, &json!({ "want": "budget" }), BUDGET_DEADLINE).await;
     let figure = facts.as_ref().map(|f| f.get("budget").clone());
@@ -303,6 +303,14 @@ pub(crate) fn available(row: &Value) -> bool {
     matches!(status_value(row).as_deref(), Some("loaded" | "sleeping"))
 }
 
+/// The router says this model failed to load (`status.failed`).
+pub(crate) fn router_failed(row: &Value) -> bool {
+    matches!(
+        row.get("status").and_then(|s| s.get("failed")),
+        Some(Value::Bool(true))
+    )
+}
+
 pub(crate) fn args_of(row: &Value) -> Vec<String> {
     match row.get("status").and_then(|s| s.get("args")) {
         Some(Value::Arr(items)) => items
@@ -355,6 +363,34 @@ fn non_chat_name(row: &Value) -> bool {
         let lower = id.to_ascii_lowercase();
         lower.contains("embed") || lower.contains("rerank")
     })
+}
+
+/// `chatCapable` of an installed row: derived strictly as `kind in {chat, vision}` from GGUF
+/// header/architecture, flags and system role, never from model or file names (noevia-rs#802).
+pub fn chat_capable(system: bool, labels: &[&str], arch: Option<&str>) -> bool {
+    crate::model_header_kind::resolve_kind(&crate::model_header_kind::KindInputs {
+        system,
+        section_role: None,
+        labels,
+        args: &[],
+        preset_flags: crate::model_sizing::PresetKindFlags::default(),
+        header_kind: None,
+        scan_arch: arch,
+        sidecar_kind: None,
+    })
+    .is_chat_capable()
+}
+
+/// `servable` of an installed row: its file is present, it is not marked failed and no service
+/// reserves it (a sidecar's model, the system/decision model, or one served elsewhere).
+pub(crate) fn servable(
+    failed: bool,
+    missing: bool,
+    elsewhere: bool,
+    sidecar: bool,
+    system: bool,
+) -> bool {
+    !failed && !missing && !elsewhere && !sidecar && !system
 }
 
 pub(crate) fn labels_json(labels: &[&str]) -> JValue {
@@ -476,6 +512,23 @@ pub(crate) fn long_pairs(rows: &[Value], presets: Option<&Presets>) -> Vec<(Stri
         .collect()
 }
 
+/// models.cjs `missingFile` for one catalogue row: a preset whose model file the scan does not hold,
+/// unless it is a system model or a sidecar model served elsewhere. No scan means nothing is missing.
+pub(crate) fn row_missing_file(
+    preset: bool,
+    model_path: Option<&str>,
+    id: &str,
+    scan: Option<&[JValue]>,
+    section_roles: &HashMap<String, String>,
+    sidecars: &HashSet<String>,
+) -> bool {
+    let no_file = scan.is_some() && preset && file_for(scan, id).is_none();
+    let system = crate::model_kind::is_system_model_at(section_roles, id, model_path);
+    let elsewhere = preset
+        && ((system && (scan.is_none() || no_file)) || (no_file && sidecars.contains(id.trim())));
+    no_file && !elsewhere
+}
+
 /// A scanned file for `id` (models.cjs `fileFor`: by the section name or model id the scan reports).
 pub(crate) fn file_for<'a>(scan: Option<&'a [JValue]>, id: &str) -> Option<&'a JValue> {
     scan?.iter().find(|f| {
@@ -585,14 +638,34 @@ async fn installed_list_with(
 ) -> Result<Vec<JValue>, ListFault> {
     let raw = data_rows(listing).ok_or(ListFault::Engine)?;
     let rows: Vec<&Value> = raw.iter().filter(|r| id_of(r).is_some()).collect();
-    let (pairs, roles) = {
+    let (pairs, roles, presets, sidecar_kinds, header_kinds) = {
         let sizing = Arc::clone(sizing);
         let listing = listing.clone();
+        let sidecar_sources = crate::model_header_kind::SidecarSources::from_app(app);
         tokio::task::spawn_blocking(move || {
             let presets = sizing.presets_path().and_then(|p| read_presets(p).ok());
+            let raw_rows = data_rows(&listing).unwrap_or(&[]);
+            let sidecar_kinds = crate::model_header_kind::SidecarKinds::read_from(&sidecar_sources);
+            let mut header_kinds: HashMap<String, crate::model_header_kind::ModelKind> =
+                HashMap::new();
+            for r in raw_rows {
+                let Some(id) = id_of(r) else { continue };
+                let args = args_of(r);
+                let path = model_path(&args)
+                    .map(str::to_owned)
+                    .or_else(|| presets.as_ref().and_then(|p| p.files(&id).0));
+                if let Some(p) = path.as_deref() {
+                    if let Some(k) = crate::model_header_kind::cached_header_kind(&sizing, p) {
+                        header_kinds.insert(id, k);
+                    }
+                }
+            }
             (
-                long_pairs(data_rows(&listing).unwrap_or(&[]), presets.as_ref()),
+                long_pairs(raw_rows, presets.as_ref()),
                 crate::model_kind::roles_beside(sizing.presets_path()),
+                presets,
+                sidecar_kinds,
+                header_kinds,
             )
         })
         .await
@@ -660,12 +733,45 @@ async fn installed_list_with(
         ("enabled", JValue::Bool(false)),
         ("reason", JValue::Str(MTP_UNVERIFIED.to_owned())),
     ]);
+    // noevia#3551: presets that name a projector get their two GGUF headers compared (cached; Unknown allows).
+    let fit_rows: Vec<crate::model_files_fit::Row> = rows
+        .iter()
+        .filter(listed)
+        .filter(|r| string_at(r, "source").as_deref() == Some("preset"))
+        .filter_map(|r| {
+            let name = id_of(r)?;
+            // The presets read above: the fit never reads models.ini again.
+            let (preset_model, preset_mmproj) =
+                presets.as_ref().map(|p| p.files(&name)).unwrap_or_default();
+            Some(crate::model_files_fit::Row {
+                args: args_of(r),
+                name,
+                preset_model,
+                preset_mmproj,
+            })
+        })
+        .collect();
+    let arch_of = crate::model_files_fit::architectures(sizing, fit_rows.clone()).await;
+    let fit_of = crate::model_files_fit::fits(sizing, fit_rows).await;
+    // noevia#3575: the architectures the engine cannot run (the operator's list and what a failed load
+    // taught). A failed model whose architecture is not held yet is looked into in the background.
+    let verdicts = Arc::clone(&app.config.maint.architectures);
+    app.config.maint.watch_architecture_build();
+    let mut to_look_into: Vec<String> = Vec::new();
     let list = rows
         .iter()
         .filter(listed)
         .filter_map(|row| {
             let id = id_of(row)?;
             let name = id.as_str();
+            let projector_mismatch = fit_of.get(name).is_some_and(|f| f.is_mismatch());
+            let header_arch = arch_of.get(name).cloned().flatten();
+            let unsupported_arch = header_arch.clone().filter(|a| verdicts.unsupported(a));
+            if unsupported_arch.is_none() && router_failed(row) {
+                if let Some(a) = &header_arch {
+                    to_look_into.push(a.clone());
+                }
+            }
             let file = file_for(scan, name);
             let sidecar = sidecars.contains(name.trim());
             let up = sidecar && sidecar_loaded.contains(name);
@@ -690,6 +796,7 @@ async fn installed_list_with(
                     meta_number(row, "size").map_or(JValue::Null, |s| JValue::Num(round1(s / 1e9)))
                 }
             };
+            let arch = file.and_then(|f| f.get("shape").get("arch").as_str().map(str::to_owned));
             let shape = file
                 .map(|f| f.get("shape"))
                 .filter(|s| s.truthy())
@@ -725,7 +832,8 @@ async fn installed_list_with(
             );
             put("suggested", JValue::Bool(false));
             put("status", JValue::Str(status));
-            put("failed", JValue::Bool(!up && (router_failed || missing)));
+            let failed = !up && (router_failed || missing);
+            put("failed", JValue::Bool(failed));
             put("missingFile", JValue::Bool(missing));
             put("servedElsewhere", JValue::Bool(elsewhere));
             put(
@@ -737,9 +845,64 @@ async fn installed_list_with(
                 "source",
                 string_at(row, "source").map_or(JValue::Null, JValue::Str),
             );
+            let row_args = args_of(row);
+            let row_labels = native_labels(row);
+            let preset_flags = presets
+                .as_ref()
+                .map(|p| p.kind_flags(name))
+                .unwrap_or_default();
+            let kind =
+                crate::model_header_kind::resolve_kind(&crate::model_header_kind::KindInputs {
+                    system,
+                    section_role: roles.get(name.trim()).map(String::as_str),
+                    labels: &row_labels,
+                    args: &row_args,
+                    preset_flags,
+                    header_kind: header_kinds.get(name).copied(),
+                    scan_arch: arch.as_deref(),
+                    sidecar_kind: sidecar_kinds.kind_of(name),
+                });
+            crate::model_header_kind::remember_row_kind(name, kind);
+            // Additive (noevia-rs#802): structural kind; chatCapable = kind in {chat, vision}.
+            put("kind", JValue::Str(kind.as_str().to_owned()));
+            // Additive (noevia-web#228): the web hides a row when either is false.
+            put("chatCapable", JValue::Bool(kind.is_chat_capable()));
+            put(
+                "servable",
+                JValue::Bool(
+                    servable(failed, missing, elsewhere, sidecar, system)
+                        && !projector_mismatch
+                        && unsupported_arch.is_none(),
+                ),
+            );
+            // Additive (noevia#3551): why a model cannot be offered, when the files already say so.
+            put(
+                "loadProblem",
+                if projector_mismatch {
+                    JValue::Str(crate::model_files_fit::PROJECTOR_MISMATCH.to_owned())
+                } else if unsupported_arch.is_some() {
+                    JValue::Str(crate::engine_architectures::LOAD_PROBLEM.to_owned())
+                } else {
+                    JValue::Null
+                },
+            );
+            // Additive (noevia#3575): which model type the engine cannot run, and why, in plain words.
+            if let Some(a) = &unsupported_arch {
+                put("architecture", JValue::Str(a.clone()));
+                put(
+                    "loadProblemReason",
+                    JValue::Str(format!(
+                        "This model's type ('{a}') isn't supported by the current engine yet."
+                    )),
+                );
+            }
             Some(JValue::Obj(out))
         })
         .collect();
+    for arch in to_look_into {
+        let verdicts = Arc::clone(&verdicts);
+        tokio::spawn(async move { verdicts.observe_failure(&arch).await });
+    }
     Ok(list)
 }
 

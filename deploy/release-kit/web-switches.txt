@@ -71,3 +71,6 @@ NOEVIA_PROJECT_TEXT_SEARCH ^1$ front
 # Agents S1 (agents/gate/agents-backend/PLAN.md section 5): the Agents feed, notifications and the manual brief, /api/agents/* and
 # /api/admin/agents* (front only, strict ^1$, off by default). HELD (held-switches.txt): no batch sets it until its flip is approved.
 NOEVIA_AGENTS_FEED ^1$ front
+# PB29: serve the new UI (v2) at / and every client place, and 302 the old classic-only paths to / (front only,
+# strict ^1$, off by default). NOT held: the release flips it with the normal rollback-dry/flip procedure; rollback removes the key.
+NOEVIA_UI_V2_DEFAULT ^1$ front

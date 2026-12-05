@@ -1,3 +1,4 @@
+const srcPath = require('./src-path.cjs');
 // #2601: the sidebar search said it finds pages but asked only /api/chats/search. The server searches a Space's pages one Space at a
 // time, so the client asks each of the first Spaces and merges the answers. Pure: space-page-search.ts is transpiled and run with
 // stub calls, the same technique sidebar-search.test.cjs uses.
@@ -6,7 +7,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), ts = require('typescript');
 
 const load = (file, requires = {}) => {
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src', file), 'utf8'),
+  const code = ts.transpileModule(fs.readFileSync(srcPath(file), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports_ = {};
   new Function('exports', 'require', code)(exports_, (m) => { if (m in requires) return requires[m]; throw new Error('unexpected import ' + m); });
@@ -32,8 +33,17 @@ test('a page in a Space is found, with its Space, and the query reaches the serv
 });
 
 test('no Spaces, or no match, is an empty and complete answer', async () => {
-  assert.deepEqual(await searchSpacePages('x', undefined, { listSpaces: async () => spaces(0), listPages: async () => { throw new Error('not called'); } }), { hits: [], incomplete: false });
-  assert.deepEqual(await searchSpacePages('x', undefined, { listSpaces: async () => spaces(3), listPages: async () => ({ pages: [], truncated: false }) }), { hits: [], incomplete: false });
+  assert.deepEqual(await searchSpacePages('x', undefined, { listSpaces: async () => spaces(0), listPages: async () => { throw new Error('not called'); } }), { hits: [], spaces: [], incomplete: false });
+  assert.deepEqual(await searchSpacePages('x', undefined, { listSpaces: async () => spaces(3), listPages: async () => ({ pages: [], truncated: false }) }), { hits: [], spaces: [], incomplete: false });
+});
+
+test('web#297 R4-5: a Space whose name matches is found by name (any case), from the list already read, with no extra request', async () => {
+  let listed = 0;
+  const api = { listSpaces: async () => { listed++; return { revision: 1, spaces: [{ id: 'a', name: 'PB41 QA Swarm Space', createdAt: 0, updatedAt: 0 }, { id: 'b', name: 'Recipes', createdAt: 0, updatedAt: 0 }] }; }, listPages: async () => ({ pages: [], truncated: false }) };
+  const result = await searchSpacePages('qa swarm', undefined, api);
+  assert.deepEqual(result.spaces, [{ spaceId: 'a', name: 'PB41 QA Swarm Space' }]);
+  assert.deepEqual(result.hits, []);
+  assert.equal(listed, 1);
 });
 
 test('only the first Spaces are asked, a few at a time, and the answer says it may be incomplete', async () => {

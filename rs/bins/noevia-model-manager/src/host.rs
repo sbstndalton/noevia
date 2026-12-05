@@ -12,6 +12,8 @@ pub const RESPONSE_CAP: usize = 180;
 pub const PROC_CAP: usize = 64 * 1024;
 const INTEGER_CAP: i64 = 1 << 53;
 const READ_TIMEOUT: Duration = Duration::from_millis(250);
+/// After a /proc read that timed out, sampling waits this long before the next attempt.
+const STALL_BACKOFF: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct HostPoint {
@@ -29,11 +31,20 @@ pub struct HostPoint {
 pub struct HostResponse {
     pub current: Option<HostPoint>,
     pub history: Vec<HostPoint>,
+    /// Self-reported engine host name (additive; omitted when unknown or container-id only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    /// The engine machine's GPUs, engine container limit and other services' memory (additive:
+    /// nothing is added until the sampler has published a reading).
+    #[serde(flatten)]
+    pub engine: Option<crate::engine_facts::EngineFacts>,
 }
 #[derive(Default)]
 pub struct HostHistory {
     last_cpu: Option<(i64, i64)>,
     points: VecDeque<HostPoint>,
+    hostname: Option<String>,
+    engine: Option<crate::engine_facts::EngineFacts>,
 }
 fn integer(raw: &str) -> Result<i64, &'static str> {
     if raw.len() > 18 || !raw.is_ascii() {
@@ -151,6 +162,14 @@ impl HostHistory {
             point.gtt_used_gb = rounded(bytes as f64 / 1024.0 / 1024.0 / 1024.0, 2).ok();
         }
     }
+    /// Publishes the engine machine's facts (the sampler's reading).
+    pub fn set_engine(&mut self, facts: crate::engine_facts::EngineFacts) {
+        self.engine = Some(facts);
+    }
+    /// Sets the self-reported host name published on `GET /api/v1/host`.
+    pub fn set_hostname(&mut self, hostname: Option<String>) {
+        self.hostname = hostname.and_then(|h| sanitize_hostname(&h));
+    }
     pub fn response(&self) -> HostResponse {
         HostResponse {
             current: self.points.back().cloned(),
@@ -160,11 +179,67 @@ impl HostHistory {
                 .skip(self.points.len().saturating_sub(RESPONSE_CAP))
                 .cloned()
                 .collect(),
+            hostname: self.hostname.clone(),
+            engine: self.engine.clone().map(|mut facts| {
+                // How old the newest sample is, by this clock: a consumer treats a stale free-memory
+                // figure as unknown (the sampler may have stalled).
+                facts.sampled_ago_s = self.points.back().and_then(|p| {
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .ok()
+                        .map(|now| (now.as_secs_f64() - p.ts).max(0.0))
+                });
+                facts
+            }),
         }
     }
     pub fn retained(&self) -> usize {
         self.points.len()
     }
+}
+
+/// Validates a self-reported host label: trimmed, 1..=60 chars, no control characters, and never a
+/// bare 12-hex-character Docker container ID (which carries no machine identity).
+pub fn sanitize_hostname(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 60
+        || trimmed.chars().any(|c| c < ' ' || c == '\u{7f}')
+    {
+        return None;
+    }
+    if trimmed.len() == 12 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Resolves the host name to report on `GET /api/v1/host` from explicit env (`NOEVIA_HOST_NAME`,
+/// `NOEVIA_ENGINE_NAME`), then `/proc/sys/kernel/hostname`, then `HOSTNAME`.
+pub fn detect_hostname_from(
+    env: &impl Fn(&str) -> Option<String>,
+    proc_hostname: &std::path::Path,
+) -> Option<String> {
+    for key in ["NOEVIA_HOST_NAME", "NOEVIA_ENGINE_NAME"] {
+        if let Some(name) = env(key).as_deref().and_then(sanitize_hostname) {
+            return Some(name);
+        }
+    }
+    if let Ok(raw) = std::fs::read_to_string(proc_hostname) {
+        if raw.len() <= 256 {
+            if let Some(name) = sanitize_hostname(&raw) {
+                return Some(name);
+            }
+        }
+    }
+    env("HOSTNAME").as_deref().and_then(sanitize_hostname)
+}
+
+pub fn detect_hostname() -> Option<String> {
+    detect_hostname_from(
+        &|k| std::env::var(k).ok(),
+        std::path::Path::new("/proc/sys/kernel/hostname"),
+    )
 }
 
 /// #1747: total GTT bytes in use across `<drm>/card*/device/mem_info_gtt_used` (connector
@@ -194,9 +269,48 @@ pub fn gtt_used_bytes(drm: &std::path::Path) -> Option<u64> {
     total
 }
 
-async fn read_fixed(path: &std::path::Path, first_line: bool) -> Result<String, &'static str> {
-    let path = path.to_owned();
+/// One /proc read at a time: while a read is still running on a blocking thread (it may hang on a
+/// stuck filesystem long after the sampler's timeout gave up on it), the sampler starts no other,
+/// so a hung /proc costs one blocking thread, not one more every backoff.
+pub async fn guarded<F>(
+    busy: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    work: F,
+) -> Result<String, &'static str>
+where
+    F: FnOnce() -> Result<String, &'static str> + Send + 'static,
+{
+    use std::sync::atomic::Ordering;
+    if busy.swap(true, Ordering::AcqRel) {
+        return Err("proc read still running");
+    }
+    // Reset by a drop guard: also when the job panics, or the pool drops it without running it.
+    struct Reset(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    let done = Reset(std::sync::Arc::clone(busy));
     crate::work::spawn_blocking(move || {
+        let _done = done;
+        work()
+    })
+    .await
+    .map_err(|_| "proc worker failed")?
+}
+
+#[cfg(test)]
+async fn read_fixed(path: &std::path::Path, first_line: bool) -> Result<String, &'static str> {
+    read_fixed_with(path, first_line, None).await
+}
+
+async fn read_fixed_with(
+    path: &std::path::Path,
+    first_line: bool,
+    busy: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<String, &'static str> {
+    let path = path.to_owned();
+    let work = move || {
         use std::io::{BufRead, Read};
         let file = std::fs::File::open(path).map_err(|_| "proc read failed")?;
         let mut reader = std::io::BufReader::new(file.take((PROC_CAP + 1) as u64));
@@ -219,12 +333,17 @@ async fn read_fixed(path: &std::path::Path, first_line: bool) -> Result<String, 
             }
         }
         String::from_utf8(bytes).map_err(|_| "proc encoding refused")
-    })
-    .await
-    .map_err(|_| "proc worker failed")?
+    };
+    match busy {
+        Some(busy) => guarded(busy, work).await,
+        None => crate::work::spawn_blocking(work)
+            .await
+            .map_err(|_| "proc worker failed")?,
+    }
 }
 
-/// A single sequential task bounds work: timeout ends sampling, never spawning more reads.
+/// A single sequential task bounds work: a timeout backs off (it never ends sampling for good)
+/// and a /proc read still running is never joined by another ([`guarded`]).
 /// Drop aborts the sampler immediately; a pending fixed-path filesystem operation has at most
 /// one bounded read outstanding in Tokio's blocking pool.
 ///
@@ -246,10 +365,23 @@ impl HostSampler {
     pub fn start(history: Arc<Mutex<HostHistory>>) -> Self {
         Self::start_with_gtt(
             history,
-            || async {
-                let stat = read_fixed(std::path::Path::new("/proc/stat"), true).await;
-                let mem = read_fixed(std::path::Path::new("/proc/meminfo"), false).await;
-                (stat, mem)
+            {
+                let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                move || {
+                    let busy = std::sync::Arc::clone(&busy);
+                    async move {
+                        let stat =
+                            read_fixed_with(std::path::Path::new("/proc/stat"), true, Some(&busy))
+                                .await;
+                        let mem = read_fixed_with(
+                            std::path::Path::new("/proc/meminfo"),
+                            false,
+                            Some(&busy),
+                        )
+                        .await;
+                        (stat, mem)
+                    }
+                }
             },
             || async {
                 crate::work::spawn_blocking(|| {
@@ -308,7 +440,11 @@ impl HostSampler {
             loop {
                 interval.tick().await;
                 let Ok((stat, mem)) = tokio::time::timeout(READ_TIMEOUT, read()).await else {
-                    return;
+                    // A slow /proc read (heavy I/O) no longer ends sampling for good: wait out a
+                    // backoff and try again (one attempt at a time), so a frozen reading cannot
+                    // go on deciding loads. The age of the newest sample is on the answer.
+                    tokio::time::sleep(STALL_BACKOFF).await;
+                    continue;
                 };
                 let Ok(ts) = SystemTime::now().duration_since(UNIX_EPOCH) else {
                     continue;
@@ -390,5 +526,57 @@ mod tests {
         history.record_gtt(Some(7_086_696_448));
         let json = serde_json::to_value(history.response()).unwrap();
         assert_eq!(json["current"]["gtt_used_gb"], 6.6);
+    }
+
+    #[test]
+    fn hostname_sanitization_and_detection_precedence() {
+        assert_eq!(sanitize_hostname("  ms02 \n"), Some("ms02".into()));
+        assert_eq!(sanitize_hostname("MS02"), Some("MS02".into()));
+        assert_eq!(sanitize_hostname(""), None);
+        assert_eq!(sanitize_hostname("4f8a9c1e2b3d"), None);
+        assert_eq!(sanitize_hostname("bad\x00host"), None);
+        assert_eq!(sanitize_hostname(&"a".repeat(61)), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let proc_h = dir.path().join("hostname");
+        std::fs::write(&proc_h, "ms02-kernel\n").unwrap();
+
+        let none_env = |_: &str| None;
+        assert_eq!(
+            detect_hostname_from(&none_env, &proc_h),
+            Some("ms02-kernel".into())
+        );
+        let engine_env = |k: &str| (k == "NOEVIA_ENGINE_NAME").then(|| "MS02-Env".into());
+        assert_eq!(
+            detect_hostname_from(&engine_env, &proc_h),
+            Some("MS02-Env".into())
+        );
+        let host_env = |k: &str| match k {
+            "NOEVIA_HOST_NAME" => Some("MS02-Host".into()),
+            "NOEVIA_ENGINE_NAME" => Some("MS02-Env".into()),
+            _ => None,
+        };
+        assert_eq!(
+            detect_hostname_from(&host_env, &proc_h),
+            Some("MS02-Host".into())
+        );
+
+        std::fs::write(&proc_h, "deadbeef1234\n").unwrap();
+        let fallback_env = |k: &str| (k == "HOSTNAME").then(|| "gpu-box".into());
+        assert_eq!(
+            detect_hostname_from(&fallback_env, &proc_h),
+            Some("gpu-box".into())
+        );
+
+        let mut history = HostHistory::default();
+        assert!(serde_json::to_value(history.response())
+            .unwrap()
+            .get("hostname")
+            .is_none());
+        history.set_hostname(Some("ms02".into()));
+        assert_eq!(
+            serde_json::to_value(history.response()).unwrap()["hostname"],
+            "ms02"
+        );
     }
 }

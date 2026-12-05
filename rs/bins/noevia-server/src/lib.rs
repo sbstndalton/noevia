@@ -6,6 +6,8 @@ pub mod account_routes;
 pub mod admin_user_routes;
 pub mod agents_routes;
 pub mod agents_runner;
+#[cfg(feature = "rust-storage-reads")]
+pub mod ai_machines_routes;
 pub mod approval_registry;
 pub mod approval_revocation;
 pub mod auto_roles_routes;
@@ -21,13 +23,17 @@ pub mod browser_routes;
 pub mod calibration_cancel_routes;
 pub mod calibration_routes;
 pub mod chat_activity;
+// sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
+pub mod bearer;
 pub mod chat_admission;
 pub mod chat_bridges;
 pub mod chat_classify_native;
 pub mod chat_decision_native;
+pub mod chat_detach;
 pub mod chat_edge;
 pub mod chat_framing_native;
 pub mod chat_grants;
+pub mod chat_model;
 // Track R14: core's toolbox chat facts built here (NOEVIA_RUST_CHAT_FACTS); part of the MCP discovery.
 #[cfg(feature = "rust-storage-reads")]
 pub mod chat_facts_native;
@@ -36,6 +42,9 @@ pub mod chat_mirror;
 pub mod chat_native;
 pub mod chat_prepare_native;
 pub mod chat_prepare_shadow;
+// noevia#2996 stage A2: a plain provider row's turn on the native executor (NOEVIA_RUST_CHAT_PROVIDERS).
+#[cfg(feature = "rust-storage-reads")]
+pub mod chat_provider;
 pub mod chat_saves;
 pub mod chat_tool_move_native;
 pub mod chat_turn;
@@ -44,6 +53,7 @@ pub mod chat_wire;
 pub mod chatgpt_oauth_routes;
 #[cfg(feature = "rust-chatgpt-status")]
 pub mod chatgpt_status_routes;
+pub mod cli_provider_routes;
 pub mod code_egress;
 pub mod code_facts;
 pub mod code_net;
@@ -62,6 +72,7 @@ pub mod document_workers;
 pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
+pub mod engine_architectures;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
@@ -115,10 +126,30 @@ pub mod model_decider;
 pub mod model_downloads_native;
 pub mod model_downloads_read;
 pub mod model_facts_native;
+pub(crate) mod model_files_fit;
+/// Seams for the integration tests of noevia#3551 only.
+#[doc(hidden)]
+pub mod model_files_fit_testing {
+    /// What the installed list's last request cached for `model` (a map lookup).
+    pub fn cached_mismatch(model: &str) -> bool {
+        crate::model_files_fit::cached_mismatch(model)
+    }
+    /// Cache a Mismatch for `model`, as the installed list does when its projector does not fit.
+    pub fn seed_mismatch(model: &str) {
+        crate::model_files_fit::seed_mismatch(model);
+    }
+    /// noevia#3575: remember the architecture a list request or load decision found for `model`.
+    pub fn seed_architecture(model: &str, arch: &str) {
+        crate::model_files_fit::seed_architecture(model, arch);
+    }
+}
+pub mod model_header_kind;
 pub mod model_kind;
 pub mod model_maint;
 pub mod model_manager_routes;
 pub mod model_manager_scan;
+#[cfg(feature = "rust-storage-reads")]
+pub mod model_prefs_routes;
 pub mod model_pull_post;
 pub mod model_pull_routes;
 pub mod model_routes;
@@ -144,13 +175,22 @@ pub mod project_routes;
 pub mod project_storage_io;
 pub mod project_store;
 pub mod provider_deployment;
+#[cfg(feature = "rust-storage-reads")]
+pub mod provider_discover;
+pub mod provider_drivers;
 pub mod provider_files;
 #[cfg(feature = "rust-storage-reads")]
+pub mod provider_key;
+#[cfg(feature = "rust-storage-reads")]
 pub mod provider_models_routes;
+#[cfg(feature = "rust-storage-reads")]
+pub(crate) mod provider_probe;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_reseal;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_routes;
+#[cfg(feature = "rust-storage-reads")]
+pub mod provider_status;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_test_routes;
 pub mod prune_missing;
@@ -169,10 +209,13 @@ pub mod sampling_settings_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod secrets_rotate_routes;
 pub mod serve;
+#[cfg(feature = "rust-storage-reads")]
+pub mod slot_routes;
 pub mod snapshot;
 pub mod source_job_routes;
 #[cfg(feature = "rust-storage-browse")]
 pub mod source_storage_io;
+pub mod specialist_runs;
 pub mod specialists_routes;
 pub mod static_files;
 pub mod stats_routes;
@@ -204,11 +247,12 @@ pub mod upkeep;
 pub mod usage_routes;
 pub mod usage_writes;
 pub mod web_address_routes;
+pub mod web_chip_turns;
 pub mod write_fence;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{Request, Response, StatusCode};
+use axum::http::{Method, Request, Response, StatusCode};
 use axum::Router;
 use std::sync::Arc;
 
@@ -547,6 +591,10 @@ pub const FEATURES: &[&str] = &[
     "rust-index-outbox-v3",
     "rust-media-background-v1",
     "client-address-header",
+    // noevia#3059: this front checks core's `writeFence` lease before every delegated effect and refuses a
+    // write-class internal request without one (write_fence.rs). The web supervisor confirms it to Node
+    // (NOEVIA_FRONT_WRITE_FENCE=1), and Node delegates a write only then (tool-write-fence.cjs `delegate`).
+    "rust-write-fence-v1",
     "code-net-guard",
     "header-read-timeout",
     "rust-feature-owner",
@@ -712,6 +760,8 @@ pub struct App {
     /// The chat approval registry (port contract 2026-11-04 S9): pending write approvals, routing
     /// questions and chat-wide grants, answered by POST /api/tool-approvals/{id}.
     pub approvals: Arc<approval_registry::Registry>,
+    /// In-memory AG-UI specialist runs registry (single owner).
+    pub specialist_runs: Arc<specialist_runs::RunRegistry>,
     /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
     /// (turn_fence_routes.rs; core step C calls them under the same switch).
     pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
@@ -754,6 +804,11 @@ pub struct App {
     /// GET /api/providers/{id}/models: the per-account list cache (sbstndalton/noevia#2190 round 5).
     #[cfg(feature = "rust-storage-reads")]
     pub provider_models: provider_models_routes::Lists,
+    #[cfg(feature = "rust-storage-reads")]
+    pub provider_status: Arc<provider_status::StatusCache>,
+    /// `/api/providers/slots`: the single writer of `provider-slots.json` (slot_routes.rs).
+    #[cfg(feature = "rust-storage-reads")]
+    pub provider_slots: slot_routes::Writer,
     #[cfg(feature = "rust-storage-reads")]
     pub storage_metadata: Arc<storage_metadata_worker::Worker>,
     /// Storage list/read admission: four at once, one per account (#1368).
@@ -865,6 +920,24 @@ impl App {
         let version = health::local_version(&config.dist, config.stamp_version.as_deref());
         let identity = Arc::new(identity::IdentityLayer::new(&config));
         let writes = Arc::new(upkeep::WriterLayer::new(&config));
+        // The Automatic budget row follows Auto (core's own readers see a current figure).
+        if let Some((_, reader)) = config.inference_budget.as_ref() {
+            let writes = Arc::clone(&writes);
+            reader.set_row_sink(Arc::new(move |was, gib| {
+                writes
+                    .writer()
+                    .and_then(|w| {
+                        w.write(|tx| {
+                            tx.set_inference_budget_if(
+                                server_store::RustInferenceBudget::owned(),
+                                was,
+                                &model_writes::budget_auto::row_auto(gib),
+                            )
+                        })
+                    })
+                    .is_ok_and(|changed| changed > 0)
+            }));
+        }
         let accounts = Arc::new(account_routes::AccountLayer::new(&config));
         let feature_context = feature_context::Layer::new(&config, Arc::clone(&writes));
         let routing_files = config.rust_routing_mode.map(|_| {
@@ -923,6 +996,7 @@ impl App {
             turn_fences,
             code_relay: std::sync::OnceLock::new(),
             machines: Arc::new(machine_service::Service::default()),
+            specialist_runs: Arc::new(specialist_runs::RunRegistry::new()),
             demand: Arc::new(snapshot::Demand::default()),
             retrieval_health: retrieval_health::State::default(),
             drive,
@@ -941,6 +1015,10 @@ impl App {
             mcp_discovery: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]
             provider_models: provider_models_routes::Lists::default(),
+            #[cfg(feature = "rust-storage-reads")]
+            provider_status: Arc::new(provider_status::StatusCache::default()),
+            #[cfg(feature = "rust-storage-reads")]
+            provider_slots: slot_routes::Writer::default(),
             #[cfg(feature = "rust-storage-reads")]
             storage_metadata: Arc::new(storage_metadata_worker::Worker::default()),
             #[cfg(feature = "rust-storage-browse")]
@@ -998,7 +1076,8 @@ impl App {
             )),
             mtp_artifact: Arc::new(model_pull_routes::State::new(config.model_pull_hub.clone())),
             proxy: legacy_proxy::LegacyProxy::new(config.upstream.clone(), config.trust_proxy),
-            statics: static_files::StaticFiles::new(config.dist.clone()),
+            statics: static_files::StaticFiles::new(config.dist.clone())
+                .with_v2_default(config.ui_v2_default),
             version,
             code_net,
             config,
@@ -1017,11 +1096,32 @@ fn hidden_project_path(path: &str) -> bool {
         .is_some_and(|id| id.starts_with(server_projects::store::SPECIALIST_PREFIX))
 }
 
+/// sbstndalton/noevia#2398: HEAD is GET without the body (RFC 9110 9.3.2) on every route, the
+/// front's or Node's, so no handler answers HEAD on its own: the request is served as GET. hyper's
+/// connection still knows the request was HEAD, so it sends no body and states `content-length`
+/// only when the GET body's length is known (never a made-up `0` for a stream).
+///
+/// noevia-rs#854: not on a route whose GET changes state (routes.toml `get_has_effects`, such as
+/// the sign-in callback that spends its one-time code). HEAD must be safe, so there it stays HEAD,
+/// a method the route does not answer, and nothing is spent. Both spellings of the path are
+/// checked, as dispatch matches both.
 async fn handle(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
-    req: Request<Body>,
+    mut req: Request<Body>,
 ) -> Response<Body> {
+    if req.method() == Method::HEAD
+        && routes::head_is_get(req.uri().path())
+        && identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_none_or(routes::head_is_get)
+    {
+        *req.method_mut() = Method::GET;
+    }
+    answer(app, conn, req).await
+}
+
+async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Response<Body> {
     // Before any dispatch (static, ready, proxy): a request that arrived on web's own
     // code-network address gets 403 and nothing else (#1246). No local address: refuse.
     if app.code_net.enabled() {
@@ -1178,6 +1278,21 @@ async fn handle(
         && whatwg.as_deref().unwrap_or(&path) == routes::PROJECT_TEXT_SEARCH
     {
         native = Some(routes::Native::Projects);
+    }
+    // Subscription sign-in slice 1: every method under /api/cli-providers (cli_provider_routes.rs,
+    // no routes-file row, like chat/stop below): the front answers it whole (gate, then the
+    // `cliSignIn` 404, then its own 404s and 405s); Node never had these routes.
+    if native.is_none() && cli_provider_routes::owns(whatwg.as_deref().unwrap_or(&path)) {
+        let p = whatwg.clone().unwrap_or_else(|| path.clone());
+        return cli_provider_routes::serve(&app, req, p).await;
+    }
+    // noevia-rs#918: the front answers POST /api/chat/stop (chat_detach.rs, no routes-file row): the
+    // explicit Stop of a turn that outlives its client. Only this front runs such turns; Node has no route.
+    if native.is_none()
+        && req.method() == axum::http::Method::POST
+        && whatwg.as_deref().unwrap_or(&path) == chat_detach::STOP_PATH
+    {
+        return chat_detach::serve(&app, req).await;
     }
     // Track R12: the front answers POST /api/admin/secrets/rotate (secrets_rotate_routes.rs, no
     // routes-file row); NOEVIA_RUST_SECRETS_ROTATE is retired, Node no longer rotates.
