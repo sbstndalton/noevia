@@ -538,7 +538,9 @@ pub fn native_for(route: &Route) -> Option<Native> {
         }
         p if auth && STORAGE_INTEGRATIONS.contains(&p) => return Some(Native::StorageIntegrations),
         crate::health_routes::PATH if auth => return Some(Native::Health),
-        crate::auto_roles_routes::PATH if auth => return Some(Native::AutoRoles),
+        crate::auto_roles_routes::PATH | crate::auto_roles_routes::DEFAULT_PATH if auth => {
+            return Some(Native::AutoRoles)
+        }
         p if auth && crate::specialists_routes::ROUTES.contains(&p) => {
             return Some(Native::Specialists)
         }
