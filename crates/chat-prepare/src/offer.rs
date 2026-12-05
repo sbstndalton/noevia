@@ -213,7 +213,7 @@ fn chip_on(t: &ToolTurn<'_>) -> bool {
 
 /// [`chip_on`] from the body's own fields: `webChip` when a boolean, else whether an older client's
 /// `turnToolboxes` picked the web search box.
-fn web_chip_on(web_chip: Option<bool>, turn_toolboxes: &JValue) -> bool {
+pub fn web_chip_on(web_chip: Option<bool>, turn_toolboxes: &JValue) -> bool {
     web_chip.unwrap_or_else(|| {
         matches!(turn_toolboxes, JValue::Arr(ids)
             if ids.iter().any(|id| id.as_str() == Some(tools_mode::WEB_SEARCH_BOX)))
