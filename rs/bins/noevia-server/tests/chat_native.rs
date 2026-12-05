@@ -691,7 +691,8 @@ async fn a_turn_not_kept_ends_with_its_client(
 }
 
 /// noevia-rs#918: the same detached turn, its client sending `POST /api/chat/stop` as it leaves: the turn ends as
-/// a client leaving ended it before, the reply so far kept as interrupted.
+/// a client leaving ended it before. noevia-rs#974: the reply so far is kept marked `stopped` (as the client marks
+/// its own Stop), with no `interrupted`.
 async fn a_detached_turn_ends_on_an_explicit_stop(
     fixture: &JValue,
     cases: &[JValue],
@@ -724,18 +725,19 @@ async fn detached_plain(
     first.insert(2, js::obj([("leaveFor", JValue::Num(1000.0))]));
     js::set(&mut input, "chunks", JValue::Arr(rounds));
     js::set(&mut input, "detach", JValue::Bool(true));
-    // Finished when the turn ran on; the first words, interrupted, when it was stopped.
-    let (want, interrupted) = if stop {
-        ("Hello from ", true)
+    // Finished when the turn ran on; the first words, stopped (noevia-rs#974), when it was stopped.
+    let want = if stop {
+        "Hello from "
     } else {
-        ("Hello from QA.", false)
+        "Hello from QA."
     };
     js::set(
         &mut input,
         "keptReply",
         js::obj([
             ("content", js::s(want)),
-            ("interrupted", JValue::Bool(interrupted)),
+            ("interrupted", JValue::Bool(false)),
+            ("stopped", JValue::Bool(stop)),
         ]),
     );
     js::set(&mut input, "stopOnLeave", JValue::Bool(stop));
@@ -2661,10 +2663,19 @@ async fn run_case(
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    // noevia-rs#918: the reply a detached turn's chat keeps (its text, and whether it is marked interrupted).
+    // noevia-rs#918: the reply a detached turn's chat keeps (its text, and whether it is marked interrupted or, after
+    // an explicit Stop, stopped: noevia-rs#974). A mark not wanted must be absent, not `false`.
     if let JValue::Obj(_) = input.get("keptReply") {
         let want = input.get("keptReply").get("content").as_str().unwrap_or("");
         let interrupted = input.get("keptReply").get("interrupted") == &JValue::Bool(true);
+        let stopped = input.get("keptReply").get("stopped") == &JValue::Bool(true);
+        let mark = |on: bool| {
+            if on {
+                JValue::Bool(true)
+            } else {
+                JValue::Undefined
+            }
+        };
         let chat = chat_id.as_deref().unwrap_or_default();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -2673,10 +2684,12 @@ async fn run_case(
             let last = arr(&now.history).last().cloned().unwrap_or(JValue::Null);
             if last.get("role").as_str() == Some("assistant") {
                 let got = last.get("content").as_str().unwrap_or("");
-                let marked = last.get("interrupted") == &JValue::Bool(true);
-                if got != want || marked != interrupted {
+                if got != want
+                    || last.get("interrupted") != &mark(interrupted)
+                    || last.get("stopped") != &mark(stopped)
+                {
                     return Err(format!(
-                        "the chat kept {} (want {want:?}, interrupted {interrupted})",
+                        "the chat kept {} (want {want:?}, interrupted {interrupted}, stopped {stopped})",
                         js::stringify(&last)
                     ));
                 }
