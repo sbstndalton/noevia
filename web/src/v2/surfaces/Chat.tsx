@@ -60,7 +60,8 @@ import { useT, type Translate } from '../i18n';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { Badge } from '../components/ui/badge';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
-import { GenUi, type UiEvent } from '../genui/Renderer';
+import { GenUi } from '../genui/Renderer';
+import { validateSpec } from '../genui/schema';
 import type { Message, Project, ToolCallView } from '../../shared/types';
 
 const SUGGESTION_ICON: Record<(typeof SUGGESTIONS)[number]['icon'] | 'explain' | 'write' | 'week', LucideIcon> = {
@@ -271,16 +272,41 @@ export function ThinkingPanel({ m, live }: { m: { content?: string; reasoning?: 
   );
 }
 
-// Interactions will POST to /api/chat/ui-events once the backend exists; until then they are logged for QA only.
-const onUiEvent = (e: UiEvent) => { (window as unknown as { __uiEvents?: UiEvent[] }).__uiEvents?.push(e); };
+/** The card a reply carries (plan §4.4, §5). With the `generativeUi` switch on it is drawn and can be answered while its reply is the last
+ *  turn; once another turn follows, or the server closed it, it reads "Not answered". With the switch off it is its plain text (a
+ *  front-end preview with Show unfinished). A spec that does not pass the check shows the text too. */
+function ReplyCard({ m, last, live, chat }: { m: Message; last: boolean; live: boolean; chat: ChatApi }) {
+  const t = useT();
+  const unfinished = useShowUnfinished();
+  const ui = m.ui!;
+  const drawable = ui.v === 1 && ui.spec !== undefined;
+  // #342: a card this page does not draw (the switch is off) is unavailable here, not broken.
+  const fallback = ui.fallback || (m.content ? undefined : t(drawable && !chat.genUi ? 'chat.ui.unavailable' : 'chat.ui.failed'));
+  if (drawable && chat.genUi) {
+    return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted} experimental={unfinished}
+      answer={m.uiAnswered} answerPending={m.uiAnswerPending} closed={m.uiClosed || (!last && !m.uiAnswered)} waiting={live}
+      onAnswer={(answer, line) => chat.answerUi(m.id, answer, line)} />;
+  }
+  if (drawable && unfinished) return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted} experimental preview />;
+  return fallback ? <div data-genui="fallback" dir="auto" className="whitespace-pre-wrap break-words text-sm text-fg-muted">{fallback}</div> : null;
+}
 
+/** What the chat's polite announcer says when a card arrives: one line, never the card's content. */
+function cardAnnouncement(t: Translate, spec: unknown, experimental: boolean): string {
+  const r = validateSpec(spec, { experimental });
+  if (!r.ok) return '';
+  const types = r.spec.nodes.map((n) => n.type);
+  if (types.some((x) => x === 'choices' || x === 'confirm' || x === 'form')) return t('chat.genui.announce.question');
+  if (types.includes('chart')) return t('chat.genui.announce.chart');
+  if (types.includes('table')) return t('chat.genui.announce.table');
+  return t('chat.genui.announce.card');
+}
 function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Message; prev?: Message; last: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void }) {
   const t = useT();
   const openSettings = useContext(ShellContext)?.openSettings;
   const live = last && chat.streaming;
   const cutOff = !live && last && (m.interrupted || m.stopped);
   const answers = answerCount(prev);
-  const unfinished = useShowUnfinished();
   const [actionError, setActionError] = useState<string | null>(null);
   const fileSources = project && m.sources && m.sources.length > 0 ? sourceChips(m.sources, project.files) : [];
   const web = live ? [] : webSources(m.toolCalls);
@@ -305,11 +331,11 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
-      {live && !m.content && !m.reasoning && <p className="text-sm text-fg-subtle animate-pulse">{m.processingStatus || t('chat.waitingModel')}</p>}
+      {live && !m.content && !m.reasoning && <p data-kept-running={m.keptRunning ? 'true' : undefined} className="text-sm text-fg-subtle animate-pulse">{m.processingStatus || t('chat.waitingModel')}</p>}
       {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div> : <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>)}
-      {/* The cards are a front-end preview: a click is not sent to the assistant yet (POST /api/chat/ui-events), so the normal view does not offer them. */}
-      {m.ui && !m.error && !unfinished && !m.content && <p className="text-sm text-fg-muted">{t('chat.ui.unavailable')}</p>}
-      {m.ui && !m.error && unfinished && <GenUi uiId={m.ui.uiId} spec={m.ui.spec} fallback={m.content ? undefined : t('chat.ui.failed')} onEvent={onUiEvent} />}
+      {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
+      {live && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle animate-pulse">{t('chat.keptRunning')}</p>}
+      {m.ui && !m.error && <ReplyCard m={m} last={last} live={live} chat={chat} />}
       {!m.error && (fileSources.length > 0 || web.length > 0) && (
         <div role="group" aria-label={t('chat.sources')} className="flex flex-wrap items-center gap-1.5 text-xs text-fg-subtle">
           <span aria-hidden>{t('chat.sources')}</span>
@@ -481,6 +507,24 @@ export function ChatSurface() {
   const unfinished = useShowUnfinished();
   const segmentInTopbar = unfinished && layout.modeSwitch === 'topbar' && !isMobile;
   const { messages } = chat;
+  // The chat's polite announcer: one line when a card arrives on this page's own stream (never on load, never the card's content).
+  // The cards already in the chat when it opens are not new, so a remount or a return to the chat says nothing again.
+  const [announcement, setAnnouncement] = useState('');
+  const announced = useRef<{ chatId: string; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (announced.current?.chatId !== chatId) {
+      announced.current = { chatId, ids: new Set(messages.flatMap((m) => (m.ui ? [m.ui.uiId] : []))) };
+      setAnnouncement('');
+      return;
+    }
+    if (!chat.genUi) return;
+    for (const m of messages) {
+      if (m.role !== 'assistant' || !m.ui || announced.current.ids.has(m.ui.uiId)) continue;
+      announced.current.ids.add(m.ui.uiId);
+      const line = m.uiLive ? cardAnnouncement(t, m.ui.spec, unfinished) : '';
+      if (line) setAnnouncement(line);
+    }
+  }, [chatId, messages, chat.genUi, unfinished, t]);
   // C28: a skill pinned to the next message. Reset when the chat or its project changes, after a send, and when the skill is no longer offered.
   const [skillPin, setSkillPin] = useState('');
   const skillOptions = useSkillPinOptions(project?.id ?? null, `${project?.updatedAt ?? ''}:${chat.streaming}`, true);
@@ -657,6 +701,7 @@ export function ChatSurface() {
         <>
           <div className="relative flex min-h-0 flex-1 flex-col">
             <h1 className="sr-only">{title}</h1>
+            <p role="status" aria-live="polite" data-chat-announcer className="sr-only">{announcement}</p>
             <ScrollArea className="flex-1" viewportRef={viewport} onViewportScroll={onScroll} onViewportWheel={onWheel} onViewportKeyDown={onKeyDown} onViewportTouchStart={onTouchStart} onViewportTouchMove={onTouchMove} onViewportTouchEnd={onTouchEnd}>
               <Column className="flex flex-col gap-6 py-8">
                 {chat.loading && <p className="text-sm text-fg-subtle">{t('chat.loadingChat')}</p>}

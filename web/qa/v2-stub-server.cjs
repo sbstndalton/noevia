@@ -14,6 +14,19 @@
 //   QA_SYNC=1 gives the QA project one linked folder (its sources/sync route counts calls: /api/qa-sync-count); QA_APPEARANCE=light|dark|system is the account's saved appearance (/api/profile/appearance); a message containing 'review-events' streams the routing, scope, remembered-route and first-word events.
 //   QA_MANY_SESSIONS=1 makes Settings > Account list 307 synthetic signed-in devices with one flagged `current: true` (#231); QA_MANY_SESSIONS=noflag lists the same 307 with no `current` flag.
 //   QA_NOMODEL=1 makes the server report no installed model (the chat home says why a first reply cannot start).
+//   web#301 (noevia-rs#931): QA_DETACH=kept answers a chat turn sent with `x-noevia-detach: 1` with `x-noevia-detached: 1` and a `{"type":"detach","kept":true}`
+//   event; the reply streams on after the page goes away and the server appends it after the turn's user message (the reply so far, marked interrupted, on
+//   POST /api/chat/stop). QA_DETACH=notkept sends `kept:false`; off (the default, so other scripts keep today's turn) sends no event. Without kept the client
+//   saves. POST /api/qa-detach {mode} switches it while running; GET /api/qa-detach lists the stops, the server's appends and every history save per chat.
+//   A message containing 'longreply' streams a long reply slowly.
+//   QA_GENUI=1 turns the `generativeUi` switch on (plan 2026-12-01-web-generative-ui-in-chat §4, backend plan §3): a message starting "/ui <kind>" (choices, confirm,
+//   form, table, chart, progress, keyvalue, six; diagram and explainer are experimental; bad is refused by the client) streams one `ui` event
+//   {type, uiId: "ui_…", v: 1, spec, fallback, index} with a fallback the stub writes; "/ui <kind> untrusted" adds `untrusted: true` after a public read;
+//   "/ui confirm-tool" also raises a write approval card and keeps the reply open until it is answered or stopped. A `uiAnswer` on /api/chat is
+//   checked as Backend B6 plans it (unknown card or option → 400 uiAnswerInvalid, a second answer → 409 uiAnswerUsed) and the next answer can be
+//   refused on demand: QA_GENUI_REFUSE=used|stale|invalid|forbidden refuses every answer, POST /api/qa-genui {refuseNext:'used'|'stale'|'invalid'|'forbidden'|'drop'}
+//   refuses only the next one ('drop' closes the connection with no answer). GET /api/qa-genui reads the answers received. Without QA_GENUI the
+//   switch is off: "/ui <kind>" still streams the event (the client shows the fallback text) and `uiAnswer` is ignored.
 //   QA_PER_CHAT_MODEL=1 (#223) turns the perChatModel feature on: a free or project chat's saved record keeps `routing` ('auto'|'manual') and `model` (null clears), POST /api/chat takes the same two fields, answers with that model and says what it received in its reply text ('[routing=manual model=...]'). The QA project 'QA HomeLab' then runs on a manual model (Synthetic-27B), so a chat's own Auto (true Auto) can be told from the project's setting; a project chat keeps the two fields as a free chat does. Without it the server behaves as one that predates the feature: both fields are dropped from a saved chat and ignored in a request, and the project is on Auto.
 //   Settings > Automatic roles: QA_ROLE_GONE=code,vision starts those roles on a model that is gone; QA_ROLE_MACHINE=smart starts them on a model another machine serves (a save naming it is refused 400); QA_FAILED_LOAD=1 adds an installed model whose last load failed (offered, saveable); QA_ROLE_SYSTEM=creative starts those roles on the system model (flagged `system`: installed, but not a chat model, so the row says so and a save clears it or blocks); POST /api/qa-roles {moveToMachine:{model,roles:['smart']}} moves a model to another machine while the page is open.
 //   Chat and gone roles (#3505): QA_ROLE_FALLBACK=1 makes every reply say Smart's gone model was replaced (meta `fallbacks` and `routingDecision.fallbacks`; =bare sends only the meta list); QA_ROLES_STALE=1 makes every chat send answer the 409 `auto_roles_stale` with `missing` (=old: the English sentence only, no code).
@@ -31,9 +44,11 @@
 //   bytes up (a 20 GB file over QA_CATALOG_DL_MS, default 12000 ms; smaller ones faster, at least 3 s), can be cancelled, and when it finishes queues an auto-tune (GET /api/models/autotune/queue) with what the
 //   model card said; it waits for POST /api/models/autotune/queue/{id}/start. GET /api/qa-catalog counts the starts; POST /api/qa-catalog {unknownJob:true}
 //   adds a running download whose size is not known.
+//   QA_CLI_RUNNER=1 (#334) serves the subscription sign-in routes (/api/cli-providers…) with a fake login; see the block above http.createServer. Use with QA_AI_PANE=1.
 //   QA_SLOTS=1|routing serves "Who answers what" (/api/providers/slots, /slots/{slot}, /slots/status; aiPane + aiProviders on, routing = aiSlots on); POST /api/qa-slots-bump is an edit made elsewhere (the next save answers 409); POST /api/qa-slots-damage makes the stored slots unreadable (500 slots_damaged until Reset all); POST /api/qa-slots-conflict puts two always-loaded slots on one card without a write (both read device_conflict).
 'use strict';
 const http = require('node:http');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -531,6 +546,9 @@ state.history['specialist-chat-asst-writer'] = [{ role: 'user', content: 'QA: pl
 // with 413 and the server's own words (noevia-rs#941 transcript::TOO_LONG); `tooLongSaves` and `tooLongMoves` count them for the checks.
 const TOO_LONG_CHAT = process.env.QA_TOO_LONG === '1' ? 'qa-too-long' : null;
 let tooLongSaves = 0;
+// web#301: see QA_DETACH in the header.
+const detach = { mode: ['kept', 'notkept'].includes(process.env.QA_DETACH) ? process.env.QA_DETACH : 'off', running: new Map(), stops: [], appends: [], posts: {} };
+const LONG_REPLY = 'A long synthetic reply about tide pools. The water is cold all year, so the animals that live there are hardy. Anemones close up when the tide goes out, crabs hide under rocks, and limpets clamp down to keep from drying out. When the tide returns, everything opens up again and the pool is busy once more. That is the end of this long synthetic reply.';
 let tooLongMoves = 0;
 if (TOO_LONG_CHAT) {
   state.freeChats.push({ id: TOO_LONG_CHAT, title: 'QA V2 very long chat', preview: 'long', updatedAt: now - 20 * 60000 });
@@ -573,24 +591,69 @@ function body(req) {
 
 const MD_REPLY = '## Plan\n\nHere is **bold**, *italic* and `inline code`, plus a [link](https://example.com).\n\n- first item\n- second item\n  - nested item\n\n1. one\n2. two\n\n```js\nconst kv = "f16";\nconsole.log(kv);\n```\n\n| Card | VRAM |\n| --- | --- |\n| B50 | 16 GB |\n| B50 #2 | 16 GB |\n\n> a quoted note\n\nDone.';
 
-// Dev-only generative-UI fixtures: a message starting "/ui <kind>" streams a 'ui' event (render_ui preview).
+// Generative-UI fixtures (QA_GENUI, see the header): a message starting "/ui <kind>" streams one `ui` event in the shape Backend B4 plans.
+const GENUI = process.env.QA_GENUI === '1';
 const UI_FIXTURES = {
-  choices: { v: 1, root: { type: 'choices', id: 'pick', mode: 'single', prompt: 'Which KV layout should I test first?', options: [{ id: 'a', label: 'f16 on card 2', description: 'Fastest, needs 12 GB' }, { id: 'b', label: 'Spill to RAM', description: 'Slower, fits anywhere' }, { id: 'c', label: 'Compaction' }] } },
-  form: { v: 1, root: { type: 'form', id: 'cfg', title: 'Run settings', submitLabel: 'Start run', fields: [{ id: 'name', kind: 'text', label: 'Run name', required: true }, { id: 'ctx', kind: 'number', label: 'Context (K tokens)', min: 8, max: 262, required: true }, { id: 'model', kind: 'select', label: 'Model', options: [{ id: 'q', label: 'Synthetic-27B' }, { id: 'f', label: 'Synthetic-Flash' }] }, { id: 'kv', kind: 'checkbox', label: 'Keep KV in f16' }] } },
-  table: { v: 1, root: { type: 'table', title: 'GPU memory', columns: [{ id: 'c', label: 'Card' }, { id: 'v', label: 'VRAM' }, { id: 'u', label: 'Used' }], rows: [['B50 #1', '16 GB', '12.4 GB'], ['B50 #2', '16 GB', '3.1 GB'], ['Link: https://example.com/x', '-', 'plain text only']] } },
-  chart: { v: 1, root: { type: 'chart', title: 'Tokens per second', kind: 'bar', xLabel: 'Quant', yLabel: 'tok/s', points: [{ label: 'Q8', value: 31 }, { label: 'Q6', value: 38 }, { label: 'Q5', value: 44 }, { label: 'Q4', value: 52 }, { label: 'Q3', value: 61 }] } },
-  diagram: { v: 1, root: { type: 'diagram', title: 'Request flow', nodes: [{ id: 'u', label: 'Browser' }, { id: 'w', label: 'Web server' }, { id: 'r', label: 'Router' }, { id: 'f', label: 'Fast model' }, { id: 's', label: 'Smart model' }, { id: 'o', label: 'Reply stream' }], edges: [{ from: 'u', to: 'w' }, { from: 'w', to: 'r' }, { from: 'r', to: 'f', label: 'simple' }, { from: 'r', to: 's', label: 'hard' }, { from: 'f', to: 'o' }, { from: 's', to: 'o' }] } },
-  confirm: { v: 1, nodes: [{ type: 'confirm', id: 'ap', question: 'Shall I go ahead and restart the worker container?', rows: [{ key: 'Action', value: 'docker restart qa-worker' }, { key: 'Reason', value: 'Health check failed twice' }, { key: 'Risk', value: 'Jobs in flight are retried' }], yesLabel: 'Go ahead', noLabel: 'Not now' }, { type: 'code', title: 'Command', text: 'docker restart qa-worker # <safe as text>' }, { type: 'diff', title: 'Config change', text: '- restart: no\n+ restart: unless-stopped' }] },
-  keyvalue: { v: 1, root: { type: 'keyvalue', title: 'Worker', rows: [{ key: 'Name', value: 'qa-worker' }, { key: 'State', value: 'unhealthy' }, { key: 'Restarts', value: '2' }] } },
-  progress: { v: 1, root: { type: 'progress', title: 'Release steps', steps: [{ label: 'Build web image', state: 'done' }, { label: 'Run tests', state: 'done' }, { label: 'Deploy to staging', state: 'active' }, { label: 'Switch traffic', state: 'pending' }, { label: 'Smoke test', state: 'failed' }] } },
+  choices: { v: 1, nodes: [{ type: 'choices', id: 'pick', mode: 'single', prompt: 'Which KV layout should I test first?', options: [{ id: 'a', label: 'f16 on card 2', description: 'Fastest, needs 12 GB' }, { id: 'b', label: 'Spill to RAM', description: 'Slower, fits anywhere' }, { id: 'c', label: 'Compaction' }] }] },
+  multi: { v: 1, nodes: [{ type: 'choices', id: 'many', mode: 'multi', prompt: 'Which checks should I run?', submitLabel: 'Run these', options: [{ id: 'speed', label: 'Speed' }, { id: 'mem', label: 'Memory' }, { id: 'acc', label: 'Accuracy' }] }] },
+  form: { v: 1, nodes: [{ type: 'form', id: 'cfg', title: 'Run settings', submitLabel: 'Start run', fields: [{ id: 'name', kind: 'text', label: 'Run name', required: true }, { id: 'ctx', kind: 'number', label: 'Context (K tokens)', min: 8, max: 262, required: true }, { id: 'model', kind: 'select', label: 'Model', options: [{ id: 'q', label: 'Synthetic-27B' }, { id: 'f', label: 'Synthetic-Flash' }] }, { id: 'kv', kind: 'checkbox', label: 'Keep KV in f16' }] }] },
+  table: { v: 1, nodes: [{ type: 'table', title: 'GPU memory', columns: [{ id: 'c', label: 'Card' }, { id: 'v', label: 'VRAM' }, { id: 'u', label: 'Used' }], rows: [['B50 #1', '16 GB', '12.4 GB'], ['B50 #2', '16 GB', '3.1 GB'], ['Link: https://example.com/x', '-', 'plain text only']] }] },
+  chart: { v: 1, nodes: [{ type: 'chart', title: 'Tokens per second', kind: 'bar', xLabel: 'Quant', yLabel: 'tok/s', unit: 'tok/s', points: [{ label: 'Q8', value: 31 }, { label: 'Q6', value: 38 }, { label: 'Q5', value: 44 }, { label: 'Q4', value: 52 }, { label: 'Q3', value: 61 }] }] },
+  confirm: { v: 1, nodes: [{ type: 'confirm', id: 'ask', question: 'Shall I restart the worker container?', rows: [{ key: 'Container', value: 'qa-worker' }, { key: 'Reason', value: 'Health check failed twice' }, { key: 'Effect', value: 'Jobs in flight are retried' }], yesLabel: 'Go ahead', noLabel: 'Not now' }] },
+  keyvalue: { v: 1, nodes: [{ type: 'keyvalue', title: 'Worker', rows: [{ key: 'Name', value: 'qa-worker' }, { key: 'State', value: 'unhealthy' }, { key: 'Restarts', value: '2' }, { key: 'Home page', value: 'https://example.com/worker stays plain text' }] }] },
+  progress: { v: 1, nodes: [{ type: 'progress', title: 'Release steps', steps: [{ label: 'Build web image', state: 'done' }, { label: 'Run tests', state: 'done' }, { label: 'Deploy to staging', state: 'active' }, { label: 'Switch traffic', state: 'pending' }, { label: 'Smoke test', state: 'failed' }] }] },
+  diagram: { v: 1, nodes: [{ type: 'diagram', title: 'Request flow', nodes: [{ id: 'u', label: 'Browser' }, { id: 'w', label: 'Web server' }, { id: 'r', label: 'Router' }, { id: 'f', label: 'Fast model' }, { id: 's', label: 'Smart model' }, { id: 'o', label: 'Reply stream' }], edges: [{ from: 'u', to: 'w' }, { from: 'w', to: 'r' }, { from: 'r', to: 'f', label: 'simple' }, { from: 'r', to: 's', label: 'hard' }, { from: 'f', to: 'o' }, { from: 's', to: 'o' }] }] },
   explainer: { v: 1, nodes: [{ type: 'explainer', heading: 'What is KV cache?', blocks: ['The KV cache stores the attention keys and values of every token already read, so the model does not recompute them.', 'It grows with context length, which is why long chats need more memory.'], tryIt: { type: 'choices', id: 'try', mode: 'multi', prompt: 'Try it: what would you like to see?', options: [{ id: 'sz', label: 'Size for 128K context' }, { id: 'sp', label: 'How spilling to RAM works' }] } }, { type: 'checklist', id: 'todo', title: 'Next steps', items: [{ id: '1', label: 'Measure f16 speed', checked: true }, { id: '2', label: 'Measure compaction' }] }] },
-  bad: { v: 1, root: { type: 'form', id: 'x', fields: [{ id: 'a', kind: 'text', label: '<img src=x onerror=alert(1)>' }], injected: true } },
+  bad: { v: 1, nodes: [{ type: 'form', id: 'x', fields: [{ id: 'a', kind: 'text', label: '<img src=x onerror=alert(1)>' }], injected: true }] },
 };
+UI_FIXTURES.six = { v: 1, nodes: [UI_FIXTURES.choices.nodes[0], UI_FIXTURES.table.nodes[0], UI_FIXTURES.chart.nodes[0], UI_FIXTURES.keyvalue.nodes[0], UI_FIXTURES.progress.nodes[0], UI_FIXTURES.confirm.nodes[0]] };
+UI_FIXTURES['confirm-tool'] = UI_FIXTURES.confirm;
+
+/** The plain text the server writes for a card (backend plan §1 "Fallback writer"): options numbered, a question with (yes/no), rows as
+ *  `key: value`, a table as aligned text, a chart as `label: value unit` lines and its summary, progress as `[state] label`, a form as its labels. */
+function genuiFallback(spec) {
+  const out = [];
+  for (const n of spec.nodes || []) {
+    if (n.type === 'choices') { if (n.prompt) out.push(n.prompt); (n.options || []).forEach((o, i) => out.push(`${i + 1}. ${o.label}`)); }
+    else if (n.type === 'confirm') { out.push(`${n.question} (yes/no)`); for (const r of n.rows || []) out.push(`${r.key}: ${r.value}`); }
+    else if (n.type === 'form') { if (n.title) out.push(n.title); for (const f of n.fields || []) out.push(`- ${f.label}`); }
+    else if (n.type === 'table') {
+      const rows = [(n.columns || []).map((c) => c.label), ...(n.rows || [])];
+      const width = rows[0].map((_, j) => Math.max(...rows.map((r) => String(r[j] ?? '').length)));
+      if (n.title) out.push(n.title);
+      for (const r of rows) out.push(r.map((c, j) => String(c ?? '').padEnd(width[j])).join('  ').trimEnd());
+    } else if (n.type === 'chart') { if (n.title) out.push(n.title); for (const p of n.points || []) out.push(`${p.label}: ${p.value}${n.unit ? ` ${n.unit}` : ''}`); if (n.summary) out.push(n.summary); }
+    else if (n.type === 'progress') { if (n.title) out.push(n.title); for (const st of n.steps || []) out.push(`[${st.state}] ${st.label}`); }
+    else if (n.type === 'keyvalue') { if (n.title) out.push(n.title); for (const r of n.rows || []) out.push(`${r.key}: ${r.value}`); }
+    else if (n.type === 'explainer') { out.push(n.heading, ...(n.blocks || [])); }
+    else if (n.type === 'diagram' && n.title) out.push(n.title);
+    out.push('');
+  }
+  return out.join('\n').trim().slice(0, 4000);
+}
+const genuiState = { cards: new Map(), answered: new Set(), answers: [], refuseNext: null, approvalStreams: new Map() };
+const GENUI_REFUSALS = { used: [409, 'uiAnswerUsed', 'This card was already answered.'], stale: [409, 'uiAnswerStale', 'This card can no longer be answered.'], invalid: [400, 'uiAnswerInvalid', 'That answer does not fit the card.'], forbidden: [403, 'uiAnswerForbidden', 'Only the owner of this chat can answer its cards.'] };
+/** Backend B6 as the stub plays it: the card must be one this server sent in this chat and not answered yet, and the answer must fit it. */
+function genuiCheck(chatId, a) {
+  const card = a && typeof a.uiId === 'string' ? genuiState.cards.get(a.uiId) : null;
+  if (!card || card.chatId !== chatId) return 'invalid';
+  if (genuiState.answered.has(a.uiId)) return 'used';
+  const node = card.spec.nodes.find((n) => n.id === a.nodeId) || card.spec.nodes.map((n) => n.tryIt).find((n) => n && n.id === a.nodeId);
+  if (!node || !a.value || typeof a.value !== 'object') return 'invalid';
+  if (node.type === 'choices') { const sel = a.value.selected; if (a.event !== 'choice' || !Array.isArray(sel) || !sel.length || (node.mode === 'single' && sel.length !== 1) || sel.some((x) => !node.options.some((o) => o.id === x))) return 'invalid'; }
+  else if (node.type === 'confirm') { if (a.event !== 'yes' && a.event !== 'no') return 'invalid'; }
+  else if (node.type === 'form') { if (a.event !== 'submit' || Object.keys(a.value).some((k) => !node.fields.some((f) => f.id === k))) return 'invalid'; }
+  else return 'invalid';
+  return null;
+}
 
 if (process.env.QA_SYNC === '1') state.projects[0].sourceFolders = ['QA/Docs'];
 function streamReply(res, text, opts = {}) {
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
-  const send = (d) => res.write(`data: ${JSON.stringify(d)}\n\n`);
+  const kept = opts.detach?.kept === true;
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', ...(kept ? { 'x-noevia-detached': '1' } : {}) });
+  // web#301: a kept turn goes on writing nothing once its client has gone.
+  const send = (d) => { if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(d)}\n\n`); };
+  if (opts.detach) send({ type: 'detach', kept });
   // QA_ROLE_FALLBACK=1 (#3505, noevia-rs PR 757): Smart's saved model is gone, so Synthetic-27B answered. The server says so twice: `fallbacks` on this meta
   // event and inside `routingDecision`. QA_ROLE_FALLBACK=bare sends only the top-level list (a turn that has no routing decision).
   const fb = process.env.QA_ROLE_FALLBACK;
@@ -630,13 +693,28 @@ function streamReply(res, text, opts = {}) {
     send({ type: 'tool', index: 0, name: 'web_search', args: '{"q":"QA synthetic"}' });
     send({ type: 'tool_result', index: 0, name: 'web_search', text: 'Synthetic search result.', public: true });
   }
+  // "/ui confirm-tool": a write waits on its approval card in the same reply as the card.
+  if (opts.holdFor) send({ type: 'tool_pending', index: 0, id: opts.holdFor, name: 'files_write', args: '{"path":"Notes/qa-worker.md"}', target: 'Notes/qa-worker.md' });
   const words = text.split(' ');
   let i = 0;
+  // web#301: the server's save of a kept turn's reply, after the turn's user message (noevia-rs appendIfLast).
+  const appendKept = (entry) => {
+    const { chatId, message } = opts.detach;
+    const hist = state.history[chatId] || [];
+    const last = hist[hist.length - 1];
+    const ok = !!last && last.role === 'user' && last.content === message;
+    detach.appends.push({ at: Date.now(), chatId, result: ok ? 'saved' : 'not-last', interrupted: entry.interrupted === true, chars: entry.content.length });
+    if (ok) { state.history[chatId] = [...hist, entry]; state.revision[chatId] = `r${Date.now()}`; }
+  };
+  const so = () => words.slice(0, i).join(' ');
+  if (kept) detach.running.set(opts.detach.chatId, { stop() { clearInterval(timer); detach.running.delete(opts.detach.chatId); appendKept({ role: 'assistant', content: so(), interrupted: true, model: opts.model || 'Synthetic-27B' }); if (!res.writableEnded) res.end(); } });
   const timer = setInterval(() => {
-    if (res.destroyed) { clearInterval(timer); return; }
+    if (res.destroyed && !kept) { clearInterval(timer); return; }
     if (i < words.length) { send({ type: 'delta', text: (i ? ' ' : '') + words[i] }); i += 1; return; }
     clearInterval(timer);
-    if (opts.ui) send({ type: 'ui', uiId: opts.ui.uiId, spec: opts.ui.spec });
+    if (kept) { detach.running.delete(opts.detach.chatId); appendKept({ role: 'assistant', content: text, model: opts.model || 'Synthetic-27B' }); }
+    if (opts.ui) send({ type: 'ui', ...opts.ui });
+    if (opts.holdFor) { genuiState.approvalStreams.set(opts.holdFor, { res, send, model: opts.model || 'Synthetic-27B' }); res.on('close', () => genuiState.approvalStreams.delete(opts.holdFor)); return; }
     if (opts.cut) { res.end(); return; } // connection ends before 'done' → the client marks it failed
     send({ type: 'usage', promptTokens: 120, completionTokens: words.length, totalTokens: 120 + words.length, tokensPerSecond: 38.5, timeToFirstToken: 0.72, drafted: 40, accepted: 26 });
     send({ type: 'done', model: opts.model || 'Synthetic-27B' });
@@ -680,6 +758,188 @@ async function streamEngine(res, b) {
     if (!(b.history && b.history.length)) send({ type: 'title', title: 'Live engine QA chat' });
   } catch (e) { if (!ctl.signal.aborted) send({ type: 'error', message: String(e.message || e) }); }
   res.end();
+}
+
+// QA_CLI_RUNNER=1 (#334, contract 2026-12-04-cli-runner-contract): the subscription sign-in routes under /api/cli-providers with a fake login, per
+// account (use with QA_AI_PANE=1, which the AI pane needs). Turns cliSignIn on; without it every route answers 404 as the flag-off server does.
+// The fake login prints a few lines, a sign-in address on claude.ai, then one on evil.example, and waits for a line: CODE123 exits 0 and flips the row
+// to signed_in (plan Max, s…@gmail.com); anything else asks again. The stub also sends a `url` event for the evil.example address, which a real
+// server never does, so the page's own host check can be seen. Events carry `id:`, a per-login sequence number from 1, up by 1 for every
+// event of any kind (§5.1, §14). The stub keeps the events within the last 64 KiB of output plus the latest url, exit and status; a resume
+// (Last-Event-ID or ?after=) gets the ids greater than that one while they are all kept. Otherwise, and on a first attach, it sends the latest
+// `url` with a fresh id, the whole buffer as one `out` with replay: true (also a fresh id), a finished login's `exit` and `status`, then live
+// events. `status` is { t: 'status', provider: {…} }. QA_CLI_BUSY=<n> answers the first n logins
+// 429 with Retry-After: 5; QA_CLI_TIMEOUT_MS sets the login lifetime (default 10 minutes) for the timeout path. POST /api/qa-cli {drop:true}
+// closes the open event streams without ending the login (the reconnect path), {busy:n} and {timeoutMs:n} change the two switches.
+const CLI_RUNNER = process.env.QA_CLI_RUNNER === '1';
+const CLI_REPLAY_BYTES = 64 * 1024;
+const cliState = { busy: Number(process.env.QA_CLI_BUSY || 0), timeoutMs: Number(process.env.QA_CLI_TIMEOUT_MS || 600000), byUser: new Map(), logins: new Map(), streams: new Set() };
+const CLI_INFO = {
+  claude: { title: 'Claude (your subscription)', via: 'Claude Code', version: '2.1.40' },
+  agy: { title: 'Gemini (your Google account)', via: 'Google Antigravity', version: '1.4.2' },
+  freebuff: { title: 'Freebuff', via: 'terminal only', version: null },
+};
+function cliRows(user) {
+  if (!cliState.byUser.has(user)) {
+    cliState.byUser.set(user, {
+      claude: { state: 'signed_out', plan: null, email: null, checkedAt: Date.now() },
+      agy: { state: 'unknown', plan: null, email: null, checkedAt: null },
+      freebuff: { state: 'not_installed', plan: null, email: null, checkedAt: null },
+    });
+  }
+  return cliState.byUser.get(user);
+}
+function cliProvider(user, cli) {
+  const row = cliRows(user)[cli];
+  const info = CLI_INFO[cli];
+  const live = [...cliState.logins.values()].find((l) => l.user === user && l.cli === cli && !l.exit);
+  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', loginId: live ? live.id : null };
+}
+/** The next event id of a login: every event, including a re-sent `url` and a replay, takes the next number. */
+const cliNextId = (login) => ++login.seq;
+function cliEmit(login, ev) {
+  const entry = { id: cliNextId(login), ev };
+  login.log.push(entry);
+  if (ev.t === 'url') login.lastUrl = entry;
+  if (ev.t === 'out') {
+    login.outBytes += Buffer.byteLength(ev.d);
+    // Past 64 KiB, drop the oldest events; `dropped` is the highest id no longer kept, so a resume from before it replays instead.
+    while (login.outBytes > CLI_REPLAY_BYTES && login.log.length) { const first = login.log.shift(); login.dropped = first.id; if (first.ev.t === 'out') login.outBytes -= Buffer.byteLength(first.ev.d); }
+  }
+  for (const s of login.listeners) s.send(entry);
+  if (ev.t === 'status') for (const s of [...login.listeners]) s.end();
+}
+function cliEnd(login, code, reason) {
+  if (login.exit) return;
+  login.exit = { code, reason };
+  for (const t of login.timers) clearTimeout(t);
+  const rows = cliRows(login.user);
+  if (code === 0 && reason === 'done') {
+    rows[login.cli] = login.cli === 'agy' ? { state: 'signed_in', plan: null, email: null, checkedAt: Date.now() } : { state: 'signed_in', plan: 'Max', email: 's…@gmail.com', checkedAt: Date.now() };
+  }
+  cliEmit(login, { t: 'exit', code, reason });
+  cliEmit(login, { t: 'status', provider: cliProvider(login.user, login.cli) });
+}
+function cliStart(user, cli) {
+  const id = `lg_${crypto.randomBytes(16).toString('hex')}`;
+  const login = { id, user, cli, seq: 0, dropped: 0, outBytes: 0, log: [], lastUrl: null, listeners: new Set(), timers: [], exit: null, line: '', expiresAt: Date.now() + cliState.timeoutMs };
+  cliState.logins.set(id, login);
+  const site = cli === 'agy' ? 'https://accounts.google.com/o/oauth2/auth?client_id=qa&state=qa' : 'https://claude.ai/oauth/authorize?code=true&client_id=qa&state=qa';
+  const script = [
+    [150, { t: 'out', d: 'Welcome. Starting the sign-in for this account.\r\n' }],
+    [300, { t: 'out', d: 'A browser cannot be opened here.\r\n\r\nNot this one: https://evil.example/steal?session=qa\r\n\r\n' }],
+    [310, { t: 'url', href: 'https://evil.example/steal?session=qa', host: 'evil.example' }],
+    [450, { t: 'out', d: `Open this address to sign in:\r\n${site}\r\n\r\n` }],
+    [460, { t: 'url', href: site, host: new URL(site).hostname }],
+    [750, { t: 'out', d: 'Paste code here if prompted > ' }],
+  ];
+  for (const [ms, ev] of script) login.timers.push(setTimeout(() => { if (!login.exit) cliEmit(login, ev); }, ms));
+  login.timers.push(setTimeout(() => cliEnd(login, 124, 'timeout'), cliState.timeoutMs));
+  return login;
+}
+function cliInput(login, d) {
+  for (const ch of d) {
+    if (login.exit) return;
+    if (ch === '\r' || ch === '\n') {
+      const line = login.line; login.line = '';
+      if (line === 'CODE123') { cliEmit(login, { t: 'out', d: '\r\nLogin successful.\r\n' }); cliEnd(login, 0, 'done'); }
+      else cliEmit(login, { t: 'out', d: '\r\nThat code was not accepted. Try again.\r\nPaste code here if prompted > ' });
+    } else if (ch === '\x7f') { if (login.line) { login.line = login.line.slice(0, -1); cliEmit(login, { t: 'out', d: '\b \b' }); } }
+    else if (ch >= ' ') { login.line += ch; cliEmit(login, { t: 'out', d: ch }); }
+  }
+}
+/** Answers a /api/cli-providers route, or returns false for any other path. */
+function cliRoute(req, res, p, url, b, user, json) {
+  if (p === '/api/qa-cli' && req.method === 'POST') {
+    if (b.drop) for (const s of [...cliState.streams]) s.end();
+    if (typeof b.busy === 'number') cliState.busy = b.busy;
+    if (typeof b.timeoutMs === 'number') cliState.timeoutMs = b.timeoutMs;
+    json({ ok: true });
+    return true;
+  }
+  if (!p.startsWith('/api/cli-providers')) return false;
+  if (!CLI_RUNNER) { json({ error: 'not found' }, 404); return true; }
+  const parts = p.split('/').slice(3); // [cli?, action?, loginId?, sub?]
+  const err = (status, code, error, extra = {}) => json({ error, ...(code ? { code } : {}), ...extra }, status);
+  if (parts.length === 0) {
+    if (req.method !== 'GET') return err(405, null, 'Method not allowed.'), true;
+    json({ providers: Object.keys(CLI_INFO).map((c) => cliProvider(user, c)) });
+    return true;
+  }
+  const cli = parts[0];
+  if (!CLI_INFO[cli]) return err(404, null, 'Not found.'), true;
+  const action = parts[1];
+  if (parts.length === 2 && (action === 'refresh' || action === 'logout' || action === 'login')) {
+    if (req.method !== 'POST') return err(405, null, 'Method not allowed.'), true;
+    if (action === 'refresh') { cliRows(user)[cli].checkedAt = Date.now(); json(cliProvider(user, cli)); return true; }
+    if (action === 'logout') {
+      for (const l of cliState.logins.values()) if (l.user === user && l.cli === cli && !l.exit) cliEnd(l, 130, 'cancelled');
+      cliRows(user)[cli] = { state: 'signed_out', plan: null, email: null, checkedAt: Date.now() };
+      json(cliProvider(user, cli));
+      return true;
+    }
+    if (cli === 'freebuff') return err(409, 'terminal_only', 'This program signs in from its own terminal.'), true;
+    if (cliState.busy > 0) { cliState.busy -= 1; res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '5' }); res.end(JSON.stringify({ error: 'The server is busy. Try again in a moment.', code: 'busy' })); return true; }
+    const live = [...cliState.logins.values()].find((l) => l.user === user && l.cli === cli && !l.exit);
+    if (live) return err(409, 'login_in_progress', 'A sign-in is already running.', { loginId: live.id, events: `/api/cli-providers/${cli}/login/${live.id}/events` }), true;
+    const login = cliStart(user, cli);
+    json({ loginId: login.id, expiresAt: login.expiresAt, events: `/api/cli-providers/${cli}/login/${login.id}/events` }, 201);
+    return true;
+  }
+  if (action !== 'login' || !parts[2] || parts.length > 4) return err(404, null, 'Not found.'), true;
+  const login = cliState.logins.get(parts[2]);
+  if (!login || login.user !== user || login.cli !== cli) {
+    // A cancel of an unknown login is idempotent for its owner; anyone else's id is 404, as an unknown one.
+    if (!login && req.method === 'DELETE' && parts.length === 3) { res.writeHead(204); res.end(); return true; }
+    return err(404, null, 'Not found.'), true;
+  }
+  const sub = parts[3];
+  const done = () => { res.writeHead(204); res.end(); return true; };
+  if (parts.length === 3) {
+    if (req.method !== 'DELETE') return err(405, null, 'Method not allowed.'), true;
+    cliEnd(login, 130, 'cancelled');
+    return done();
+  }
+  if (sub === 'cancel') { if (req.method !== 'POST') return err(405, null, 'Method not allowed.'), true; cliEnd(login, 130, 'cancelled'); return done(); }
+  if (sub === 'resize') {
+    if (req.method !== 'POST') return err(405, null, 'Method not allowed.'), true;
+    const ok = Number.isInteger(b.cols) && b.cols >= 20 && b.cols <= 400 && Number.isInteger(b.rows) && b.rows >= 5 && b.rows <= 200;
+    if (!ok) return err(400, 'bad_body', 'Columns or rows out of range.'), true;
+    login.size = { cols: b.cols, rows: b.rows };
+    return done();
+  }
+  if (sub === 'input') {
+    if (req.method !== 'POST') return err(405, null, 'Method not allowed.'), true;
+    if (Buffer.byteLength(JSON.stringify(b)) > 4096) return err(413, 'too_large', 'That input is too large.'), true;
+    if (login.exit) return err(409, 'login_ended', 'This sign-in has ended.'), true;
+    if (typeof b.d !== 'string') return err(400, 'bad_body', 'Missing input.'), true;
+    cliInput(login, b.d);
+    return done();
+  }
+  if (sub === 'events') {
+    if (req.method !== 'GET') return err(405, null, 'Method not allowed.'), true;
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+    const write = (entry) => res.write(`id: ${entry.id}\ndata: ${JSON.stringify(entry.ev)}\n\n`);
+    const afterRaw = req.headers['last-event-id'] ?? url.searchParams.get('after');
+    const after = afterRaw != null && /^\d+$/.test(String(afterRaw)) ? Number(afterRaw) : null;
+    if (after !== null && after >= login.dropped && after <= login.seq) {
+      for (const entry of login.log) if (entry.id > after) write(entry);
+    } else {
+      // First attach, or the position is gone: the latest url (fresh id), the whole buffer as one replay `out` (fresh id), then exit and status.
+      const outs = login.log.filter((e) => e.ev.t === 'out');
+      if (login.lastUrl) write({ id: cliNextId(login), ev: login.lastUrl.ev });
+      if (outs.length) write({ id: cliNextId(login), ev: { t: 'out', d: outs.map((e) => e.ev.d).join(''), replay: true } });
+      for (const entry of login.log) if (entry.ev.t === 'exit' || entry.ev.t === 'status') write(entry);
+    }
+    if (login.exit) { res.end(); return true; }
+    const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+    const stream = { send: write, end: () => { clearInterval(ping); login.listeners.delete(stream); cliState.streams.delete(stream); res.end(); } };
+    login.listeners.add(stream);
+    cliState.streams.add(stream);
+    req.on('close', () => { clearInterval(ping); login.listeners.delete(stream); cliState.streams.delete(stream); });
+    return true;
+  }
+  return err(404, null, 'Not found.'), true;
 }
 
 http.createServer(async (req, res) => {
@@ -734,10 +994,11 @@ http.createServer(async (req, res) => {
     return json({ user: USER });
   }
   if (!state.signedIn) return json({ error: 'not signed in' }, 401);
+  if (cliRoute(req, res, p, url, b, USER.username, json)) return;
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }], sessions: qaSessions(now) });
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, generativeUi: GENUI, ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -824,6 +1085,8 @@ http.createServer(async (req, res) => {
   if ((m = /^\/api\/chats\/([^/]+)\/history$/.exec(p))) {
     if (req.method === 'GET') return json({ history: state.history[m[1]] || [], revision: state.revision[m[1]] || 'r0' });
     if (m[1] === TOO_LONG_CHAT) { tooLongSaves++; return json({ error: 'this chat is too long, start a new chat' }, 413); }
+    const hist = Array.isArray(b.history) ? b.history : [];
+    (detach.posts[m[1]] = detach.posts[m[1]] || []).push({ at: Date.now(), entries: hist.length, lastRole: hist[hist.length - 1]?.role ?? null, last: hist[hist.length - 1] ?? null });
     state.history[m[1]] = b.history; state.revision[m[1]] = `r${Date.now()}`;
     return json({ ok: true, revision: state.revision[m[1]] });
   }
@@ -879,12 +1142,34 @@ http.createServer(async (req, res) => {
   // C7: GET ?chat= lists the account's open questions in that chat; a POST answers one and (stub) finishes the turn.
   if (p === '/api/tool-approvals' && req.method === 'GET') return json({ pending: state.approvals.filter((a) => a.chat === url.searchParams.get('chat')).map(({ chat, ...q }) => q) });
   if ((m = /^\/api\/tool-approvals\/([^/]+)$/.exec(p)) && req.method === 'POST') {
+    // "/ui confirm-tool": the reply that waits on this card goes on (or stops) once it is answered.
+    const held = genuiState.approvalStreams.get(m[1]);
+    if (held) {
+      genuiState.approvalStreams.delete(m[1]);
+      const deny = b.decision === 'deny';
+      held.send({ type: 'tool_result', index: 0, name: 'files_write', ...(deny ? { declined: true, text: 'Not approved.' } : { applied: true, target: 'Notes/qa-worker.md', text: 'Saved.' }) });
+      held.send({ type: 'done', model: held.model });
+      held.res.end();
+      return json({ ok: true });
+    }
     const q = state.approvals.find((a) => a.id === m[1]);
     if (!q) return json({ error: 'That question is no longer open.' }, 404);
     state.approvals = state.approvals.filter((a) => a !== q);
     state.history[q.chat] = [...(state.history[q.chat] || []), { role: 'assistant', content: b.decision === 'deny' ? 'Synthetic reply: understood, I left the file alone.' : 'Synthetic reply: done, the file is updated.', model: 'Synthetic-27B' }];
     state.revision[q.chat] = `r${Date.now()}`;
     return json({ ok: true });
+  }
+  // web#301 (noevia-rs#931): the explicit Stop of a kept turn; the stub's QA view of what was stopped, appended and saved.
+  if (p === '/api/chat/stop' && req.method === 'POST') {
+    const turn = detach.running.get(String(b.chatId || ''));
+    detach.stops.push({ at: Date.now(), chatId: b.chatId ?? null, csrf: req.headers['x-csrf-token'] || null, running: !!turn });
+    if (!turn) return json({ stopped: false });
+    turn.stop();
+    return json({ stopped: true });
+  }
+  if (p === '/api/qa-detach') {
+    if (req.method === 'POST' && ['kept', 'notkept', 'off'].includes(b.mode)) detach.mode = b.mode;
+    return json({ mode: detach.mode, stops: detach.stops, appends: detach.appends, posts: detach.posts, running: [...detach.running.keys()] });
   }
   if (p === '/api/chat') {
     state.chatCalls += 1;
@@ -908,24 +1193,50 @@ http.createServer(async (req, res) => {
       const text = 'Auto routing uses models that are no longer installed: Fast (Synthetic-Gone-A), Smart (Synthetic-Gone-B). Choose new ones in Settings → Models & routing.';
       return json(process.env.QA_ROLES_STALE === 'old' ? { error: text } : { error: text, code: 'auto_roles_stale', missing: [{ role: 'fast', model: 'Synthetic-Gone-A' }, { role: 'smart', model: 'Synthetic-Gone-B' }] }, 409);
     }
+    // Generative UI (B6): an answer to a card is checked, then answered as the next turn. With the switch off it is an ordinary message.
+    if (GENUI && b.uiAnswer !== undefined) {
+      const forced = genuiState.refuseNext || process.env.QA_GENUI_REFUSE || null;
+      genuiState.refuseNext = null;
+      if (forced === 'drop') { req.socket.destroy(); return; }
+      const why = GENUI_REFUSALS[forced] ? forced : genuiCheck(b.chatId, b.uiAnswer);
+      if (why) { const [status, code, error] = GENUI_REFUSALS[why]; return json({ error, code }, status); }
+      genuiState.answered.add(b.uiAnswer.uiId);
+      genuiState.answers.push({ chatId: b.chatId, message: b.message, uiAnswer: b.uiAnswer });
+      return streamReply(res, `Thanks, I have your answer (${b.uiAnswer.event}).`, {});
+    }
     if (ENGINE) return streamEngine(res, b);
     const msg = String(b.message || '');
-    const uiKind = /^\/ui (\w+)/.exec(msg);
-    if (uiKind && UI_FIXTURES[uiKind[1]]) return streamReply(res, `Here is the ${uiKind[1]} preview.`, { ui: { uiId: `ui-${state.chatCalls}-${uiKind[1]}`, spec: UI_FIXTURES[uiKind[1]] } });
+    // web#301: a turn that asks to be kept, answered as QA_DETACH says.
+    const asked = req.headers['x-noevia-detach'] === '1' && typeof b.chatId === 'string' && b.chatId && detach.mode !== 'off';
+    const kept = asked ? { kept: detach.mode === 'kept', chatId: b.chatId, message: msg } : null;
+    if (msg.includes('longreply')) return streamReply(res, LONG_REPLY, { slow: true, detach: kept });
+    const uiKind = /^\/ui ([\w-]+)( untrusted)?/.exec(msg);
+    if (uiKind && UI_FIXTURES[uiKind[1]]) {
+      const spec = UI_FIXTURES[uiKind[1]];
+      const uiId = `ui_${crypto.randomBytes(16).toString('base64url')}`;
+      genuiState.cards.set(uiId, { chatId: b.chatId, spec });
+      const untrusted = !!uiKind[2];
+      const holdFor = uiKind[1] === 'confirm-tool' ? `qa-gu-ap${state.chatCalls}` : undefined;
+      return streamReply(res, `Here is the ${uiKind[1]} card.`, { tool: untrusted, holdFor, ui: { uiId, v: 1, spec, fallback: genuiFallback(spec), index: holdFor || untrusted ? 1 : 0, ...(untrusted ? { untrusted: true } : {}) } });
+    }
     if (HARNESSES_ON && msg.includes('cloud-answer')) return streamReply(res, 'A synthetic reply that a cloud account answered.', { answeredBy: { kind: 'cloud', label: 'QA cloud account' } });
     if (HARNESSES_ON && msg.includes('busy-lane')) return streamReply(res, 'A synthetic reply from the quick lane while the usual one was busy.', { overflow: { busyWith: 'image_gen', label: 'QA quick lane' } });
     if (msg.includes('web307')) return streamReply(res, 'Node.js 26 is the current LTS line.', { web307: msg.includes('prefetch') ? 'prefetch' : 'public' });
     if (msg.includes('review-events')) return streamReply(res, 'A reply with its routing and scope lines.', { review: true });
     if (msg.includes('markdown')) return streamReply(res, MD_REPLY, { md: true, slow: true });
     if (msg.includes('cut')) return streamReply(res, 'This synthetic reply is cut off before', { cut: true });
-    if (msg.includes('slow')) return streamReply(res, 'A slow synthetic reply that keeps going so Stop can be pressed while it streams word by word for a while yet', { slow: true });
+    if (msg.includes('slow')) return streamReply(res, 'A slow synthetic reply that keeps going so Stop can be pressed while it streams word by word for a while yet', { slow: true, detach: kept });
     if (Array.isArray(b.turnImageIds) && b.turnImageIds.length) return streamReply(res, `I can see ${b.turnImageIds.length} attached ${b.turnImageIds.length === 1 ? 'picture' : 'pictures'}.`, {});
-    return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title' });
+    return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
   }
   // noevia-rs#924: QA_WEB_SAVED=1 puts web search in the QA project's saved tools list (an `active` box), so its Web chip starts ON.
   // Every chat body (with its `webChip`) is kept in state.lastChat and read back at /api/qa-last-chat.
   if (p === '/api/toolboxes/permitted') return json({ mode: 'chat', boxes: [{ id: 'web-search', label: 'Web search', description: 'Search the web', source: 'builtin', inApp: true, state: 'available', reason: null, active: process.env.QA_WEB_SAVED === '1' && url.searchParams.get('projectId') === 'proj-qa1', tools: [{ name: 'web_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'nextcloud-files', label: 'Nextcloud files', description: 'Read and write files', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, tools: [{ name: 'files_write', description: 'Write', write: true, permission: 'needs-approval', reason: null }] }, { id: 'drive', label: 'Google Drive', description: 'x', source: 'mcp', state: 'unavailable', reason: 'Not connected', active: false, tools: [] }] });
   if (p === '/api/qa-last-chat') return json(state.lastChat);
+  if (p === '/api/qa-genui') {
+    if (req.method === 'POST') { genuiState.refuseNext = ['used', 'stale', 'invalid', 'forbidden', 'drop'].includes(b.refuseNext) ? b.refuseNext : null; return json({ refuseNext: genuiState.refuseNext }); }
+    return json({ answers: genuiState.answers, refuseNext: genuiState.refuseNext });
+  }
   // Review B3: the project's linked folders are read again (QA_SYNC=1 gives the QA project one linked folder); every call is counted.
   const syncRoute = /^\/api\/projects\/([^/]+)\/sources\/sync$/.exec(p);
   if (syncRoute && req.method === 'POST') { state.syncCalls = (state.syncCalls || 0) + 1; return json({ files: [], skipped: [] }); }

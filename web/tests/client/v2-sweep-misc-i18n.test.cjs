@@ -21,16 +21,16 @@ test('the model picker reports a failed model list and a failed effort read (che
   assert.match(picker, /role="alert"[^>]*>\{t\('chat\.model\.effortLoadError'\)\}/);
 });
 
-test('the generative UI select placeholder and the locked choice are keyed', () => {
+test('the generative UI select placeholder and the answered line are keyed', () => {
   const genui = read('src/v2/genui/Renderer.tsx');
   assert.doesNotMatch(genui, />Select…</);
   assert.doesNotMatch(genui, /You chose: \{/);
   assert.match(genui, /t\('chat\.genui\.select'\)/);
-  assert.match(genui, /t\('chat\.genui\.youChose', \{ choices:/);
+  assert.match(genui, /t\('chat\.genui\.answered', \{ answer:/);
 });
 
 test('every key the sweep added is in all nine catalogues of its area', () => {
-  const keys = { chat: ['chat.model.loadError', 'chat.model.effortLoadError', 'chat.genui.select', 'chat.genui.youChose', 'chat.approval.sendFailed', 'chat.routing.decideError'], shell: ['shell.workspace.listsNotLoaded', 'shell.signOutFailed', 'shell.more.workspace', 'shell.more.app', 'rail.searchChatsFailed'], engine: ['engine.tel.failed'], agents: ['agents.tools.stillPreparing', 'agents.harness.start'] };
+  const keys = { chat: ['chat.model.loadError', 'chat.model.effortLoadError', 'chat.genui.select', 'chat.genui.answered', 'chat.approval.sendFailed', 'chat.routing.decideError'], shell: ['shell.workspace.listsNotLoaded', 'shell.signOutFailed', 'shell.more.workspace', 'shell.more.app', 'rail.searchChatsFailed'], engine: ['engine.tel.failed'], agents: ['agents.tools.stillPreparing', 'agents.harness.start'] };
   for (const [area, list] of Object.entries(keys)) {
     for (const loc of LOCALES) {
       const src = read(`src/v2/i18n/${area}/${loc}.ts`);

@@ -33,13 +33,20 @@ test('nothing in the genui folder reaches the approval code or the network', () 
     assert.doesNotMatch(src, /dangerouslySetInnerHTML|innerHTML|\bhref=/, f);
   }
 });
-test('the chat only logs card answers in the browser (a QA list); it sends none', () => {
+test('the chat sends a card answer as the next chat turn (use-chat answerUi), never through the approval code; the QA-only list is gone', () => {
   const chat = read('src/v2/surfaces/Chat.tsx');
-  const line = /const onUiEvent = .*/.exec(chat);
-  assert.ok(line, 'onUiEvent exists');
-  assert.match(line[0], /__uiEvents/);
-  assert.doesNotMatch(line[0], /fetch|streamChat|decideToolApproval|api\./);
-  assert.match(chat, /m\.ui && !m\.error && !unfinished/, 'with Show unfinished off, the card is not drawn');
+  assert.doesNotMatch(chat, /__uiEvents|ui-events/, 'the old QA list and its endpoint note are gone');
+  assert.match(chat, /onAnswer=\{\(answer, line\) => chat\.answerUi\(m\.id, answer, line\)\}/);
+  assert.match(chat, /drawable && chat\.genUi/, 'cards are drawn and answered with the generativeUi switch on');
+  const useChat = read('src/v2/data/use-chat.ts');
+  const from = useChat.indexOf('const answerUi = useCallback(');
+  const to = useChat.indexOf('/** Answer the "this looks sensitive" routing question. */');
+  assert.ok(from > 0 && to > from, 'answerUi is in use-chat.ts');
+  const answerUi = useChat.slice(from, to);
+  assert.match(answerUi, /send\(line, undefined, \{ uiAnswer: answer \}\)/, 'a normal turn with uiAnswer');
+  assert.doesNotMatch(answerUi, /decideToolApproval|tool-approvals|answerInFlight|declinedOnStop/);
+  const shared = read('src/shared/genui-answer.ts');
+  assert.doesNotMatch(shared, /tool-approvals|decideToolApproval|open-approvals|stop-approvals|\bfetch\(/);
 });
 test('every locale has the new confirm words and none still has Approve/Reject words for cards', () => {
   for (const loc of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {

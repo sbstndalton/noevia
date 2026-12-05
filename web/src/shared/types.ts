@@ -1,5 +1,6 @@
 import type { WireCodeTaskMode } from './legacy-wire-names';
 import type { AnsweredBy, OverflowNotice } from './answered-by';
+import type { ReplyUi, UiAnswer } from './genui-answer';
 export type Role = 'user' | 'assistant';
 
 export interface RoutingDecision {
@@ -57,8 +58,18 @@ export interface Message {
   /** C16: what the stream reported about speed beyond the saved figures (seconds to the first word, how many of the model's speed-up guesses were right). This session only, never saved. */
   replyExtras?: { firstTokenSeconds: number | null; mtpRate: number | null };
   content: string;
-  /** Generative UI (render_ui): an untrusted spec, validated before it renders. Not saved with the transcript yet. */
-  ui?: { uiId: string; spec: unknown };
+  /** Generative UI (render_ui), assistant turns: the card the reply carries. Its spec is untrusted and checked again before it is drawn. */
+  ui?: ReplyUi;
+  /** User turns: the card answer this turn sends (its text is the readable line). */
+  uiAnswer?: UiAnswer;
+  /** This session only: on a user turn, its card answer is on its way (the server has not taken it yet); on a reply, the answer to its card is. */
+  uiAnswerPending?: boolean;
+  /** This session only, assistant turns: the answer the next user turn gave this card (withUiAnswers). */
+  uiAnswered?: UiAnswer;
+  /** This session only, assistant turns: the server refused an answer to this card as used, stale or not this account's. */
+  uiClosed?: boolean;
+  /** This session only, assistant turns: the card arrived on this page's own stream (announced once). */
+  uiLive?: boolean;
   reasoningMode?: string;
   reasoningEffort?: string;
   reasoning?: string;
@@ -80,6 +91,8 @@ export interface Message {
   /** Skills auto-loaded for this reply because the message matched them. */
   skillScope?: string;
   processingStatus?: string;
+  /** web#301: a reply the server kept and is still writing (shown after a reload or a return, never saved). */
+  keptRunning?: boolean;
   /** The server's stable id for `processingStatus` (#624), so the line can be worded in the interface language. */
   processingStatusId?: string;
   /** #1449: the model, role and expected wait of a `loadingModel` status (see chat-labels statusLineText).
@@ -132,6 +145,8 @@ export interface ReplyVariant {
   sources?: SourceRef[];
   /** #1784: this answer was stopped partway. */
   stopped?: true;
+  /** The card this answer carried (see Message.ui). */
+  ui?: ReplyUi;
 }
 
 /** #1517: an earlier version of a user turn, with its own answers and the chat that followed it, in the saved form. */
@@ -424,6 +439,10 @@ export interface HistoryEntry {
   answer?: number;
   branches?: TurnBranch[];
   branch?: number;
+  /** Assistant turns: the card (see Message.ui). Untrusted: read back with readUi. */
+  ui?: unknown;
+  /** User turns: the card answer (see Message.uiAnswer). Untrusted: read back with readUiAnswer. */
+  uiAnswer?: unknown;
 }
 
 /** One entry of the history sent to /api/chat: a turn, or (#658) a change an earlier reply

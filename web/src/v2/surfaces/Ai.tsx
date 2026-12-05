@@ -50,6 +50,8 @@ import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useSubroute } from '../shell/routes';
 import { AddProviderDialog, type AddProviderPrefill } from './AddProviderDialog';
 import { AiModels } from './AiModels';
+import { CliProviderDetail, CliProviderRows, useCliProviders } from './CliProviders';
+import type { CliName } from '../../shared/cli-providers-api';
 import { accentDotClass, ProviderDetail } from './ProviderDetail';
 import { SlotEditor, useSlotsAvailable } from './SlotEditor';
 
@@ -121,6 +123,8 @@ export function AiSurface() {
   const [discovered, setDiscovered] = useState<DiscoveredProvider[] | null>(null);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
   const [deviceId, setDeviceId] = useState<string | null>(null);
+  // #334: a subscription sign-in row picked in the list; it shows its own detail instead of a provider's.
+  const [selectedCli, setSelectedCli] = useState<CliName | null>(null);
 
   // Members get the same pane read-only (T3 "Limited permissions"); only an administrator adds, edits or discovers.
   const enabled = aiPane.on && aiProviders.on;
@@ -131,6 +135,7 @@ export function AiSurface() {
   const showWho = slotsOn !== false && sub === 'who';
   // S5: the Models tab lives here (#/ai/models), no longer a link out to the Engine page.
   const showModels = !showWho && sub === 'models';
+  const cli = useCliProviders(enabled);
 
   useEffect(() => {
     if (!enabled) return;
@@ -234,6 +239,7 @@ export function AiSurface() {
     setProviders(nextRows);
     if (selectId) {
       setSelectedId(selectId);
+      setSelectedCli(null);
       setDeviceId(null);
     } else {
       setSelectedId((cur) => (cur && nextRows.some((r) => r.id === cur) ? cur : (nextRows[0]?.id ?? null)));
@@ -308,6 +314,9 @@ export function AiSurface() {
   const selectedSummary = selectedProvider
     ? getProviderStatusSummary(selectedProvider, selectedStatus, loadingStatus, Boolean(statusError))
     : null;
+  // The sign-in runner lives with the app: its rows sit under the app's machine tab (or in the only list there is).
+  const cliRows = !device || device === (webHost ?? homeDevice) ? cli.providers : [];
+  const selectedCliProvider = cliRows.find((p) => p.cli === selectedCli) ?? null;
   const selectedMachineName =
     machines && selectedProvider && selectedDriver
       ? resolveProviderMachineName(selectedProvider, selectedDriver.id, machines)
@@ -497,6 +506,12 @@ export function AiSurface() {
             </p>
           )}
 
+          {cli.error && (
+            <p role="alert" data-cli-load-error className="text-sm text-danger">
+              {t('ai.cli.loadFailed')}
+            </p>
+          )}
+
           {statusError && (
             <div
               role="alert"
@@ -522,7 +537,7 @@ export function AiSurface() {
               <div role="group" aria-labelledby="ai-devices-label" className="flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1">
                 {devices.map((name) => (
                   <button key={name} type="button" data-device-tab={name} aria-pressed={device === name}
-                    onClick={() => { setDeviceId(name); setSelectedId(null); setToggleError(null); }}
+                    onClick={() => { setDeviceId(name); setSelectedId(null); setSelectedCli(null); setToggleError(null); }}
                     className={cn(TAB, device === name ? TAB_ON : TAB_OFF)}>
                     {name}
                   </button>
@@ -541,7 +556,7 @@ export function AiSurface() {
                       const status = statusById[provider.id];
                       const summary = getProviderStatusSummary(provider, status, loadingStatus, Boolean(statusError));
                       const version = formatProviderVersion(status?.version);
-                      const selected = selectedProvider?.id === provider.id;
+                      const selected = !selectedCliProvider && selectedProvider?.id === provider.id;
                       return (
                         <button
                           key={provider.id}
@@ -551,6 +566,7 @@ export function AiSurface() {
                           aria-pressed={selected}
                           onClick={() => {
                             setSelectedId(provider.id);
+                            setSelectedCli(null);
                             setToggleError(null);
                           }}
                           className={cn(
@@ -577,11 +593,16 @@ export function AiSurface() {
                       );
                     })}
                   </div>
+                  <CliProviderRows providers={cliRows} selected={selectedCliProvider?.cli ?? null} onSelect={(c) => { setSelectedCli(c); setToggleError(null); }} />
                 </ScrollArea>
               </div>
 
               <div data-provider-detail className="ai-providers-detail min-w-0">
-                {selectedProvider && selectedDriver && selectedSummary ? (
+                {selectedCliProvider ? (
+                  <ScrollArea className="ai-providers-detail-scroll">
+                    <CliProviderDetail provider={selectedCliProvider} onProvider={cli.update} reload={cli.reload} onGone={() => { cli.hide(); setSelectedCli(null); }} />
+                  </ScrollArea>
+                ) : selectedProvider && selectedDriver && selectedSummary ? (
                   <ScrollArea className="ai-providers-detail-scroll">
                     {toggleError && (
                       <p role="alert" data-provider-toggle-error className="px-4 pt-4 text-sm text-danger sm:px-6">

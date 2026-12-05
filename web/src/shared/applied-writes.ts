@@ -52,6 +52,9 @@ export function modelHistory(messages: Message[]): ModelHistoryEntry[] {
   for (const [i, m] of messages.entries()) {
     if (!m.error) out.push({ role: m.role, content: m.content });
     if (m.role !== 'assistant') continue;
+    // A card the reply showed: the model reads it back as its plain-text form, never the spec. The server words it under
+    // its own note (B7), as it does the #1692 reads.
+    if (!m.error && m.ui?.fallback) out.push({ role: 'tool', name: 'render_ui', content: m.ui.fallback });
     for (const [n, c] of appliedCalls(m).entries()) {
       if (skip.has(`${i}:${n}`)) continue;
       out.push({ role: 'tool', name: c.name, content: c.result || '', applied: true,

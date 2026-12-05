@@ -17,6 +17,7 @@ import { isRouteTarget } from './route-target';
 import { capVariants } from './variant-cap';
 import { parseFallbacks } from './route-fallbacks';
 import { parseAnsweredBy, parseOverflow } from './answered-by';
+import { genUiSwitchOn, readUi, savedUi, uiFieldsOf } from './genui-answer';
 
 /** One saved history entry as a message. Used when the transcript loads, when another device's copy
  *  is merged in, and when a stored version of a turn is shown again. */
@@ -47,6 +48,7 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     ...(storedFailure(h) ? { error: true, failure: storedFailure(h), ...((h.failureAction === 'auto-roles' || h.failureAction === 'chat-model') ? { failureAction: h.failureAction as 'auto-roles' | 'chat-model' } : {}) } : {}),
     ...(h.role === 'user' && h.answers !== undefined ? { answers: h.answers, answer: h.answer } : {}),
     ...(h.role === 'user' && h.branches !== undefined ? { branches: h.branches, branch: h.branch } : {}),
+    ...uiFieldsOf(h),
   };
 }
 
@@ -76,6 +78,8 @@ function entryOf(m: Message): HistoryEntry {
     ...(m.role === 'assistant' && m.error === true && (m.failureAction === 'auto-roles' || m.failureAction === 'chat-model') ? { failureAction: m.failureAction } : {}),
     ...(m.role === 'user' && m.answers !== undefined ? { answers: m.answers, answer: m.answer } : {}),
     ...(m.role === 'user' && m.branches !== undefined ? { branches: m.branches, branch: m.branch } : {}),
+    ...(m.role === 'assistant' && m.ui ? { ui: savedUi(m.ui, genUiSwitchOn()) } : {}),
+    ...(m.role === 'user' && m.uiAnswer ? { uiAnswer: m.uiAnswer } : {}),
   };
 }
 
@@ -105,6 +109,7 @@ export function answerOf(m: Message): ReplyVariant {
     ...(m.routeFallbacks?.length ? { routeFallbacks: m.routeFallbacks } : {}),
     ...(m.sources?.length ? { sources: m.sources } : {}),
     ...(m.role === 'assistant' && m.stopped === true ? { stopped: true as const } : {}),
+    ...(m.role === 'assistant' && m.ui ? { ui: savedUi(m.ui, genUiSwitchOn()) } : {}),
   };
 }
 
@@ -130,6 +135,11 @@ export function answerFields(v: ReplyVariant): Partial<Message> {
     answeredBy: undefined,
     overflow: undefined,
     coworkTask: undefined,
+    ui: readUi(v.ui),
+    uiAnswered: undefined,
+    uiAnswerPending: undefined,
+    uiClosed: undefined,
+    uiLive: undefined,
   };
 }
 

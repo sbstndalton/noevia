@@ -771,7 +771,9 @@ export async function* streamChat(
     /** #223: the model choice made for this chat (`routing` 'manual' with its `model`, or 'auto'). Sent only when the chat holds one, so a server that predates it sees the body it always did. */
     routing?: 'auto' | 'manual'; model?: string;
     /** #682: this turn re-runs the last one (text-free outcome record). */
-    resend?: import('./regenerate').ResendOutcome },
+    resend?: import('./regenerate').ResendOutcome;
+    /** Generative UI: this turn answers a card (B6). `message` is then the readable line; the server rebuilds the model's text from this. */
+    uiAnswer?: import('./genui-answer').UiAnswer },
   signal?: AbortSignal,
 ): AsyncGenerator<{
   type: string;
@@ -827,9 +829,13 @@ export async function* streamChat(
   busyWith?: unknown;
   label?: unknown;
   phase?: 'waiting' | 'streaming' | 'complete';
-  /** 'ui' (render_ui): the id of the UI and its untrusted spec. */
+  /** 'ui' (render_ui, B4): the server-made card id, the spec version, the untrusted spec, the plain text the server wrote for it,
+   *  and `untrusted: true` when the reply read outside content before the card. Read with readUi. */
   uiId?: string;
+  v?: number;
   spec?: unknown;
+  fallback?: string;
+  untrusted?: boolean;
   // 'skills_scope' uses `text`: the skills auto-loaded for this reply.
   // 'tools_scope' uses `text`: the toolboxes offered for this reply ('' when not narrowed). // 'fast' | 'smart' when Auto routing picked the model (step 12)
   // Request-local telemetry. Usage values are cumulative across the reply's
@@ -855,10 +861,15 @@ export async function* streamChat(
   allowCloud?: boolean;
   /** #1785 'title': a short title the local model gave the chat after its first reply. */
   title?: string;
+  /** web#301 'detach' (noevia-rs#931): whether the server keeps this turn running and saves its reply itself. */
+  kept?: boolean;
 }> {
+  // web#301 (noevia-rs#931): a chat turn asks the server to keep running, and to save its reply, when the page goes away.
+  // Not the Diary exchange (a write the page waits for) and not a compaction-only request.
+  const detach = body.mode === 'chat' && !body.files && !body.compactOnly;
   const send = () => apiFetch(body.files ? '/api/diary/local-exchange' : '/api/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(detach ? { [DETACH_HEADER]: '1' } : {}) },
     body: JSON.stringify({...body, ...(body.spaceId === 'diary' ? {stream:true} : {})}),
     signal,
   }).catch(error => {
@@ -893,6 +904,8 @@ export async function* streamChat(
       ? (body.spaceId === 'diary' ? 'The connection timed out. Your diary entry may still be saving; check the saved diary before sending again.' : 'The model connection timed out. Try compacting this chat or check the backend.')
       : `Chat request failed (${res.status}). Please check the connection.`));
   }
+  // The response header says the turn is kept when that is known as the headers go out; the 'detach' event says it in every case.
+  if (detach && res.headers.get(DETACHED_HEADER) === '1') yield { type: 'detach', kept: true };
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '', completed = false;
@@ -919,6 +932,19 @@ export async function* streamChat(
     if (body.spaceId === 'diary' && !completed) throw new Error('The diary connection ended before saving was confirmed. Check the saved diary before sending again.');
     throw error;
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+}
+
+/** web#301 (noevia-rs#931): the request header that asks the server to keep a chat turn running when the page goes away,
+ *  and the response header of a turn it keeps. The stream's `{"type":"detach","kept"}` event is the authority. */
+export const DETACH_HEADER = 'x-noevia-detach';
+export const DETACHED_HEADER = 'x-noevia-detached';
+
+/** web#301: Stop for a kept turn (an aborted fetch no longer ends it). `stopped` is false when nothing was running. */
+export async function stopChatTurn(chatId: string): Promise<{ stopped: boolean }> {
+  const res = await apiFetch('/api/chat/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId }) });
+  if (!res.ok) throw new Error(await describeFailure(res, 'Stop failed'));
+  const body = await res.json().catch(() => ({})) as { stopped?: unknown };
+  return { stopped: body.stopped === true };
 }
 
 /** #237: the tools this account could use this turn, with permission state. Cached server-side ~30s. */

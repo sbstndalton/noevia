@@ -566,5 +566,3 @@ export function validateSpecText(text: string, opts: ValidateOptions = {}): Vali
   if (scan.dup !== null) return { ok: false, reason: `${scan.dup}: a key is given twice`, code: 'duplicate_key', path: scan.dup };
   return validateSpec(parsed, opts);
 }
-
-export interface UiEvent { uiId: string; event: 'choice' | 'submit' | 'confirm' | 'toggle'; value: Record<string, unknown> }

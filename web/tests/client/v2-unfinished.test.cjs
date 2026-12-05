@@ -220,10 +220,14 @@ test('Agents source: one Briefing layout, no inspector, no composer or run in th
   assert.match(agents, /\{item\.browser && onBrowser && <Button/);
 });
 
-test('Chat cards from the model stay out of the normal view (a click is not sent anywhere yet)', () => {
+test('Chat cards from the model: drawn and answered only with the generativeUi switch; with it off, their text (a read-only preview with Show unfinished)', () => {
   const chat = read('surfaces', 'Chat.tsx');
-  assert.match(chat, /m\.ui && !m\.error && unfinished && <GenUi/);
-  assert.match(chat, /chat\.ui\.unavailable/);
+  assert.match(chat, /if \(drawable && chat\.genUi\)/);
+  assert.match(chat, /if \(drawable && unfinished\) return <GenUi [^>]*experimental preview \/>/);
+  assert.match(chat, /data-genui="fallback"/);
+  // #342: "unavailable" only for a card this page does not draw (switch off) and that has no text; never the old blanket placeholder.
+  assert.match(chat, /t\(drawable && !chat\.genUi \? 'chat\.ui\.unavailable' : 'chat\.ui\.failed'\)/);
+  assert.doesNotMatch(chat, /\{t\('chat\.ui\.unavailable'\)\}/);
 });
 
 // ── 4. Diary, Projects, Engine ───────────────────────────────────────────────────────────────

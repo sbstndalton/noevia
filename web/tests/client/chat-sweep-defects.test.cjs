@@ -12,7 +12,7 @@ const chat = read('src/v2/surfaces/Chat.tsx');
 const en = read('src/v2/i18n/chat/en-GB.ts');
 const sendBody = hook.slice(hook.indexOf('const send = useCallback'), hook.indexOf('const stop = useCallback'));
 // The part of send() that runs before its first await: the guard and the stream start must both be here.
-const sendHead = sendBody.slice(0, sendBody.indexOf('await startChatStream('));
+const sendHead = sendBody.slice(0, sendBody.search(/(?:await|return) startChatStream\(/));
 const streamSendBody = streams.slice(streams.indexOf('export async function startChatStream'), streams.indexOf('export function stopChatStream'));
 const streamSendHead = streamSendBody.slice(0, streamSendBody.indexOf('await opts.upsertChat('));
 
@@ -26,7 +26,7 @@ test('defect 2: the streaming guard is set before the await that saves the user 
   assert.ok(streamSendHead.includes('acquireEntry(chatId, initialMessages, controller'), 'the controller is registered before the first await');
   assert.match(streamSendHead, /markChatStreaming\(chatId, true\)/);
   assert.doesNotMatch(sendHead, /&& streaming\)/, 'the guard reads the manager, not the render-time state');
-  assert.match(sendHead, /if \(isChatStreaming\(chatId\)\) return;/);
+  assert.match(sendHead, /if \(isChatStreaming\(chatId\)\) return(?: \{ started: false \})?;/);
 });
 
 test('defect 3: three save conflicts surface through the save error path instead of dropping the save', () => {
@@ -51,7 +51,7 @@ test('defect 6: a project-started chat is derived from the open chat id, and lat
 
 test('defect 7: a failed history load is shown, not the empty greeting, and sends that would overwrite it are blocked', () => {
   assert.match(hook, /historyFailedRef\.current = true/);
-  assert.match(sendHead, /if \(historyFailedRef\.current\) \{ setSaveError\(t\('chat\.loadFailed'\)\); return; \}/);
+  assert.match(sendHead, /if \(historyFailedRef\.current\) \{ setSaveError\(t\('chat\.loadFailed'\)\); return(?: \{ started: false \})?; \}/);
   assert.match(hook, /return \{ chatId, messages, loading, streaming, saveError, historyFailed,/);
   assert.match(chat, /const empty = messages\.length === 0 && !chat\.loading && !chat\.historyFailed;/);
 });

@@ -1,7 +1,7 @@
 import { apiFetch } from '../api';
 import { cached, invalidateCached } from '../request-cache';
 
-export type FeatureName = 'stepSupervision' | 'systemOneRouting' | 'toolGate' | 'previews' | 'diaryMcpWrite' | 'deepResearch' | 'offsiteBackup' | 'toolRouter' | 'codeHarness' | 'plannerReview' | 'browserExecutor' | 'kiwix' | 'chatgptOAuth' | 'nativeClientAuth' | 'chatFraming' | 'routingModes' | 'engineView' | 'enginePlacementApply' | 'perChatModel' | 'specialistRuns' | 'agents' | 'aiProviders' | 'aiPane' | 'modelCatalog';
+export type FeatureName = 'stepSupervision' | 'systemOneRouting' | 'toolGate' | 'previews' | 'diaryMcpWrite' | 'deepResearch' | 'offsiteBackup' | 'toolRouter' | 'codeHarness' | 'plannerReview' | 'browserExecutor' | 'kiwix' | 'chatgptOAuth' | 'nativeClientAuth' | 'chatFraming' | 'routingModes' | 'engineView' | 'enginePlacementApply' | 'perChatModel' | 'specialistRuns' | 'agents' | 'aiProviders' | 'aiPane' | 'modelCatalog' | 'cliSignIn' | 'generativeUi';
 export type FeatureFlags = Partial<Record<FeatureName, boolean>>;
 /** `id` is the flag name and the stable key the label and description are translated by
  *  (features.item.<id>.*, #618); `label`, `description` and `unavailable` are the server's English,
@@ -35,7 +35,7 @@ async function read<T>(response: Response, fallback: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export const fetchFeatureFlags = () => cached(FEATURES_KEY, () => apiFetch('/api/features').then(r => read<{ flags: FeatureFlags }>(r, 'Could not load features')).then(b => b.flags));
+export const fetchFeatureFlags = () => cached(FEATURES_KEY, () => apiFetch('/api/features').then(r => read<{ flags?: FeatureFlags }>(r, 'Could not load features')).then(b => (b && b.flags && typeof b.flags === 'object' ? b.flags : {})));
 export const fetchFeatureSettings = () => apiFetch('/api/admin/features').then(r => read<{ features: FeatureInfo[] }>(r, 'Could not load features')).then(b => b.features);
 export const saveFeature = (name: FeatureName, enabled: boolean) => apiFetch(`/api/admin/features/${encodeURIComponent(name)}`, {
   method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
