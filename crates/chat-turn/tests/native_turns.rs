@@ -3820,3 +3820,202 @@ fn no_title_off_box() {
         .iter()
         .all(|e| e.get("type").as_str() != Some("title")));
 }
+
+// ── noevia-rs#948: a tool call written as answer text ───────────────────────
+
+/// A call in the markup a template renders `tool_calls` with (`<tool_call>` around `<function=…>`
+/// and `<parameter=…>` tags, the sighting's format), split across stream chunks as an engine sends it.
+const CALL_AS_TEXT: [&str; 4] = [
+    "<tool",
+    "_call>\n<function=web_fetch>\n<parameter=url>\n",
+    "https://go.dev/dl\n</parameter>\n</function>\n",
+    "</tool_call>",
+];
+
+/// One streamed round whose content is `pieces`, then the stream's end.
+fn content_round(pieces: &[&str]) -> JValue {
+    let mut chunks: Vec<JValue> = pieces
+        .iter()
+        .map(|p| {
+            let frame = js::obj([(
+                "choices",
+                JValue::Arr(vec![js::obj([
+                    ("index", js::n(0.0)),
+                    ("delta", js::obj([("content", js::s(*p))])),
+                ])]),
+            )]);
+            js::obj([(
+                "text",
+                js::s(format!("data: {}\n\n", js::stringify(&frame))),
+            )])
+        })
+        .collect();
+    chunks.push(js::obj([("text", js::s("data: [DONE]\n\n"))]));
+    JValue::Arr(chunks)
+}
+
+/// A usable search prefetch (no write tools) whose engine rounds stream `rounds`, one content round each.
+fn prefetch_then(f: &JValue, rounds: &[&[&str]]) -> JValue {
+    let mut case = prefetched_then_model_searches(f, false, true, false);
+    let input = field_mut(&mut case, "input");
+    *field_mut(input, "chunks") = JValue::Arr(rounds.iter().map(|r| content_round(r)).collect());
+    case
+}
+
+/// The answer text the client was sent (every `delta`, joined) and what a saved reply keeps.
+fn answer_and_saved(script: &Script) -> (String, String) {
+    let shown: String = sent(script)
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .map(|e| e.get("text").as_str().unwrap_or("").to_string())
+        .collect();
+    let mut record = TurnRecord::at(FIXED_NOW as i64);
+    for (e, _) in script.observed.lock().unwrap().iter() {
+        record.observe(e);
+    }
+    let saved = record
+        .assistant_entry()
+        .map(|e| e.get("content").as_str().unwrap_or("").to_string())
+        .unwrap_or_default();
+    (shown, saved)
+}
+
+fn assert_no_markup(script: &Script, shown: &str, saved: &str) {
+    for text in [shown, saved] {
+        assert!(
+            !text.contains("tool_call>") && !text.contains("<function="),
+            "{text:?}"
+        );
+    }
+    for e in script.events.lock().unwrap().iter() {
+        assert!(
+            !e.contains("tool_call>") && !e.contains("<function="),
+            "an event carried the call: {e}"
+        );
+    }
+}
+
+/// Root cause, native: the answer round after a usable prefetch offers no tools, so the prefetch must not be shown
+/// to the model as a call it made (its template would render the call's markup and invite another). The fetched
+/// result goes with the person's message.
+#[test]
+fn the_answer_round_after_a_usable_prefetch_holds_no_call_for_the_template_to_render() {
+    let f = fixture();
+    let case = prefetch_then(&f, &[&["Go 1.25 is current."]]);
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    let requests = script.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let body = wtf16::parse(&requests[0].body).unwrap();
+    assert!(
+        matches!(body.get("tools"), JValue::Undefined),
+        "no tools offered"
+    );
+    let JValue::Arr(messages) = body.get("messages").clone() else {
+        panic!()
+    };
+    assert!(
+        messages
+            .iter()
+            .all(|m| matches!(m.get("tool_calls"), JValue::Undefined)
+                && m.get("role").as_str() != Some("tool")),
+        "no call and no tool result in the answer round: {messages:?}"
+    );
+    let last = messages.last().unwrap();
+    assert_eq!(last.get("role").as_str(), Some("user"));
+    let content = last.get("content").as_str().unwrap();
+    assert!(
+        content.contains("QA drive_search_files result"),
+        "the fetched result goes with the person's message: {content}"
+    );
+}
+
+/// The sighting, native: after a prefetch the engine streams a call as text in the no-tools answer round. It is
+/// never streamed or saved; the answer is asked for once more, and that answer is the reply.
+#[test]
+fn a_call_written_as_text_after_a_prefetch_is_never_shown_and_the_answer_is_asked_again() {
+    let f = fixture();
+    let answer = "Go 1.25.5 is the latest stable release (https://go.dev/dl).";
+    let case = prefetch_then(
+        &f,
+        &[
+            &CALL_AS_TEXT,
+            &[
+                "Go 1.25.5 is the latest",
+                " stable release (https://go.dev/dl).",
+            ],
+        ],
+    );
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    let (shown, saved) = answer_and_saved(&script);
+    assert_no_markup(&script, &shown, &saved);
+    assert_eq!(shown, answer);
+    assert_eq!(saved, answer);
+    assert_eq!(
+        offered_any(&script),
+        [false, false],
+        "no tools in either round"
+    );
+    let second = wtf16::parse(&script.requests.lock().unwrap()[1].body).unwrap();
+    let JValue::Arr(messages) = second.get("messages").clone() else {
+        panic!()
+    };
+    let last = messages.last().unwrap();
+    assert_eq!(
+        last.get("role").as_str(),
+        Some("user"),
+        "no two user turns in a row"
+    );
+    assert!(last
+        .get("content")
+        .as_str()
+        .unwrap()
+        .ends_with(chat_turn::helpers::FINAL_ANSWER_NOTE));
+}
+
+/// The call again in the extra round: the reply is the plain "no final answer" note, never the markup.
+#[test]
+fn a_call_written_as_text_twice_leaves_the_plain_note() {
+    let f = fixture();
+    let case = prefetch_then(
+        &f,
+        &[
+            &CALL_AS_TEXT,
+            &["Here is the page.\n", &CALL_AS_TEXT.concat()],
+        ],
+    );
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    let (shown, saved) = answer_and_saved(&script);
+    assert_no_markup(&script, &shown, &saved);
+    assert_eq!(
+        script.requests.lock().unwrap().len(),
+        2,
+        "one extra round only"
+    );
+    assert!(
+        saved.contains("Here is the page.") || saved.contains("did not write a final answer"),
+        "{saved:?}"
+    );
+}
+
+/// No false positive: an answer that shows the markup inside a code block is the answer, whole, in one round.
+#[test]
+fn an_answer_showing_the_markup_in_a_code_block_is_left_alone() {
+    let f = fixture();
+    let answer = "A call looks like this:\n```xml\n<tool_call>\n<function=web_fetch>\n<parameter=url>\nhttps://go.dev/dl\n</parameter>\n</function>\n</tool_call>\n```\nInline too: `<tool_call>`.";
+    let pieces: Vec<String> = answer
+        .as_bytes()
+        .chunks(5)
+        .map(|c| String::from_utf8(c.to_vec()).unwrap())
+        .collect();
+    let refs: Vec<&str> = pieces.iter().map(String::as_str).collect();
+    let case = prefetch_then(&f, &[&refs]);
+    let (script, ended) = replay_flag(&f, &case, &[], true);
+    assert!(matches!(ended, Ended::Done));
+    let (shown, saved) = answer_and_saved(&script);
+    assert_eq!(shown, answer);
+    assert_eq!(saved, answer);
+    assert_eq!(script.requests.lock().unwrap().len(), 1);
+}

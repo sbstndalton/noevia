@@ -155,9 +155,26 @@ impl<H: Host> Turn<'_, H> {
         })
     }
 
-    fn effects(&self, out: Vec<Effect>) {
+    fn effects(&mut self, out: Vec<Effect>) {
         for e in out {
             match e {
+                // #948: a round that offers no tools sends its answer text through the tool-call check.
+                Effect::Event(v)
+                    if self.markup.is_some() && v.get("type").as_str() == Some("delta") =>
+                {
+                    let text = js_json::to_js_string(v.get("text")).unwrap_or_default();
+                    let shown = self
+                        .markup
+                        .as_mut()
+                        .map(|g| g.push(&text))
+                        .unwrap_or_default();
+                    if shown == text {
+                        self.host.emit(&v);
+                    } else if !shown.is_empty() {
+                        self.host
+                            .emit(&event("delta", vec![("text", js::s(shown))]));
+                    }
+                }
                 Effect::Event(v) => self.host.emit(&v),
                 Effect::Usage(reported) => self.host.record_usage(&self.p.model, &reported),
                 Effect::PrefillSample {

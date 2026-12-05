@@ -267,6 +267,13 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
         self.inner.template_allows_tools(model)
     }
 
+    /// #948: the row's engine is not the local one, so its chat template is not known here: the check of a round
+    /// with no tools goes by structure alone.
+    fn tool_call_markers(&self, model: &str) -> impl Future<Output = Vec<String>> + Send {
+        let _ = model;
+        async { Vec::new() }
+    }
+
     async fn request(&self, request: &EngineRequest) -> Result<Answer<Self::Body>, String> {
         let outgoing = self.outgoing(request).map_err(str::to_string)?;
         let answer = self.inner.request(outgoing.request()).await?;
