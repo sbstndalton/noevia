@@ -29,6 +29,10 @@ services:
       args:
         HARNESS_PACKAGE: ${CODE_SANDBOX_PACKAGE:-opencode-ai}
         HARNESS_VERSION: "${CODE_SANDBOX_HARNESS_VERSION:-1.18.31}"
+        OCI_REVISION: ${OCI_REVISION:-}
+        OCI_SOURCE: ${OCI_SOURCE:-https://github.com/sbstndalton/noevia}
+        OCI_VERSION: ${OCI_VERSION:-}
+        OCI_CREATED: ${OCI_CREATED:-}
     # Tagged by what it contains -- the harness and its pinned version -- not by the web
     # release, so an application overlay does not go looking for a sandbox tag nobody built.
     image: cowork-code-sandbox:${CODE_SANDBOX_VERSION:-local}

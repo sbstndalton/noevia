@@ -123,6 +123,14 @@ ENV PORT=8030 \
     CODE_HARNESS_ARGS=acp \
     CODE_SANDBOX_SUPERVISOR_IMPL=node \
     HARNESS_VERSION=${HARNESS_VERSION}
+ARG OCI_REVISION=""
+ARG OCI_SOURCE="https://github.com/sbstndalton/noevia"
+ARG OCI_VERSION=""
+ARG OCI_CREATED=""
+LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
+      org.opencontainers.image.source="${OCI_SOURCE}" \
+      org.opencontainers.image.version="${OCI_VERSION}" \
+      org.opencontainers.image.created="${OCI_CREATED}"
 EXPOSE 8030
 
 # No health check on purpose: a connection to this port starts an agent, so probing it would
