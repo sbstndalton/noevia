@@ -1709,7 +1709,8 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
     assert!(body.contains(r#""effectiveRole":"fast""#), "{body}");
     f.node.hits.lock().unwrap().clear();
 
-    // A project routing mode, then an account routing mode, defer.
+    // noevia-web#337: a project routing mode, then an account routing mode (`local`), are routed here as core
+    // routes them (chat.cjs:1011-1027): the meta event's `routing`, and the codes-only `routing` decision entry.
     for (payload, file) in [
         (
             r#"{"projectId":"qa-proj-rm","chatId":"qa-6d-5","message":"tell me a joke","history":[]}"#,
@@ -1723,11 +1724,76 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
         if file {
             std::fs::write(f.user_dir.join("routing-mode.json"), r#"{"mode":"local"}"#).unwrap();
         }
+        std::fs::remove_file(f._dir.path().join("system-one-decisions.jsonl")).unwrap();
         f.node.hits.lock().unwrap().clear();
         let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), payload).await;
-        assert_eq!(st, 503, "{payload} -> {body}");
-        assert!(node_turned(&f), "routing mode defers: {payload}");
+        assert_eq!(st, 200, "{payload} -> {body}");
+        assert!(!node_turned(&f), "routing mode local is native: {payload}");
+        assert_eq!(
+            meta_of(&body)["routing"],
+            serde_json::json!({ "route": "local", "reason": "mode" }),
+            "{body}"
+        );
+        let log = decision_lines(&f);
+        assert!(
+            log.contains(
+                r#""kind":"routing","mode":"local","route":"local","reason":"mode","flag":null}"#
+            ),
+            "{log}"
+        );
+        // Core writes the routing entry before the route is classified.
+        assert!(
+            log.find(r#""kind":"routing""#) < log.find(r#""kind":"route""#),
+            "{log}"
+        );
     }
+
+    // A cloud mode with no cloud provider: core's 409, answered here.
+    std::fs::write(f.user_dir.join("routing-mode.json"), r#"{"mode":"cloud"}"#).unwrap();
+    f.node.hits.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-auto","chatId":"qa-6d-7","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 409, "{body}");
+    assert!(
+        body.contains("Cloud routing has no cloud provider and model yet."),
+        "{body}"
+    );
+    assert!(!node_turned(&f));
+
+    // Hybrid with a cloud provider: the sensitivity check is core's, so the turn still goes there.
+    cloud_routing(&f.user_dir, "hybrid");
+    f.node.hits.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-auto","chatId":"qa-6d-8","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(node_turned(&f), "a hybrid route to check is core's");
+}
+
+/// The account's routing setting `mode` with a cloud provider it can route to (a synthetic row): a turn that
+/// would go to the cloud, or must first be checked, is core's.
+fn cloud_routing(user_dir: &Path, mode: &str) {
+    std::fs::write(
+        user_dir.join("routing-mode.json"),
+        format!(
+            r#"{{"mode":"{mode}","whenSensitive":"ask","cloud":{{"providerId":"qa-cloud","smart":"qa-cloud-model"}}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        user_dir.join("providers.json"),
+        r#"{"providers":[{"id":"qa-cloud","label":"QA cloud","baseUrl":"http://127.0.0.1:9/v1"}]}"#,
+    )
+    .unwrap();
 }
 
 /// port-6d: what core did on the gated turns, against what the native prepare writes for them: the
@@ -2627,7 +2693,8 @@ async fn a_turn_that_goes_to_node_carries_the_chat_choice() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_routing_modes_deferral_carries_the_chat_choice() {
-    // The project carries a routing mode of its own: an Auto turn there is Node's (`routing-modes`).
+    // The project carries a routing mode of its own, hybrid with the account's cloud provider: an Auto turn there
+    // is Node's (`routing-check`, the sensitivity check).
     let env: [(&str, &str); 2] = [PER_CHAT_FLAG, ("NOEVIA_FEATURE_ROUTING_MODES", "1")];
     let on = spawn_front(true, true, true, &env).await;
     on.engine.extra.lock().unwrap().push("alt".to_owned());
@@ -2636,9 +2703,10 @@ async fn a_routing_modes_deferral_carries_the_chat_choice() {
         r#"{"fast":"good","smart":"good"}"#,
     )
     .unwrap();
+    cloud_routing(&on.user_dir, "local");
     std::fs::write(
         on.user_dir.join(server_projects::store::PROJECTS_FILE),
-        r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"local"}}]}"#,
+        r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"hybrid"}}]}"#,
     )
     .unwrap();
     for fields in [r#"{"routing":"auto"}"#, r#"{"model":"vanished"}"#] {
@@ -2761,9 +2829,9 @@ async fn with_the_switch_off_a_deferred_turn_carries_no_choice_header() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gone_chat_model_never_bricks_the_chat_when_auto_would_defer() {
-    // Routing modes are on and the project carries a routing mode of its own: an Auto turn there is
-    // Node's (`routing-modes`). A chosen model that is gone falls back to Auto, so this turn defers;
-    // it is relayed (no choice honoured, none refused), not a 409 on every message.
+    // Routing modes are on and the project carries a routing mode of its own (hybrid, with the account's cloud
+    // provider): an Auto turn there is Node's (`routing-check`). A chosen model that is gone falls back to Auto,
+    // so this turn defers; it is relayed (no choice honoured, none refused), not a 409 on every message.
     let env: [(&str, &str); 2] = [PER_CHAT_FLAG, ("NOEVIA_FEATURE_ROUTING_MODES", "1")];
     let on = spawn_front(true, true, true, &env).await;
     on.engine.extra.lock().unwrap().push("alt".to_owned());
@@ -2772,9 +2840,10 @@ async fn a_gone_chat_model_never_bricks_the_chat_when_auto_would_defer() {
         r#"{"fast":"good","smart":"good"}"#,
     )
     .unwrap();
+    cloud_routing(&on.user_dir, "local");
     std::fs::write(
         on.user_dir.join(server_projects::store::PROJECTS_FILE),
-        r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"local"}}]}"#,
+        r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"hybrid"}}]}"#,
     )
     .unwrap();
     let (st, body) = per_chat_turn(&on, Some("prm"), r#"{"model":"vanished"}"#).await;
