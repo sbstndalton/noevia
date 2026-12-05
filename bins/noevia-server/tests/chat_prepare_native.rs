@@ -646,6 +646,13 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
         sys_text.contains(chat_prepare::shadow::CODE_ROUTE_NOTE),
         "code route must include CODE_ROUTE_NOTE: {sys_text}"
     );
+    // noevia-rs#994: the runtime identity block names this turn's served model, answered locally.
+    assert!(
+        sys_text.contains(
+            "This conversation is answered by the model `good`, running locally on the owner's own computer"
+        ),
+        "the identity block names the served model: {sys_text}"
+    );
     assert!(f.node.hits.lock().unwrap().is_empty());
 
     // auto-roles.json stays saved, so free-chat turns below are Automatic: their messages match a
