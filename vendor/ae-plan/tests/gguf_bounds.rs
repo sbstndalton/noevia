@@ -2,7 +2,7 @@
 //! tensor dimensions, and must refuse symlinked files. These files are Noevia's, not part of the vendored bundle.
 use ae_plan::gguf::read_gguf;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("ae-plan-3110-{}-{}", tag, std::process::id()));
@@ -25,7 +25,7 @@ fn header(n_tensors: u64, n_kv: u64) -> Vec<u8> {
     b
 }
 
-fn write(d: &PathBuf, name: &str, bytes: &[u8]) -> String {
+fn write(d: &Path, name: &str, bytes: &[u8]) -> String {
     let p = d.join(name);
     std::fs::File::create(&p).unwrap().write_all(bytes).unwrap();
     p.to_string_lossy().into_owned()
@@ -188,4 +188,42 @@ fn directory_is_not_a_gguf() {
     let d = dir("isdir");
     let e = err(read_gguf(&d.to_string_lossy()));
     assert!(e.contains("regular"), "{e}");
+}
+
+#[test]
+fn zero_shard_count_is_an_error_not_a_panic() {
+    let d = dir("shard0");
+    let p = write(&d, "m-00001-of-00000.gguf", &valid());
+    let e = err(read_gguf(&p));
+    assert!(e.contains("shard"), "{e}");
+}
+
+#[test]
+fn tensor_offset_past_the_data_is_not_a_panic() {
+    let d = dir("offset");
+    let mut b = header(1, 1);
+    s(&mut b, "general.alignment");
+    b.extend(4u32.to_le_bytes());
+    b.extend((1u32 << 20).to_le_bytes());
+    s(&mut b, "w");
+    b.extend(1u32.to_le_bytes());
+    b.extend(64u64.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b.extend(i64::MAX.to_le_bytes()); // data_start lies past the end of this small file
+    let g = read_gguf(&write(&d, "m.gguf", &b)).unwrap();
+    assert_eq!(g.tensors[0].nbytes, 256);
+}
+
+#[test]
+fn tensor_size_near_the_limit_is_not_a_panic() {
+    let d = dir("calc");
+    let mut b = header(1, 0);
+    s(&mut b, "w");
+    b.extend(1u32.to_le_bytes());
+    b.extend(((1u64 << 61) - 1).to_le_bytes()); // f32: 2^63 - 4 bytes, the largest size that fits an i64
+    b.extend(0u32.to_le_bytes());
+    b.extend(0u64.to_le_bytes());
+    b.resize(b.len() + 4096, 0);
+    let g = read_gguf(&write(&d, "m.gguf", &b)).unwrap();
+    assert_eq!(g.tensors.len(), 1);
 }

@@ -278,14 +278,14 @@ fn read_one(path: &str, shard: usize, want_kv: bool) -> Result<(u32, HashMap<Str
     for k in 0..order.len() {
         let end = if k + 1 < order.len() { tensors[order[k + 1]].offset } else { fsize - data_start };
         let t = &mut tensors[order[k]];
-        t.nbytes = (end - t.offset).max(0);
+        t.nbytes = end.saturating_sub(t.offset).max(0);
         if let Some((_, blk, bytes)) = ggml_type(t.ggml_type) {
             if blk != 0 {
                 let calc = (t.n_elements() / blk)
                     .checked_mul(bytes)
                     .and_then(|c| i64::try_from(c).ok())
                     .ok_or_else(|| format!("{}: GGUF tensor size overflow", path))?;
-                if t.nbytes == 0 || t.nbytes > calc + 4096 {
+                if t.nbytes == 0 || t.nbytes > calc.saturating_add(4096) {
                     t.nbytes = calc;
                 }
             }
@@ -312,6 +312,9 @@ pub fn shard_paths(path: &str) -> Vec<String> {
 
 pub fn read_gguf(path: &str) -> Result<Gguf, String> {
     let paths = shard_paths(path);
+    if paths.is_empty() {
+        return Err(format!("{}: GGUF shard count is zero", path));
+    }
     if paths.len() > MAX_SHARDS {
         return Err(format!("{}: too many GGUF shards", path));
     }

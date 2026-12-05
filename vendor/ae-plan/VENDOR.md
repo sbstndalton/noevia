@@ -23,7 +23,7 @@ binary as `/opt/autoengine/ae-plan` and `share/` as `/opt/autoengine/share/`.
 
 The bundle's GGUF header parser had no bounds and followed symlinks. This repository patches `src/gguf.rs` only:
 header bytes (256 MiB), metadata entries (65 536), tensors (1 048 576), array length (2^26) and nesting (4), string
-length (4 MiB), tensor dimensions (8), alignment (1..=1 MiB) and shard count (4096) are bounded; tensor element and
+length (4 MiB), tensor dimensions (8), alignment (1..=1 MiB) and shard count (1..=4096) are bounded; tensor element and
 byte counts use checked arithmetic; a shard that is a symlink or not a regular file is refused (the opened file must be
 the inspected one). Tests: `tests/gguf_bounds.rs` (Noevia's, not part of the bundle, not listed in SHA256SUMS).
 `SHA256SUMS` lists the patched `src/gguf.rs`; the tarball row above is the unpatched bundle. When B50 posts a bundle
