@@ -3139,7 +3139,11 @@ async fn a_model_with_a_mismatched_projector_is_replaced_like_a_gone_one() {
 async fn a_picked_model_whose_projector_cannot_fit_is_refused_before_any_lease() {
     let models = tempfile::tempdir().unwrap();
     std::fs::write(models.path().join("text.gguf"), gguf_fixture::text(2560)).unwrap();
-    std::fs::write(models.path().join("bad.gguf"), gguf_fixture::projector(2048)).unwrap();
+    std::fs::write(
+        models.path().join("bad.gguf"),
+        gguf_fixture::projector(2048),
+    )
+    .unwrap();
     let ini = models.path().join("models.ini");
     std::fs::write(
         &ini,
@@ -3158,7 +3162,11 @@ async fn a_picked_model_whose_projector_cannot_fit_is_refused_before_any_lease()
         ],
     )
     .await;
-    f.engine.presets.lock().unwrap().push("qa-vision".to_owned());
+    f.engine
+        .presets
+        .lock()
+        .unwrap()
+        .push("qa-vision".to_owned());
     let (st, sse) = per_chat_turn(&f, None, r#"{"model":"qa-vision"}"#).await;
     assert_eq!(st, 200, "{sse}");
     assert!(sse.contains("model_files_mismatch"), "{sse}");
