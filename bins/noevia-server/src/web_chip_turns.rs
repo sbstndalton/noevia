@@ -718,6 +718,21 @@ mod tests {
         assert!(relayed(&[line], user).await.ends_with(r#","public":true}"#));
     }
 
+    /// noevia-rs#983 F4: a result whose text is one JSON string is marked like any other and its text kept as it is; a
+    /// line that is a bare JSON string is no event and passes through.
+    #[tokio::test]
+    async fn a_bare_json_string_result_is_marked_and_kept() {
+        let user = "qa-983-bare-string-user";
+        begin(user);
+        ran(user, "tavily_search", "tavily", false);
+        let result = r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"\"QA \\u00e9 \\ud83d\\ude00\""}"#;
+        let bare = r#""tool_result""#;
+        let out = relayed(&[result, bare], user).await;
+        let out: Vec<&str> = out.lines().collect();
+        assert_eq!(out[0], format!("{}{}", &result[..result.len() - 1], r#","public":true}"#));
+        assert_eq!(out[1], bare);
+    }
+
     #[test]
     fn a_body_that_is_not_an_object_is_not_marked() {
         assert!(mark(USER, b"[1]").is_none());
