@@ -32,6 +32,7 @@ pub mod text;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use chat_template_caps::markup::Guard;
 use js_json::JValue;
 
 use crate::cap::remaining_cap;
@@ -146,6 +147,8 @@ pub(crate) struct Turn<'a, H: Host> {
     stages: Stages,
     /// #844: an external row's or a cloud route's egress gate.
     egress: Option<&'a Egress>,
+    /// #948: the current round's answer text through the tool-call check (a round that offers no tools).
+    markup: Option<Guard>,
 }
 
 /// What index.cjs writes when a turn's handler throws after the stream began (a state file that cannot
@@ -196,6 +199,7 @@ pub async fn run_gated<H: Host>(
         skills: &skills,
         stages: Stages::default(),
         egress,
+        markup: None,
     };
     let ended = match t.prepare().await {
         // chat.cjs: a compaction-only turn ends after its meter, with no round and no title.
@@ -298,6 +302,12 @@ struct Rounds {
     spent_chars: u64,
     /// The gate's prefetch ran: nothing is forced (chat.cjs `forcedTool = null`).
     prefetched: bool,
+    /// #948: the template's tool-call markers, read once a round needs them.
+    markers: Option<Vec<String>>,
+    /// #948: the one extra round after a call written as text was spent.
+    markup_retried: bool,
+    /// #948: the answer round after a usable prefetch takes the prefetch's exchange as context.
+    fold_prefetch: bool,
     /// #740 chat.cjs `reasonerTrace`: the trace of a packet the reasoner handed on, and when (`handedAt`).
     reasoner_trace: Option<(JValue, f64)>,
     /// chat.cjs `nextToolRoutes`: the widened list's routes, applied when the next round starts.
@@ -495,6 +505,9 @@ impl<H: Host> Turn<'_, H> {
             tool_rounds: 3,
             prefetch_empty: false,
             prefetched: false,
+            markers: None,
+            markup_retried: false,
+            fold_prefetch: false,
             reasoner_trace: None,
             next_routes: None,
             changed: false,
@@ -586,6 +599,11 @@ impl<H: Host> Turn<'_, H> {
                         s.tool_rounds = 2;
                     } else {
                         s.final_pass = true;
+                        // #948: the answer round offers no tools, so the prefetch is not shown to the model as a
+                        // call it made: a template renders that call in its own markup, which invites one more
+                        // that no parser reads. The result goes with the person's message instead (after round 0's
+                        // skill scrub, which reads the conversation as the prefetch left it).
+                        s.fold_prefetch = true;
                     }
                     self.stages.add("rounds.skipped", 3.0);
                 } else if !writes {
@@ -619,6 +637,10 @@ impl<H: Host> Turn<'_, H> {
                         }
                     }
                     None => return self.failed_end(),
+                }
+                if std::mem::take(&mut s.fold_prefetch) {
+                    fold_prefetch(&mut s.messages);
+                    s.changed = true;
                 }
             }
             match self.budget(&mut s, &fit, round).await {
@@ -691,6 +713,15 @@ impl<H: Host> Turn<'_, H> {
                     host.mark_tools_unsupported(&p.model);
                 }
             }
+            // #948: a round that offers no tools has no call parser at the engine; once the conversation holds tools
+            // or a call, a call the model writes anyway comes back as text and goes through the check.
+            self.markup = None;
+            if !offers_any(&body) && (!p.tools.is_empty() || holds_calls(&s.messages)) {
+                if s.markers.is_none() {
+                    s.markers = Some(host.tool_call_markers(&p.model).await);
+                }
+                self.markup = Some(Guard::new(s.markers.clone().unwrap_or_default()));
+            }
             let Some(stream_body) = answer.body.take() else {
                 let detail = answer.detail.clone().unwrap_or_default();
                 host.emit(
@@ -708,6 +739,7 @@ impl<H: Host> Turn<'_, H> {
                 StreamEnd::Revoked if self.skills.failed() => return self.failed_end(),
                 // Cut off by a revoked skill: what was shown stays, the calls streamed so far are not run.
                 StreamEnd::Revoked => {
+                    self.settle_markup(&mut current);
                     for (i, slot) in &current.tool_calls {
                         host.emit(&event(
                             "tool_result",
@@ -724,6 +756,7 @@ impl<H: Host> Turn<'_, H> {
                 StreamEnd::EndTurn => return Ended::Error,
                 StreamEnd::Left => return Ended::Left,
                 StreamEnd::Failed(text) => {
+                    self.settle_markup(&mut current);
                     host.emit(&event("error", vec![("text", js::s(text))]));
                     s.last = current;
                     break;
@@ -742,6 +775,7 @@ impl<H: Host> Turn<'_, H> {
                 )
                 .await;
             }
+            let markup_cut = self.settle_markup(&mut current);
             // #3570: what this round thought comes off the reply's budget; and where its time went.
             s.spent_chars += js::len(&current.reasoning) as u64;
             if let Some(first) = current.first_token_ms {
@@ -749,6 +783,25 @@ impl<H: Host> Turn<'_, H> {
             }
             self.stages
                 .add(&format!("round{round}"), host.now_ms() - started);
+            // #948: a call written as text is never the answer. Once per reply the answer is asked for again (what
+            // was shown before the call becomes narration); a second one leaves the reply to the close's note.
+            if markup_cut && !s.markup_retried && !host.left() {
+                s.markup_retried = true;
+                if js::has_text(&current.content) {
+                    host.emit(&event(
+                        "preamble",
+                        vec![("text", js::s(current.content.clone()))],
+                    ));
+                }
+                with_user_note(&mut s.messages, self.helpers.final_answer_note);
+                s.final_pass = true;
+                s.changed = true;
+                let mut kept = Round::new(host.now_ms());
+                kept.reasoning = current.reasoning.clone();
+                s.last = kept;
+                round += 1;
+                continue;
+            }
             // The gate required a tool and the model did not call it (no calls, or only other tools):
             // settle every streamed wrong-tool chip as notRun so wrong tools never execute, retry round 0
             // once (streamed text becomes narration), and record gate.miss if the retry misses too (#3567).
@@ -964,6 +1017,24 @@ impl<H: Host> Turn<'_, H> {
             }
         }
         self.close(&s).await
+    }
+
+    /// #948: the round's checked answer text ends: what was held and is no call goes out, and a round that wrote a
+    /// call as text keeps only what was shown before it. True when a call was cut.
+    fn settle_markup(&mut self, round: &mut Round) -> bool {
+        let Some(mut guard) = self.markup.take() else {
+            return false;
+        };
+        let tail = guard.finish();
+        if !tail.is_empty() {
+            self.host.emit(&event("delta", vec![("text", js::s(tail))]));
+        }
+        if !guard.cut() {
+            return false;
+        }
+        round.content = guard.shown().to_string();
+        round.has_content = js::has_text(&round.content);
+        true
     }
 
     /// The turn ends with index.cjs's failure text (a skills bridge gave no answer, skills.rs).
@@ -1460,6 +1531,71 @@ impl<H: Host> Turn<'_, H> {
             host.title_save(t.list_id.as_deref(), &t.chat_id, &name, &t.first_message);
         }
     }
+}
+
+/// #948: whether a request body offers any tool.
+fn offers_any(body: &JValue) -> bool {
+    matches!(body.get("tools"), JValue::Arr(t) if !t.is_empty())
+}
+
+/// #948: whether the conversation holds an assistant tool call (a template renders it in its call markup).
+fn holds_calls(messages: &[JValue]) -> bool {
+    messages
+        .iter()
+        .any(|m| matches!(m.get("tool_calls"), JValue::Arr(c) if !c.is_empty()))
+}
+
+/// #948: `text` joined to the last message when it is the person's (two user turns in a row break a template that
+/// wants them to alternate), else a user message of its own.
+fn with_user_note(messages: &mut Vec<JValue>, text: &str) {
+    if let Some(last) = messages
+        .last_mut()
+        .filter(|m| m.get("role").as_str() == Some("user"))
+    {
+        match last.get("content").clone() {
+            JValue::Str(content) => {
+                js::set(last, "content", js::s(format!("{content}\n\n{text}")));
+                return;
+            }
+            JValue::Arr(mut parts) => {
+                parts.push(js::obj([("type", js::s("text")), ("text", js::s(text))]));
+                js::set(last, "content", JValue::Arr(parts));
+                return;
+            }
+            _ => {}
+        }
+    }
+    messages.push(js::obj([("role", js::s("user")), ("content", js::s(text))]));
+}
+
+/// #948: the gate prefetch's exchange (the call and its framed result, the last two messages) taken out of the
+/// conversation and its result joined to the person's message before them. Anything else is left as it is.
+fn fold_prefetch(messages: &mut Vec<JValue>) {
+    let n = messages.len();
+    if n < 3 {
+        return;
+    }
+    let (Some(call), Some(result), Some(asked)) = (
+        messages.get(n - 2),
+        messages.get(n - 1),
+        messages.get(n - 3),
+    ) else {
+        return;
+    };
+    let is_exchange = call.get("role").as_str() == Some("assistant")
+        && matches!(call.get("tool_calls"), JValue::Arr(c) if c.len() == 1)
+        && result.get("role").as_str() == Some("tool")
+        && asked.get("role").as_str() == Some("user");
+    let Some(text) = result
+        .get("content")
+        .as_str()
+        .filter(|_| is_exchange)
+        .map(str::to_string)
+    else {
+        return;
+    };
+    messages.truncate(n - 2);
+    with_user_note(messages, &text);
 }
 
 /// Narrow a request body's `tools` to only the gate-required tool and set `tool_choice: "required"`.

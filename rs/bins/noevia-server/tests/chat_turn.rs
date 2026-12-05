@@ -1825,3 +1825,110 @@ async fn a_lease_lost_while_the_client_stalls_its_upload_is_the_gates_503_at_onc
         "a turn reached Core"
     );
 }
+
+// ── noevia-rs#948: a tool call written as answer text, on a Core-relayed turn ─────────────────────────────
+
+/// A relayed turn's NDJSON: the gate's prefetched search, then answer text in `deltas`, then its end.
+fn prefetched_turn(deltas: &[&str]) -> String {
+    let mut lines = vec![
+        r#"{"type":"meta","model":"qa-model"}"#.to_owned(),
+        r#"{"type":"tool","index":0,"name":"qa_search","args":"{\"query\":\"latest Go\"}"}"#.to_owned(),
+        r#"{"type":"tool_result","index":0,"name":"qa_search","text":"QA result: https://go.dev/dl","public":true}"#
+            .to_owned(),
+    ];
+    for d in deltas {
+        // As every turn writes it: `type` first.
+        lines.push(format!(
+            r#"{{"type":"delta","text":{}}}"#,
+            serde_json::to_string(d).unwrap()
+        ));
+    }
+    lines.push(r#"{"type":"telemetry","phase":"complete","model":"qa-model"}"#.to_owned());
+    lines.push(r#"{"type":"done","model":"qa-model"}"#.to_owned());
+    lines.join("\n") + "\n"
+}
+
+/// The events of a front stream, parsed.
+fn events_of(stream: &str) -> Vec<serde_json::Value> {
+    stream
+        .split("\n\n")
+        .filter_map(|f| f.strip_prefix("data: "))
+        .map(|d| serde_json::from_str(d).unwrap())
+        .collect()
+}
+
+/// The sighting on Core's path (PB45 r3): after a prefetch, Core's answer round streams a call as text. The front
+/// is where that turn reaches the client, so the call is never sent (nor, the client saving what it reads, saved):
+/// the reply gets the plain "no final answer" note, and the turn ends as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_written_as_text_on_a_relayed_turn_never_reaches_the_client() {
+    let f = front().await;
+    *f.core.turn.lock().unwrap() = Turn::Script;
+    let ndjson = prefetched_turn(&[
+        "<tool",
+        "_call>\n<function=tavily_search>\n<parameter=query>\n",
+        "latest stable Go release\n</parameter>\n</function>\n</tool_call>",
+    ]);
+    for size in [0, 1, 7, 64] {
+        *f.core.script.lock().unwrap() = (chunked(&ndjson, size), false);
+        let (res, _c) = call(&f, "POST", "/api/chat", &[], TURN.to_vec(), true).await;
+        assert_eq!(res.status(), 200);
+        let got = tokio::time::timeout(Duration::from_secs(10), text(res))
+            .await
+            .unwrap();
+        assert!(
+            !got.contains("tool_call>") && !got.contains("<function="),
+            "chunks of {size}: {got}"
+        );
+        let events = events_of(&got);
+        let answer: String = events
+            .iter()
+            .filter(|e| e["type"] == "delta")
+            .map(|e| e["text"].as_str().unwrap())
+            .collect();
+        assert!(
+            answer.contains("did not write a final answer"),
+            "chunks of {size}: {answer:?}"
+        );
+        let types: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            types,
+            ["meta", "tool", "tool_result", "telemetry", "delta", "done"],
+            "chunks of {size}: the note goes out as the turn's `done` arrives, just before it"
+        );
+    }
+}
+
+/// Text before the call stays; only the call is cut. An answer that shows the markup inside code is relayed byte
+/// for byte (no false positive), and so is plain text with `<` and `[`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relayed_answer_keeps_its_text_and_code_blocks() {
+    let f = front().await;
+    *f.core.turn.lock().unwrap() = Turn::Script;
+    let cut = prefetched_turn(&[
+        "Checking the page.\n",
+        "<tool_call>\n<function=web_fetch>\n</function>\n</tool_call>",
+    ]);
+    *f.core.script.lock().unwrap() = (chunked(&cut, 7), false);
+    let (res, _c) = call(&f, "POST", "/api/chat", &[], TURN.to_vec(), true).await;
+    let got = text(res).await;
+    let answer: String = events_of(&got)
+        .iter()
+        .filter(|e| e["type"] == "delta")
+        .map(|e| e["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(answer, "Checking the page.\n");
+    let code = prefetched_turn(&[
+        "Format:\n```xml\n<tool_call>\n<function=web_fetch>\n",
+        "</function>\n</tool_call>\n```\nAnd `<tool_call>` inline; a < b, see [notes](https://go.dev).",
+    ]);
+    let want: String = code.lines().map(|l| format!("data: {l}\n\n")).collect();
+    for size in [0, 1, 7, 64] {
+        *f.core.script.lock().unwrap() = (chunked(&code, size), false);
+        let (res, _c) = call(&f, "POST", "/api/chat", &[], TURN.to_vec(), true).await;
+        let got = tokio::time::timeout(Duration::from_secs(10), text(res))
+            .await
+            .unwrap();
+        assert_eq!(got, want, "chunks of {size}");
+    }
+}
