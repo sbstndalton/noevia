@@ -658,7 +658,16 @@ mod tests {
         let user = "qa-976-public-user";
         begin(user);
         for name in ["tavily_search", "tavily_crawl", "read_project_file"] {
-            ran(user, name, if name == "read_project_file" { "noevia" } else { "tavily" }, false);
+            ran(
+                user,
+                name,
+                if name == "read_project_file" {
+                    "noevia"
+                } else {
+                    "tavily"
+                },
+                false,
+            );
         }
         let lines = [
             r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"{\"results\":[]}"}"#,
@@ -687,7 +696,8 @@ mod tests {
     /// noevia-rs#983 (privacy): public goes by where the tool ran, never by its name alone.
     #[tokio::test]
     async fn a_clashing_tool_name_of_another_server_is_not_marked_public() {
-        let line = r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"QA private note"}"#;
+        let line =
+            r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"QA private note"}"#;
         // A server the person added (a directory server), even one named like the curated one.
         let user = "qa-983-directory-user";
         begin(user);
@@ -729,7 +739,10 @@ mod tests {
         let bare = r#""tool_result""#;
         let out = relayed(&[result, bare], user).await;
         let out: Vec<&str> = out.lines().collect();
-        assert_eq!(out[0], format!("{}{}", &result[..result.len() - 1], r#","public":true}"#));
+        assert_eq!(
+            out[0],
+            format!("{}{}", &result[..result.len() - 1], r#","public":true}"#)
+        );
         assert_eq!(out[1], bare);
     }
 

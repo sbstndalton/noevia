@@ -394,7 +394,10 @@ mod tests {
 
     /// A long link of page `i`, with non-ASCII in its path.
     fn long_url(i: usize) -> String {
-        format!("https://qa.example/{i}/caf\u{e9}-\u{6f22}\u{5b57}/{}", "q".repeat(500))
+        format!(
+            "https://qa.example/{i}/caf\u{e9}-\u{6f22}\u{5b57}/{}",
+            "q".repeat(500)
+        )
     }
 
     /// noevia-rs#983 F2: a link is never cut, whatever its length.
@@ -410,7 +413,10 @@ mod tests {
                 )
             })
             .collect();
-        let raw = format!(r#"{{"query":"qa synthetic","results":[{}]}}"#, pages.join(","));
+        let raw = format!(
+            r#"{{"query":"qa synthetic","results":[{}]}}"#,
+            pages.join(",")
+        );
         let out = fit(&raw, PER_RESULT);
         assert!(wtf16::len(&out) <= PER_RESULT);
         let v = wtf16::parse(&out).expect("valid JSON");
@@ -423,10 +429,7 @@ mod tests {
         let links: Vec<&&str> = all.iter().filter(|s| s.starts_with("https://")).collect();
         assert!(!links.is_empty(), "{out}");
         for s in links {
-            assert!(
-                (0..200).any(|i| **s == long_url(i)),
-                "a cut link: {s}"
-            );
+            assert!((0..200).any(|i| **s == long_url(i)), "a cut link: {s}");
         }
         // A link too long for the allowance goes whole: the entry, never a part of it.
         let one = format!(r#"{{"results":[{{"url":"{}"}}]}}"#, long_url(1));
@@ -439,7 +442,12 @@ mod tests {
     /// noevia-rs#983 F3: multi-byte text and astral-plane emoji at every cut point stay valid JSON within the allowance.
     #[test]
     fn unicode_at_the_cut_stays_valid_json_within_the_allowance() {
-        for filler in ["\u{e9}", "\u{6f22}", "\u{1F600}", "a\u{1F468}\u{200D}\u{1F469}"] {
+        for filler in [
+            "\u{e9}",
+            "\u{6f22}",
+            "\u{1F600}",
+            "a\u{1F468}\u{200D}\u{1F469}",
+        ] {
             for shift in 0..4 {
                 // The snippet's 299th/300th units land on each part of a multi-unit character in turn.
                 let snippet = format!("{}{}", "x".repeat(296 + shift), filler.repeat(400));
@@ -451,7 +459,10 @@ mod tests {
                         )
                     })
                     .collect();
-                let raw = format!(r#"{{"query":"qa {filler}","answer":"{snippet}","results":[{}]}}"#, pages.join(","));
+                let raw = format!(
+                    r#"{{"query":"qa {filler}","answer":"{snippet}","results":[{}]}}"#,
+                    pages.join(",")
+                );
                 for max in [PER_RESULT, FLOOR, 150] {
                     let out = fit(&raw, max);
                     assert!(wtf16::len(&out) <= max, "{filler} {shift} {max}");
@@ -482,10 +493,15 @@ mod tests {
     /// noevia-rs#983 F4: a result that is one JSON string stays one JSON string, as long as fits; a link goes whole.
     #[test]
     fn a_bare_json_string_stays_a_json_string() {
-        let raw = wtf16::stringify(&JValue::Str(format!("QA \"quoted\"\n{}", "z".repeat(9000)))).unwrap();
+        let raw =
+            wtf16::stringify(&JValue::Str(format!("QA \"quoted\"\n{}", "z".repeat(9000)))).unwrap();
         let out = fit(&raw, PER_RESULT);
         assert!(wtf16::len(&out) <= PER_RESULT);
-        assert!(wtf16::len(&out) > PER_RESULT - 10, "as long as fits: {}", out.len());
+        assert!(
+            wtf16::len(&out) > PER_RESULT - 10,
+            "as long as fits: {}",
+            out.len()
+        );
         let JValue::Str(s) = wtf16::parse(&out).expect("valid JSON") else {
             panic!("a string: {out}")
         };
