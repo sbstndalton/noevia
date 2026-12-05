@@ -455,7 +455,7 @@ class LLMClient:
                     break  # last attempt: no point sleeping before raising
                 wait = self.retry_backoff_s * (2**attempt)
                 log.warning("%s attempt %d failed (%s); retrying in %.1fs", describe, attempt + 1, exc, wait)
-                time.sleep(wait)
+                self._sleep(wait)
         raise LLMError(f"{describe} failed after {self.max_retries} attempts: {last_exc}") from last_exc
 
     # ---------------- chat ----------------
@@ -529,12 +529,16 @@ class LLMClient:
                     break
                 wait = self.retry_backoff_s * (2**attempt)
                 log.warning("chat attempt %d failed (%s); retrying in %.1fs", attempt + 1, type(exc).__name__, wait)
-                time.sleep(wait)
+                self._sleep(wait)
             except LLMError:
                 raise
             except Exception as exc:  # noqa: BLE001 - transport/parse failure after the answer began
                 raise LLMError(f"chat failed: {type(exc).__name__}") from exc
         raise LLMError(f"chat failed after {self.max_retries} attempts: {last_exc}") from last_exc
+
+    def _sleep(self, seconds: float) -> None:
+        """The retry backoff: one seam per client, so a test records only this client's waits (#3150)."""
+        time.sleep(seconds)
 
     def chat_stream(self, messages, emit, temperature=0.7, alive=None, max_tokens=None):
         """Stream real provider output once; retain log markers only for capture. `alive`, when given,
@@ -576,7 +580,7 @@ class LLMClient:
                     raise
                 wait = self.retry_backoff_s * (2**attempt)
                 log.warning("chat stream attempt %d failed (%s); retrying in %.1fs", attempt + 1, type(exc).__name__, wait)
-                time.sleep(wait)
+                self._sleep(wait)
 
     def _request_tokens(self, answer_cap: int) -> int:
         """#164: the max_tokens sent to the model server: the visible-answer cap plus the reasoning allowance."""
@@ -670,7 +674,8 @@ class LLMClient:
                             if emit is None and limit is None:
                                 continue
                             # One visible-text computation per delta, shared by the cap and the deltas sent.
-                            shown = strip_reasoning(content, final=False)
+                            # services#166: lstrip, as the saved answer is stripped: joined deltas must be a prefix of it.
+                            shown = strip_reasoning(content, final=False).lstrip()
                             if limit is not None and len(shown.strip()) > limit + MARKER_SLACK_CHARS:
                                 completed, capped = True, True
                                 break  # leaving the block closes the stream; the cut is made below
