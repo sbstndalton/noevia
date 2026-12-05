@@ -6,7 +6,8 @@
 //! [`TurnRecord::assistant_entry`] is the reply the client would have saved (unfinished tool calls
 //! stopped, applied writes kept with a "changes saved" note, the language-neutral `Stopped`
 //! placeholder when nothing is left); [`TurnRecord::partial_entry`] is the same reply marked
-//! `interrupted`, keeping the thinking when no answer was written yet. [`bounded`] keeps the
+//! `interrupted`, keeping the thinking when no answer was written yet, and
+//! [`TurnRecord::stopped_entry`] the same marked `stopped` (an explicit Stop). [`bounded`] keeps the
 //! newest [`PARTIAL_CAP_UNITS`] of `content` and `reasoning` and stamps `savedAt`; [`partial_file`]
 //! is what a finished reply the transcript did not take leaves in `chat-partials/<sha>.json`.
 //!
@@ -511,6 +512,18 @@ impl TurnRecord {
     /// left (`partialEntry()`, #1507). Unlike [`TurnRecord::assistant_entry`] it keeps the thinking
     /// when no answer was written; a failed reply, or one with nothing at all, is `None`.
     pub fn partial_entry(&self) -> Option<JValue> {
+        self.cut_short("interrupted")
+    }
+
+    /// The same reply so far marked `stopped` instead (noevia-rs#974), for a kept turn ended by an explicit Stop
+    /// (`POST /api/chat/stop`): the web client's own stopped reply (web `chat-streams.ts` `stopChatStream`, #1784),
+    /// which reads "You stopped this reply", not "interrupted before it finished".
+    pub fn stopped_entry(&self) -> Option<JValue> {
+        self.cut_short("stopped")
+    }
+
+    /// The reply so far (see [`TurnRecord::partial_entry`]) with `mark: true` last.
+    fn cut_short(&self, mark: &str) -> Option<JValue> {
         if self.failed {
             return None;
         }
@@ -549,7 +562,7 @@ impl TurnRecord {
         let JValue::Obj(mut entry) = entry_value else {
             return None;
         };
-        wtf16::set(&mut entry, "interrupted", true.into());
+        wtf16::set(&mut entry, mark, true.into());
         Some(JValue::Obj(entry))
     }
 }
