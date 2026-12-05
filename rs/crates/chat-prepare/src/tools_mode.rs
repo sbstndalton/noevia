@@ -126,7 +126,13 @@ const NEXTCLOUD_APPS: [(&str, &str); 5] = [
 ];
 const FILES_WORDS: &str = r"files?|folders?|director(?:y|ies)|documents?|docs";
 const WIKIPEDIA: &str = r"\bwikipedia\b";
-const DIARY: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|diary|journal|yesterday\s+i|last\s+(?:week|month)\s+i)\b";
+/// noevia-rs#920: also writing the user did at a time ("what did I write yesterday?", "what I wrote last week"),
+/// which only a Diary holds.
+const DIARY: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|diary|journal|yesterday\s+i|last\s+(?:week|month)\s+i|(?:did\s+i\s+write|what\s+i\s+wrote)\s+(?:yesterday|today|this\s+morning|last\s+(?:night|week|month)|most\s+recently|recently|on\s+\w+day))\b";
+/// The part of [`DIARY`] that says the Diary is the user's own (noevia-rs#933): a request for new
+/// writing keeps the Diary only with one of these.
+const DIARY_MINE: &str =
+    r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|yesterday\s+i|last\s+(?:week|month)\s+i)\b";
 
 /// The JS sources as written here, by the name of the constant in tools-mode.cjs (`WEB_RE` joined
 /// as `new RegExp` joins it), for the recording's check against the pinned module;
@@ -170,6 +176,7 @@ struct Patterns {
     files_possessive: Regex,
     wikipedia: Regex,
     diary: Regex,
+    diary_mine: Regex,
 }
 
 /// A JS source compiled as [`js_regex`] translates it.
@@ -194,6 +201,7 @@ fn patterns() -> Option<&'static Patterns> {
             files_possessive: compile(&possessive(FILES_WORDS))?,
             wikipedia: compile(WIKIPEDIA)?,
             diary: compile(DIARY)?,
+            diary_mine: compile(DIARY_MINE)?,
         })
     })
     .as_ref()
@@ -273,7 +281,12 @@ pub fn automatic_boxes_for(message: &str) -> Vec<&'static str> {
     if (named && (!app || p.files_bare.is_match(&lower))) || p.files_possessive.is_match(&lower) {
         out.push("nextcloud-files");
     }
-    if p.diary.is_match(&lower) {
+    // noevia-rs#933: "write a story about a lighthouse keeper (Diary)" names the Diary only as a tag or
+    // a topic; a request for new writing keeps the Diary only when it says the Diary is the user's own.
+    if p.diary.is_match(&lower)
+        && (p.diary_mine.is_match(&lower)
+            || !tool_gate::intent::creative_request(&text.encode_utf16().collect::<Vec<_>>()))
+    {
         out.push("diary");
     }
     if p.wikipedia.is_match(&lower) {
@@ -498,6 +511,27 @@ mod tests {
         let latest_diary = automatic_boxes_for("What is the latest in my diary?");
         assert!(latest_diary.contains(&"diary"));
         assert!(!latest_diary.contains(&"web-search"));
+    }
+
+    #[test]
+    fn a_request_for_new_writing_does_not_add_the_diary_933() {
+        for m in [
+            "QA pb43 r5: write a 400-word story about a lighthouse keeper (Diary)",
+            "write a poem about keeping a journal",
+            "QA pb42 r5: write a 200-word note about Diary",
+        ] {
+            assert!(!automatic_boxes_for(m).contains(&"diary"), "{m}");
+        }
+        for m in [
+            "What did I write in my diary most recently?",
+            "write a poem about what I wrote in my diary",
+            "add to my diary that I watered the plant",
+            "show my journal",
+            "diary",
+            "what did I write yesterday?",
+        ] {
+            assert!(automatic_boxes_for(m).contains(&"diary"), "{m}");
+        }
     }
 
     #[test]
