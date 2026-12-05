@@ -235,10 +235,12 @@ fn call_tag(t: &str, named: bool) -> Shape {
             _ => Shape::No,
         };
     }
-    let spaced = rest.trim_start_matches([' ', '\t']);
-    if !named || spaced.len() == rest.len() {
+    // Blanks are read up to one past the window, as `blanks()` does, so a long run is decided at once.
+    let gap = blanks(rest.as_bytes());
+    if !named || gap == 0 || gap > MAX_DELIMITER {
         return Shape::No;
     }
+    let spaced = rest.get(gap..).unwrap_or_default();
     if spaced.starts_with("name=") {
         Shape::Whole(0)
     } else if "name=".starts_with(spaced) {
@@ -295,8 +297,9 @@ fn blanks(b: &[u8]) -> usize {
 }
 
 /// Whether what follows a template marker makes it a call: yes, unless prose clearly follows it (module
-/// docs). Punctuation right after the marker, or blanks and then a word that is not `name(`, is prose;
-/// anything else (a name, `[`, `{`, `<`, a newline, more blanks than prose puts there) is a call.
+/// docs). Punctuation right after the marker, or blanks and then a word followed by a blank or punctuation,
+/// is prose; anything else (a name, `[`, `{`, `<`, a newline, more blanks than prose puts there, or blanks
+/// and then `name(` or a name ended by a newline, `[`, `{` or `<`) is a call.
 fn after_marker(body: &str) -> Shape {
     let b = body.as_bytes();
     let n = blanks(b);
@@ -315,7 +318,36 @@ fn after_marker(body: &str) -> Shape {
     if n == 0 || !c.is_ascii_alphanumeric() {
         return Shape::Whole(0);
     }
-    fn_call(body.get(n..).unwrap_or_default())
+    spaced_name(body.get(n..).unwrap_or_default())
+}
+
+/// A name after a marker and blanks: a call when `(` follows it, or when a newline, `[`, `{` or `<` ends it
+/// (`<tool_call> lookup\n<arg_key>`), but not a closing `</`; prose when a blank or punctuation does. Read through a window of
+/// [`MAX_DELIMITER`] bytes.
+fn spaced_name(t: &str) -> Shape {
+    let b = t.as_bytes();
+    let len = b
+        .iter()
+        .take(MAX_DELIMITER + 1)
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-' | b':'))
+        .count();
+    let word_end = len
+        .checked_sub(1)
+        .and_then(|k| b.get(k))
+        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
+    match b.get(len) {
+        _ if len > MAX_DELIMITER => Shape::No,
+        Some(b'(') => Shape::Whole(0),
+        Some(b'\n' | b'\r' | b'[' | b'{') if word_end => Shape::Whole(0),
+        // A tag that opens (`<arg_key>`), not one that closes (`tag</b>` in prose).
+        Some(b'<') if word_end => match b.get(len + 1) {
+            None => Shape::Open,
+            Some(b'/') => Shape::No,
+            Some(_) => Shape::Whole(0),
+        },
+        Some(_) => Shape::No,
+        None => Shape::Open,
+    }
 }
 
 /// A bare call tag (`<tag=x…`) at `rest`, when it counts as one: at the start of a line, or closed by its `>`
@@ -441,12 +473,26 @@ struct Scanner {
     fence: Option<(u8, usize)>,
     /// The open inline code span's backtick count.
     inline: Option<usize>,
+    /// A backtick or tilde run longer than [`MAX_DELIMITER`] that reached the end of a piece: its character,
+    /// the length counted so far, and whether it stands on a fence line. The next piece goes on counting it,
+    /// so a split run reads the same as the whole run without being held.
+    carry: Option<(u8, usize, bool)>,
 }
 
 impl Scanner {
     /// Scans `text` from where the last scan stopped (all of it was plain or held there).
     fn run(&mut self, text: &str, markers: &[String], end: bool) -> Stop {
         let b = text.as_bytes();
+        if let Some((f, counted, fence_line)) = self.carry {
+            let more = b.iter().skip(self.pos).take_while(|x| **x == f).count();
+            self.pos += more;
+            if self.pos == b.len() && !end {
+                self.carry = Some((f, counted + more, fence_line));
+                return Stop::End;
+            }
+            self.carry = None;
+            self.close_run(b, f, counted + more, fence_line);
+        }
         while let Some(&c) = b.get(self.pos) {
             let i = self.pos;
             if !self.mid_line {
@@ -457,24 +503,18 @@ impl Scanner {
                 }
                 if let Some(&f) = b.get(j).filter(|f| **f == b'`' || **f == b'~') {
                     let run = b.iter().skip(j).take_while(|x| **x == f).count();
-                    // A run longer than any fence is decided now, so the hold stays bounded.
-                    if j + run == b.len() && !end && run <= MAX_DELIMITER {
-                        return Stop::Hold(i);
+                    if j + run == b.len() && !end {
+                        if run <= MAX_DELIMITER {
+                            return Stop::Hold(i);
+                        }
+                        // Longer than the window: let it out and go on counting it in the next piece.
+                        self.carry = Some((f, run, true));
+                        self.pos = b.len();
+                        return Stop::End;
                     }
                     if run >= 3 {
-                        match self.fence {
-                            None if self.inline.is_none() => self.fence = Some((f, run)),
-                            Some((open, len)) if open == f && run >= len => self.fence = None,
-                            _ => {}
-                        }
-                        let line_end = b
-                            .iter()
-                            .skip(j)
-                            .position(|x| *x == b'\n')
-                            .map_or(b.len(), |p| j + p);
-                        self.pos = line_end;
-                        self.mid_line = true;
-                        self.line_text = true;
+                        self.pos = j + run;
+                        self.close_run(b, f, run, true);
                         continue;
                     }
                 }
@@ -498,16 +538,16 @@ impl Scanner {
             }
             if c == b'`' {
                 let run = b.iter().skip(i).take_while(|x| **x == b'`').count();
-                if i + run == b.len() && !end && run <= MAX_DELIMITER {
-                    return Stop::Hold(i);
-                }
-                match self.inline {
-                    None => self.inline = Some(run),
-                    Some(open) if open == run => self.inline = None,
-                    _ => {}
+                if i + run == b.len() && !end {
+                    if run <= MAX_DELIMITER {
+                        return Stop::Hold(i);
+                    }
+                    self.carry = Some((b'`', run, false));
+                    self.pos = b.len();
+                    return Stop::End;
                 }
                 self.pos += run;
-                self.line_text = true;
+                self.close_run(b, b'`', run, false);
                 continue;
             }
             if self.inline.is_none() && (c == b'<' || c == b'[') {
@@ -524,6 +564,33 @@ impl Scanner {
             self.pos += 1;
         }
         Stop::End
+    }
+
+    /// Applies a whole backtick or tilde run of `run` characters `f` that ends at `self.pos`: on a fence line
+    /// it opens or closes a fence and the scan skips the rest of that line; elsewhere it opens or closes an
+    /// inline code span.
+    fn close_run(&mut self, b: &[u8], f: u8, run: usize, fence_line: bool) {
+        if fence_line {
+            match self.fence {
+                None if self.inline.is_none() => self.fence = Some((f, run)),
+                Some((open, len)) if open == f && run >= len => self.fence = None,
+                _ => {}
+            }
+            let from = self.pos;
+            self.pos = b
+                .iter()
+                .skip(from)
+                .position(|x| *x == b'\n')
+                .map_or(b.len(), |p| from + p);
+        } else {
+            match self.inline {
+                None => self.inline = Some(run),
+                Some(open) if open == run => self.inline = None,
+                _ => {}
+            }
+        }
+        self.mid_line = true;
+        self.line_text = true;
     }
 }
 
@@ -910,6 +977,10 @@ mod tests {
             (format!("x <b>{}", " ".repeat(mb)), false),
             (format!("x {}", "`".repeat(mb)), false),
             (format!("\n{}", "`".repeat(mb)), false),
+            // r2: a delimiter, then a call-tag name and a long run of blanks.
+            (format!("x <b><a{}", " ".repeat(mb)), false),
+            (format!("x <b><a{}", "\t".repeat(mb)), false),
+            (format!("x [A]<a{}", " ".repeat(mb)), false),
         ];
         for (text, cut) in cases {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -944,5 +1015,59 @@ mod tests {
         assert_eq!(g.push(" b"), " b");
         assert_eq!(g.finish(), "");
         assert!(!g.cut());
+    }
+
+    /// noevia-rs#986 r2 item 2: a backtick run longer than the window reads the same at every split, so a
+    /// long closing fence split across pieces still closes the fence and a call after it is cut.
+    #[test]
+    fn a_long_fence_split_across_pieces_reads_as_whole() {
+        let m = &["<tool_call>"];
+        let fence = "`".repeat(70);
+        let text =
+            format!("{fence}\ncode\n{fence}\n<tool_call>\n{{\"name\":\"x\",\"arguments\":{{}}}}");
+        let want = format!("{fence}\ncode\n{fence}\n");
+        assert!(has_call(&text, &["<tool_call>".to_owned()]));
+        at_every_split(m, &text, &want, true);
+        // A shorter closing run does not close it, at any split.
+        let short = format!("{fence}\ncode\n{}\n<tool_call>\n{{}}", "`".repeat(66));
+        at_every_split(m, &short, &short, false);
+        // An inline span of 70 backticks, closed by 70, then a call; and one left open by 66.
+        let span = format!("x {fence}<tool_call>a{fence} <tool_call>\n{{}}");
+        at_every_split(m, &span, &format!("x {fence}<tool_call>a{fence} "), true);
+        let open = format!("x {fence}a{} <tool_call>\n{{}}", "`".repeat(66));
+        at_every_split(m, &open, &open, false);
+    }
+
+    /// noevia-rs#986 r2 item 3: a marker, a blank, then a name ended by a newline or another tag is a call;
+    /// a marker, a blank and ordinary words is still prose.
+    #[test]
+    fn a_marker_a_blank_and_a_name_is_cut() {
+        at_every_split(
+            &["<tool_call>"],
+            "Sure.<tool_call> lookup\n<arg_key>city</arg_key>\n<arg_value>Paris</arg_value>\n</tool_call>",
+            "Sure.",
+            true,
+        );
+        at_every_split(
+            &["[TOOL_CALLS]"],
+            "Sure.[TOOL_CALLS] lookup[ARGS]{\"city\": \"Paris\"}",
+            "Sure.",
+            true,
+        );
+        at_every_split(
+            &["<tool_call>"],
+            "Sure.<tool_call> lookup<arg_key>c</arg_key>",
+            "Sure.",
+            true,
+        );
+        for prose in [
+            "The <tool_call> tag wraps each call.",
+            "Use <tool_call> tags.\nThen stop.",
+            "Write <tool_call> first, then the JSON.",
+            "[TOOL_CALLS] goes first.",
+            "A <tool_call> marker: see below.",
+        ] {
+            at_every_split(&["<tool_call>", "[TOOL_CALLS]"], prose, prose, false);
+        }
     }
 }
