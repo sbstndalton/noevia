@@ -519,14 +519,16 @@ async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first(
     // Wait for the prompt, then attach fresh: the url first, then the whole buffer as a replay.
     let ev = events_path("claude", &login);
     let deadline = Instant::now() + Duration::from_secs(15);
-    let first = loop {
+    loop {
         let (status, text) = sse(addr, &ev, MEMBER, "", "code here if prompted > ", 2).await;
         assert_eq!(status, 200);
         if text.contains("code here if prompted > ") {
-            break text;
+            break;
         }
         assert!(Instant::now() < deadline);
-    };
+    }
+    // That attach may have started before any output; attach afresh now that the url is out.
+    let (_, first) = sse(addr, &ev, MEMBER, "", "code here if prompted > ", 5).await;
     assert!(first
         .to_ascii_lowercase()
         .contains("content-type: text/event-stream"));
