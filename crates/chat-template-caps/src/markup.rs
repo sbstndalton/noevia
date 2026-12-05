@@ -14,17 +14,23 @@
 //!   `[NAME]`) whose body opens a named call (`<tag=…>`, `<tag name=…>`, or a JSON object with `"name"`
 //!   and `"arguments"`/`"parameters"`), or a bare `<tag=name>` call tag.
 //!
-//! Either way a call has its shape: a template marker counts only when a call follows it (a call tag, a JSON
-//! object or list, or `name(`), so prose that names the marker ("the `<tool_call>` tag wraps…") is no call;
-//! and a bare call tag counts only at the start of a line or when its `>` closes it on that line, so prose or
-//! maths like `a<b=c` is none.
+//! A template marker is a call unless prose clearly follows it: punctuation right after it, or blanks and
+//! then a word that is not `name(`. So prose that names the marker ("the `<tool_call>` tag wraps…") is no
+//! call, while what templates write after one (a name, `[`, `{`, a call tag, a newline, another marker) is.
+//! Templates write too many shapes after a marker (`name\n<arg_key>`, `name[ARGS]`, `[name(…)]`,
+//! `functions.name:0`, another marker) to list the call shapes; the prose shapes are few. A delimiter
+//! followed straight by a marker counts from the delimiter. A bare call tag counts only at the start of a
+//! line or when its `>` closes it on that line with no blank inside, so prose or maths like `a<b=c` or
+//! `if a<b=c and c>d` is none.
 //!
 //! Code is never a call: text inside a fenced block (```` ``` ```` or `~~~`) or an inline code span is
 //! left alone, so an answer that shows the markup in code keeps it.
 //!
 //! [`Guard`] applies this to a streamed answer: text goes out as it comes, except a tail that could still
 //! become a call (held until the next piece decides it); from the first call on, nothing more of that
-//! answer goes out. The input is untrusted; nothing here panics, recurses or allocates per byte.
+//! answer goes out. The input is untrusted; nothing here panics, recurses or allocates per byte, and every
+//! shape is read through a fixed window (at most 512 bytes), so nothing is held past it and the
+//! work for each piece is bounded by the piece plus that window.
 
 use crate::{tokens, Tok};
 
@@ -210,6 +216,9 @@ fn call_tag(t: &str, named: bool) -> Shape {
         if !(c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || c == b':') {
             break;
         }
+        if n >= MAX_DELIMITER {
+            return Shape::No;
+        }
         n += 1;
     }
     if n == 1 {
@@ -256,7 +265,7 @@ fn json_call(t: &str) -> Shape {
     }
 }
 
-/// `name(`: a call written as a function call.
+/// `name(`: a call written as a function call (a name of at most [`MAX_DELIMITER`] bytes).
 fn fn_call(t: &str) -> Shape {
     let b = t.as_bytes();
     if !b
@@ -267,33 +276,50 @@ fn fn_call(t: &str) -> Shape {
     }
     match b
         .iter()
+        .take(MAX_DELIMITER + 1)
         .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')))
     {
-        None => Shape::Open,
         Some(b'(') => Shape::Whole(0),
         Some(_) => Shape::No,
+        None if b.len() > MAX_DELIMITER => Shape::No,
+        None => Shape::Open,
     }
 }
 
-/// What follows a template marker, when it is a call: a call tag, a JSON object (or a list of them), or `name(`.
+/// The count of leading spaces and tabs in `b`, read up to one past [`MAX_DELIMITER`].
+fn blanks(b: &[u8]) -> usize {
+    b.iter()
+        .take(MAX_DELIMITER + 1)
+        .take_while(|c| matches!(c, b' ' | b'\t'))
+        .count()
+}
+
+/// Whether what follows a template marker makes it a call: yes, unless prose clearly follows it (module
+/// docs). Punctuation right after the marker, or blanks and then a word that is not `name(`, is prose;
+/// anything else (a name, `[`, `{`, `<`, a newline, more blanks than prose puts there) is a call.
 fn after_marker(body: &str) -> Shape {
-    let body = body.trim_start();
-    if body.is_empty() {
-        return Shape::Open;
+    let b = body.as_bytes();
+    let n = blanks(b);
+    if n > MAX_DELIMITER {
+        return Shape::Whole(0);
     }
-    let listed = match body.strip_prefix('[') {
-        Some(rest) if rest.trim_start().is_empty() => Shape::Open,
-        Some(rest) => json_call(rest.trim_start()),
-        None => Shape::No,
+    let Some(&c) = b.get(n) else {
+        return Shape::Open;
     };
-    call_tag(body, true)
-        .max_with(json_call(body))
-        .max_with(listed)
-        .max_with(fn_call(body))
+    if matches!(
+        c,
+        b'.' | b',' | b';' | b':' | b')' | b']' | b'!' | b'?' | b'"' | b'\''
+    ) {
+        return Shape::No;
+    }
+    if n == 0 || !c.is_ascii_alphanumeric() {
+        return Shape::Whole(0);
+    }
+    fn_call(body.get(n..).unwrap_or_default())
 }
 
 /// A bare call tag (`<tag=x…`) at `rest`, when it counts as one: at the start of a line, or closed by its `>`
-/// on that line (so `a<b=c` in prose is none).
+/// on that line with no blank inside (so `a<b=c` or `if a<b=c and c>d` in prose is none).
 fn bare_call(rest: &str, line_start: bool) -> Shape {
     match call_tag(rest, false) {
         Shape::Whole(_) if line_start => Shape::Whole(0),
@@ -301,7 +327,7 @@ fn bare_call(rest: &str, line_start: bool) -> Shape {
             for &c in rest.as_bytes().iter().skip(1).take(BARE_TAG_WINDOW) {
                 match c {
                     b'>' => return Shape::Whole(0),
-                    b'\n' | b'<' => return Shape::No,
+                    b'\n' | b'<' | b' ' | b'\t' => return Shape::No,
                     _ => {}
                 }
             }
@@ -337,14 +363,37 @@ fn call_at(rest: &str, markers: &[String], end: bool, line_start: bool) -> Shape
     }
     match delimiter(rest) {
         Shape::Whole(n) => {
-            let body = rest.get(n..).unwrap_or_default().trim_start();
-            if body.is_empty() {
-                open = true;
-            } else {
-                match call_tag(body, true).max_with(json_call(body)) {
+            let after = rest.get(n..).unwrap_or_default();
+            // Straight followed by a template marker that opens a call (`<|calls_begin|><|call_begin|>…`):
+            // the call starts at the outer delimiter.
+            for m in markers {
+                let shape = match after.strip_prefix(m.as_str()) {
+                    Some(body) => after_marker(body),
+                    None if m.starts_with(after) => Shape::Open,
+                    None => Shape::No,
+                };
+                match shape {
                     Shape::Whole(_) => return Shape::Whole(0),
                     Shape::Open => open = true,
                     Shape::No => {}
+                }
+            }
+            // More blanks than a template writes after a delimiter: no call opens here.
+            let space = after
+                .bytes()
+                .take(MAX_DELIMITER + 1)
+                .take_while(u8::is_ascii_whitespace)
+                .count();
+            let body = after.get(space..).unwrap_or_default();
+            if space <= MAX_DELIMITER {
+                if body.is_empty() {
+                    open = true;
+                } else {
+                    match call_tag(body, true).max_with(json_call(body)) {
+                        Shape::Whole(_) => return Shape::Whole(0),
+                        Shape::Open => open = true,
+                        Shape::No => {}
+                    }
                 }
             }
         }
@@ -408,7 +457,8 @@ impl Scanner {
                 }
                 if let Some(&f) = b.get(j).filter(|f| **f == b'`' || **f == b'~') {
                     let run = b.iter().skip(j).take_while(|x| **x == f).count();
-                    if j + run == b.len() && !end {
+                    // A run longer than any fence is decided now, so the hold stays bounded.
+                    if j + run == b.len() && !end && run <= MAX_DELIMITER {
                         return Stop::Hold(i);
                     }
                     if run >= 3 {
@@ -448,7 +498,7 @@ impl Scanner {
             }
             if c == b'`' {
                 let run = b.iter().skip(i).take_while(|x| **x == b'`').count();
-                if i + run == b.len() && !end {
+                if i + run == b.len() && !end && run <= MAX_DELIMITER {
                     return Stop::Hold(i);
                 }
                 match self.inline {
@@ -537,6 +587,20 @@ impl Guard {
         if self.cut {
             self.text.truncate(upto);
         }
+        out
+    }
+
+    /// Lets out what is held now, for a line the check does not read to go out after it in order (noevia-rs#981).
+    /// The scan still goes on from where the held text starts, so a call shape that text began counts when
+    /// later text completes it, and then nothing more goes out. What lay between the two pieces is not
+    /// read, so the shape is joined across it: a call is cut, never let out, at the cost of a rare cut of
+    /// prose split around such a line.
+    pub fn release(&mut self) -> String {
+        if self.cut {
+            return String::new();
+        }
+        let out = self.text.get(self.shown..).unwrap_or_default().to_owned();
+        self.shown = self.text.len();
         out
     }
 
@@ -688,6 +752,15 @@ mod tests {
             let refs: Vec<&str> = pieces.iter().map(String::as_str).collect();
             assert_eq!(through(m, &refs), (prose.to_owned(), false), "{prose}");
         }
+        // r1: at every split too, and before a delimiter that is followed by a marker named in prose.
+        for prose in [
+            "The <tool_call> tag wraps each call.",
+            "Use <tool_call>, then the JSON.",
+            "See <b><tool_call> tag</b> here.",
+            "a <tool_call> tag",
+        ] {
+            at_every_split(m, prose, prose, false);
+        }
         assert_eq!(
             through(
                 m,
@@ -729,5 +802,147 @@ mod tests {
             through(&[], &["Checking <function=web", "_fetch> now"]),
             ("Checking ".to_owned(), true)
         );
+    }
+
+    /// `text` streamed in two pieces at every split point, and in equal pieces of every size, always gives
+    /// `want` and the cut.
+    fn at_every_split(markers: &[&str], text: &str, want: &str, cut: bool) {
+        for k in (0..=text.len()).filter(|k| text.is_char_boundary(*k)) {
+            assert_eq!(
+                through(markers, &[&text[..k], &text[k..]]),
+                (want.to_owned(), cut),
+                "split at {k}: {text:?}"
+            );
+        }
+        for size in 1..=text.len() {
+            let mut pieces = Vec::new();
+            let mut i = 0;
+            while i < text.len() {
+                let mut j = (i + size).min(text.len());
+                while !text.is_char_boundary(j) {
+                    j += 1;
+                }
+                pieces.push(&text[i..j]);
+                i = j;
+            }
+            assert_eq!(
+                through(markers, &pieces),
+                (want.to_owned(), cut),
+                "pieces of {size}: {text:?}"
+            );
+        }
+    }
+
+    /// noevia-rs#981 r1: a marker, a bare name, then argument tags is a call.
+    #[test]
+    fn a_marker_then_a_name_and_arg_tags_is_cut() {
+        at_every_split(
+            &["<tool_call>"],
+            "Sure.\n<tool_call>lookup\n<arg_key>city</arg_key>\n<arg_value>Paris</arg_value>\n</tool_call>",
+            "Sure.\n",
+            true,
+        );
+    }
+
+    /// noevia-rs#981 r1: a marker, a name, then a bracket tag and JSON arguments is a call.
+    #[test]
+    fn a_marker_then_a_name_and_bracket_args_is_cut() {
+        at_every_split(
+            &["[TOOL_CALLS]"],
+            "Sure.[TOOL_CALLS]lookup[ARGS]{\"city\": \"Paris\"}",
+            "Sure.",
+            true,
+        );
+    }
+
+    /// noevia-rs#981 r1: a marker straight followed by another marker is a call.
+    #[test]
+    fn a_marker_then_another_marker_is_cut() {
+        at_every_split(
+            &["<|calls_begin|>", "<|call_begin|>"],
+            "Sure.<|calls_begin|><|call_begin|>functions.lookup:0<|call_args|>{\"city\": \"Paris\"}<|call_end|><|calls_end|>",
+            "Sure.",
+            true,
+        );
+    }
+
+    /// noevia-rs#981 r1: a marker, then a list of calls written as functions, is a call.
+    #[test]
+    fn a_marker_then_a_list_of_function_calls_is_cut() {
+        at_every_split(
+            &["<|call_start|>"],
+            "Sure.<|call_start|>[lookup(city=\"Paris\")]<|call_end|>",
+            "Sure.",
+            true,
+        );
+    }
+
+    /// noevia-rs#981 r1: fullwidth-bar markers (U+FF5C, U+2581), where only the inner one is the template's
+    /// marker: the call starts at the outer delimiter.
+    #[test]
+    fn fullwidth_bar_markers_are_cut() {
+        let inner = "<\u{ff5c}call\u{2581}begin\u{ff5c}>";
+        let text = format!(
+            "Sure.<\u{ff5c}calls\u{2581}begin\u{ff5c}>{inner}function<\u{ff5c}call\u{2581}sep\u{ff5c}>lookup\n```json\n{{\"city\": \"Paris\"}}\n```<\u{ff5c}call\u{2581}end\u{ff5c}>"
+        );
+        at_every_split(&[inner], &text, "Sure.", true);
+    }
+
+    /// noevia-rs#981 r1 item 2: a `>` later on the line does not close a bare tag with a blank inside it.
+    #[test]
+    fn a_bare_tag_with_a_blank_before_its_close_is_no_call() {
+        let prose = "if a<b=c and c>d then";
+        at_every_split(&[], prose, prose, false);
+        assert!(!has_call(prose, &[]));
+        at_every_split(&[], "ok <fn=x> done", "ok ", true);
+        at_every_split(&[], "ok\n<function=x\n", "ok\n", true);
+    }
+
+    /// noevia-rs#981 r1 item 3: a long run after an open shape is decided within a fixed window, so 1 MB of
+    /// it streams in well under a second (it used to take minutes: every piece re-read the whole run).
+    #[test]
+    fn a_long_run_after_an_open_shape_is_decided_quickly() {
+        let mb = 1 << 20;
+        let cases: Vec<(String, bool)> = vec![
+            (format!("<tool_call>{}", " ".repeat(mb)), true),
+            (format!("x <tool_call> {}", "a".repeat(mb)), false),
+            (format!("x <{}", "a".repeat(mb)), false),
+            (format!("x <b>{}", " ".repeat(mb)), false),
+            (format!("x {}", "`".repeat(mb)), false),
+            (format!("\n{}", "`".repeat(mb)), false),
+        ];
+        for (text, cut) in cases {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let head: String = text.chars().take(14).collect();
+            std::thread::spawn(move || {
+                let mut g = Guard::new(vec!["<tool_call>".to_owned()]);
+                let mut shown = 0;
+                for piece in text.as_bytes().chunks(16) {
+                    shown += g.push(std::str::from_utf8(piece).unwrap()).len();
+                }
+                shown += g.finish().len();
+                let _ = tx.send((shown == text.len(), g.cut()));
+            });
+            let got = rx.recv_timeout(std::time::Duration::from_secs(1));
+            assert_eq!(got, Ok((!cut, cut)), "{head:?}…");
+        }
+    }
+
+    /// noevia-rs#981 r1 item 4: text let out early (for a line the check does not read) still counts as the
+    /// start of a call that later text completes, so the rest is cut.
+    #[test]
+    fn a_call_begun_in_released_text_is_still_cut() {
+        let mut g = Guard::new(Vec::new());
+        assert_eq!(g.push("ok <tool_"), "ok ");
+        assert_eq!(g.release(), "<tool_");
+        assert_eq!(g.push("call>\n{\"name\": \"s\", \"arguments\": {}}"), "");
+        assert!(g.cut());
+        assert_eq!(g.finish(), "");
+        let mut g = Guard::new(Vec::new());
+        assert_eq!(g.push("a <"), "a ");
+        assert_eq!(g.release(), "<");
+        assert_eq!(g.push(" b"), " b");
+        assert_eq!(g.finish(), "");
+        assert!(!g.cut());
     }
 }

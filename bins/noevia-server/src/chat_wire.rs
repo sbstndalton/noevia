@@ -57,7 +57,9 @@
 //! guard keeps the step's answer text so far, which the holdback budget does not count: that is bounded by
 //! what one step streams, not by this module. A line the check does not read (a longer one, one that
 //! streams past the hold, a relayed frame) goes out only after what the guard held, so text keeps its
-//! order; once a step was cut, such a line that is answer text (`delta`) does not go out at all.
+//! order; the guard still reads on from where that held text starts, so a call it began is cut when later
+//! text completes it (noevia-rs#981). Once a step was cut, such a line that is answer text (`delta`) does
+//! not go out at all.
 use axum::{
     body::Body,
     http::{header, HeaderMap, HeaderValue, Response},
@@ -1134,13 +1136,12 @@ impl Markup {
             Some("delta") if self.cut => Marked::Instead(Vec::new()),
             Some(k) if STEP_ENDS.contains(&k) => Marked::from(self.end_step(k == "done")),
             Some(k) if k != "delta" => Marked::Same,
-            _ => Marked::from(self.flush()),
+            _ => Marked::from(Self::frames(self.guard.release())),
         }
     }
 
-    /// What the guard held goes out now, as text (the step goes on).
-    fn flush(&mut self) -> Vec<Bytes> {
-        let tail = self.guard.finish();
+    /// `tail` as a `delta` frame, when there is any.
+    fn frames(tail: String) -> Vec<Bytes> {
         if tail.is_empty() {
             Vec::new()
         } else {
@@ -1151,7 +1152,7 @@ impl Markup {
     /// The step ends: what was held goes out, and a cut step that ends the turn with nothing shown gets the
     /// fallback note.
     fn end_step(&mut self, ends_turn: bool) -> Vec<Bytes> {
-        let mut out = self.flush();
+        let mut out = Self::frames(self.guard.finish());
         if ends_turn && self.cut && self.guard.shown().trim().is_empty() {
             out.extend(delta_frame(chat_turn::helpers::fallback_text::<&str>(&[])));
         }
@@ -2515,6 +2516,40 @@ mod tests {
         want.extend(b"data: {\"type\":\"done\"}\n\n");
         assert_eq!(read(&mut w, b"{\"type\":\"done\"}\n"), want);
         assert!(!w.done);
+    }
+
+    /// noevia-rs#981 r1 item 4: text held at a line the check does not read goes out before it, and still counts
+    /// as the start of a call that the next `delta` completes: the rest of the step is cut.
+    #[test]
+    fn a_call_split_around_an_unread_line_is_still_cut() {
+        let budget = Arc::new(Semaphore::new(HOLDBACK_BUDGET));
+        let mut w = wire(&budget);
+        assert_eq!(
+            read(&mut w, b"{\"type\":\"delta\",\"text\":\"ok <tool_\"}\n"),
+            b"data: {\"type\":\"delta\",\"text\":\"ok \"}\n\n"
+        );
+        let big = format!(
+            "{{\"type\":\"delta\",\"text\":\"{}\"}}",
+            "y".repeat(MAX_CHECKED_LINE)
+        );
+        let mut want = b"data: {\"type\":\"delta\",\"text\":\"<tool_\"}\n\n".to_vec();
+        want.extend(format!("data: {big}\n\n").bytes());
+        assert_eq!(read(&mut w, format!("{big}\n").as_bytes()), want);
+        assert_eq!(
+            read(
+                &mut w,
+                b"{\"type\":\"delta\",\"text\":\"call>\\n{\\\"name\\\":\\\"s\\\",\\\"arguments\\\":{}}\"}\n"
+            ),
+            b""
+        );
+        assert_eq!(
+            read(&mut w, b"{\"type\":\"delta\",\"text\":\"more\"}\n"),
+            b""
+        );
+        assert_eq!(
+            read(&mut w, b"{\"type\":\"done\"}\n"),
+            b"data: {\"type\":\"done\"}\n\n"
+        );
     }
 }
 
