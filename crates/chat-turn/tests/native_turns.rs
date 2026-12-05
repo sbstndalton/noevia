@@ -2120,7 +2120,7 @@ fn with(case: &JValue, key: &str, value: JValue) -> JValue {
 /// characters of the result, so the sources a reply cited could not be checked. The recorded `gate_prefetch` turn,
 /// with its read swapped for a search the gate prefetches with the whole message as the query.
 #[test]
-fn a_prefetched_search_runs_a_cleaned_query_and_the_client_gets_up_to_4000_characters() {
+fn a_prefetched_search_runs_a_cleaned_query_and_the_client_gets_up_to_4000_characters_of_json() {
     let f = fixture();
     let JValue::Arr(cases) = f.get("cases") else {
         panic!()
@@ -2213,12 +2213,18 @@ fn a_prefetched_search_runs_a_cleaned_query_and_the_client_gets_up_to_4000_chara
         .find(|e| e.get("type").as_str() == Some("tool_result"))
         .expect("the tool result");
     let text = result.get("text").as_str().unwrap();
+    // noevia-rs#976: the client gets the search as JSON it can read, within its 4000 characters (no longer the
+    // first 4000 characters, cut mid-JSON), the page's link kept and its snippet more than 300 characters' worth.
+    assert!(js::len(text) <= 4000, "{}", js::len(text));
+    assert_eq!(text, chat_turn::client_result::fit(&long, 4000));
+    let parsed = wtf16::parse(text).expect("the client reads JSON");
+    let JValue::Arr(pages) = parsed.get("results") else {
+        panic!("{text}")
+    };
     assert_eq!(
-        js::len(text),
-        4000,
-        "the client gets 4000 characters, not 300"
+        pages.first().map(|p| p.get("url").clone()),
+        Some(js::s("https://example.invalid/rust"))
     );
-    assert_eq!(text, js::slice(&long, 4000));
 }
 
 // ── #3570 ───────────────────────────────────────────────────────────────────

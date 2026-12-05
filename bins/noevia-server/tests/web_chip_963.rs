@@ -1,7 +1,11 @@
 //! noevia-rs#963 (privacy): with the composer's Web chip OFF, a chat turn the native preparation defers to core
 //! sends nothing to the web. Live (PB45), an account with a routing mode had its turns deferred
 //! (`chat_prepare: deferred reason=routing-modes`); core, which reads no chip, added the web search box for the
-//! message and its tool gate prefetched `tavily_search`, which went out.
+//! message and its tool gate prefetched `tavily_search`, which went out. Since noevia-web#337 a route kept local
+//! is prepared natively; these accounts are hybrid with a cloud provider, whose turns the sensitivity check still
+//! sends to core (`routing-check`).
+//!
+//! noevia-rs#976: a relayed answer's public tool results are marked `public` for the client's Sources row.
 //!
 //! The real front and its real internal store listener; a stand-in core that, given a turn, makes the call core
 //! made live (the gate's `tavily_search` prefetch, through the front's `POST /v1/mcp/call`, as
@@ -53,6 +57,8 @@ enum Mode {
     LeaveThenCall,
     /// NDJSON: a `tools_scope` with Core tools and Web search, then `done`.
     Scope,
+    /// NDJSON: a web search and its result as core streamed it live (no `public`), then `done` (rs#976).
+    Search,
 }
 
 /// The stand-in core: every turn it was sent, and what the front answered the web call it made for it.
@@ -65,6 +71,8 @@ struct Core {
     user: &'static str,
     turns: Mutex<Vec<serde_json::Value>>,
     calls: Mutex<Vec<(u16, serde_json::Value)>>,
+    /// The tool calls a native turn ran through core's execute bridge.
+    executed: Mutex<Vec<serde_json::Value>>,
 }
 
 fn json(status: u16, body: String) -> Response<UpBody> {
@@ -93,6 +101,17 @@ async fn core_service(
             _ => json(200, "{}".into()),
         });
     }
+    if path == "/internal/chat/tools/execute" {
+        // noevia-rs#976: a native turn's web search, run by core's execute bridge: a large synthetic result.
+        core.executed
+            .lock()
+            .unwrap()
+            .push(serde_json::from_slice(&body).unwrap_or_default());
+        return Ok(json(
+            200,
+            serde_json::json!({ "text": big_search(), "failed": false }).to_string(),
+        ));
+    }
     if path != "/internal/chat/turn" {
         return Ok(json(404, r#"{"error":"Not found"}"#.into()));
     }
@@ -104,6 +123,21 @@ async fn core_service(
     if mode == Mode::Scope {
         let lines = concat!(
             r#"{"type":"tools_scope","text":"Core tools, Web search","boxes":[{"id":"core","label":"Core tools","inApp":true},{"id":"web-search","label":"Web search","inApp":false}]}"#,
+            "\n",
+            r#"{"type":"done"}"#,
+            "\n"
+        );
+        return Ok(ndjson(
+            Full::new(Bytes::from(lines))
+                .map_err(|e| match e {})
+                .boxed(),
+        ));
+    }
+    if mode == Mode::Search {
+        let lines = concat!(
+            r#"{"type":"tool","index":0,"name":"tavily_search"}"#,
+            "\n",
+            r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"{\"results\":[{\"url\":\"https://qa.example/1\"}]}"}"#,
             "\n",
             r#"{"type":"done"}"#,
             "\n"
@@ -176,6 +210,7 @@ async fn core(user: &'static str) -> Arc<Core> {
         user,
         turns: Mutex::new(Vec::new()),
         calls: Mutex::new(Vec::new()),
+        executed: Mutex::new(Vec::new()),
     });
     let c = Arc::clone(&core);
     tokio::spawn(async move {
@@ -227,7 +262,8 @@ struct Setup {
 }
 
 /// A front whose account `user` (signed in with `cookie`) has Automatic roles and the routing mode
-/// `local`, its native executor and preparation on (as live), core's tool calls through the front.
+/// `hybrid` with a cloud provider (its turns are checked by core), its native executor and preparation on (as
+/// live), core's tool calls through the front.
 async fn setup(user: &'static str, cookie: &'static str, executor: &str) -> Setup {
     setup_with(user, cookie, executor, true).await
 }
@@ -238,6 +274,36 @@ async fn setup_with(
     cookie: &'static str,
     executor: &str,
     calls: bool,
+) -> Setup {
+    setup_full(user, cookie, executor, calls, None).await
+}
+
+/// noevia-web#337: [`setup`] for an account whose routing mode is `local` (prepared and run natively): a stand-in
+/// engine that asks for one web search, and the web search box in the front's discovery.
+async fn native_setup(user: &'static str, cookie: &'static str) -> (Setup, Arc<Engine>) {
+    let engine = engine().await;
+    let s = setup_full(user, cookie, "native", true, Some(engine.addr)).await;
+    let home = s._dir.path().join("users").join(user);
+    std::fs::write(home.join("routing-mode.json"), r#"{"mode":"local"}"#).unwrap();
+    std::fs::remove_file(home.join("providers.json")).unwrap();
+    write_snapshot(
+        &s.front,
+        s._dir.path(),
+        serde_json::json!({ "boxes": [{
+            "id": "web-search", "label": "Web search", "description": "Search the web", "source": "mcp",
+            "inApp": false, "server": "tavily",
+            "tools": [{ "name": "tavily_search", "description": "Search the web", "write": false }],
+        }] }),
+    );
+    (s, engine)
+}
+
+async fn setup_full(
+    user: &'static str,
+    cookie: &'static str,
+    executor: &str,
+    calls: bool,
+    engine: Option<SocketAddr>,
 ) -> Setup {
     // A Node start is registered with this process's admission authority before any lease is issued.
     engine_admission::authority::global()
@@ -262,7 +328,16 @@ async fn setup_with(
         r#"{"fast":"good","smart":"good"}"#,
     )
     .unwrap();
-    std::fs::write(home.join("routing-mode.json"), r#"{"mode":"local"}"#).unwrap();
+    std::fs::write(
+        home.join("routing-mode.json"),
+        r#"{"mode":"hybrid","whenSensitive":"ask","cloud":{"providerId":"qa-cloud","smart":"qa-cloud-model"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("providers.json"),
+        r#"{"providers":[{"id":"qa-cloud","label":"QA cloud","baseUrl":"http://127.0.0.1:9/v1"}]}"#,
+    )
+    .unwrap();
     let up = upstream().await;
     web_search(&up);
     let core = core(user).await;
@@ -280,6 +355,23 @@ async fn setup_with(
     ];
     if calls {
         env.push(("NOEVIA_RUST_MCP_CALLS", "1".to_owned()));
+    }
+    if let Some(engine) = engine {
+        let ini = dir.path().join("models.ini");
+        std::fs::write(
+            &ini,
+            "[good]\nmodel = /nonexistent/good.gguf\nctx-size = 16384\n",
+        )
+        .unwrap();
+        env.extend([
+            ("INFERENCE_BASE_URL", format!("http://{engine}")),
+            ("MODEL_MANAGER_KIND", "llamacpp".to_owned()),
+            ("LLAMACPP_PRESETS_PATH", ini.display().to_string()),
+            ("NOEVIA_RUST_LOAD_REFUSAL", "rust".to_owned()),
+            ("NOEVIA_RUST_INFERENCE_BUDGET", "1".to_owned()),
+            ("NOEVIA_RUST_CHAT_SAVES", "1".to_owned()),
+            ("NOEVIA_RUST_USAGE_WRITES", "1".to_owned()),
+        ]);
     }
     let front = front_env(dir.path(), true, &env).await;
     core.store.set(front.store).unwrap();
@@ -319,7 +411,7 @@ async fn deferred(s: &Setup, body: serde_json::Value) -> (u16, serde_json::Value
     calls[0].clone()
 }
 
-/// The live shape: a home chat (no project) of an account with routing mode `local`.
+/// The live shape: a home chat (no project) of an account with a routing mode.
 fn home_turn(chip: Option<bool>) -> serde_json::Value {
     let mut b = serde_json::json!({ "message": MESSAGE, "history": [] });
     if let Some(on) = chip {
@@ -510,4 +602,218 @@ async fn a_chip_off_turn_never_shows_web_search_in_use() {
     let (status, text) = chat(&s, &home_turn(Some(true))).await;
     assert_eq!(status, 200, "{text}");
     assert!(text.contains("Core tools, Web search"), "{text}");
+}
+
+/// noevia-rs#976: a web search on a routing-mode turn core runs reaches the client marked `public`, which is what
+/// its Sources row needs (core's live answer had no `public`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relayed_web_search_reaches_the_client_marked_public() {
+    let _serial = SERIAL.lock().await;
+    let s = setup(B, MEMBER, "native").await;
+    *s.core.mode.lock().unwrap() = Mode::Search;
+    let (status, text) = chat(&s, &home_turn(Some(true))).await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(s.core.turns.lock().unwrap().len(), 1, "relayed: {text}");
+    let result = text
+        .lines()
+        .filter_map(|l| l.find('{').map(|i| &l[i..]))
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["type"] == "tool_result")
+        .unwrap_or_else(|| panic!("a tool result: {text}"));
+    assert_eq!(result["name"], "tavily_search");
+    assert_eq!(result["public"], true, "{result}");
+}
+
+/// The stand-in engine of a native turn: `good` served and loaded; a streamed call that offers `tavily_search` and
+/// has no tool result yet asks for one search, any other answers. Every streamed call is kept.
+struct Engine {
+    addr: SocketAddr,
+    chats: Mutex<Vec<serde_json::Value>>,
+}
+
+fn sse(body: String) -> Response<UpBody> {
+    Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream")
+        .body(Full::new(Bytes::from(body)).map_err(|e| match e {}).boxed())
+        .unwrap()
+}
+
+async fn engine() -> Arc<Engine> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine = Arc::new(Engine {
+        addr: listener.local_addr().unwrap(),
+        chats: Mutex::new(Vec::new()),
+    });
+    let e = Arc::clone(&engine);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let e = Arc::clone(&e);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let e = Arc::clone(&e);
+                    async move {
+                        let path = req.uri().path().to_owned();
+                        let raw = req.into_body().collect().await.unwrap().to_bytes();
+                        if path == "/models" || path == "/v1/models" {
+                            return Ok::<_, std::io::Error>(json(
+                                200,
+                                r#"{"object":"list","data":[{"id":"good","status":{"value":"loaded","args":[]}}]}"#.into(),
+                            ));
+                        }
+                        if path == "/props" {
+                            return Ok(json(200, r#"{"n_ctx":16384,"default_generation_settings":{"n_ctx":16384},"total_slots":2,"build_info":"qa-stub"}"#.into()));
+                        }
+                        if path == "/models/load" {
+                            return Ok(json(200, r#"{"success":true}"#.into()));
+                        }
+                        if path != "/v1/chat/completions" {
+                            return Ok(json(404, r#"{"error":"not found"}"#.into()));
+                        }
+                        let v: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
+                        if v["stream"] != true {
+                            return Ok(json(200, r#"{"id":"qa","object":"chat.completion","created":0,"model":"good","choices":[{"index":0,"message":{"role":"assistant","content":"QA Title"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}"#.into()));
+                        }
+                        e.chats.lock().unwrap().push(v.clone());
+                        let offered = v["tools"].as_array().is_some_and(|t| {
+                            t.iter().any(|t| t["function"]["name"] == "tavily_search")
+                        });
+                        let answered = v["messages"]
+                            .as_array()
+                            .is_some_and(|m| m.iter().any(|m| m["role"] == "tool"));
+                        if offered && !answered {
+                            let call = serde_json::json!({"id":"qa-tc","object":"chat.completion.chunk","created":0,"model":"good","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_qa_1","type":"function","function":{"name":"tavily_search","arguments":"{\"query\":\"latest news Go programming language\"}"}}]},"finish_reason":null}]});
+                            let end = serde_json::json!({"id":"qa-tc","object":"chat.completion.chunk","created":0,"model":"good","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}});
+                            return Ok(sse(format!(
+                                "data: {call}\n\ndata: {end}\n\ndata: [DONE]\n\n"
+                            )));
+                        }
+                        Ok(sse("data: {\"id\":\"qa\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"good\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"QA answer from the sources.\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"qa\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"good\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\ndata: [DONE]\n\n".into()))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    engine
+}
+
+/// A large synthetic web search result (about 15k characters, as live): 12 pages with long snippets.
+fn big_search() -> String {
+    let results: Vec<serde_json::Value> = (0..12)
+        .map(|i| {
+            serde_json::json!({
+                "title": format!("QA synthetic page {i}"),
+                "url": format!("https://qa.example/{i}"),
+                "content": format!("QA synthetic snippet {i}. {}", "x".repeat(1100)),
+                "score": 0.5,
+                "raw_content": null,
+            })
+        })
+        .collect();
+    serde_json::json!({ "query": "latest news Go programming language", "answer": null, "images": [], "results": results, "response_time": 1.2 }).to_string()
+}
+
+/// The events of a chat answer (de-chunked, one JSON event per line).
+fn events(answer: &str) -> Vec<serde_json::Value> {
+    let (head, mut rest) = answer.split_once("\r\n\r\n").unwrap_or(("", answer));
+    let mut body = String::new();
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        while let Some((len, after)) = rest.split_once("\r\n") {
+            let Ok(n) = usize::from_str_radix(len.trim(), 16) else {
+                break;
+            };
+            if n == 0 || after.len() < n {
+                break;
+            }
+            body.push_str(&after[..n]);
+            rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+        }
+    } else {
+        body.push_str(rest);
+    }
+    body.lines()
+        .filter_map(|l| l.find('{').map(|i| &l[i..]))
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// noevia-web#337, noevia-rs#976: an account with routing mode `local` (its turns relayed to core before) has its
+/// web search prepared and run here. The streamed result is marked `public` (the client's Sources row) and is
+/// JSON the client can read, within its 4000-unit cap, the pages' links kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_routing_mode_local_web_search_is_native_public_and_valid_json() {
+    let _serial = SERIAL.lock().await;
+    let (s, _engine) = native_setup(A, ADMIN).await;
+    let (status, text) = chat(&s, &home_turn(Some(true))).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        s.core.turns.lock().unwrap().is_empty(),
+        "prepared here: {text}"
+    );
+    assert_eq!(
+        s.core.executed.lock().unwrap().len(),
+        1,
+        "one search: {text}"
+    );
+    let evs = events(&text);
+    let meta = evs
+        .iter()
+        .find(|e| e["type"] == "meta")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(
+        meta["routing"],
+        serde_json::json!({ "route": "local", "reason": "mode" })
+    );
+    let result = evs
+        .iter()
+        .find(|e| e["type"] == "tool_result")
+        .unwrap_or_else(|| panic!("a tool result: {text}"));
+    assert_eq!(result["name"], "tavily_search");
+    assert_eq!(result["public"], true, "{result}");
+    let shown = result["text"].as_str().unwrap();
+    assert!(
+        shown.encode_utf16().count() <= chat_turn::client_result::PER_RESULT,
+        "{}",
+        shown.len()
+    );
+    let parsed: serde_json::Value = serde_json::from_str(shown).expect("the client reads JSON");
+    let pages = parsed["results"].as_array().unwrap();
+    assert!(!pages.is_empty(), "{shown}");
+    for (i, p) in pages.iter().enumerate() {
+        assert_eq!(p["url"], format!("https://qa.example/{i}"));
+    }
+}
+
+/// noevia-web#337 with the rs#963 shape: the same account's chip-OFF turn, now prepared here, offers no web search
+/// to the model and nothing reaches the web.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_routing_mode_local_chip_off_turn_offers_no_web_search() {
+    let _serial = SERIAL.lock().await;
+    let (s, engine) = native_setup(B, MEMBER).await;
+    let (status, text) = chat(&s, &home_turn(Some(false))).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        s.core.turns.lock().unwrap().is_empty(),
+        "prepared here: {text}"
+    );
+    let chats = engine.chats.lock().unwrap().clone();
+    assert!(!chats.is_empty(), "the model answered: {text}");
+    for c in &chats {
+        assert!(
+            !c["tools"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|t| t["function"]["name"] == "tavily_search")),
+            "no web search offered: {c}"
+        );
+    }
+    assert!(s.core.executed.lock().unwrap().is_empty());
+    assert_eq!(tool_calls(&s.up), 0);
+    assert!(text.contains("QA answer from the sources."), "{text}");
 }
