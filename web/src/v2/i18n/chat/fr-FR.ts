@@ -8,6 +8,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.tool.running": "En cours",
   "chat.tool.done": "Terminé",
   "chat.tool.stopped": "Arrêté",
+  "chat.tool.notRunWebOff": "Non exécuté (la recherche web est désactivée)",
   "chat.tool.error": "Échec",
   "chat.approval.provenanceUnchecked": "La provenance des arguments de cet appel n’a pas pu être vérifiée, il est donc demandé séparément.",
   "chat.approval.provenance": "Contient du texte provenant de {source} dans « {field} ». Vérifiez-le avant d’autoriser : cet appel est demandé même si vous avez autorisé cette discussion.",

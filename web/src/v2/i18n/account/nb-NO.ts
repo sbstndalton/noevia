@@ -282,7 +282,6 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.copyLink": "Kopier lenke",
   "account.admin.copyFailed": "Kunne ikke kopiere automatisk. Marker lenken ovenfor og kopier den for hånd.",
   "account.admin.expires": "Utløper {when}.",
-  "account.admin.copiedIt": "Jeg har kopiert den",
   "account.admin.removeTitle": "Fjerne {name}?",
   "account.admin.switchOffTitle": "Slå av {name}?",
   "account.admin.removeBody": "Dette sletter kontoen @{username} for godt. Personen kan ikke lenger logge på, og dette kan ikke angres. Filer i tilkoblet lagring slettes ikke.",

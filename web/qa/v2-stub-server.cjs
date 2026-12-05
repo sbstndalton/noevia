@@ -689,6 +689,14 @@ function streamReply(res, text, opts = {}) {
       send({ type: 'tool_result', index: 2, name: 'diary_read_month', text: 'QA entries: http://nas.local/diary/2026-11' });
     }
   }
+  if (opts.web343) {
+    // web#343: with QA_WEB_OFF_REFUSE=1 and the Web chip OFF, the web call is refused and the server says so with flags
+    // (`notRun: true, reason: 'webOff'`), the shape the server is asked to send (the live server sends no flag yet).
+    send({ type: 'tool', index: 0, name: 'tavily_search', args: '{"query":"latest news about the Mars rovers"}' });
+    send(opts.web343 === 'off'
+      ? { type: 'tool_result', index: 0, name: 'tavily_search', notRun: true, reason: 'webOff', text: 'ERROR: web search is off for this turn, so this call was not run.' }
+      : { type: 'tool_result', index: 0, name: 'tavily_search', public: true, text: 'Synthetic search result about the Mars rovers.' });
+  }
   if (opts.tool) {
     send({ type: 'tool', index: 0, name: 'web_search', args: '{"q":"QA synthetic"}' });
     send({ type: 'tool_result', index: 0, name: 'web_search', text: 'Synthetic search result.', public: true });
@@ -1221,6 +1229,7 @@ http.createServer(async (req, res) => {
     }
     if (HARNESSES_ON && msg.includes('cloud-answer')) return streamReply(res, 'A synthetic reply that a cloud account answered.', { answeredBy: { kind: 'cloud', label: 'QA cloud account' } });
     if (HARNESSES_ON && msg.includes('busy-lane')) return streamReply(res, 'A synthetic reply from the quick lane while the usual one was busy.', { overflow: { busyWith: 'image_gen', label: 'QA quick lane' } });
+    if (msg.includes('web343') && process.env.QA_WEB_OFF_REFUSE === '1') return streamReply(res, b.webChip === false ? 'Web search is off, so I could not look that up.' : 'The rovers are still exploring.', { web343: b.webChip === false ? 'off' : 'on' });
     if (msg.includes('web307')) return streamReply(res, 'Node.js 26 is the current LTS line.', { web307: msg.includes('prefetch') ? 'prefetch' : 'public' });
     if (msg.includes('review-events')) return streamReply(res, 'A reply with its routing and scope lines.', { review: true });
     if (msg.includes('markdown')) return streamReply(res, MD_REPLY, { md: true, slow: true });

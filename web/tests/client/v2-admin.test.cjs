@@ -111,8 +111,11 @@ test('an invitation link is shown once with a copy button, in classic\'s address
     await d.click(d.byText('button', 'Copy link'));
     assert.deepEqual(copied, ['http://localhost/?invite=tok%20en%2F1']);
     assert.match(d.text(), /Copied/);
-    await d.click(d.byText('button', 'I have copied it'));
+    assert.ok(d.q('[role="dialog"] input[aria-label="The link"]'), 'the link is in a dialog (#349)');
+    assert.equal(d.byText('button', 'Create invitation link').disabled, true, 'no second link while one is shown');
+    await d.click(d.qa('[role="dialog"] button').find((n) => n.textContent.trim() === 'Done'));
     assert.equal(d.q('input[aria-label="The link"]'), null);
+    assert.equal(d.byText('button', 'Create invitation link').disabled, false);
   });
 });
 

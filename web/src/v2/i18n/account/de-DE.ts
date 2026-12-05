@@ -282,7 +282,6 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.copyLink": "Link kopieren",
   "account.admin.copyFailed": "Es ließ sich nicht automatisch kopieren. Markiere den Link oben und kopiere ihn von Hand.",
   "account.admin.expires": "Läuft ab: {when}.",
-  "account.admin.copiedIt": "Ich habe ihn kopiert",
   "account.admin.removeTitle": "{name} entfernen?",
   "account.admin.switchOffTitle": "{name} ausschalten?",
   "account.admin.removeBody": "Das löscht das Konto @{username} dauerhaft. Die Person kann sich nicht mehr anmelden, und das lässt sich nicht rückgängig machen. Dateien in verbundenem Speicher werden nicht gelöscht.",

@@ -212,6 +212,9 @@ export interface ToolCallView {
   public?: boolean;
   /** #1702: the server skipped this call (not run). */
   notRun?: boolean;
+  /** web#343: why the server skipped it, from the 'tool_result' event's `reason` (never read from the tool's text).
+   *  'webOff': a web call refused because web search was off for the turn. */
+  notRunReason?: 'webOff';
   /** What the tool returned, bounded for display and history. */
   result?: string;
 }

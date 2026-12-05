@@ -556,7 +556,7 @@ export async function startChatStream(opts: {
         patchEntryReply(entry, replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
       } else if (ev.type === 'tool_result' && ev.name) {
         const done = resultSlot(tools, typeof ev.index === 'number' ? ev.index : undefined, ev.name);
-        const chip = finishedToolCall(done >= 0 ? tools[done] : undefined, { name: ev.name, text: ev.text, applied: ev.applied === true, target: ev.target, declined: ev.declined === true, notRun: ev.notRun === true, public: ev.public === true }, TOOL_RESULT_LIMIT);
+        const chip = finishedToolCall(done >= 0 ? tools[done] : undefined, { name: ev.name, text: ev.text, applied: ev.applied === true, target: ev.target, declined: ev.declined === true, notRun: ev.notRun === true, reason: typeof ev.reason === 'string' ? ev.reason : undefined, public: ev.public === true }, TOOL_RESULT_LIMIT);
         if (done >= 0) tools[done] = chip; else tools.push(chip);
         patchEntryReply(entry, replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
       } else if (ev.type === 'context') {

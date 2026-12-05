@@ -8,6 +8,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { createInvitation, createRecovery, deleteUser, fetchUsers, setUserDisabled, type AuthUser } from '../../shared/api';
 import { FEATURES_CHANGED, fetchFeatureSettings, saveFeature, type FeatureInfo } from '../../shared/features/api';
 import { t as classicT } from '../../shared/i18n';
@@ -95,7 +96,7 @@ function Members({ selfId }: { selfId: string }) {
   };
 
   const makeLink = async (kind: 'invite' | 'recovery', person?: AuthUser) => {
-    if (busyNow.current) return;
+    if (busyNow.current || link) return;
     busyNow.current = true;
     setBusy(true);
     setMessage(null);
@@ -126,7 +127,10 @@ function Members({ selfId }: { selfId: string }) {
     catch { setCopy('failed'); }
   };
 
+  const closeLink = () => { setLink(null); setCopy('idle'); };
   const closeConfirm = () => { setConfirm(null); setTyped(''); };
+  // While a made link is on screen the row buttons stay off, so extra taps cannot mint more single-use links.
+  const locked = busy || !!link;
   const person = confirm?.person;
   const typedOk = confirm?.kind !== 'remove' || typed === person?.username;
 
@@ -156,39 +160,46 @@ function Members({ selfId }: { selfId: string }) {
                   {p.id === selfId && <Badge variant="default">{t('account.admin.you')}</Badge>}
                   {p.id !== selfId && (
                     <>
-                      <Button size="sm" variant="secondary" disabled={busy} aria-label={t('account.admin.recoveryFor', { name: p.displayName || p.username })} onClick={() => void makeLink('recovery', p)}>{t('account.admin.recoveryLink')}</Button>
+                      <Button size="sm" variant="secondary" disabled={locked} aria-label={t('account.admin.recoveryFor', { name: p.displayName || p.username })} onClick={() => void makeLink('recovery', p)}>{t('account.admin.recoveryLink')}</Button>
                       {p.disabled
-                        ? <Button size="sm" variant="secondary" disabled={busy} aria-label={t('account.admin.switchBackOn', { name: p.displayName || p.username })} onClick={() => void run(() => setUserDisabled(p.id, false), t('account.admin.canSignIn', { name: p.displayName || p.username }), t('common.didNotSave'))}>{t('account.admin.switchOn')}</Button>
-                        : <Button size="sm" variant="secondary" disabled={busy} aria-label={t('account.admin.switchOffFor', { name: p.displayName || p.username })} onClick={() => setConfirm({ kind: 'disable', person: p })}>{t('account.admin.switchOff')}</Button>}
-                      <Button size="sm" variant="outline" className="text-danger hover:bg-hover bg-danger/10" disabled={busy} aria-label={t('account.admin.removeFor', { name: p.displayName || p.username })} onClick={() => { setTyped(''); setConfirm({ kind: 'remove', person: p }); }}>{t('common.remove')}</Button>
+                        ? <Button size="sm" variant="secondary" disabled={locked} aria-label={t('account.admin.switchBackOn', { name: p.displayName || p.username })} onClick={() => void run(() => setUserDisabled(p.id, false), t('account.admin.canSignIn', { name: p.displayName || p.username }), t('common.didNotSave'))}>{t('account.admin.switchOn')}</Button>
+                        : <Button size="sm" variant="secondary" disabled={locked} aria-label={t('account.admin.switchOffFor', { name: p.displayName || p.username })} onClick={() => setConfirm({ kind: 'disable', person: p })}>{t('account.admin.switchOff')}</Button>}
+                      <Button size="sm" variant="outline" className="text-danger hover:bg-hover bg-danger/10" disabled={locked} aria-label={t('account.admin.removeFor', { name: p.displayName || p.username })} onClick={() => { setTyped(''); setConfirm({ kind: 'remove', person: p }); }}>{t('common.remove')}</Button>
                     </>
                   )}
               </span>
             </li>
           ))}
         </ul>
-        <Button size="sm" variant="ghost" className="self-start" disabled={loading || busy} onClick={() => void load()}>{loading ? t('common.loading') : t('account.admin.reload')}</Button>
+        <Button size="sm" variant="ghost" className="self-start" disabled={loading || locked} onClick={() => void load()}>{loading ? t('common.loading') : t('account.admin.reload')}</Button>
       </Section>
 
       <Section title={t('account.admin.inviteSection')} hint={t('account.admin.inviteSectionHint')}>
-        <Choice label={t('account.admin.joinAs')} value={role} disabled={busy} onChange={setRole} options={[['member', t('account.admin.roleMember')], ['admin', t('account.admin.roleAdmin')]] as const} />
-        <Button variant="secondary" className="self-start" disabled={busy || loading} onClick={() => void makeLink('invite')}>{t('account.admin.createInvite')}</Button>
+        <Choice label={t('account.admin.joinAs')} value={role} disabled={locked} onChange={setRole} options={[['member', t('account.admin.roleMember')], ['admin', t('account.admin.roleAdmin')]] as const} />
+        <Button variant="secondary" className="self-start" disabled={locked || loading} onClick={() => void makeLink('invite')}>{t('account.admin.createInvite')}</Button>
       </Section>
 
-      {link && (
-        <section aria-label={link.title} className="flex flex-col gap-2 rounded-lg p-3 bg-brand/10">
-          <h3 className="text-sm font-medium text-fg">{link.title}</h3>
-          <p className="text-xs text-fg-muted">{link.hint}</p>
+      {/* The made link opens in a dialog over the page (#349): at the foot of a long Members list it sat below the fold on a
+          phone, so the tap looked like it did nothing. Focus lands on the link; an outside tap does not close it, because the
+          link is shown only once. */}
+      <Dialog open={!!link} onOpenChange={(o) => { if (!o) closeLink(); }}>
+        <DialogContent className="max-h-sheet overflow-y-auto" onInteractOutside={(e) => e.preventDefault()}>
+          <DialogHeader className="pr-8">
+            <DialogTitle className="text-lg">{link?.title}</DialogTitle>
+            <DialogDescription>{link?.hint}</DialogDescription>
+          </DialogHeader>
           <p className="text-xs text-warning">{t('account.admin.linkOnce')}</p>
-          <div className="flex items-center gap-2">
-            <Input readOnly value={link.url} aria-label={t('account.admin.theLink')} onFocus={(e) => e.currentTarget.select()} />
+          <div className="flex flex-wrap items-center gap-2">
+            <Input readOnly value={link?.url ?? ''} aria-label={t('account.admin.theLink')} className="min-w-0 flex-1 basis-48" onFocus={(e) => e.currentTarget.select()} />
             <Button variant="secondary" onClick={() => void copyLink()}>{copy === 'done' ? <Check className="text-success" /> : <Copy />} {copy === 'done' ? t('common.copied') : t('account.admin.copyLink')}</Button>
           </div>
           {copy === 'failed' && <p role="alert" className="text-xs text-danger">{t('account.admin.copyFailed')}</p>}
-          {link.expires && <p className="text-xs text-fg-subtle">{t('account.admin.expires', { when: link.expires })}</p>}
-          <Button size="sm" variant="ghost" className="self-start" onClick={() => { setLink(null); setCopy('idle'); }}>{t('account.admin.copiedIt')}</Button>
-        </section>
-      )}
+          {link?.expires && <p className="text-xs text-fg-subtle">{t('account.admin.expires', { when: link.expires })}</p>}
+          <DialogFooter>
+            <Button onClick={closeLink}>{t('common.done')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {message && <p role={message.ok ? 'status' : 'alert'} className={message.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{message.text}</p>}
 
