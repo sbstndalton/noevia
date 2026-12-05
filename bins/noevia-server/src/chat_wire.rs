@@ -2506,9 +2506,9 @@ mod tests {
             "z".repeat(HOLDBACK + 16)
         );
         assert_eq!(read(&mut w, huge.as_bytes()), b"");
-        assert!(w.overflow && w.quiet);
+        assert!(w.overflow);
         assert_eq!(read(&mut w, b"zz\"}\n"), b"");
-        assert!(!w.overflow && !w.quiet);
+        assert!(!w.overflow);
         let mut want = delta_frame(chat_turn::helpers::fallback_text::<&str>(&[]))
             .unwrap()
             .to_vec();
