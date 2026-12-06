@@ -15,11 +15,18 @@
 //! no handle and nothing changes. Named differences from Node, the same as `config.rs` already
 //! makes: the reason text of a file that is not JSON ("not valid JSON") or cannot be read (the I/O
 //! error's kind) is not the engine's message.
+//!
+//! A damaged file without `reread` is `loadEmbeddingConfig`'s stand-in (`embedding-config.cjs:297`):
+//! a fresh config with no file whose `damaged` is the file's message and whose `setNext` refuses
+//! with it ([`EmbedConfigState::set_next_refusal`]). Its other changes go through the inner
+//! `change()`, so [`EmbedConfigState::locked`] starts unset there and is only the start-up guard's
+//! reason once `refuseSeeded` refuses the active address, as Node's.
 //! Recorded in `bins/noevia-server/tests/fixtures/node-embedding-config-state.v1.json`.
 
 use crate::config::{damaged_message, parsed_state, Seeded, Source, State};
 use crate::target::{seed_from_env, Target};
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -113,7 +120,8 @@ pub struct EmbedConfigState {
     reread: bool,
     native_owner: bool,
     /// `loadEmbeddingConfig`'s stand-in for a damaged file without `reread`: its `damaged` and
-    /// change refusal are the file's message, whatever the start-up guard does.
+    /// `setNext` refusal are the file's message, whatever the start-up guard does; `locked` (the
+    /// inner `change()` refusal) is the guard's alone.
     stand_in: bool,
     seen: Ident,
     state: State,
@@ -209,8 +217,8 @@ impl EmbedConfigState {
                         seen = Ident::Unreadable;
                     }
                     me.from_file = true;
+                    me.locked = Some(message.clone());
                 }
-                me.locked = Some(message.clone());
                 me.log.push(format!(
                     "[embedding] {message} Embeddings are off until then."
                 ));
@@ -346,9 +354,22 @@ impl EmbedConfigState {
         self.damaged.as_deref()
     }
 
-    /// Whether changes are refused (a damaged file or a refused seeded active address).
+    /// Whether changes are refused (a damaged file or a refused seeded active address): the inner
+    /// `change()`'s `locked`, which `clearNext`, `switchToNext`, `rollback` and `finish` meet.
     pub fn locked(&self) -> Option<&str> {
         self.locked.as_deref()
+    }
+
+    /// Why `setNext` is refused before its own checks: the stand-in's file message, or with
+    /// `reread` a damaged file's (`embedding-config.cjs:223`), else whatever locks `change()`.
+    pub fn set_next_refusal(&mut self) -> Option<String> {
+        self.refresh();
+        if self.stand_in || self.reread {
+            if let Some(d) = &self.damaged {
+                return Some(d.clone());
+            }
+        }
+        self.locked.clone()
     }
 
     /// Start-up guard (`refuseSeeded`): an address the environment seeded is not on this network.
@@ -385,9 +406,11 @@ impl EmbedConfigState {
                     Seeded::Active => self.state.active.profile = "unavailable".into(),
                 }
             }
-            if which == Seeded::Active && !self.stand_in {
+            if which == Seeded::Active {
                 self.locked = Some(reason.to_string());
-                self.damaged = Some(reason.to_string());
+                if !self.stand_in {
+                    self.damaged = Some(reason.to_string());
+                }
             }
         }
         self.bump();
@@ -419,8 +442,8 @@ impl EmbedConfigState {
                 if let Some(t) = h.target {
                     self.state.active = t;
                 }
+                self.locked = None;
                 if !self.stand_in {
-                    self.locked = None;
                     self.damaged = None;
                 }
             }
@@ -464,7 +487,9 @@ struct FileLock(Option<Child>);
 
 impl FileLock {
     /// Waits up to 5 s for the lock (7 s guard). The helper giving up is Node's "unavailable", the
-    /// guard firing its "timed out".
+    /// guard firing its "timed out". The helper runs in its own process group (Node's `detached`)
+    /// and the guard kills the whole group (`process.kill(-pid)`), so no `sh`/`cat` is left holding
+    /// the lock descriptor.
     fn acquire(file: &Path) -> Result<Self, String> {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -475,6 +500,7 @@ impl FileLock {
             .args(["-x", "-w", "5"])
             .arg(&lock)
             .args(["sh", "-c", "printf ready; cat >/dev/null"])
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -492,7 +518,7 @@ impl FileLock {
             Ok(false) => "Embedding config lock unavailable",
             Err(_) => "Embedding config lock timed out",
         };
-        let _ = child.kill();
+        kill_group(&mut child);
         let _ = child.wait();
         Err(failure.into())
     }
@@ -510,6 +536,22 @@ impl FileLock {
             return Err("Embedding config lock unavailable".into());
         }
         Ok(())
+    }
+}
+
+/// `process.kill(-pid, 'SIGKILL')`: the helper's whole process group (it leads its own, see
+/// [`FileLock::acquire`]), then the helper itself should the group kill fail.
+fn kill_group(child: &mut Child) {
+    let group = format!("-{}", child.id());
+    let killed = Command::new("kill")
+        .args(["-KILL", "--", &group])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !killed {
+        let _ = child.kill();
     }
 }
 
@@ -758,6 +800,10 @@ mod tests {
     // `createEmbeddingConfig` with `stateFile: null` (embedding-config.cjs:297 at noevia-core
     // 0e995b5), so `fromFile` is false and `refuseSeeded` / `releaseSeeded` (255-281) change it and
     // bump the version; `damaged` stays the file's message (298, spread over the stand-in).
+    // Only the stand-in's own `setNext` throws the file's message (299); its other changes go
+    // through the inner `change()`, whose `locked` starts null (136, no startDamaged) and is the
+    // guard's reason once `refuseSeeded` refuses the active address (267), cleared again by
+    // `releaseSeeded` (278).
     #[test]
     fn a_damaged_file_without_reread_still_counts_seeded_refusals() {
         let dir = qa_dir("stand-in");
@@ -766,16 +812,23 @@ mod tests {
         let (mut s, lines) = EmbedConfigState::open(&no_env, Some(file.clone()), false);
         assert_eq!(lines.len(), 1);
         let message = s.damaged().unwrap().to_string();
-        assert_eq!(s.locked(), Some(message.as_str()));
+        assert_eq!(
+            s.locked(),
+            None,
+            "the inner change() is not locked by the file"
+        );
+        assert_eq!(s.set_next_refusal(), Some(message.clone()));
         assert_eq!(s.version(), 0);
         let after = s.refuse_seeded(Some("qa-embed address refused"), Some("qa-next"), true);
         assert_eq!(after.version, 1);
         assert_eq!(after.active.profile, "unavailable");
         assert_eq!(s.damaged(), Some(message.as_str()));
-        assert_eq!(s.locked(), Some(message.as_str()));
+        assert_eq!(s.locked(), Some("qa-embed address refused"));
+        assert_eq!(s.set_next_refusal(), Some(message.clone()));
         assert_eq!(s.release_seeded(Seeded::Active).version, 2);
         assert_eq!(s.damaged(), Some(message.as_str()));
-        assert_eq!(s.locked(), Some(message.as_str()));
+        assert_eq!(s.locked(), None);
+        assert_eq!(s.set_next_refusal(), Some(message.clone()));
         assert_eq!(s.release_seeded(Seeded::Next).version, 3);
         assert_eq!(
             s.release_seeded(Seeded::Next).version,
@@ -791,6 +844,68 @@ mod tests {
             0
         );
         assert_eq!(r.damaged(), Some(message.as_str()));
+        // A damaged file read from the file (not a stand-in) locks every change with its message.
+        assert_eq!(r.locked(), Some(message.as_str()));
+        assert_eq!(r.set_next_refusal(), Some(message.clone()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Seeded config, no file: the guard's reason is both `damaged` and `locked` (267), and
+    // `setNext` meets it through `change()`.
+    #[test]
+    fn a_refused_seeded_active_locks_changes_with_the_reason() {
+        let (mut s, _) = EmbedConfigState::open(&no_env, None, false);
+        assert_eq!(s.locked(), None);
+        assert_eq!(s.set_next_refusal(), None);
+        s.refuse_seeded(Some("qa-embed address refused"), None, true);
+        assert_eq!(s.damaged(), Some("qa-embed address refused"));
+        assert_eq!(s.locked(), Some("qa-embed address refused"));
+        assert_eq!(
+            s.set_next_refusal().as_deref(),
+            Some("qa-embed address refused")
+        );
+        s.release_seeded(Seeded::Active);
+        assert_eq!((s.damaged(), s.locked()), (None, None));
+    }
+
+    // The 7 s guard's kill is Node's `process.kill(-child.pid, 'SIGKILL')` over a `detached`
+    // helper: the whole group goes, not only the leader, so no grandchild keeps the lock fd.
+    #[test]
+    fn the_lock_guard_kills_the_helpers_whole_process_group() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut out = child.stdout.take().unwrap();
+        let mut b = [0u8; 1];
+        while out.read(&mut b).unwrap() == 1 && b[0] != b'\n' {
+            line.push(b[0] as char);
+        }
+        let grandchild: u32 = line.trim().parse().unwrap();
+        let group = format!("-{}", child.id());
+        let alive = |target: &str| {
+            Command::new("kill")
+                .args(["-0", "--", target])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(alive(&grandchild.to_string()), "the grandchild runs");
+        kill_group(&mut child);
+        let _ = child.wait();
+        let start = std::time::Instant::now();
+        while alive(&group) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !alive(&group),
+            "a process of the helper's group survived the kill"
+        );
     }
 }
