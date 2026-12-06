@@ -13,7 +13,7 @@ use futures_util::StreamExt;
 use nix::sys::signal::{kill, killpg, Signal};
 use nix::unistd::Pid;
 use serde_json::{json, Value};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -26,22 +26,33 @@ fn support(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A free loopback port, never the same twice in this process: tests run in parallel and each
-/// backend binds its port later, so a port handed out once must not be handed out again.
+/// A loopback port for a process this test starts (it binds the port itself, later). Never the
+/// same port twice in this process, and taken from BELOW the kernel's ephemeral range
+/// (`ip_local_port_range`): a port from `bind(0)` goes back into that range the moment it is
+/// dropped, so another process's `bind(0)` or an outgoing connection's source port could take it
+/// before the started process binds it. Its server then failed to listen, or a probe reached
+/// another test's listener (test purge 2026-12-06: Diary front and router flakes).
 fn free_port() -> u16 {
-    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
-    loop {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let mut given = GIVEN.lock().unwrap();
-        if !given.contains(&port) {
-            given.push(port);
-            return port;
-        }
-    }
+    use std::sync::atomic::{AtomicU32, Ordering};
+    const SPAN: u32 = 8_000;
+    static NEXT: AtomicU32 = AtomicU32::new(u32::MAX);
+    let ephemeral_low = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<u32>().ok())
+        .unwrap_or(32_768);
+    let low = ephemeral_low.saturating_sub(SPAN).max(1_024);
+    // A different starting point per process, so two test processes rarely walk the same ports.
+    let start = std::process::id().wrapping_mul(2_654_435_761) % SPAN;
+    let _ = NEXT.compare_exchange(u32::MAX, start, Ordering::SeqCst, Ordering::SeqCst);
+    // Every port of the span is tried once; none free means the host is out of ports (unwrap).
+    (0..SPAN)
+        .find_map(|_| {
+            let port = u16::try_from(low + NEXT.fetch_add(1, Ordering::SeqCst) % SPAN).unwrap();
+            std::net::TcpListener::bind(("127.0.0.1", port))
+                .is_ok()
+                .then_some(port)
+        })
+        .unwrap()
 }
 
 fn port_open(port: u16) -> bool {
