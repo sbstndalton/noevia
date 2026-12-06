@@ -303,6 +303,14 @@ fn status_value(row: &Value) -> Option<String> {
     row.get("status").and_then(|s| string_at(s, "value"))
 }
 
+/// The router runs this model now or is bringing it up (`loaded`, `sleeping`, `loading`).
+pub(crate) fn resident(row: &Value) -> bool {
+    matches!(
+        status_value(row).as_deref(),
+        Some("loaded" | "sleeping" | "loading")
+    )
+}
+
 /// llamacpp-manager.cjs `isAvailable`.
 pub(crate) fn available(row: &Value) -> bool {
     matches!(status_value(row).as_deref(), Some("loaded" | "sleeping"))
@@ -790,18 +798,8 @@ async fn installed_list_with(
         .iter()
         .filter(listed)
         .filter(|r| string_at(r, "source").as_deref() == Some("preset"))
-        .filter_map(|r| {
-            let name = id_of(r)?;
-            // The presets read above: the fit never reads models.ini again.
-            let (preset_model, preset_mmproj) =
-                presets.as_ref().map(|p| p.files(&name)).unwrap_or_default();
-            Some(crate::model_files_fit::Row {
-                args: args_of(r),
-                name,
-                preset_model,
-                preset_mmproj,
-            })
-        })
+        // The presets read above: the fit never reads models.ini again.
+        .filter_map(|r| crate::model_files_fit::Row::of(r, presets.as_ref()))
         .collect();
     let arch_of = crate::model_files_fit::architectures(sizing, fit_rows.clone()).await;
     let fit_of = crate::model_files_fit::fits(sizing, fit_rows).await;
