@@ -1196,3 +1196,100 @@ fn a_released_holds_key_never_counts_for_the_next_hold() {
     let t = admitted(s.arrive_by(4, CODE, WaitKind::Request, None, 1000, Some(new)));
     s.finish(5, &t);
 }
+
+// sbstndalton/noevia#3027: router-side departure of a leased model and arrive-check branches.
+
+#[test]
+fn a_router_side_departure_of_a_loaded_leased_model_ends_its_lease() {
+    let mut s = with_loaded(CODE);
+    let l = lease(s.arrive(0, CODE, WaitKind::Lease, None, 1000));
+    let t = admitted(s.arrive(1, CODE, WaitKind::Request, Some(l), 1000));
+    s.finish(2, &t);
+
+    // A stale listing started before the lease's last work cannot end it.
+    let stale = s.listing_requested();
+    let t2 = admitted(s.arrive(3, CODE, WaitKind::Request, Some(l), 1000));
+    s.finish(4, &t2);
+    s.observe_at(stale, listing(&[(CODE, RowStatus::Unloaded)]));
+    assert_eq!(s.lease_model(l), Some(CODE));
+
+    // A fresh listing showing CODE non-resident (e.g. router-side crash before lazy reload) ends
+    // the lease immediately so the next request cannot reuse it across an unchecked reload.
+    s.observe(listing(&[(CODE, RowStatus::Unloaded)]));
+    assert_eq!(s.lease_model(l), None);
+    assert_eq!(
+        s.arrive(5, CODE, WaitKind::Request, Some(l), 1000),
+        Arrival::Refused(Refusal::LeaseUnknown)
+    );
+    let actions = s.poll(6);
+    assert!(actions.contains(&Action::LeaseEnded {
+        lease: l,
+        end: LeaseEnd::Forced,
+    }));
+    // With the lease gone and residency grace unused, the departed holder clears too.
+    assert_eq!(s.holder(), None);
+}
+
+#[test]
+fn a_fresh_lease_on_an_unloaded_model_survives_until_observed_resident_then_ends_on_departure() {
+    let mut s = Scheduler::new(cfg());
+    s.observe(listing(&[(CODE, RowStatus::Unloaded)]));
+    let l = lease(s.arrive(0, CODE, WaitKind::Lease, None, 1000));
+
+    // Before the first request loads CODE, a fresh listing still showing Unloaded keeps the lease.
+    s.observe(listing(&[(CODE, RowStatus::Unloaded)]));
+    assert_eq!(s.lease_model(l), Some(CODE));
+
+    // Round 1 loads CODE, and a listing observes it resident.
+    let t = admitted(s.arrive(1, CODE, WaitKind::Request, Some(l), 1000));
+    s.observe(listing(&[(CODE, RowStatus::Loaded)]));
+    s.finish(2, &t);
+    assert_eq!(s.lease_model(l), Some(CODE));
+
+    // Later, the router drops CODE without a scheduler unload: a fresh listing ends the lease.
+    s.observe(listing(&[(CODE, RowStatus::Unloaded)]));
+    assert_eq!(s.lease_model(l), None);
+    assert_eq!(
+        s.arrive(3, CODE, WaitKind::Request, Some(l), 1000),
+        Arrival::Refused(Refusal::LeaseUnknown)
+    );
+}
+
+#[test]
+fn a_small_model_lease_ends_at_arrive_when_exempt_status_drops_under_another_holder() {
+    let mut s = Scheduler::new(cfg());
+    let rows = |small: bool| Listing {
+        rows: vec![
+            ModelRow {
+                id: CODE.to_owned(),
+                status: RowStatus::Loaded,
+                small: false,
+                aliases: Vec::new(),
+            },
+            ModelRow {
+                id: "rerank-1".to_owned(),
+                status: RowStatus::Loaded,
+                small,
+                aliases: Vec::new(),
+            },
+        ],
+    };
+    s.observe(rows(true));
+    let _code_req = admitted(s.arrive(0, CODE, WaitKind::Request, None, 1000));
+    assert_eq!(s.holder(), Some(CODE));
+    // Granted while exempt (`small: true`), so it does not hold the chat slot.
+    let l = lease(s.arrive(1, "rerank-1", WaitKind::Lease, None, 1000));
+    assert_eq!(s.holder(), Some(CODE));
+    // A new listing drops `small` while the model stays resident: on next use, `!resident`
+    // (neither exempt nor slot holder) ends the lease and refuses with LeaseUnknown.
+    s.observe(rows(false));
+    assert_eq!(
+        s.arrive(2, "rerank-1", WaitKind::Request, Some(l), 1000),
+        Arrival::Refused(Refusal::LeaseUnknown)
+    );
+    assert_eq!(s.lease_model(l), None);
+    assert!(s.poll(3).contains(&Action::LeaseEnded {
+        lease: l,
+        end: LeaseEnd::Forced,
+    }));
+}

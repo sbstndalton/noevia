@@ -7,6 +7,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use test_ports::free_port;
 
 const OCR_WARNING: &str = "NOEVIA_OCR_IMPL is retired; the native server is always used";
 const DOCX_WARNING: &str = "DOCX_TEXT_IMPL is retired; the native DOCX reader is always used";
@@ -61,14 +62,6 @@ impl Planted {
     fn python_ran(&self) -> bool {
         self.root.path().join("python-ran").exists()
     }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 const CASES: [&[(&str, &str)]; 7] = [

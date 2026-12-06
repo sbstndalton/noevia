@@ -39,9 +39,7 @@ async fn only_the_exact_private_advertisement_completes_startup() {
 
 #[tokio::test(start_paused = true)]
 async fn an_unreachable_child_has_a_finite_deadline() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let base = test_ports::closed_base();
     let started = AtomicBool::new(false);
     assert!(!ready(&reqwest::Client::new(), &base, "", &started).await);
     assert!(!started.load(Ordering::Acquire));
@@ -63,9 +61,7 @@ async fn the_actual_child_startup_advertisement_satisfies_the_production_barrier
     std::fs::create_dir(&models).unwrap();
     let script = dir.path().join("child.py");
     std::fs::write(&script, include_str!("child.py")).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], test_ports::free_port()));
     let token = "synthetic-actual-startup-token-0123456789abcdef";
     let mut child = tokio::process::Command::new(python)
         .arg("-I")

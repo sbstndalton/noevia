@@ -159,11 +159,16 @@ const FILES_WORDS: &str = r"files?|folders?|director(?:y|ies)|documents?|docs";
 const WIKIPEDIA: &str = r"\bwikipedia\b";
 /// noevia-rs#920: also writing the user did at a time ("what did I write yesterday?", "what I wrote last week"),
 /// which only a Diary holds.
-const DIARY: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|diary|journal|yesterday\s+i|last\s+(?:week|month)\s+i|(?:did\s+i\s+write|what\s+i\s+wrote)\s+(?:yesterday|today|this\s+morning|last\s+(?:night|week|month)|most\s+recently|recently|on\s+\w+day))\b";
+/// noevia-rs#1028: also a question about what the user wrote, noted or journaled, with or without a topic or a
+/// time ("What did I write about trees?", "what have I noted about my dentist", "did I write anything about
+/// trees"), and the user's own entries ("did I mention my dentist in my entries"): first-person recall of
+/// writing is the Diary's, the word "diary" is not required. The question must name a topic or a time
+/// ("about", "last", "in March"): a bare "what did I write the time before that?" is a follow-up the carry
+/// (#894) handles, and "write about trees" and "What is a tree?" are not recall and stay out.
+const DIARY: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|diary|journal|yesterday\s+i|last\s+(?:week|month)\s+i|(?:did\s+i\s+write|what\s+i\s+wrote)\s+(?:yesterday|today|this\s+morning|last\s+(?:night|week|month)|most\s+recently|recently|on\s+\w+day)|(?:what|which|where|when)\s+(?:(?:day|week|month|date|time|year|entry|entries)\s+)?(?:did|have|had)\s+i\s+(?:ever\s+)?(?:write|wrote|written|note|noted|jot|jotted|journal|journaled|journalled|record|recorded)\s+(?:down\s+)?(?:about|on|regarding|concerning|last|this|during|around|since|over|today|yesterday|recently|lately|earlier|in\s+(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|20\d\d))|did\s+i\s+(?:ever\s+)?(?:write|note|jot\s+down|journal|record)\s+(?:anything\s+|something\s+)?(?:about|on)|my\s+(?:diary\s+|journal\s+)?entries)\b";
 /// The part of [`DIARY`] that says the Diary is the user's own (noevia-rs#933): a request for new
 /// writing keeps the Diary only with one of these.
-const DIARY_MINE: &str =
-    r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|yesterday\s+i|last\s+(?:week|month)\s+i)\b";
+const DIARY_MINE: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|yesterday\s+i|last\s+(?:week|month)\s+i|my\s+(?:diary\s+|journal\s+)?entries)\b";
 
 /// The JS sources as written here, by the name of the constant in tools-mode.cjs (`WEB_RE` joined
 /// as `new RegExp` joins it), for the recording's check against the pinned module;
@@ -542,6 +547,47 @@ mod tests {
         let latest_diary = automatic_boxes_for("What is the latest in my diary?");
         assert!(latest_diary.contains(&"diary"));
         assert!(!latest_diary.contains(&"web-search"));
+    }
+
+    /// noevia-rs#1028: first-person recall of writing routes to the Diary without the word "diary" (a table).
+    #[test]
+    fn recall_of_own_writing_routes_the_diary_without_the_word_1028() {
+        for m in [
+            "What did I write about trees?",
+            "what did I note last week",
+            "did I mention my dentist in my entries",
+            "What have I written about my garden?",
+            "what did I note about the dentist appointment?",
+            "did I write anything about trees",
+            "Did I ever jot down something about the canal?",
+            "what did I journal in March?",
+            "summarise my entries from November",
+            "What did I record about the move?",
+        ] {
+            assert!(automatic_boxes_for(m).contains(&"diary"), "{m}");
+        }
+    }
+
+    /// noevia-rs#1028: what is not recall of the user's own writing stays out of the Diary.
+    #[test]
+    fn general_and_creative_questions_do_not_route_the_diary_1028() {
+        for m in [
+            "What is a tree?",
+            "write about trees",
+            "Write a poem about trees",
+            "tell me about trees",
+            "what did Tolkien write about trees?",
+            "what did you write",
+            "how do I write a for loop in Rust?",
+            "who wrote Hamlet?",
+            "Can you note that I like trees?",
+            "And what did I write the time before that?",
+            "what did I write wrong in this function?",
+            "what did I write in the file?",
+            "what did the entries committee decide?",
+        ] {
+            assert!(!automatic_boxes_for(m).contains(&"diary"), "{m}");
+        }
     }
 
     #[test]

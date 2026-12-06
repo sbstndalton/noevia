@@ -1,0 +1,11 @@
+[package]
+name = "test-ports"
+version = "0.1.0"
+description = "Dev-only loopback ports for tests: a free or closed port from below the ephemeral range, claimed across test processes"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

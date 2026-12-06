@@ -126,10 +126,7 @@ async fn call(state: Arc<StateData>, method: &str, uri: &str) -> (u16, Option<St
 }
 
 fn closed_port() -> String {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://127.0.0.1:{}", closed.local_addr().unwrap().port());
-    drop(closed);
-    base
+    test_ports::closed_base()
 }
 
 // Another method answers FastAPI's 405 (the front's route policy); a slash in the name and the

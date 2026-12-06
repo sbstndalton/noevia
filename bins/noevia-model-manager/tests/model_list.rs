@@ -485,12 +485,7 @@ mod linux {
             }
             Arc::new(st)
         };
-        let closed = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let base = format!("http://{}", l.local_addr().unwrap());
-            drop(l);
-            base
-        };
+        let closed = test_ports::closed_base();
         let chips = r#""loadedOn":[],"fit":[{"name":"llama-a","vram_gb":12.0,"verdict":"fits","ratio_pct":0}]"#;
 
         // Ready owns schema/seed initialization. Every native list instance needs no child.

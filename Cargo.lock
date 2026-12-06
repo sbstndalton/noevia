@@ -764,6 +764,7 @@ dependencies = [
  "js-json",
  "rustix",
  "tempfile",
+ "test-ports",
 ]
 
 [[package]]
@@ -1000,6 +1001,7 @@ dependencies = [
  "http-body",
  "reqwest",
  "serde_json",
+ "test-ports",
  "tokio",
 ]
 
@@ -1238,6 +1240,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "test-ports",
  "tokio",
  "urlopen-probe",
 ]
@@ -2484,6 +2487,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tenant-assertion",
+ "test-ports",
  "tokio",
  "workspace-restore-verify",
 ]
@@ -2529,6 +2533,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "test-ports",
  "tokio",
  "urlopen-probe",
 ]
@@ -2561,6 +2566,7 @@ dependencies = [
  "server-auth",
  "sha2",
  "tempfile",
+ "test-ports",
  "tokio",
  "toml",
  "tower",
@@ -2582,6 +2588,7 @@ dependencies = [
  "serde_json",
  "synthetic-pdfs",
  "tempfile",
+ "test-ports",
  "tokio",
  "tower",
 ]
@@ -2597,6 +2604,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "tempfile",
+ "test-ports",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2707,6 +2715,7 @@ dependencies = [
  "storage-tools",
  "tempfile",
  "tenant-assertion",
+ "test-ports",
  "tokio",
  "tokio-rustls",
  "toml",
@@ -3333,6 +3342,7 @@ dependencies = [
  "server-projects",
  "sha2",
  "tempfile",
+ "test-ports",
 ]
 
 [[package]]
@@ -3914,6 +3924,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tenant-assertion",
+ "test-ports",
  "tokio",
  "tokio-rustls",
  "url",
@@ -4399,6 +4410,10 @@ dependencies = [
  "tenant-assertion",
  "zeroize",
 ]
+
+[[package]]
+name = "test-ports"
+version = "0.1.0"
 
 [[package]]
 name = "thiserror"
