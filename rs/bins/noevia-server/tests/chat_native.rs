@@ -609,7 +609,7 @@ async fn a_detached_turn_outlives_its_client(
     cases: &[JValue],
     current: &Arc<Mutex<Option<Shared>>>,
 ) -> Result<(), String> {
-    detached_plain(fixture, cases, current, false)
+    detached_plain(fixture, cases, current, false, false)
         .await
         .map_err(|e| format!("detached turn: {e}"))
 }
@@ -698,9 +698,69 @@ async fn a_detached_turn_ends_on_an_explicit_stop(
     cases: &[JValue],
     current: &Arc<Mutex<Option<Shared>>>,
 ) -> Result<(), String> {
-    detached_plain(fixture, cases, current, true)
+    detached_plain(fixture, cases, current, true, false)
         .await
         .map_err(|e| format!("detached turn, stopped: {e}"))
+}
+
+/// noevia-rs#951 hypothesis 2: the client goes by resetting its connection (TCP RST, not a clean close), so the
+/// front's next write of the reply fails with a connection error. The recorded `plain` turn, reset after its first
+/// words, keeps "Hello from " marked interrupted: a failed write is the client leaving, never a reply silently cut.
+async fn a_reset_client_mid_reply_keeps_it_interrupted(
+    fixture: &JValue,
+    cases: &[JValue],
+    current: &Arc<Mutex<Option<Shared>>>,
+) -> Result<(), String> {
+    let mut case = cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("plain"))
+        .ok_or("no recorded plain turn")?
+        .clone();
+    let mut input = case.get("input").clone();
+    let JValue::Arr(mut rounds) = input.get("chunks").clone() else {
+        return Err("no chunks".into());
+    };
+    let Some(JValue::Arr(first)) = rounds.first_mut() else {
+        return Err("no first round".into());
+    };
+    // After the role frame and "Hello from ".
+    first.insert(2, js::obj([("leaveFor", JValue::Num(1000.0))]));
+    js::set(&mut input, "chunks", JValue::Arr(rounds));
+    js::set(&mut input, "leaveByReset", JValue::Bool(true));
+    js::set(
+        &mut input,
+        "keptReply",
+        js::obj([
+            ("content", js::s("Hello from ")),
+            ("interrupted", JValue::Bool(true)),
+        ]),
+    );
+    js::set(&mut case, "input", input);
+    let events: Vec<JValue> = arr(case.get("events"))
+        .into_iter()
+        .take_while(|e| e.get("text").as_str() != Some("QA."))
+        .collect();
+    js::set(&mut case, "events", JValue::Arr(events));
+    let stores: Vec<JValue> = arr(case.get("stores"))
+        .into_iter()
+        .filter(|s| s.get("op").as_str() != Some("recordUsage"))
+        .collect();
+    js::set(&mut case, "stores", JValue::Arr(stores));
+    run_case(fixture, &case, current, None, false, false)
+        .await
+        .map_err(|e| format!("reset client: {e}"))
+}
+
+/// noevia-rs#951 hypothesis 2: the same reset (TCP RST) for a detached turn: the front's writes to the client fail,
+/// the turn runs on, and the chat keeps the finished reply, not marked interrupted.
+async fn a_detached_turn_outlives_a_reset_client(
+    fixture: &JValue,
+    cases: &[JValue],
+    current: &Arc<Mutex<Option<Shared>>>,
+) -> Result<(), String> {
+    detached_plain(fixture, cases, current, false, true)
+        .await
+        .map_err(|e| format!("detached turn, reset client: {e}"))
 }
 
 async fn detached_plain(
@@ -708,6 +768,7 @@ async fn detached_plain(
     cases: &[JValue],
     current: &Arc<Mutex<Option<Shared>>>,
     stop: bool,
+    reset: bool,
 ) -> Result<(), String> {
     let mut case = cases
         .iter()
@@ -741,6 +802,7 @@ async fn detached_plain(
         ]),
     );
     js::set(&mut input, "stopOnLeave", JValue::Bool(stop));
+    js::set(&mut input, "leaveByReset", JValue::Bool(reset));
     js::set(&mut case, "input", input);
     // What the client read before it left: everything up to the first words.
     let events: Vec<JValue> = arr(case.get("events"))
@@ -1714,7 +1776,9 @@ async fn register_features(f: &Front) {
 /// With `decide`, each card the stream shows is answered with it through POST /api/tool-approvals/{id}
 /// (its id and the route's status are returned).
 /// `detach`: the turn is asked to outlive its client (`x-noevia-detach: 1`, noevia-rs#918); `stop`: the chat whose
-/// turn the client stops (`POST /api/chat/stop`) as it leaves.
+/// turn the client stops (`POST /api/chat/stop`) as it leaves. `reset`: once the client has read what came before
+/// it left, it closes its connection by resetting it (TCP RST: `SO_LINGER` 0), so the front's next write fails with a
+/// connection error, not a clean close (noevia-rs#951).
 async fn chat(
     f: &Front,
     body: &str,
@@ -1722,8 +1786,12 @@ async fn chat(
     decide: Option<&str>,
     detach: bool,
     stop: Option<&str>,
+    reset: bool,
 ) -> (u16, String, Vec<(String, u16)>, bool) {
     let stream = TcpStream::connect(f.addr).await.unwrap();
+    if reset {
+        stream.set_zero_linger().unwrap();
+    }
     let (mut send, conn) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
             .await
@@ -2250,6 +2318,14 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         if let Err(e) = a_turn_not_kept_ends_with_its_client(&fixture, &cases, &current).await {
             failures.push(e);
         }
+        if let Err(e) =
+            a_reset_client_mid_reply_keeps_it_interrupted(&fixture, &cases, &current).await
+        {
+            failures.push(e);
+        }
+        if let Err(e) = a_detached_turn_outlives_a_reset_client(&fixture, &cases, &current).await {
+            failures.push(e);
+        }
         // Last: before review m1 its turn held the gate for the card's 5 minutes, which starved every later turn.
         noevia_server::chat_native::install_approvals(None);
         if let Err(e) =
@@ -2469,8 +2545,18 @@ async fn run_case(
             fields.retain(|(k, _)| k != "chatId");
         }
     }
-    let (status, sse, decided, kept_header) =
-        chat(&f, &js::stringify(&sent), &leaving, decide, detach, stop).await;
+    // noevia-rs#951: the client leaves by resetting its connection, not by closing it.
+    let reset = input.get("leaveByReset") == &JValue::Bool(true);
+    let (status, sse, decided, kept_header) = chat(
+        &f,
+        &js::stringify(&sent),
+        &leaving,
+        decide,
+        detach,
+        stop,
+        reset,
+    )
+    .await;
     if status != 200 {
         return Err(format!("status {status}: {sse}"));
     }
