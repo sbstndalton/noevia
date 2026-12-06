@@ -863,7 +863,8 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
             [B],
         )
         .unwrap();
-    let tool = |n: &str| serde_json::json!({ "name": n, "description": "synthetic", "write": false });
+    let tool =
+        |n: &str| serde_json::json!({ "name": n, "description": "synthetic", "write": false });
     write_snapshot(
         &s.front,
         s._dir.path(),
@@ -883,12 +884,19 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
         let (s, engine) = (&s, &engine);
         async move {
             engine.chats.lock().unwrap().clear();
-            let body = serde_json::json!({ "chatId": chat_id, "message": message, "history": history });
+            let body =
+                serde_json::json!({ "chatId": chat_id, "message": message, "history": history });
             let (status, text) = chat(s, &body).await;
             assert_eq!(status, 200, "{text}");
-            assert!(s.core.turns.lock().unwrap().is_empty(), "prepared here: {text}");
+            assert!(
+                s.core.turns.lock().unwrap().is_empty(),
+                "prepared here: {text}"
+            );
             let chats = engine.chats.lock().unwrap().clone();
-            let first = chats.first().unwrap_or_else(|| panic!("the model was asked: {text}")).clone();
+            let first = chats
+                .first()
+                .unwrap_or_else(|| panic!("the model was asked: {text}"))
+                .clone();
             let system: Vec<&str> = first["messages"]
                 .as_array()
                 .unwrap()
@@ -898,7 +906,11 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
                 .collect();
             let tools: Vec<String> = first["tools"]
                 .as_array()
-                .map(|t| t.iter().filter_map(|t| t["function"]["name"].as_str().map(str::to_owned)).collect())
+                .map(|t| {
+                    t.iter()
+                        .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default();
             (system.join("\n\n"), tools)
         }

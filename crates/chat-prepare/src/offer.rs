@@ -478,8 +478,7 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
     // `carriedPublicBoxes(...).includes('diary')`.
     if sel.selected.iter().any(|id| id == "diary")
         && !pinned.iter().any(|id| id == "diary")
-        && (tools_mode::automatic_boxes_for(t.message).contains(&"diary")
-            || carries_local_diary(t))
+        && (tools_mode::automatic_boxes_for(t.message).contains(&"diary") || carries_local_diary(t))
     {
         pinned.push("diary".to_string());
     }

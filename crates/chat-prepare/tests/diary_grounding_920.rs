@@ -191,14 +191,23 @@ fn a_turn_that_routes_the_diary_itself_gets_the_line_unless_a_diary_tool_runs() 
 fn a_creative_request_does_not_carry_the_diary() {
     let history = vec![
         entry("user", "What did I write most recently?"),
-        entry("assistant", "Your newest entry is Tue Nov 24 (synthetic QA)."),
+        entry(
+            "assistant",
+            "Your newest entry is Tue Nov 24 (synthetic QA).",
+        ),
         entry("user", "And the time before that?"),
         entry("assistant", "The entry before is Nov 16 (synthetic QA)."),
         entry("user", "Summarise my diary entries from last week."),
-        entry("assistant", "Last week you wrote about QA runs (synthetic QA)."),
+        entry(
+            "assistant",
+            "Last week you wrote about QA runs (synthetic QA).",
+        ),
     ];
     // The follow-ups in that chat do carry it.
-    assert_eq!(turn("And the one after that?", &history, true, false), (true, true));
+    assert_eq!(
+        turn("And the one after that?", &history, true, false),
+        (true, true)
+    );
     for q in [
         "Write a short poem about autumn.",
         "Tell me a story about a lighthouse keeper.",
