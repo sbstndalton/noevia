@@ -95,10 +95,7 @@ fn owner(n: Notifier) -> Arc<Owner> {
 
 /// A port nothing listens on.
 async fn dead_authority() -> String {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let a = l.local_addr().unwrap().to_string();
-    drop(l);
-    a
+    format!("127.0.0.1:{}", test_ports::closed_port())
 }
 
 // ---- parity: the front's own start/revoke leave the state Node's calls would -------------------------------

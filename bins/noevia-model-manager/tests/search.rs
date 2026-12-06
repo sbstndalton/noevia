@@ -130,10 +130,7 @@ async fn call(
 }
 
 fn closed_port() -> String {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://127.0.0.1:{}", closed.local_addr().unwrap().port());
-    drop(closed);
-    base
+    test_ports::closed_base()
 }
 
 fn clock() -> f64 {

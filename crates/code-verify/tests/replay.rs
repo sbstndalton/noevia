@@ -415,9 +415,7 @@ fn run_scenario(sc: &JValue) -> JValue {
             Some(serve(Listener::Tcp(l), connections, ctx.clone()))
         }
         "refused-tcp" => {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            port = l.local_addr().unwrap().port();
-            drop(l);
+            port = test_ports::closed_port();
             None
         }
         _ => None,

@@ -58,10 +58,7 @@ async fn fake_node() -> (u16, Seen) {
 
 /// A port nothing listens on.
 async fn dead_port() -> u16 {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
-    port
+    test_ports::closed_port()
 }
 
 fn lookup(port: u16, extra: &[(&str, &str)]) -> Result<Maint, String> {

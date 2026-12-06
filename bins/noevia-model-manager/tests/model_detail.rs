@@ -367,12 +367,7 @@ mod linux {
         let ini = models.join("models.ini");
         let meminfo = dir.path().join("meminfo");
         std::fs::write(&meminfo, "MemTotal:       67108864 kB\n").unwrap();
-        let closed = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let base = format!("http://{}", l.local_addr().unwrap());
-            drop(l);
-            base
-        };
+        let closed = test_ports::closed_base();
         let stats = |gpu_vram: Vec<(String, f64)>, reserve: Option<f64>| {
             Arc::new(
                 BackendStats::new(

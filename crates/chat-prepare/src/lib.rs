@@ -9,6 +9,9 @@
 //!   response language, the custom text).
 //! - [`time`]: `current-time-part.cjs` `systemPart`, `calendarFacts`, `fixedNow`.
 //! - [`memory`]: `account-memory.cjs` `read` and `systemPart`.
+//! - [`identity`] (noevia-rs#994): the runtime identity block (the served model id, where it runs, and
+//!   the tool-use line when tools are offered), built from the turn's data by the caller once the
+//!   route is known and passed in [`Turn::trailing`].
 //! - [`history`]: the filter, `HISTORY_CAP` cut and map of `body.history`, then
 //!   `normalizeReplayHistory`.
 //! - [`names`]: `quoted-name.cjs` `quoteName` and `quotedNames`.
@@ -148,6 +151,7 @@ pub mod account;
 pub mod effort;
 pub mod frame;
 pub mod history;
+pub mod identity;
 pub mod js;
 pub mod memory;
 pub mod modes;

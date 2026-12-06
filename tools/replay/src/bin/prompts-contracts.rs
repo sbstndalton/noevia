@@ -1076,9 +1076,7 @@ mod tests {
         // times. A manager that never becomes ready fails every attempt.
         let mut last = None;
         for _ in 0..3 {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-            drop(listener);
+            let port = test_ports::free_port();
             let mut command = Command::new(std::env::current_exe().unwrap());
             command.env_clear().env(MARKER, port.to_string()).args([
                 "--exact",

@@ -283,16 +283,15 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
     let listing = sizing.listing().await;
     crate::model_state_routes::data_rows(&listing)?;
     let verdicts = Arc::clone(&app.config.maint.architectures);
+    let sources = crate::model_header_kind::SidecarSources::from_app(app);
     let cat = tokio::task::spawn_blocking(move || {
         let raw = crate::model_state_routes::data_rows(&listing)?;
         let rows: Vec<_> = raw
             .iter()
             .filter(|r| crate::model_state_routes::id_of(r).is_some())
             .collect();
-        let presets = sizing
-            .presets_path()
-            .and_then(|p| crate::model_sizing::read_presets(p).ok());
-        let pairs = crate::model_state_routes::long_pairs(raw, presets.as_ref());
+        let kinds = crate::model_state_routes::RowKinds::read(&sizing, &sources, raw);
+        let pairs = crate::model_state_routes::long_pairs(raw, kinds.presets.as_ref());
         let long_of: HashSet<&str> = pairs.iter().map(|(l, _)| l.as_str()).collect();
         let long_for: HashMap<&str, &str> = pairs
             .iter()
@@ -312,31 +311,20 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             if crate::model_state_routes::hash_id(&id) || long_of.contains(id.as_str()) {
                 continue;
             }
-            let labels: Vec<String> = crate::model_state_routes::native_labels(row)
+            // #3516: the installed list's rule (header, flags, presets, roles, assignments), and the
+            // kind that list last resolved with the folder scan's architecture; never the name.
+            let kind = kinds.kind(row, None);
+            let labels: Vec<String> = crate::model_state_routes::native_labels(row, kind)
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
             let loaded = router_loaded.contains(&id);
-            let serving = labels.iter().any(|l| l == "embeddings" || l == "reranking");
             let model_path =
                 crate::model_state_routes::model_path(&crate::model_state_routes::args_of(row))
                     .map(str::to_owned);
-            let file_path = model_path
-                .clone()
-                .or_else(|| presets.as_ref().and_then(|p| p.files(&id).0));
-            let header_kind = file_path
-                .as_deref()
-                .and_then(|p| crate::model_header_kind::cached_header_kind(&sizing, p));
-            let preset_flags = presets
-                .as_ref()
-                .map(|p| p.kind_flags(&id))
-                .unwrap_or_default();
-            let header_or_cached_non_chat = header_kind.is_some_and(|k| !k.is_chat_capable())
-                || preset_flags.embedding
-                || preset_flags.reranker
-                || crate::model_header_kind::cached_row_kind(&id)
-                    .is_some_and(|k| !k.is_chat_capable());
-            let chat_capable = !serving && !header_or_cached_non_chat;
+            let chat_capable = kind.is_chat_capable()
+                && crate::model_header_kind::cached_row_kind(&id)
+                    .is_none_or(|k| k.is_chat_capable());
             if loaded && chat_capable && first_loaded.is_none() {
                 first_loaded = Some(id.clone());
             }
@@ -1493,7 +1481,7 @@ fn or_val<'v>(a: &'v JValue, b: &'v JValue) -> &'v JValue {
 /// `createReadOnlyFeatures` (`DecisionChoice` via `decision_settings_routes`, `SystemOne` via
 /// decision service or `COWORK_SYSTEM_ONE_URL`, `Static` always available). Returns `None` if the
 /// settings DB cannot be read (callers must fail closed and defer).
-fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, bool)> {
+pub(crate) fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, bool)> {
     use crate::decision_settings_routes::{machine_url_for, parse_service_url, saved, view};
     use server_features::{Availability, AvailabilityKind};
 
@@ -1857,7 +1845,8 @@ async fn serve(
                 return Err("deleted");
             }
         }
-        let roles = crate::auto_roles_routes::read_roles(&ud);
+        // noevia-rs#991: the account's roles, the server default filling the ones it does not set.
+        let roles = crate::auto_roles_routes::read_effective_roles(&ud);
         Ok(WorkspaceLoad::Loaded {
             instructions,
             memory,
@@ -2517,8 +2506,6 @@ async fn serve(
         };
     let mut gate_frame: Option<JValue> = None;
     let mut gate_none = false;
-    // The tool the gate prefetches or requires (noevia-rs#920: a Diary one drops the grounding line).
-    let mut gate_tool: Option<String> = None;
     // chat.cjs: `toolGate && !body.compactOnly ? evaluate(...) : null` (no gate, no gate log).
     if tool_gate && !compact {
         if offered.resolved.tools.is_empty() {
@@ -2545,6 +2532,11 @@ async fn serve(
                 backend: backend.as_ref(),
                 timeout_ms: &timeout,
                 bias: frame::gate_bias(stored_frame.as_ref()),
+                // noevia-rs#995: the chip as the offer reads it (`webChip`, else an older client's pick).
+                web_chip: offer::web_chip_on(
+                    body.get("webChip").as_bool(),
+                    body.get("turnToolboxes"),
+                ),
             };
             let gate = match crate::chat_decision_native::gate_evaluate(
                 message,
@@ -2640,7 +2632,6 @@ async fn serve(
                         return Outcome::Defer("gate-reasoner");
                     }
                     let tool = d.get("tool").as_str().unwrap_or("");
-                    gate_tool = Some(tool.to_owned());
                     let active = offered
                         .active_tools
                         .iter()
@@ -2663,6 +2654,27 @@ async fn serve(
     let instructions = account::read(instructions_bytes.as_deref());
     let mem = memory::read(memory_bytes.as_deref());
     let mut trailing: Vec<(PartKind, String)> = Vec::new();
+    // noevia-rs#994: the runtime identity block, from this turn's data once the model is final (after
+    // the #1550 move). A turn prepared here is always answered by the local engine (a remote machine
+    // or a provider row defers above). Not on a compaction, which answers no question.
+    if !compact {
+        let host = crate::inference_machines::HostIdentity::from_env(
+            &|k| app.config.host_identity_env.get(k),
+            None,
+            HashMap::new(),
+        );
+        let machine = crate::inference_machines::engine_label(&machines_state, &host);
+        trailing.push((
+            PartKind::Other("runtimeIdentity"),
+            chat_prepare::identity::part(&chat_prepare::identity::Runtime {
+                model: Some(model.as_str()),
+                served_by: chat_prepare::identity::ServedBy::Local {
+                    machine: machine.as_deref(),
+                },
+                tools_offered: !offered.resolved.tools.is_empty(),
+            }),
+        ));
+    }
     if let Some(f) = &stored_frame {
         if let Some(p) = frame::frame_part(Some(f)) {
             trailing.push(p);
@@ -2789,7 +2801,10 @@ async fn serve(
     } else {
         route_note_some
     };
-    let route_note = offer::grounded_route_note(route_note, grounding, gate_tool.as_deref());
+    // noevia-rs#920, #978: a Diary tool the gate prefetches or requires (in the frame, so only a tool that is
+    // active and not a write) drops the grounding line.
+    let gate_tool = gate_frame.as_ref().and_then(|g| g.get("tool").as_str());
+    let route_note = offer::grounded_route_note(route_note, grounding, gate_tool);
 
     // Recent writes fingerprints from history.
     let mut recent_writes: Vec<JValue> = Vec::new();
@@ -3298,7 +3313,13 @@ fn non_chat_model_refusal(
         .map(|r| JValue::Arr(r.labels.iter().map(|l| JValue::Str(l.clone())).collect()))
         .unwrap_or(JValue::Undefined);
     let sys_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
-    let row_allows_chat = row.is_none_or(|r| r.chat_capable);
+    // #3516: a model the catalogue does not list is judged by its service assignment or the kind
+    // the installed list last resolved for it, never by its name.
+    let row_allows_chat = match row {
+        Some(r) => r.chat_capable,
+        None => crate::model_header_kind::cached_row_kind(model.trim())
+            .is_none_or(|k| k.is_chat_capable()),
+    };
     if row_allows_chat
         && is_chat_generation_model(&JValue::Str(model.to_owned()), &labels, &sys_roles)
             .unwrap_or(true)

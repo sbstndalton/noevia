@@ -20,7 +20,8 @@
 //!   the whole list.
 //! - No 2 s shared answer: one listing and one loopback call per GET, always current, so no write has to drop it.
 //! - Node's estimates kept a footprint for 60 s; here each GET reads the GGUF headers again.
-use crate::model_sizing::{read_presets, Presets, Sizing};
+use crate::model_header_kind::{ModelKind, SidecarKinds, SidecarSources};
+use crate::model_sizing::{read_presets, Presets, Sizing, LIBRARY_PREFIX};
 use crate::reply;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
@@ -42,6 +43,8 @@ const BUDGET_DEADLINE: Duration = Duration::from_secs(5);
 const INSTALLED_DEADLINE: Duration = Duration::from_secs(15);
 /// core models.cjs `folderScanFiles` bounded scan wait when `NOEVIA_RUST_INFERENCE_BUDGET=1`.
 const NATIVE_SCAN_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long the read-only library check may take (a slow or hung mount must not hold the list).
+const LIBRARY_TIMEOUT: Duration = Duration::from_secs(3);
 const ADMIN_REQUIRED: &str = "Administrator required for shared model profiles";
 const LIST_FAILED: &str = "Could not list installed models.";
 const BUDGET_UNAVAILABLE: &str =
@@ -174,6 +177,8 @@ async fn missing_file_names_native(
     } else {
         None
     };
+    // A preset whose file is in the model library, not the models folder, is not missing.
+    let library = library_presence(sizing, library_candidates(raw.iter(), scan.as_deref())).await;
     let app_for_block = Arc::clone(app);
     let sizing_for_block = Arc::clone(sizing);
     let listing_for_block = listing.clone();
@@ -201,7 +206,8 @@ async fn missing_file_names_native(
                 }
                 let preset = string_at(row, "source").as_deref() == Some("preset");
                 let file = file_for(scan_slice, &id);
-                let no_file = scan_slice.is_some() && preset && file.is_none();
+                let no_file =
+                    scan_slice.is_some() && preset && file.is_none() && !library.contains_key(&id);
                 let sidecar = sidecars.contains(id.trim());
                 let system =
                     crate::model_kind::is_system_model_at(&roles, &id, model_path(&args_of(row)));
@@ -232,7 +238,7 @@ async fn budget(app: &Arc<crate::App>, admin: bool) -> Response<Body> {
     let mut failed = false;
     let models = if sizing.kind() == server_stats::Kind::LlamaCpp {
         let listing = sizing.listing().await;
-        match estimates(&sizing, &listing, budget_gib).await {
+        match estimates(&sizing, SidecarSources::from_app(app), &listing, budget_gib).await {
             Some(rows) => {
                 // #1708: a model whose file was deleted is not in the table, as in the Models tab. An unreadable
                 // list leaves the rows as they are.
@@ -298,6 +304,14 @@ fn status_value(row: &Value) -> Option<String> {
     row.get("status").and_then(|s| string_at(s, "value"))
 }
 
+/// The router runs this model now or is bringing it up (`loaded`, `sleeping`, `loading`).
+pub(crate) fn resident(row: &Value) -> bool {
+    matches!(
+        status_value(row).as_deref(),
+        Some("loaded" | "sleeping" | "loading")
+    )
+}
+
 /// llamacpp-manager.cjs `isAvailable`.
 pub(crate) fn available(row: &Value) -> bool {
     matches!(status_value(row).as_deref(), Some("loaded" | "sleeping"))
@@ -324,8 +338,23 @@ pub(crate) fn args_of(row: &Value) -> Vec<String> {
     }
 }
 
-/// llamacpp-manager.cjs `nativeLabels`.
-pub(crate) fn native_labels(row: &Value) -> Vec<&'static str> {
+/// The router reports image input for the row (`architecture.input_modalities`).
+fn takes_images(row: &Value) -> bool {
+    match row
+        .get("architecture")
+        .and_then(|a| a.get("input_modalities"))
+    {
+        Some(Value::Arr(items)) => items
+            .iter()
+            .any(|m| matches!(m, Value::Str(s) if text(s) == "image")),
+        _ => false,
+    }
+}
+
+/// llamacpp-manager.cjs `nativeLabels` as the router gives them (`--embedding(s)`,
+/// `--rerank(ing)`, image input): one input of [`RowKinds::kind`], not the labels a row is shown
+/// with ([`native_labels`]).
+fn router_labels(row: &Value) -> Vec<&'static str> {
     let args = args_of(row);
     let has = |names: [&str; 2]| args.iter().any(|a| names.contains(&a.as_str()));
     let mut labels = Vec::new();
@@ -335,35 +364,92 @@ pub(crate) fn native_labels(row: &Value) -> Vec<&'static str> {
     if has(["--rerank", "--reranking"]) {
         labels.push("reranking");
     }
-    let image = match row
-        .get("architecture")
-        .and_then(|a| a.get("input_modalities"))
-    {
-        Some(Value::Arr(items)) => items
-            .iter()
-            .any(|m| matches!(m, Value::Str(s) if text(s) == "image")),
-        _ => false,
-    };
-    if image {
+    if takes_images(row) {
         labels.push("vision");
     }
     labels
 }
 
-/// `chatCapable` of an installed row: derived strictly as `kind in {chat, vision}` from GGUF
-/// header/architecture, flags and system role, never from model or file names (noevia-rs#802).
-pub fn chat_capable(system: bool, labels: &[&str], arch: Option<&str>) -> bool {
-    crate::model_header_kind::resolve_kind(&crate::model_header_kind::KindInputs {
-        system,
-        section_role: None,
-        labels,
-        args: &[],
-        preset_flags: crate::model_sizing::PresetKindFlags::default(),
-        header_kind: None,
-        scan_arch: arch,
-        sidecar_kind: None,
-    })
-    .is_chat_capable()
+/// The labels a row is shown and judged with, from the model's metadata (sbstndalton/noevia#3516):
+/// its resolved `kind` (GGUF header, launch flags, presets, roles, service assignments) gives
+/// `embeddings` or `reranking`, and `vision` comes from the router's image input, never for an
+/// embedding or reranking model. The model's name decides nothing.
+pub(crate) fn native_labels(row: &Value, kind: ModelKind) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    match kind {
+        ModelKind::Embedding => labels.push("embeddings"),
+        ModelKind::Reranker => labels.push("reranking"),
+        _ => {}
+    }
+    if takes_images(row) && !matches!(kind, ModelKind::Embedding | ModelKind::Reranker) {
+        labels.push("vision");
+    }
+    labels
+}
+
+/// What the router's rows are, from metadata only (noevia-rs#802, sbstndalton/noevia#3516): the
+/// explicit section roles, the `models.ini` presets, the typed service assignments and each listed
+/// file's cached GGUF header. Read once on the blocking pool; [`RowKinds::kind`] then reads nothing.
+pub(crate) struct RowKinds {
+    pub roles: HashMap<String, String>,
+    pub presets: Option<Presets>,
+    sidecar: SidecarKinds,
+    headers: HashMap<String, ModelKind>,
+}
+
+impl RowKinds {
+    /// Blocking (the roles and presets files, the assignments' settings, the headers of `rows`).
+    pub fn read(sizing: &Sizing, sources: &SidecarSources, rows: &[Value]) -> Self {
+        let presets = sizing.presets_path().and_then(|p| read_presets(p).ok());
+        let mut headers = HashMap::new();
+        for row in rows {
+            let Some(id) = id_of(row) else { continue };
+            let path = model_path(&args_of(row))
+                .map(str::to_owned)
+                .or_else(|| presets.as_ref().and_then(|p| p.files(&id).0));
+            if let Some(k) = path
+                .as_deref()
+                .and_then(|p| crate::model_header_kind::cached_header_kind(sizing, p))
+            {
+                headers.insert(id, k);
+            }
+        }
+        RowKinds {
+            roles: crate::model_kind::roles_beside(sizing.presets_path()),
+            presets,
+            sidecar: SidecarKinds::read_from(sources),
+            headers,
+        }
+    }
+
+    /// The row's kind (`scan_arch`: the folder scan's `shape.arch`, when known).
+    pub fn kind(&self, row: &Value, scan_arch: Option<&str>) -> ModelKind {
+        let id = id_of(row).unwrap_or_default();
+        let args = args_of(row);
+        let labels = router_labels(row);
+        crate::model_header_kind::resolve_kind(&crate::model_header_kind::KindInputs {
+            system: crate::model_kind::is_system_model_at(&self.roles, &id, model_path(&args)),
+            section_role: self.roles.get(id.trim()).map(String::as_str),
+            labels: &labels,
+            args: &args,
+            preset_flags: self
+                .presets
+                .as_ref()
+                .map(|p| p.kind_flags(&id))
+                .unwrap_or_default(),
+            header_kind: self.headers.get(&id).copied(),
+            scan_arch,
+            sidecar_kind: self.sidecar.kind_of(&id),
+        })
+    }
+
+    /// The kind of a model the listing does not name: its service assignment, else the kind the
+    /// last installed list resolved for it. `None` when nothing is known (never its name).
+    pub fn kind_by_name(&self, name: &str) -> Option<ModelKind> {
+        self.sidecar
+            .kind_of(name)
+            .or_else(|| crate::model_header_kind::cached_row_kind(name.trim()))
+    }
 }
 
 /// `servable` of an installed row: its file is present, it is not marked failed and no service
@@ -412,13 +498,18 @@ pub(crate) fn data_rows(listing: &Read) -> Option<&[Value]> {
 // ── The budget's rows ────────────────────────────────────────────────────────────────────────
 
 /// llamacpp-manager.cjs `inferenceEstimates`: `None` when the listing cannot be read.
-async fn estimates(sizing: &Arc<Sizing>, listing: &Read, budget_gib: f64) -> Option<Vec<JValue>> {
+async fn estimates(
+    sizing: &Arc<Sizing>,
+    sources: SidecarSources,
+    listing: &Read,
+    budget_gib: f64,
+) -> Option<Vec<JValue>> {
     data_rows(listing)?;
     let sizing = Arc::clone(sizing);
     let listing = listing.clone();
     tokio::task::spawn_blocking(move || {
-        let roles = crate::model_kind::roles_beside(sizing.presets_path());
         let rows = data_rows(&listing).unwrap_or(&[]);
+        let kinds = RowKinds::read(&sizing, &sources, rows);
         rows.iter()
             .filter_map(|row| {
                 let id = id_of(row)?;
@@ -442,11 +533,14 @@ async fn estimates(sizing: &Arc<Sizing>, listing: &Read, budget_gib: f64) -> Opt
                         "sleeping",
                         JValue::Bool(value.as_deref() == Some("sleeping")),
                     ),
-                    ("labels", labels_json(&native_labels(row))),
+                    (
+                        "labels",
+                        labels_json(&native_labels(row, kinds.kind(row, None))),
+                    ),
                     (
                         "system",
                         JValue::Bool(crate::model_kind::is_system_model_at(
-                            &roles,
+                            &kinds.roles,
                             &id,
                             model_path(&args),
                         )),
@@ -520,6 +614,51 @@ pub(crate) fn file_for<'a>(scan: Option<&'a [JValue]>, id: &str) -> Option<&'a J
         f.get("modelId").as_str() == Some(id)
             || matches!(f.get("sections"), JValue::Arr(s) if s.iter().any(|x| x.as_str() == Some(id)))
     })
+}
+
+/// The preset rows the folder scan has no file for whose `model =` path is a library path: `(id, path)`, bounded.
+/// Nothing is asked of the library unless the scan was taken and a row points there.
+fn library_candidates<'a>(
+    rows: impl Iterator<Item = &'a Value>,
+    scan: Option<&[JValue]>,
+) -> Vec<(String, String)> {
+    if scan.is_none() {
+        return Vec::new();
+    }
+    rows.filter(|r| string_at(r, "source").as_deref() == Some("preset"))
+        .filter_map(|r| {
+            let id = id_of(r)?;
+            if hash_id(&id) || file_for(scan, &id).is_some() {
+                return None;
+            }
+            let path = model_path(&args_of(r))?.to_owned();
+            (path.starts_with(LIBRARY_PREFIX) && path.len() <= MAX_PAIR_PATH_BYTES)
+                .then_some((id, path))
+        })
+        .take(MAX_PAIR_ROWS)
+        .collect()
+}
+
+/// The files of `candidates` that sit in the model library (`LLAMACPP_LIBRARY_PATH`, read-only), by row id, with their
+/// sizes. A library that is unset, unreadable or slow answers nothing: the models-folder list stands as it is.
+async fn library_presence(
+    sizing: &Arc<Sizing>,
+    candidates: Vec<(String, String)>,
+) -> HashMap<String, u64> {
+    if candidates.is_empty() {
+        return HashMap::new();
+    }
+    let sizing = Arc::clone(sizing);
+    let work = tokio::task::spawn_blocking(move || {
+        candidates
+            .into_iter()
+            .filter_map(|(id, path)| Some((id, sizing.library_file_bytes(&path)?)))
+            .collect::<HashMap<String, u64>>()
+    });
+    match tokio::time::timeout(LIBRARY_TIMEOUT, work).await {
+        Ok(Ok(found)) => found,
+        _ => HashMap::new(),
+    }
 }
 
 fn strings(v: &JValue) -> HashSet<String> {
@@ -623,35 +762,14 @@ async fn installed_list_with(
 ) -> Result<Vec<JValue>, ListFault> {
     let raw = data_rows(listing).ok_or(ListFault::Engine)?;
     let rows: Vec<&Value> = raw.iter().filter(|r| id_of(r).is_some()).collect();
-    let (pairs, roles, presets, sidecar_kinds, header_kinds) = {
+    let (pairs, kinds) = {
         let sizing = Arc::clone(sizing);
         let listing = listing.clone();
-        let sidecar_sources = crate::model_header_kind::SidecarSources::from_app(app);
+        let sources = SidecarSources::from_app(app);
         tokio::task::spawn_blocking(move || {
-            let presets = sizing.presets_path().and_then(|p| read_presets(p).ok());
             let raw_rows = data_rows(&listing).unwrap_or(&[]);
-            let sidecar_kinds = crate::model_header_kind::SidecarKinds::read_from(&sidecar_sources);
-            let mut header_kinds: HashMap<String, crate::model_header_kind::ModelKind> =
-                HashMap::new();
-            for r in raw_rows {
-                let Some(id) = id_of(r) else { continue };
-                let args = args_of(r);
-                let path = model_path(&args)
-                    .map(str::to_owned)
-                    .or_else(|| presets.as_ref().and_then(|p| p.files(&id).0));
-                if let Some(p) = path.as_deref() {
-                    if let Some(k) = crate::model_header_kind::cached_header_kind(&sizing, p) {
-                        header_kinds.insert(id, k);
-                    }
-                }
-            }
-            (
-                long_pairs(raw_rows, presets.as_ref()),
-                crate::model_kind::roles_beside(sizing.presets_path()),
-                presets,
-                sidecar_kinds,
-                header_kinds,
-            )
+            let kinds = RowKinds::read(&sizing, &sources, raw_rows);
+            (long_pairs(raw_rows, kinds.presets.as_ref()), kinds)
         })
         .await
         .map_err(|_| ListFault::Engine)?
@@ -672,12 +790,11 @@ async fn installed_list_with(
     let listed = |r: &&&Value| {
         id_of(r).is_some_and(|id| !hash_id(&id) && !long_of.contains_key(id.as_str()))
     };
+    // #3516: the first loaded model the classifier calls a chat model (an embedding model started
+    // without an embedding flag is still an embedding model by its header or assignment).
     let first_loaded = rows.iter().filter(listed).find_map(|r| {
         let id = id_of(r)?;
-        let serving = native_labels(r)
-            .iter()
-            .any(|l| *l == "embeddings" || *l == "reranking");
-        (router_loaded.contains(&id) && !serving).then_some(id)
+        (router_loaded.contains(&id) && kinds.kind(r, None).is_chat_capable()).then_some(id)
     });
     let presetted = rows
         .iter()
@@ -713,6 +830,8 @@ async fn installed_list_with(
         .filter(|(l, _)| router_loaded.contains(**l))
         .map(|(_, b)| *b)
         .collect();
+    // Presets whose file the models-folder scan lacks but the model library (read-only) holds: present, not missing.
+    let library = library_presence(sizing, library_candidates(rows.iter().copied(), scan)).await;
     let mtp = JValue::obj([
         ("supported", JValue::Bool(false)),
         ("enabled", JValue::Bool(false)),
@@ -723,18 +842,8 @@ async fn installed_list_with(
         .iter()
         .filter(listed)
         .filter(|r| string_at(r, "source").as_deref() == Some("preset"))
-        .filter_map(|r| {
-            let name = id_of(r)?;
-            // The presets read above: the fit never reads models.ini again.
-            let (preset_model, preset_mmproj) =
-                presets.as_ref().map(|p| p.files(&name)).unwrap_or_default();
-            Some(crate::model_files_fit::Row {
-                args: args_of(r),
-                name,
-                preset_model,
-                preset_mmproj,
-            })
-        })
+        // The presets read above: the fit never reads models.ini again.
+        .filter_map(|r| crate::model_files_fit::Row::of(r, kinds.presets.as_ref()))
         .collect();
     let arch_of = crate::model_files_fit::architectures(sizing, fit_rows.clone()).await;
     let fit_of = crate::model_files_fit::fits(sizing, fit_rows).await;
@@ -758,12 +867,16 @@ async fn installed_list_with(
                 }
             }
             let file = file_for(scan, name);
+            let in_library = file.is_none().then(|| library.get(name)).flatten().copied();
             let sidecar = sidecars.contains(name.trim());
             let up = sidecar && sidecar_loaded.contains(name);
             let preset = string_at(row, "source").as_deref() == Some("preset");
-            let no_file = scan.is_some() && preset && file.is_none();
-            let system =
-                crate::model_kind::is_system_model_at(&roles, name, model_path(&args_of(row)));
+            let no_file = scan.is_some() && preset && file.is_none() && in_library.is_none();
+            let system = crate::model_kind::is_system_model_at(
+                &kinds.roles,
+                name,
+                model_path(&args_of(row)),
+            );
             let elsewhere =
                 !up && preset && ((system && (scan.is_none() || no_file)) || (no_file && sidecar));
             let missing = !up && no_file && !elsewhere;
@@ -774,6 +887,7 @@ async fn installed_list_with(
             );
             let bytes = file
                 .and_then(|f| f.get("bytes").as_num())
+                .or_else(|| in_library.map(|b| b as f64))
                 .filter(|b| *b > 0.0);
             let size = match bytes {
                 Some(b) => JValue::Num(round1(b / 1e9)),
@@ -796,6 +910,8 @@ async fn installed_list_with(
             } else {
                 value
             };
+            let kind = kinds.kind(row, arch.as_deref());
+            crate::model_header_kind::remember_row_kind(name, kind);
             let mut out: Vec<(String, JValue)> = Vec::with_capacity(20);
             let mut put = |k: &str, v: JValue| out.push((k.to_owned(), v));
             if let Some(long) = long_for.get(name) {
@@ -806,7 +922,7 @@ async fn installed_list_with(
             put("sizeGB", size);
             put("shape", shape);
             put("loaded", JValue::Bool(router_loaded.contains(name) || up));
-            put("labels", labels_json(&native_labels(row)));
+            put("labels", labels_json(&native_labels(row, kind)));
             put("system", JValue::Bool(system));
             put("mtp", mtp.clone());
             put(
@@ -830,24 +946,6 @@ async fn installed_list_with(
                 "source",
                 string_at(row, "source").map_or(JValue::Null, JValue::Str),
             );
-            let row_args = args_of(row);
-            let row_labels = native_labels(row);
-            let preset_flags = presets
-                .as_ref()
-                .map(|p| p.kind_flags(name))
-                .unwrap_or_default();
-            let kind =
-                crate::model_header_kind::resolve_kind(&crate::model_header_kind::KindInputs {
-                    system,
-                    section_role: roles.get(name.trim()).map(String::as_str),
-                    labels: &row_labels,
-                    args: &row_args,
-                    preset_flags,
-                    header_kind: header_kinds.get(name).copied(),
-                    scan_arch: arch.as_deref(),
-                    sidecar_kind: sidecar_kinds.kind_of(name),
-                });
-            crate::model_header_kind::remember_row_kind(name, kind);
             // Additive (noevia-rs#802): structural kind; chatCapable = kind in {chat, vision}.
             put("kind", JValue::Str(kind.as_str().to_owned()));
             // Additive (noevia-web#228): the web hides a row when either is false.
@@ -880,6 +978,10 @@ async fn installed_list_with(
                         "This model's type ('{a}') isn't supported by the current engine yet."
                     )),
                 );
+            }
+            if in_library.is_some() {
+                // Only added: the file is read from the model library, beside the models folder.
+                put("library", JValue::Bool(true));
             }
             Some(JValue::Obj(out))
         })

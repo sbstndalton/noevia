@@ -15,6 +15,7 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use support::*;
+use test_ports::closed_port;
 
 fn seed_machines_row(dir: &std::path::Path, raw_json: &str) {
     let conn = server_store::rusqlite::Connection::open(dir.join("cowork.db")).unwrap();
@@ -310,10 +311,8 @@ async fn machine_probes_and_ready_native_reachable_unreachable_wrong_model_and_t
         reply("404 Not Found", "{}")
     });
 
-    // Unreachable QA machine: bind an ephemeral port and drop the listener so connect is refused.
-    let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_port = closed_listener.local_addr().unwrap().port();
-    drop(closed_listener);
+    // Unreachable QA machine: a port nothing listens on, so connect is refused.
+    let closed_port = closed_port();
 
     // Slow/timeout QA machine: sleeps > 2.5s (3.2s) so health probe times out.
     let qa_slow = upstream().await;
