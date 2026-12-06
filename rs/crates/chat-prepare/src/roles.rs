@@ -883,9 +883,10 @@ impl<'a> Routing<'a> {
     }
 }
 
-/// `chat-model-kind.cjs` `isChatGenerationModel(name, labels)`. A copy of `noevia-server`'s
-/// `model_kind` (a bin this crate cannot depend on) over JS values, with JS trimming and ASCII-only
-/// case folding (its regexes are non-Unicode `/i`).
+/// `chat-model-kind.cjs` `isChatGenerationModel(name, labels)` without its `/embed|rerank/i` name
+/// rule (sbstndalton/noevia#3516: the labels, from the model's metadata, decide). A copy of
+/// `noevia-server`'s `model_kind` (a bin this crate cannot depend on) over JS values, with JS
+/// trimming and ASCII-only case folding (its regexes are non-Unicode `/i`).
 pub fn is_chat_generation_model(
     name: &JValue,
     labels: &JValue,
@@ -897,10 +898,6 @@ pub fn is_chat_generation_model(
         String::new()
     };
     if n.is_empty() || is_system_model(&n, system_roles) {
-        return Ok(false);
-    }
-    let lower = n.to_ascii_lowercase();
-    if lower.contains("embed") || lower.contains("rerank") {
         return Ok(false);
     }
     if let JValue::Arr(labels) = labels {
@@ -1194,5 +1191,27 @@ mod fallback_tests {
         assert_eq!(first.get("was").as_str(), Some("old"));
         assert_eq!(first.get("now").as_str(), Some("big"));
         assert_eq!(first.get("why").as_str(), Some("model_gone"));
+    }
+
+    /// sbstndalton/noevia#3516: the name never makes a model an embedding or reranking model; the
+    /// labels (from the model metadata) do.
+    #[test]
+    fn the_labels_decide_never_the_name() {
+        let none = HashMap::new();
+        let no_labels = JValue::Arr(vec![]);
+        for name in ["syn-embed-chat", "syn-Reranker-chat"] {
+            assert!(
+                matches!(
+                    is_chat_generation_model(&JValue::from(name), &no_labels, &none),
+                    Ok(true)
+                ),
+                "{name}"
+            );
+        }
+        let vectors = JValue::Arr(vec![JValue::from("embeddings")]);
+        assert!(matches!(
+            is_chat_generation_model(&JValue::from("syn-plain"), &vectors, &none),
+            Ok(false)
+        ));
     }
 }
