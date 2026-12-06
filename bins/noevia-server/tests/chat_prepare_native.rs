@@ -3513,9 +3513,17 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
             [&f.user],
         )
         .unwrap();
+    // A local project on Tools: Automatic (the PB48 chats).
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"qa-978","name":"QA 978","routing":"manual","model":"good","toolsMode":"auto","toolboxes":["core"],"files":[]}]}"#,
+    )
+    .unwrap();
     let history = r#"[{"role":"user","content":"What did I write in my diary most recently?"},{"role":"assistant","content":"Your newest entry is Tue Nov 24 (synthetic QA)."}]"#;
     let turn = |chat: &str, message: &str, history: &str| {
-        format!(r#"{{"chatId":"{chat}","message":"{message}","history":{history}}}"#)
+        format!(
+            r#"{{"projectId":"qa-978","chatId":"{chat}","message":"{message}","history":{history}}}"#
+        )
     };
     let line = chat_prepare::offer::DIARY_GROUNDING;
     let ask = |body: String| {
@@ -3526,28 +3534,29 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
             assert_eq!(st, 200, "{sse}");
             assert!(!node_turned(f), "native: {sse}");
             let reqs = f.engine.chat_requests.lock().unwrap().clone();
-            (all_system_text(&reqs), streamed_tools(&reqs))
+            let scope: Vec<&str> = sse.lines().filter(|l| l.contains("tools_scope")).collect();
+            (all_system_text(&reqs), streamed_tools(&reqs), scope.join(" "))
         }
     };
 
     // Carried, and the gate picks nothing: the line is in the route note.
-    let (system, tools) = ask(turn("qa-978-1", "And the one after that?", history)).await;
-    assert!(tools.iter().any(|t| t.starts_with("diary_")), "{tools:?}");
+    let (system, tools, scope) = ask(turn("qa-978-1", "And the one after that?", history)).await;
+    assert!(tools.iter().any(|t| t.starts_with("diary_")), "{tools:?} {scope}");
     assert!(system.contains(line), "{system}");
 
     // item 4: the message routes the Diary itself and the gate picks no read (Automatic routes the misspelt
     // "my dairy"; the gate rules do not know it, and its Stage 2 has no answer).
-    let (system, tools) = ask(turn("qa-978-2", "What is in my dairy?", "[]")).await;
-    assert!(tools.iter().any(|t| t.starts_with("diary_")), "{tools:?}");
+    let (system, tools, scope) = ask(turn("qa-978-2", "What is in my dairy?", "[]")).await;
+    assert!(tools.iter().any(|t| t.starts_with("diary_")), "{tools:?} {scope}");
     assert!(system.contains(line), "{system}");
 
     // Carried, and the gate requires a Diary read on the first round: no line.
-    let (system, tools) = ask(turn("qa-978-3", "And the time before that?", history)).await;
-    assert!(tools.iter().any(|t| t.starts_with("diary_")), "{tools:?}");
+    let (system, tools, scope) = ask(turn("qa-978-3", "And the time before that?", history)).await;
+    assert!(tools.iter().any(|t| t.starts_with("diary_")), "{tools:?} {scope}");
     assert!(!system.contains(line), "{system}");
 
     // PB48 r1: a poem after Diary turns is offered no Diary tool and gets no line, as in a fresh chat.
-    let (system, tools) = ask(turn("qa-978-4", "Write a short poem about autumn.", history)).await;
-    assert!(!tools.iter().any(|t| t.starts_with("diary_")), "{tools:?}");
+    let (system, tools, scope) = ask(turn("qa-978-4", "Write a short poem about autumn.", history)).await;
+    assert!(!tools.iter().any(|t| t.starts_with("diary_")), "{tools:?} {scope}");
     assert!(!system.contains(line), "{system}");
 }
