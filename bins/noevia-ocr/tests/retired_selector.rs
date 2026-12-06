@@ -85,11 +85,34 @@ fn free_port() -> u16 {
     (0..SPAN)
         .find_map(|_| {
             let port = u16::try_from(low + NEXT.fetch_add(1, Ordering::SeqCst) % SPAN).unwrap();
-            std::net::TcpListener::bind(("127.0.0.1", port))
-                .is_ok()
+            (claim_port(port) && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok())
                 .then_some(port)
         })
         .unwrap()
+}
+
+/// Reserves `port` against every other test process on this machine for as long as this process lives: an
+/// exclusive lock on a file named for the port. The span above is walked from a per-process starting point, but
+/// two test processes running side by side (cargo-nextest runs one process per test) can still pick the same
+/// free port before either has started its server on it; the loser's server then failed to listen or a probe
+/// reached the other test's listener. A held lock is released by the kernel when the process exits.
+fn claim_port(port: u16) -> bool {
+    static HELD: std::sync::Mutex<Vec<std::fs::File>> = std::sync::Mutex::new(Vec::new());
+    let dir = std::env::temp_dir().join("noevia-test-ports");
+    let _ = std::fs::create_dir_all(&dir);
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(port.to_string()))
+    else {
+        return false;
+    };
+    if file.try_lock().is_err() {
+        return false;
+    }
+    HELD.lock().unwrap().push(file);
+    true
 }
 
 const CASES: [&[(&str, &str)]; 7] = [

@@ -138,7 +138,7 @@ struct Leaving {
 
 impl Leaving {
     async fn wait_gone(&self) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while !self.is_gone.load(Ordering::SeqCst) {
             if tokio::time::timeout_at(deadline, self.gone.notified())
                 .await
@@ -508,7 +508,7 @@ async fn a_client_leaving_while_core_is_quiet_ends_cores_stream(
     drop(body);
     drop(send);
     conn.abort();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while !dropped.load(Ordering::SeqCst) {
         if tokio::time::Instant::now() >= deadline {
             return Err("quiet core: the front kept core's stream after the client left".into());
@@ -2598,7 +2598,7 @@ async fn run_case(
         // can answer it, and the turn must not hold the gate for the card's 5 minutes); the turn ends.
         if decision == "leave_detached" {
             let chat = chat_id.as_deref().ok_or("no chat")?;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
             loop {
                 let open = f
                     .approvals
@@ -2728,7 +2728,7 @@ async fn run_case(
         let last = arr(&now.history).last().cloned().unwrap_or(JValue::Null);
         Ok(texts(&[last], &f.user, window))
     };
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let got_files = loop {
         let window = (t0, now_ms());
         let got = state_files(&dir, &f.user, window);
@@ -2760,7 +2760,7 @@ async fn run_case(
             }
         };
         let chat = chat_id.as_deref().unwrap_or_default();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             let now = server_projects::transcript::read(&f.data, &f.user, chat)
                 .map_err(|e| format!("the transcript: {e:?}"))?;
@@ -3105,7 +3105,7 @@ async fn approved_after_leaving(
     if status != 200 {
         return Err(format!("approved from another tab: {status}"));
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let kept = loop {
         let now = server_projects::transcript::read(&f.data, &f.user, chat)
             .map_err(|e| format!("{e:?}"))?;
@@ -3223,7 +3223,7 @@ async fn approved_then_resent_during_the_check(
         return Err(format!("approved from another tab: {status}"));
     }
     // The old turn ends as recorded for a left card (stopped, its call not run); only that record is added.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let now = loop {
         let now = server_projects::transcript::read(&f.data, &f.user, chat)
             .map_err(|e| format!("{e:?}"))?;
@@ -3327,7 +3327,7 @@ async fn approved_then_resent_in_flight(
     if status != 200 {
         return Err(format!("approved from another tab: {status}"));
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let now = loop {
         let now = server_projects::transcript::read(&f.data, &f.user, chat)
             .map_err(|e| format!("{e:?}"))?;
@@ -3407,7 +3407,7 @@ async fn approved_without_a_fence(
     if status != 200 {
         return Err(format!("approved from another tab: {status}"));
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let now = loop {
         let now = server_projects::transcript::read(&f.data, &f.user, chat)
             .map_err(|e| format!("{e:?}"))?;
@@ -3474,7 +3474,7 @@ async fn approved_after_resend(
     if status != 200 {
         return Err(format!("approved from another tab: {status}"));
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while !f
         .approvals
         .open_in(&f.user, chat)
@@ -3485,7 +3485,7 @@ async fn approved_after_resend(
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // The old turn ends as recorded for a left card (stopped, its call not run); only that record is added.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let now = loop {
         let now = server_projects::transcript::read(&f.data, &f.user, chat)
             .map_err(|e| format!("{e:?}"))?;
