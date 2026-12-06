@@ -235,6 +235,9 @@ mod rate_limit {
         fn now_ms(&self) -> f64 {
             Fake("").now_ms()
         }
+        fn storage_tools_enabled(&self) -> bool {
+            false
+        }
         async fn servers(&self) -> Vec<ServerSpec> {
             Fake("").servers().await
         }
@@ -342,8 +345,36 @@ mod rate_limit {
             "{}",
             first.text
         );
-        let next = execute(&Fake(EXISTS), &limits, &request(QA_B, "storage_read_file")).await;
+        let next = execute(
+            &Fake(EXISTS),
+            &limits,
+            &request(QA_B, "project_create_file"),
+        )
+        .await;
         assert!(next.text.contains("rate limiting"), "{}", next.text);
+    }
+
+    #[tokio::test]
+    async fn a_back_off_another_tool_earned_does_not_hold_the_storage_tools() {
+        // noevia#3003: the storage hook claims its tools before the server-wide back-off is read.
+        let limits = Mutex::new(RateLimit::default());
+        let first = execute(
+            &Fake(EXISTS),
+            &limits,
+            &request(QA_A, "project_create_file"),
+        )
+        .await;
+        assert!(
+            first.text.contains("rate limited by its provider"),
+            "{}",
+            first.text
+        );
+        let stored = execute(&Fake(DONE), &limits, &request(QA_B, "storage_write_file")).await;
+        assert!(stored.text.contains("Created"), "{}", stored.text);
+        // Its answer neither ends nor restarts that back-off: the other tool is still refused.
+        assert_eq!(limits.lock().unwrap().len(), 1);
+        let other = execute(&Fake(DONE), &limits, &request(QA_B, "project_create_file")).await;
+        assert!(other.text.contains("rate limiting"), "{}", other.text);
     }
 
     #[tokio::test]
@@ -363,7 +394,7 @@ mod rate_limit {
 
     #[tokio::test]
     async fn a_storage_call_during_a_back_off_is_refused_at_once_before_any_hook() {
-        // noevia#3034: nothing claims a storage-named call during a back-off, so the refusal comes before the
+        // noevia#3034: with the storage hook off nothing claims a storage-named call during a back-off, so the refusal comes before the
         // in-app write hook, the project read (a queued blocking task) or the downstream server is reached.
         let limits = Mutex::new(RateLimit::default());
         let earlier = Fake(DONE).now_ms() - 1_000.0;

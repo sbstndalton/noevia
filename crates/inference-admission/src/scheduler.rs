@@ -277,6 +277,11 @@ struct Lease {
     active: u32,
     last: u64,
     created: u64,
+    /// Whether this lease's model was resident at grant time, observed resident in a subsequent
+    /// listing, or already finished a request under this lease (noevia#3027). A fresh listing
+    /// showing a once-resident leased model non-resident means the router dropped it, so the lease
+    /// ends rather than silently reloading the model on its next use.
+    seen_resident: bool,
 }
 
 /// A detached session generation holding its model (see [`Scheduler::hold_session`]).
@@ -658,6 +663,11 @@ impl Scheduler {
             // The lease was granted for its model as it was then: a preset reload, an unload of
             // that model or another model taking the slot may restart it, and whatever approved
             // the lease no longer holds. The lease ends and the caller asks again.
+            // Defence in depth (noevia#3027): today non-forced reload/unload refuse while a lease
+            // is live and forced ones end leases up front, so `in_maintenance()` and
+            // `switch_model() == Some(model)` guard against future state-machine paths, while
+            // `!resident` also catches a `small`/exempt model that loses exempt status while
+            // another model holds the slot.
             let resident = self.exempt(model) || self.holder.as_deref() == Some(model);
             if self.in_maintenance() || self.switch_model() == Some(model) || !resident {
                 self.end_leases(|k, _| k == key, LeaseEnd::Forced);
@@ -855,6 +865,11 @@ impl Scheduler {
 
     fn create_lease(&mut self, now: u64, model: &str) -> LeaseKey {
         self.touch(model);
+        let seen_resident = self
+            .listing
+            .as_ref()
+            .and_then(|l| l.status_of(model))
+            .is_some_and(|s| s.resident());
         let key = LeaseKey(self.next());
         self.leases.insert(
             key,
@@ -863,6 +878,7 @@ impl Scheduler {
                 active: 0,
                 last: now,
                 created: now,
+                seen_resident,
             },
         );
         self.counters.leases_granted += 1;
@@ -890,6 +906,7 @@ impl Scheduler {
                 if let Some(lease) = self.leases.get_mut(&key) {
                     lease.active = lease.active.saturating_sub(1);
                     lease.last = now;
+                    lease.seen_resident = true;
                 }
             }
             None => {
@@ -1075,6 +1092,33 @@ impl Scheduler {
             .filter(|r| r.small)
             .map(|r| r.id.clone())
             .collect();
+        // noevia#3027: track residency of leased models and end any once-resident lease whose
+        // model a fresh listing (started after its last touch) reports non-resident, so a
+        // router-side crash/restart cannot reuse the old lease across an unchecked lazy reload.
+        for lease in self.leases.values_mut() {
+            if listing
+                .status_of(&lease.model)
+                .is_some_and(|s| s.resident())
+            {
+                lease.seen_resident = true;
+            }
+        }
+        let departed_leases: Vec<LeaseKey> = self
+            .leases
+            .iter()
+            .filter(|(_, lease)| {
+                let touched = self.touched_at.get(&lease.model).copied().unwrap_or(0);
+                lease.seen_resident
+                    && ticket > touched
+                    && !listing
+                        .status_of(&lease.model)
+                        .is_some_and(|s| s.resident())
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        if !departed_leases.is_empty() {
+            self.end_leases(|k, _| departed_leases.contains(&k), LeaseEnd::Forced);
+        }
         if let Some(model) = self.switch_model().map(str::to_owned) {
             // Only a read started after the unload was asked for can show the model gone.
             let gone = ticket > self.switch_epoch
@@ -1625,5 +1669,108 @@ impl Scheduler {
             session_holds: self.session_holds.len(),
             counters: self.counters.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod arrive_lease_check_tests {
+    use super::*;
+    use crate::listing::{ModelRow, RowStatus};
+
+    fn listing(rows: &[(&str, RowStatus)]) -> Listing {
+        Listing {
+            rows: rows
+                .iter()
+                .map(|(id, status)| ModelRow {
+                    id: (*id).to_owned(),
+                    status: *status,
+                    small: false,
+                    aliases: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn granted_lease(a: Arrival) -> LeaseKey {
+        match a {
+            Arrival::Admitted(Admission::Lease(k)) => k,
+            other => panic!("expected lease admission, got {other:?}"),
+        }
+    }
+
+    /// noevia#3027: directly exercises the defence-in-depth `in_maintenance()` branch of the
+    /// lease-use check in `arrive_by` (unreachable via normal flows because non-forced maintenance
+    /// refuses while leases exist and forced maintenance ends leases first).
+    #[test]
+    fn arrive_ends_lease_when_in_maintenance() {
+        let mut s = Scheduler::new(Config::default());
+        s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+        let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
+        // Simulate a state where maintenance is active alongside an unended lease.
+        s.switch = Switch::Maintenance { since: 1 };
+        assert_eq!(
+            s.arrive(2, "route-code", WaitKind::Request, Some(key), 1_000),
+            Arrival::Refused(Refusal::LeaseUnknown)
+        );
+        assert!(s.lease_model(key).is_none());
+        let actions = s.poll(3);
+        assert!(actions.contains(&Action::LeaseEnded {
+            lease: key,
+            end: LeaseEnd::Forced,
+        }));
+    }
+
+    /// noevia#3027: directly exercises the defence-in-depth `switch_model() == Some(model)`
+    /// branch of the lease-use check in `arrive_by` (both `Unloading` and `Stuck`).
+    #[test]
+    fn arrive_ends_lease_when_model_is_switching() {
+        for make_switch in [
+            || Switch::Unloading {
+                model: "route-code".to_owned(),
+                since: 1,
+                attempt: 1,
+            },
+            || Switch::Stuck {
+                model: "route-code".to_owned(),
+                since: 1,
+                attempt: 1,
+            },
+        ] {
+            let mut s = Scheduler::new(Config::default());
+            s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+            let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
+            s.switch = make_switch();
+            assert_eq!(
+                s.arrive(2, "route-code", WaitKind::Request, Some(key), 1_000),
+                Arrival::Refused(Refusal::LeaseUnknown)
+            );
+            assert!(s.lease_model(key).is_none());
+            let actions = s.poll(3);
+            assert!(actions.contains(&Action::LeaseEnded {
+                lease: key,
+                end: LeaseEnd::Forced,
+            }));
+        }
+    }
+
+    /// noevia#3027: directly exercises the `!resident` branch of the lease-use check in
+    /// `arrive_by` when a non-exempt leased model no longer holds the slot.
+    #[test]
+    fn arrive_ends_lease_when_holder_no_longer_matches() {
+        let mut s = Scheduler::new(Config::default());
+        s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+        let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
+        s.holder = Some("route-smart".to_owned());
+        assert_eq!(
+            s.arrive(2, "route-code", WaitKind::Request, Some(key), 1_000),
+            Arrival::Refused(Refusal::LeaseUnknown)
+        );
+        assert!(s.lease_model(key).is_none());
+        let actions = s.poll(3);
+        assert!(actions.contains(&Action::LeaseEnded {
+            lease: key,
+            end: LeaseEnd::Forced,
+        }));
     }
 }
