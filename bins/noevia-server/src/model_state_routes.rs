@@ -21,7 +21,7 @@
 //! - No 2 s shared answer: one listing and one loopback call per GET, always current, so no write has to drop it.
 //! - Node's estimates kept a footprint for 60 s; here each GET reads the GGUF headers again.
 use crate::model_header_kind::{ModelKind, SidecarKinds, SidecarSources};
-use crate::model_sizing::{read_presets, Presets, Sizing};
+use crate::model_sizing::{read_presets, Presets, Sizing, LIBRARY_PREFIX};
 use crate::reply;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
@@ -43,6 +43,8 @@ const BUDGET_DEADLINE: Duration = Duration::from_secs(5);
 const INSTALLED_DEADLINE: Duration = Duration::from_secs(15);
 /// core models.cjs `folderScanFiles` bounded scan wait when `NOEVIA_RUST_INFERENCE_BUDGET=1`.
 const NATIVE_SCAN_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long the read-only library check may take (a slow or hung mount must not hold the list).
+const LIBRARY_TIMEOUT: Duration = Duration::from_secs(3);
 const ADMIN_REQUIRED: &str = "Administrator required for shared model profiles";
 const LIST_FAILED: &str = "Could not list installed models.";
 const BUDGET_UNAVAILABLE: &str =
@@ -175,6 +177,8 @@ async fn missing_file_names_native(
     } else {
         None
     };
+    // A preset whose file is in the model library, not the models folder, is not missing.
+    let library = library_presence(sizing, library_candidates(raw.iter(), scan.as_deref())).await;
     let app_for_block = Arc::clone(app);
     let sizing_for_block = Arc::clone(sizing);
     let listing_for_block = listing.clone();
@@ -202,7 +206,8 @@ async fn missing_file_names_native(
                 }
                 let preset = string_at(row, "source").as_deref() == Some("preset");
                 let file = file_for(scan_slice, &id);
-                let no_file = scan_slice.is_some() && preset && file.is_none();
+                let no_file =
+                    scan_slice.is_some() && preset && file.is_none() && !library.contains_key(&id);
                 let sidecar = sidecars.contains(id.trim());
                 let system =
                     crate::model_kind::is_system_model_at(&roles, &id, model_path(&args_of(row)));
@@ -297,6 +302,14 @@ pub(crate) fn id_of(row: &Value) -> Option<String> {
 
 fn status_value(row: &Value) -> Option<String> {
     row.get("status").and_then(|s| string_at(s, "value"))
+}
+
+/// The router runs this model now or is bringing it up (`loaded`, `sleeping`, `loading`).
+pub(crate) fn resident(row: &Value) -> bool {
+    matches!(
+        status_value(row).as_deref(),
+        Some("loaded" | "sleeping" | "loading")
+    )
 }
 
 /// llamacpp-manager.cjs `isAvailable`.
@@ -603,6 +616,51 @@ pub(crate) fn file_for<'a>(scan: Option<&'a [JValue]>, id: &str) -> Option<&'a J
     })
 }
 
+/// The preset rows the folder scan has no file for whose `model =` path is a library path: `(id, path)`, bounded.
+/// Nothing is asked of the library unless the scan was taken and a row points there.
+fn library_candidates<'a>(
+    rows: impl Iterator<Item = &'a Value>,
+    scan: Option<&[JValue]>,
+) -> Vec<(String, String)> {
+    if scan.is_none() {
+        return Vec::new();
+    }
+    rows.filter(|r| string_at(r, "source").as_deref() == Some("preset"))
+        .filter_map(|r| {
+            let id = id_of(r)?;
+            if hash_id(&id) || file_for(scan, &id).is_some() {
+                return None;
+            }
+            let path = model_path(&args_of(r))?.to_owned();
+            (path.starts_with(LIBRARY_PREFIX) && path.len() <= MAX_PAIR_PATH_BYTES)
+                .then_some((id, path))
+        })
+        .take(MAX_PAIR_ROWS)
+        .collect()
+}
+
+/// The files of `candidates` that sit in the model library (`LLAMACPP_LIBRARY_PATH`, read-only), by row id, with their
+/// sizes. A library that is unset, unreadable or slow answers nothing: the models-folder list stands as it is.
+async fn library_presence(
+    sizing: &Arc<Sizing>,
+    candidates: Vec<(String, String)>,
+) -> HashMap<String, u64> {
+    if candidates.is_empty() {
+        return HashMap::new();
+    }
+    let sizing = Arc::clone(sizing);
+    let work = tokio::task::spawn_blocking(move || {
+        candidates
+            .into_iter()
+            .filter_map(|(id, path)| Some((id, sizing.library_file_bytes(&path)?)))
+            .collect::<HashMap<String, u64>>()
+    });
+    match tokio::time::timeout(LIBRARY_TIMEOUT, work).await {
+        Ok(Ok(found)) => found,
+        _ => HashMap::new(),
+    }
+}
+
 fn strings(v: &JValue) -> HashSet<String> {
     match v {
         JValue::Arr(items) => items
@@ -772,6 +830,8 @@ async fn installed_list_with(
         .filter(|(l, _)| router_loaded.contains(**l))
         .map(|(_, b)| *b)
         .collect();
+    // Presets whose file the models-folder scan lacks but the model library (read-only) holds: present, not missing.
+    let library = library_presence(sizing, library_candidates(rows.iter().copied(), scan)).await;
     let mtp = JValue::obj([
         ("supported", JValue::Bool(false)),
         ("enabled", JValue::Bool(false)),
@@ -782,21 +842,8 @@ async fn installed_list_with(
         .iter()
         .filter(listed)
         .filter(|r| string_at(r, "source").as_deref() == Some("preset"))
-        .filter_map(|r| {
-            let name = id_of(r)?;
-            // The presets read above: the fit never reads models.ini again.
-            let (preset_model, preset_mmproj) = kinds
-                .presets
-                .as_ref()
-                .map(|p| p.files(&name))
-                .unwrap_or_default();
-            Some(crate::model_files_fit::Row {
-                args: args_of(r),
-                name,
-                preset_model,
-                preset_mmproj,
-            })
-        })
+        // The presets read above: the fit never reads models.ini again.
+        .filter_map(|r| crate::model_files_fit::Row::of(r, kinds.presets.as_ref()))
         .collect();
     let arch_of = crate::model_files_fit::architectures(sizing, fit_rows.clone()).await;
     let fit_of = crate::model_files_fit::fits(sizing, fit_rows).await;
@@ -820,10 +867,11 @@ async fn installed_list_with(
                 }
             }
             let file = file_for(scan, name);
+            let in_library = file.is_none().then(|| library.get(name)).flatten().copied();
             let sidecar = sidecars.contains(name.trim());
             let up = sidecar && sidecar_loaded.contains(name);
             let preset = string_at(row, "source").as_deref() == Some("preset");
-            let no_file = scan.is_some() && preset && file.is_none();
+            let no_file = scan.is_some() && preset && file.is_none() && in_library.is_none();
             let system = crate::model_kind::is_system_model_at(
                 &kinds.roles,
                 name,
@@ -839,6 +887,7 @@ async fn installed_list_with(
             );
             let bytes = file
                 .and_then(|f| f.get("bytes").as_num())
+                .or_else(|| in_library.map(|b| b as f64))
                 .filter(|b| *b > 0.0);
             let size = match bytes {
                 Some(b) => JValue::Num(round1(b / 1e9)),
@@ -929,6 +978,10 @@ async fn installed_list_with(
                         "This model's type ('{a}') isn't supported by the current engine yet."
                     )),
                 );
+            }
+            if in_library.is_some() {
+                // Only added: the file is read from the model library, beside the models folder.
+                put("library", JValue::Bool(true));
             }
             Some(JValue::Obj(out))
         })

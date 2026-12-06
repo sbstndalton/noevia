@@ -1900,6 +1900,19 @@ impl Host for FrontHost {
         if let Ok(mut m) = self.lease_model.lock() {
             *m = Some(model.to_owned());
         }
+        // noevia#3551: a model whose projector cannot fit is refused before any lease, so the gate never unloads
+        // the resident model for a load that cannot succeed.
+        if self.engine_native()
+            && crate::model_files_fit::preflight(&self.app.config.sizing, model)
+                .await
+                .is_mismatch()
+        {
+            return Err(GateRefusal {
+                text: crate::model_files_fit::MISMATCH_TEXT.into(),
+                code: Some(crate::model_files_fit::MISMATCH_CODE.into()),
+                retryable: Some(false),
+            });
+        }
         let admission = self.app.config.research.admission();
         let cancel = model_stream::Cancel::new();
         let entered = tokio::select! {

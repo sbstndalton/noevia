@@ -225,3 +225,65 @@ async fn source_notification_carries_tenant_project_and_file_identity() {
     assert_eq!(body["project"], "p");
     assert_eq!(body["user"], "11111111-1111-4111-8111-111111111111");
 }
+
+#[tokio::test]
+async fn embed_framed_batches_in_index_order_and_retries_one_by_one_on_a_short_batch() {
+    let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    // One batch answered in reverse index order.
+    let (base, captured, task) = stub(vec![(
+        200,
+        r#"{"data":[{"index":1,"embedding":[0,1]},{"index":0,"embedding":[1,0]}]}"#.into(),
+    )])
+    .await;
+    let http = Http::new("", None, "http://127.0.0.1:9", None).unwrap();
+    let got = http
+        .embed_framed(&target(Some(base)), &[units("a"), units("b")])
+        .await
+        .unwrap();
+    assert_eq!(got, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+    task.await.unwrap();
+    assert_eq!(captured.lock().unwrap().len(), 1);
+    assert_eq!(sent_input(&captured.lock().unwrap()[0]), ["a", "b"]);
+
+    // An empty batch answer: one request per text follows.
+    let (base, captured, task) = stub(vec![
+        (200, r#"{"data":[]}"#.into()),
+        (200, r#"{"data":[{"embedding":[3,4]}]}"#.into()),
+        (200, r#"{"data":[{"embedding":[5,6]}]}"#.into()),
+    ])
+    .await;
+    let got = http
+        .embed_framed(&target(Some(base)), &[units("x"), units("y")])
+        .await
+        .unwrap();
+    assert_eq!(got, vec![vec![3.0, 4.0], vec![5.0, 6.0]]);
+    task.await.unwrap();
+    let seen = captured.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(sent_input(&seen[1]), ["x"]);
+    assert_eq!(sent_input(&seen[2]), ["y"]);
+
+    // A failed request is an error, never a partial answer; nothing at all is no request.
+    let (base, _captured, task) = stub(vec![(500, "{}".into())]).await;
+    assert!(http
+        .embed_framed(&target(Some(base)), &[units("x"), units("y")])
+        .await
+        .is_err());
+    task.await.unwrap();
+    assert_eq!(
+        http.embed_framed(&target(None), &[]).await.unwrap(),
+        Vec::<Vec<f32>>::new()
+    );
+}
+
+/// The decoded `input` texts of one captured request (the client escapes every unit).
+fn sent_input(request: &str) -> Vec<String> {
+    let body = request.split_once("\r\n\r\n").unwrap().1;
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
+    v["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap().to_owned())
+        .collect()
+}
