@@ -48,8 +48,20 @@ pub const GRACE: Duration = Duration::from_secs(30);
 /// What a turn with `webChip: false` is answered when this front cannot keep it off the web.
 pub const UNENFORCEABLE: &str = "Web search is off for this message, and this server cannot keep it off the web right now, so it was not sent. Turn Web search on for it, or ask an administrator.";
 
-/// A marked turn: its account, and the web egress boxes it rules out.
-type Turn = (String, Vec<&'static str>);
+/// A marked turn: its account, the web egress boxes it rules out, and once its [`Mark`] is dropped without
+/// [`Mark::end`], when the mark goes.
+struct Turn {
+    user: String,
+    off: Vec<&'static str>,
+    until: Option<Instant>,
+}
+
+impl Turn {
+    /// The mark still holds at `now`: before its deadline, or no deadline yet (still held).
+    fn holds(&self, now: Instant) -> bool {
+        self.until.is_none_or(|until| now < until)
+    }
+}
 /// The marked turns, by id.
 static TURNS: LazyLock<Mutex<HashMap<u64, Turn>>> = LazyLock::new(Mutex::default);
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -89,23 +101,42 @@ impl Drop for Mark {
 /// Starts `run` on a thread of its own.
 type Spawn = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
 
+/// How often the sweeper takes out marks past their deadline.
+const SWEEP: Duration = Duration::from_secs(5);
+
+/// The sweeper thread is running (or being started).
 static SWEEPER: AtomicBool = AtomicBool::new(false);
 
 fn spawn_thread(run: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     std::thread::Builder::new()
-        .name("web-chip-grace".into())
+        .name("web-chip-sweeper".into())
         .spawn(run)
         .map(drop)
 }
 
-fn linger(id: u64, _until: Instant, _started: &AtomicBool, spawn: Spawn) {
-    let lingered = spawn(Box::new(move || {
-        std::thread::sleep(GRACE);
-        turns().remove(&id);
-    }));
-    if lingered.is_err() {
-        turns().remove(&id);
+/// Keeps mark `id` until `until`, and makes sure the one sweeper runs (`started`, through `spawn`). The deadline
+/// is what ends the mark: [`refused`] reads it, so a sweeper that cannot start never lets a mark go early (the
+/// guard would fail open); its marks are only kept in memory longer, and the next drop tries again. A thread,
+/// not a task: a runtime that stops would drop the task.
+fn linger(id: u64, until: Instant, started: &AtomicBool, spawn: Spawn) {
+    if let Some(turn) = turns().get_mut(&id) {
+        turn.until = Some(until);
     }
+    if started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let run = spawn(Box::new(|| loop {
+        std::thread::sleep(SWEEP);
+        sweep(&mut turns(), Instant::now());
+    }));
+    if run.is_err() {
+        started.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Takes the marks past their deadline at `now` out of `turns`.
+fn sweep(turns: &mut HashMap<u64, Turn>, now: Instant) {
+    turns.retain(|_, turn| turn.holds(now));
 }
 
 fn turns() -> std::sync::MutexGuard<'static, HashMap<u64, Turn>> {
@@ -145,7 +176,14 @@ pub fn mark(user: &str, body: &[u8]) -> Option<Mark> {
         return None;
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    turns().insert(id, (user.to_owned(), off.clone()));
+    turns().insert(
+        id,
+        Turn {
+            user: user.to_owned(),
+            off: off.clone(),
+            until: None,
+        },
+    );
     Some(Mark {
         id,
         off,
@@ -161,10 +199,13 @@ pub fn refused(user: &str, name: &str) -> Option<String> {
     refused_at(user, name, Instant::now())
 }
 
-fn refused_at(user: &str, name: &str, _now: Instant) -> Option<String> {
-    let blocked = turns()
-        .values()
-        .any(|(u, off)| (u == user || user.is_empty()) && off.iter().any(|id| offers(id, name)));
+/// [`refused`] at `now`: a mark past its deadline no longer counts, swept or not.
+fn refused_at(user: &str, name: &str, now: Instant) -> Option<String> {
+    let blocked = turns().values().any(|t| {
+        t.holds(now)
+            && (t.user == user || user.is_empty())
+            && t.off.iter().any(|id| offers(id, name))
+    });
     blocked.then(|| refusal(name))
 }
 
@@ -772,6 +813,28 @@ mod tests {
         for id in ids {
             turns().remove(&id);
         }
+    }
+
+    /// noevia-rs#975: the sweeper takes out only marks past their deadline; a held mark has none.
+    #[test]
+    fn the_sweep_takes_out_only_marks_past_their_deadline() {
+        let now = Instant::now();
+        let turn = |until| Turn {
+            user: USER.to_owned(),
+            off: vec!["web-search"],
+            until,
+        };
+        let mut map = HashMap::from([
+            (0, turn(None)),
+            (1, turn(Some(now))),
+            (2, turn(Some(now + GRACE))),
+        ]);
+        sweep(&mut map, now);
+        let mut left: Vec<u64> = map.keys().copied().collect();
+        left.sort_unstable();
+        assert_eq!(left, [0, 2]);
+        sweep(&mut map, now + GRACE);
+        assert_eq!(map.keys().copied().collect::<Vec<_>>(), [0], "held marks stay");
     }
 
     #[test]
