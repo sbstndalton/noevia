@@ -6,7 +6,8 @@
 //! http.cjs `readJson` reads it (empty is `{}`, not JSON 400 `invalid JSON`, past 1 MiB 413); not an
 //! object 400; `String(body.path || '')` empty 400 `a path is required`; `ownsFile` refused 400
 //! (only a file directly in a folder the project has attached, or one noevia stored in a type group
-//! of its own folder); no browsable storage 400; storage-client.cjs `deleteFile` (a folder refused,
+//! of its own folder, or, sbstndalton/noevia-web#356, a free chat's own upload kept in noevia without
+//! storage: [`owns_local_chat_attachment`], deleted with no storage call); no browsable storage 400; storage-client.cjs `deleteFile` (a folder refused,
 //! conditional on the file's ETag), its failure worded as routes/projects.cjs `replyStorageFailure`
 //! words it or as the error's own status and message. Then the file leaves the list (saved under
 //! the projects.json lock), and only once that is on disk (#1914) its document pages, upload
@@ -105,6 +106,36 @@ pub fn owns_file(project: &JValue, target: &str) -> bool {
             .strip_prefix(&prefix)
             .is_some_and(|rel| !rel.is_empty() && !rel.contains('/') && rel != "." && rel != "..")
     })
+}
+
+/// A free chat's own upload that never reached storage (sbstndalton/noevia-web#356): the account has
+/// no browsable storage, so the file is kept in noevia alone, named by its plain name, with its upload
+/// `attachment` record and no `source` folder. Such a file is not in any folder, so [`owns_file`] says
+/// no; it is still the chat's own and the composer must be able to take it back before it is sent.
+/// Only a chat's attachments project (`cowork-chat-context-<chat id>`, never the Diary's) and only a
+/// name the project's own list holds (so nothing outside the list, no path) qualifies. The project is
+/// the signed-in user's own (the per-user projects.json), so no other account's file is reachable.
+pub fn owns_local_chat_attachment(project: &JValue, target: &str) -> bool {
+    let id = project.get("id").as_str().unwrap_or("");
+    let Some(chat) = id.strip_prefix(crate::context::CONTEXT_PREFIX) else {
+        return false;
+    };
+    if chat.is_empty() || chat.starts_with("diary-") || chat.starts_with("diary_") {
+        return false;
+    }
+    if target.is_empty() || target.contains('/') {
+        return false;
+    }
+    match storage_path::safe_relative_path(target) {
+        Ok(p) if p == target => {}
+        _ => return false,
+    }
+    matches!(project.get("files"), JValue::Arr(files) if files.iter().any(|f| {
+        f.truthy()
+            && f.get("name").as_str() == Some(target)
+            && f.get("attachment").truthy()
+            && !f.get("source").truthy()
+    }))
 }
 
 /// routes/projects.cjs STORAGE_FAILURE, by storage-client.cjs `storageFailure` kind.
@@ -394,21 +425,26 @@ pub fn delete(
     if target.is_empty() {
         return Reply::error(400, "a path is required");
     }
-    if !owns_file(&project, &target) {
+    // A chat's own upload kept in noevia alone has nothing in storage to delete.
+    let in_folder = owns_file(&project, &target);
+    let local_only = !in_folder && owns_local_chat_attachment(&project, &target);
+    if !in_folder && !local_only {
         return Reply::error(400, NOT_OWNED);
     }
     let mut answer: Option<Reply> = None;
-    remote(&mut |r: &Remote<'_>| {
-        answer = Some(match r {
-            Remote::None => Reply::error(400, "no browsable storage connected"),
-            Remote::S3 => Reply::error(400, "deleting from S3 is not supported"),
-            Remote::Refused(status, message) => Reply::error(*status, message),
-            Remote::Dav(storage) => match storage.delete_file(&target) {
-                Ok(_) => return,
-                Err(e) => failure_reply(&e),
-            },
+    if !local_only {
+        remote(&mut |r: &Remote<'_>| {
+            answer = Some(match r {
+                Remote::None => Reply::error(400, "no browsable storage connected"),
+                Remote::S3 => Reply::error(400, "deleting from S3 is not supported"),
+                Remote::Refused(status, message) => Reply::error(*status, message),
+                Remote::Dav(storage) => match storage.delete_file(&target) {
+                    Ok(_) => return,
+                    Err(e) => failure_reply(&e),
+                },
+            });
         });
-    });
+    }
     if let Some(reply) = answer {
         return reply;
     }
@@ -515,6 +551,47 @@ mod tests {
         assert!(owns_file(&bare, "7/a.md"));
         assert!(owns_file(&bare, "s/a.md"));
         assert!(!owns_file(&bare, "undefined/Text/a.md"));
+    }
+
+    #[test]
+    fn a_chat_context_upload_kept_without_storage_is_owned_by_its_chat_only() {
+        let chat = p(r#"{"id":"cowork-chat-context-c1","files":[
+                {"name":"a.txt","attachment":{"id":"x"}},
+                {"name":"stored.txt","attachment":{"id":"y"},"source":"root/p"},
+                {"name":"plain.txt"},
+                {"name":"dir/in.txt","attachment":{"id":"z"}}]}"#);
+        assert!(owns_local_chat_attachment(&chat, "a.txt"));
+        assert!(!owns_file(&chat, "a.txt"), "it is in no folder");
+        // A file a storage sync listed, one with no upload record, one not in the list, a path.
+        for bad in [
+            "stored.txt",
+            "plain.txt",
+            "missing.txt",
+            "dir/in.txt",
+            "../a.txt",
+            "",
+            "a.txt/",
+            "./a.txt",
+        ] {
+            assert!(!owns_local_chat_attachment(&chat, bad), "{bad}");
+        }
+        // Not a chat's attachments project: an ordinary project, the Diary's, and a bare prefix.
+        for id in [
+            "p1",
+            "cowork-chat-context-diary-2026",
+            "cowork-chat-context-diary_x",
+            "cowork-chat-context-",
+            "cowork-diary-extras",
+        ] {
+            let other = p(&format!(
+                r#"{{"id":"{id}","files":[{{"name":"a.txt","attachment":{{"id":"x"}}}}]}}"#
+            ));
+            assert!(!owns_local_chat_attachment(&other, "a.txt"), "{id}");
+        }
+        assert!(!owns_local_chat_attachment(
+            &p(r#"{"files":[{"name":"a.txt","attachment":{"id":"x"}}]}"#),
+            "a.txt"
+        ));
     }
 
     #[test]
