@@ -3474,3 +3474,80 @@ async fn a_failed_load_says_load_failed_and_a_missing_file_or_unlisted_model_say
         assert_eq!(streamed_model(&on), "good");
     }
 }
+
+/// The tool names of the turn's first streamed model request.
+fn streamed_tools(reqs: &[serde_json::Value]) -> Vec<String> {
+    reqs.iter()
+        .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
+        .and_then(|r| r.get("tools").and_then(|t| t.as_array()))
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// noevia-rs#978 (items 2 and 4, and PB48 live round 1) on a full request: a local Diary chat whose history is
+/// what the web client sends (no tool entries, #1700). A carried follow-up the gate picks no read for gets the
+/// grounding line in the model's system text; one the gate requires a Diary read for does not; a request for new
+/// writing in that chat is offered no Diary tool and gets no line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs() {
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[
+            ("NOEVIA_FEATURE_TOOL_GATE", "1"),
+            // Nothing listens: the gate's Stage 2 falls back to no tool.
+            ("COWORK_DECISION_URL", "http://127.0.0.1:18040"),
+        ],
+    )
+    .await;
+    Connection::open(server_store::db_path(f._dir.path()))
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO user_features(user_id, diary_enabled, onboarded, updated_at) VALUES(?1, 1, 1, 0)",
+            [&f.user],
+        )
+        .unwrap();
+    let history = r#"[{"role":"user","content":"What did I write in my diary most recently?"},{"role":"assistant","content":"Your newest entry is Tue Nov 24 (synthetic QA)."}]"#;
+    let turn = |chat: &str, message: &str, history: &str| {
+        format!(r#"{{"chatId":"{chat}","message":"{message}","history":{history}}}"#)
+    };
+    let line = chat_prepare::offer::DIARY_GROUNDING;
+    let ask = |body: String| {
+        let f = &f;
+        async move {
+            f.engine.chat_requests.lock().unwrap().clear();
+            let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body).await;
+            assert_eq!(st, 200, "{sse}");
+            assert!(!node_turned(f), "native: {sse}");
+            let reqs = f.engine.chat_requests.lock().unwrap().clone();
+            (all_system_text(&reqs), streamed_tools(&reqs))
+        }
+    };
+
+    // Carried, and the gate picks nothing: the line is in the route note.
+    let (system, tools) = ask(turn("qa-978-1", "And the one after that?", history)).await;
+    assert!(tools.iter().any(|t| t.starts_with("diary_")), "{tools:?}");
+    assert!(system.contains(line), "{system}");
+
+    // item 4: the message routes the Diary itself and the gate picks no read (Automatic routes the misspelt
+    // "my dairy"; the gate rules do not know it, and its Stage 2 has no answer).
+    let (system, tools) = ask(turn("qa-978-2", "What is in my dairy?", "[]")).await;
+    assert!(tools.iter().any(|t| t.starts_with("diary_")), "{tools:?}");
+    assert!(system.contains(line), "{system}");
+
+    // Carried, and the gate requires a Diary read on the first round: no line.
+    let (system, tools) = ask(turn("qa-978-3", "And the time before that?", history)).await;
+    assert!(tools.iter().any(|t| t.starts_with("diary_")), "{tools:?}");
+    assert!(!system.contains(line), "{system}");
+
+    // PB48 r1: a poem after Diary turns is offered no Diary tool and gets no line, as in a fresh chat.
+    let (system, tools) = ask(turn("qa-978-4", "Write a short poem about autumn.", history)).await;
+    assert!(!tools.iter().any(|t| t.starts_with("diary_")), "{tools:?}");
+    assert!(!system.contains(line), "{system}");
+}
