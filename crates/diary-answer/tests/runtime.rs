@@ -267,10 +267,7 @@ async fn chat_requests_carry_the_python_headers() -> TestResult {
 }
 
 fn closed_port() -> Result<String, Box<dyn std::error::Error>> {
-    let l = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let addr = l.local_addr()?;
-    drop(l);
-    Ok(format!("http://{addr}/v1"))
+    Ok(format!("http://127.0.0.1:{}/v1", test_ports::closed_port()))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

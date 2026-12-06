@@ -85,11 +85,7 @@ fn redirect(location: &str) -> Reply {
 }
 
 fn closed_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    test_ports::closed_port()
 }
 
 /// (name, script or None for a refused port, healthy). The 200/503 bodies are the native

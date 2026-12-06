@@ -15,6 +15,7 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use support::*;
+use test_ports::closed_port;
 
 fn seed_machines_row(dir: &std::path::Path, raw_json: &str) {
     let conn = server_store::rusqlite::Connection::open(dir.join("cowork.db")).unwrap();
@@ -438,30 +439,4 @@ async fn machine_probes_and_ready_native_reachable_unreachable_wrong_model_and_t
 
     assert_eq!(node.count("/internal/inference-machines/probes"), 0);
     assert_eq!(node.count("/internal/inference-machines/ready"), 0);
-}
-
-/// A loopback port nothing listens on, taken from BELOW the kernel's ephemeral range: a port from
-/// `bind(0)` that is dropped goes straight back into that range, and the next `bind(0)` (this test
-/// binds stubs right after) could get it, so "refused" became another stub's answer ("down", flake
-/// in the merge-pb48 gate; test purge 2026-12-06).
-fn closed_port() -> u16 {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    const SPAN: u32 = 8_000;
-    static NEXT: AtomicU32 = AtomicU32::new(u32::MAX);
-    let ephemeral_low = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-        .ok()
-        .and_then(|s| s.split_whitespace().next()?.parse::<u32>().ok())
-        .unwrap_or(32_768);
-    let low = ephemeral_low.saturating_sub(SPAN).max(1_024);
-    let start = std::process::id().wrapping_mul(2_654_435_761) % SPAN;
-    let _ = NEXT.compare_exchange(u32::MAX, start, Ordering::SeqCst, Ordering::SeqCst);
-    // Every port of the span is tried once; none free means the host is out of ports (unwrap).
-    (0..SPAN)
-        .find_map(|_| {
-            let port = u16::try_from(low + NEXT.fetch_add(1, Ordering::SeqCst) % SPAN).unwrap();
-            std::net::TcpListener::bind(("127.0.0.1", port))
-                .is_ok()
-                .then_some(port)
-        })
-        .unwrap()
 }
