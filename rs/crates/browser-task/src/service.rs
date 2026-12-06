@@ -1122,7 +1122,10 @@ impl Service {
                 break Some(r);
             }
             if run.signal.is_aborted() && run.cleaned() {
-                break None;
+                // A cancel declines the card the action waits on, and that finishes the action on its own thread
+                // just after the cleanup. Core answers with the action's own result when it has one (its microtask
+                // order); the race was lost on a loaded host. Give the action a moment, then answer 499.
+                break acting.wait_for(Duration::from_millis(250));
             }
         };
         *lock(&run.active) = None;
