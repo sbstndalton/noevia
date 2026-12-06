@@ -79,6 +79,8 @@ fn claim_port(port: u16) -> bool {
     if file.try_lock().is_err() {
         return false;
     }
-    HELD.lock().unwrap_or_else(PoisonError::into_inner).push(file);
+    HELD.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(file);
     true
 }
