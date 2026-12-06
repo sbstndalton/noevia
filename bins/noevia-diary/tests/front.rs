@@ -12,6 +12,7 @@ use axum::http::{Request, Response};
 use noevia_diary::front::{self, Front};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use test_ports::free_port;
 
 const KEY: &str = "synthetic-tenant-key";
 const TOKEN: &str = "synthetic-service-token";
@@ -530,58 +531,6 @@ async fn replies_stream_and_a_missing_child_is_503() {
 }
 
 // ---------------------------------------------------------------- the real process
-
-/// A loopback port for a process this test starts (it binds the port itself, later). Never the
-/// same port twice in this process, and taken from BELOW the kernel's ephemeral range
-/// (`ip_local_port_range`): a port from `bind(0)` goes back into that range the moment it is
-/// dropped, so another process's `bind(0)` or an outgoing connection's source port could take it
-/// before the started process binds it. Its server then failed to listen, or a probe reached
-/// another test's listener (test purge 2026-12-06: Diary front and router flakes).
-fn free_port() -> u16 {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    const SPAN: u32 = 8_000;
-    static NEXT: AtomicU32 = AtomicU32::new(u32::MAX);
-    let ephemeral_low = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-        .ok()
-        .and_then(|s| s.split_whitespace().next()?.parse::<u32>().ok())
-        .unwrap_or(32_768);
-    let low = ephemeral_low.saturating_sub(SPAN).max(1_024);
-    // A different starting point per process, so two test processes rarely walk the same ports.
-    let start = std::process::id().wrapping_mul(2_654_435_761) % SPAN;
-    let _ = NEXT.compare_exchange(u32::MAX, start, Ordering::SeqCst, Ordering::SeqCst);
-    // Every port of the span is tried once; none free means the host is out of ports (unwrap).
-    (0..SPAN)
-        .find_map(|_| {
-            let port = u16::try_from(low + NEXT.fetch_add(1, Ordering::SeqCst) % SPAN).unwrap();
-            (claim_port(port) && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok())
-                .then_some(port)
-        })
-        .unwrap()
-}
-
-/// Reserves `port` against every other test process on this machine for as long as this process lives: an
-/// exclusive lock on a file named for the port. The span above is walked from a per-process starting point, but
-/// two test processes running side by side (cargo-nextest runs one process per test) can still pick the same
-/// free port before either has started its server on it; the loser's server then failed to listen or a probe
-/// reached the other test's listener. A held lock is released by the kernel when the process exits.
-fn claim_port(port: u16) -> bool {
-    static HELD: std::sync::Mutex<Vec<std::fs::File>> = std::sync::Mutex::new(Vec::new());
-    let dir = std::env::temp_dir().join("noevia-test-ports");
-    let _ = std::fs::create_dir_all(&dir);
-    let Ok(file) = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(port.to_string()))
-    else {
-        return false;
-    };
-    if file.try_lock().is_err() {
-        return false;
-    }
-    HELD.lock().unwrap().push(file);
-    true
-}
 
 /// A python3 child: reads the handshake, POSTs a config, serves `child` on its port, and writes
 /// `term` to `marker` when it gets SIGTERM. Exits by itself after `exit_after` seconds if given.

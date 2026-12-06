@@ -506,10 +506,7 @@ mod tests {
 
     #[tokio::test]
     async fn refused_timeout_and_dropped_remain_unavailable() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        check_failure(format!("http://{address}"), http(), CallError::Refused).await;
+        check_failure(test_ports::closed_base(), http(), CallError::Refused).await;
         for (scheme, hang) in [
             ("http", false),
             ("http", true),

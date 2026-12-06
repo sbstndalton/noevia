@@ -84,8 +84,7 @@ fn redirect(status: u16, location: &str) -> Reply {
 }
 
 fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    test_ports::closed_port()
 }
 
 const SHORT: Duration = Duration::from_millis(400);
