@@ -115,7 +115,9 @@ async function runViewport(browser, opts) {
     await openList(p);
     await rowMenu(p, 'QA V2 grocery plan', 'Delete');
     await tap(p.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }));
-    for (let i = 0; i < 20 && !deleteStarted; i++) await p.waitForTimeout(25);
+    // Wait (bounded) for the DELETE to reach the route, then check at once: it is held 1500 ms there. A fixed
+    // 500 ms budget could run out before a loaded runner had even sent it (test purge 2026-12-06).
+    for (let i = 0; i < 400 && !deleteStarted; i++) await p.waitForTimeout(25);
     check(deleteStarted && new URL(p.url()).hash === '#/chat/qa-c2', `${tag}: R4-1 the open chat stays while its DELETE is in flight (${new URL(p.url()).hash})`);
     await p.waitForFunction(() => window.location.hash === '#/chat', null, { timeout: 10000 });
     pass(`${tag}: R4-1 a new chat opens once the DELETE has settled`);

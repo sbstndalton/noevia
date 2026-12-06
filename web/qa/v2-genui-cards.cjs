@@ -145,7 +145,7 @@ async function runOn(p, opts) {
   await p.locator('[data-role="assistant"]', { hasText: 'Thanks, I have your answer (submit).' }).waitFor({ timeout: 15000 });
   await shot(p, `genui-form-answered-${tag}`, form);
   await p.waitForFunction(() => /^#\/chat\/./.test(window.location.hash), null, { timeout: 10000 });
-  await p.waitForTimeout(600); // the transcript save after the reply
+  await savedTranscript(p, 'Thanks, I have your answer (submit).'); // the transcript save after the reply
   await p.reload();
   await p.locator(STATUS, { hasText: 'Answered:' }).last().waitFor({ timeout: 15000 });
   check(await p.locator(CARD).last().locator('input:enabled, select:enabled').count() === 0, `${tag}: after a reload the form is still answered and locked`);
@@ -213,6 +213,24 @@ async function runOff(p, opts) {
   check((await fb.innerText()).includes('1. f16 on card 2'), `${tag} switch off: the fallback text shows`);
   check(await p.locator(CARD).count() === 0, `${tag} switch off: no card`);
   await shot(p, `genui-switch-off-${tag}`, fb);
+}
+
+/** The real condition behind a fixed wait after a reply: the stub holds the chat's saved transcript with `needle` in an assistant entry
+ *  (GET /api/chats/<id>/history, what a reload reads back). Polls every 50 ms for at most `timeoutMs` and then goes on either way, so a
+ *  condition that never shows costs the wait but cannot fail a run by itself; a save that lands at once costs about nothing. */
+async function savedTranscript(p, needle, { hash, timeoutMs = 15000 } = {}) {
+  const at = hash ?? (await p.evaluate(() => window.location.hash));
+  const id = (/^#\/chat\/([^/?]+)/.exec(at) || [])[1];
+  const until = Date.now() + timeoutMs;
+  while (id && Date.now() < until) {
+    try {
+      const r = await p.request.get(`${BASE}/api/chats/${encodeURIComponent(id)}/history`);
+      const h = r.ok() ? (await r.json()).history : [];
+      if (Array.isArray(h) && h.some((m) => m && m.role === 'assistant' && typeof m.content === 'string' && m.content.includes(needle))) return true;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return false;
 }
 
 (async () => {

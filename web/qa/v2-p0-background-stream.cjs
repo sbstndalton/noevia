@@ -48,6 +48,24 @@ async function signIn(p) {
   if (await later.count()) { await later.click(); await p.waitForTimeout(800); }
 }
 
+/** The real condition behind a fixed wait after a reply: the stub holds the chat's saved transcript with `needle` in an assistant entry
+ *  (GET /api/chats/<id>/history, what a reload reads back). Polls every 50 ms for at most `timeoutMs` and then goes on either way, so a
+ *  condition that never shows costs the wait but cannot fail a run by itself; a save that lands at once costs about nothing. */
+async function savedTranscript(p, needle, { hash, timeoutMs = 15000 } = {}) {
+  const at = hash ?? (await p.evaluate(() => window.location.hash));
+  const id = (/^#\/chat\/([^/?]+)/.exec(at) || [])[1];
+  const until = Date.now() + timeoutMs;
+  while (id && Date.now() < until) {
+    try {
+      const r = await p.request.get(`${BASE}/api/chats/${encodeURIComponent(id)}/history`);
+      const h = r.ok() ? (await r.json()).history : [];
+      if (Array.isArray(h) && h.some((m) => m && m.role === 'assistant' && typeof m.content === 'string' && m.content.includes(needle))) return true;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return false;
+}
+
 (async () => {
   if (!fs.existsSync(path.join(DIST, 'index.html'))) {
     fail(`${DIST} has no index.html: run npm run build first`);
@@ -84,8 +102,8 @@ async function signIn(p) {
     await p.getByRole('heading', { name: 'Projects' }).waitFor({ state: 'visible', timeout: 5000 });
     await shot(p, '02-away-on-projects');
 
-    // Wait long enough for the 22-word * 250ms stream (~5.5s) to finish and save in the background.
-    await p.waitForTimeout(6500);
+    // Wait for the 22-word * 250ms stream (~5.5s) to finish and save in the background: until the stub holds the full reply.
+    await savedTranscript(p, SLOW_REPLY, { hash: chatHash1 });
     await p.evaluate((h) => { window.location.hash = h; }, chatHash1);
     await p.waitForFunction((full) => document.body.innerText.includes(full), SLOW_REPLY, { timeout: 5000 });
     const stopAfterReturn1 = await p.locator('button[aria-label="Stop generating"]').count();

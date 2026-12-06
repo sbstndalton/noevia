@@ -168,7 +168,7 @@ async function runPage(p, opts) {
   await shot(p, `web307-answer-${tag}`);
   await checkPublic(p, tag, phone, tap, 'live');
   await p.waitForFunction(() => /^#\/chat\/./.test(window.location.hash), null, { timeout: 10000 });
-  await p.waitForTimeout(500); // the transcript save after the reply
+  await savedTranscript(p, ANSWER); // the transcript save after the reply
   await p.reload();
   await p.locator('[data-role="assistant"]', { hasText: ANSWER }).last().waitFor({ state: 'visible', timeout: 15000 });
   await checkPublic(p, tag, phone, tap, 'reloaded');
@@ -181,6 +181,24 @@ async function runPage(p, opts) {
   check(await p.locator(SOURCES).count() === 0, `${tag} prefetch: no Sources row without public (noevia-rs#936)`);
   check(await search.locator('a').count() === 0, `${tag} prefetch: the card links nothing without public`);
   await shot(p, `web307-prefetch-${tag}`);
+}
+
+/** The real condition behind a fixed wait after a reply: the stub holds the chat's saved transcript with `needle` in an assistant entry
+ *  (GET /api/chats/<id>/history, what a reload reads back). Polls every 50 ms for at most `timeoutMs` and then goes on either way, so a
+ *  condition that never shows costs the wait but cannot fail a run by itself; a save that lands at once costs about nothing. */
+async function savedTranscript(p, needle, { hash, timeoutMs = 15000 } = {}) {
+  const at = hash ?? (await p.evaluate(() => window.location.hash));
+  const id = (/^#\/chat\/([^/?]+)/.exec(at) || [])[1];
+  const until = Date.now() + timeoutMs;
+  while (id && Date.now() < until) {
+    try {
+      const r = await p.request.get(`${BASE}/api/chats/${encodeURIComponent(id)}/history`);
+      const h = r.ok() ? (await r.json()).history : [];
+      if (Array.isArray(h) && h.some((m) => m && m.role === 'assistant' && typeof m.content === 'string' && m.content.includes(needle))) return true;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return false;
 }
 
 (async () => {
