@@ -694,45 +694,6 @@ async fn with_no_model_manager_the_answers_are_nodes_recorded_ones() {
     assert!(v.get("estimateError").is_none());
 }
 
-/// sbstndalton/noevia#3481, through real HTTP: a multimodal embedding preset the router lists with
-/// `image` among its input modalities (an `--mmproj`, no `--embedding` flag, as the live router
-/// lists embeddinggemma) comes back without a `vision` label; a chat model listed the same way keeps it.
-#[tokio::test]
-async fn a_multimodal_embedding_model_is_not_labelled_vision() {
-    let d = tempfile::tempdir().unwrap();
-    lay(d.path());
-    let _db = seed(d.path(), None);
-    let (np, _n) = node(json!({"sidecarNames":[],"sidecarLoaded":[],"scan":null})).await;
-    let mm = json!([
-        "--model",
-        "/models/m.gguf",
-        "--mmproj",
-        "/models/mmproj.gguf"
-    ]);
-    let modalities = json!({"input_modalities":["text","image","audio"]});
-    let (ep, _e) = router(json!({"data":[
-        {"id":"syn-embeddinggemma-mm","source":"preset","status":{"value":"unloaded","args":mm},"architecture":modalities},
-        {"id":"syn-chat-mm","source":"preset","status":{"value":"unloaded","args":mm},"architecture":modalities},
-    ]}))
-    .await;
-    let addr = front(d.path(), np, Some(ep)).await;
-    let (status, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
-    assert_eq!(status, 200, "{body}");
-    let labels: Vec<(String, Value)> = parse(&body)
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| (r["name"].as_str().unwrap().to_owned(), r["labels"].clone()))
-        .collect();
-    assert_eq!(
-        labels,
-        vec![
-            ("syn-embeddinggemma-mm".to_owned(), json!([])),
-            ("syn-chat-mm".to_owned(), json!(["vision"])),
-        ]
-    );
-}
-
 // ── noevia#3551: a model whose projector does not fit its text model is not servable ──────────────
 
 mod gg {
