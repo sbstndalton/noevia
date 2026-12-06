@@ -140,6 +140,9 @@ step "browser: npm ci (app)" 'npm ci --no-fund --no-audit' || { skip "(rest of b
 step "browser: build client once" "STAMP_VERSION=qa-ci npm run build -- --outDir $Q/qa-dist" || { skip "(rest of browser QA)"; exit 1; }
 export QA_DIST=$Q/qa-dist QA_CHROME_PATH=$chrome QA_APP_ROOT=$Q/app QA_CORE_SERVER=$Q/core/server
 export PLAYWRIGHT_MODULE=$tools/node_modules/playwright QA_SHOTS_ROOT=$Q/qa-shots-ci QA_DEADLINE_S=720
+# DaPC has 16 CPUs and the scripts are bound by their own scheme x viewport matrices, not by the CPU: all 29 run at once
+# (was 4, which made the run the sum of the scripts divided by 4 instead of the longest script). Measured 2026-12-06: 195 s -> 111 s.
+export QA_JOBS=${QA_JOBS:-12}
 # ~190 qa scripts hard-code launch({channel:'chrome'}) = /opt/google/chrome/chrome, which GitHub's runner image has and DaPC
 # does not (no sudo to install Chrome). This preload (not a change to any qa script) points those launches at the pinned
 # headless shell, the browser the workflow's own QA_CHROME_PATH scripts already use.
@@ -161,11 +164,17 @@ runpc() { # dir timeout script
   if [ $rc = 75 ]; then echo "@@REFUSED"; fi
   return $rc
 }
-runpc "$D/ws/apps/web" 1500 "$CLIENT"; rc=$?
-[ $rc = 75 ] && exit 75
-[ $rc = 0 ] || overall=1
+# The client job and the browser job use separate trees (ws/apps/web, qa/app) and share nothing, so they run at the same
+# time: the gate takes the longer of the two instead of their sum. Each writes its own file; the logs are joined after.
 if [ "$BROWSER" = 1 ]; then
-  runpc "$D/qa/app" 1500 "$BROWSERS"; rc=$?
+  runpc "$D/ws/apps/web" 1500 "$CLIENT" >"$D/client.out" 2>&1 & cpid=$!
+  runpc "$D/qa/app" 1500 "$BROWSERS" >"$D/browser.out" 2>&1; brc=$?
+  wait $cpid; crc=$?
+  cat "$D/client.out" "$D/browser.out"
+  if [ $crc = 75 ] || [ $brc = 75 ]; then exit 75; fi
+  [ $crc = 0 ] && [ $brc = 0 ] || overall=1
+else
+  runpc "$D/ws/apps/web" 1500 "$CLIENT"; rc=$?
   [ $rc = 75 ] && exit 75
   [ $rc = 0 ] || overall=1
 fi

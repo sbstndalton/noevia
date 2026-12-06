@@ -243,6 +243,12 @@ async fn config_answers_the_gate_then_nodes_refusals_and_changes_only_what_the_p
     )
     .await;
     assert_eq!(status, 403);
+    // #3516: the embedding service's assigned model is refused by that assignment, never by its name.
+    std::fs::write(
+        f.data.join("embedding-config.json"),
+        r#"{"active":{"model":"syn-assigned-vectors"}}"#,
+    )
+    .unwrap();
     let before = std::fs::read(f.user_dir().join("projects.json")).unwrap();
     for (body, status, error) in [
         ("{", 400, "invalid JSON"),
@@ -253,7 +259,7 @@ async fn config_answers_the_gate_then_nodes_refusals_and_changes_only_what_the_p
         (r#"{"routing":"sometimes"}"#, 400, "routing must be 'auto' or 'manual'"),
         (r#"{"provider":"nobody"}"#, 400, "no such provider"),
         (r#"{"toolboxes":"core"}"#, 400, "toolboxes must be an array of toolbox ids"),
-        (r#"{"model":"embed-small"}"#, 400, "embed-small is an embedding, reranking or routing model and cannot be used as a chat model — pick a chat model instead."),
+        (r#"{"model":"syn-assigned-vectors"}"#, 400, "syn-assigned-vectors is an embedding, reranking or routing model and cannot be used as a chat model — pick a chat model instead."),
         ("null", 500, "Internal error"),
     ] {
         let (got, v) = config(&f, body).await;
@@ -310,6 +316,11 @@ async fn config_answers_the_gate_then_nodes_refusals_and_changes_only_what_the_p
         r#"{"providers":[{"id":"cloud-1","label":"C","baseUrl":"https://cloud.example/v1","apiKey":""}]}"#,
     )
     .unwrap();
+    let (status, _) = config(&f, r#"{"model":"chat-1"}"#).await;
+    assert_eq!(status, 200);
+    // A name that holds "embed" says nothing: with no metadata against it, it is a chat model.
+    let (status, _) = config(&f, r#"{"model":"syn-embed-chat"}"#).await;
+    assert_eq!(status, 200);
     let (status, _) = config(&f, r#"{"model":"chat-1"}"#).await;
     assert_eq!(status, 200);
     assert_eq!(

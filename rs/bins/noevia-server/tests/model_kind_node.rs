@@ -56,7 +56,12 @@ fn every_case_answers_as_core() {
                 .map(|l| l.as_str().unwrap().to_string())
                 .collect();
             let got = model_kind::is_chat_generation_model(&roles, name, Some(&labels));
-            if got != want {
+            // sbstndalton/noevia#3516: core still refuses a name matching `/embed|rerank/i`; the
+            // front lets the model's metadata (its labels) decide, so only that case may differ.
+            let lower = name.to_ascii_lowercase();
+            let name_rule_only =
+                !want && got && (lower.contains("embed") || lower.contains("rerank"));
+            if got != want && !name_rule_only {
                 failures.push(format!("chat {c}: got {got}"));
             }
         }

@@ -1573,10 +1573,8 @@ async fn startup_race_child() {
         "NOEVIA_RUST_MCP_INTERNAL=1 must be active"
     );
 
-    // Reserve and release an ephemeral loopback port so it is unbound when discovery begins.
-    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    // A loopback port nothing listens on when discovery begins.
+    let port = test_ports::free_port();
 
     std::env::set_var("MCP_INTERNAL_PORT", port.to_string());
     let dir = tempfile::tempdir().unwrap();

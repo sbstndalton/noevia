@@ -417,6 +417,16 @@ async fn crashed_or_stuck_workers_replaced_and_exhaustion_is_fatal() {
     );
     pool.stop().await;
 }
+#[cfg(target_os = "linux")]
+fn proc_gone_or_zombie(pid: i32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true;
+    };
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    matches!(rest.split_whitespace().next(), Some("Z" | "X"))
+}
 #[tokio::test]
 async fn startup_refusal_and_shutdown_cleanup() {
     let dir = prepare();
@@ -440,28 +450,16 @@ async fn startup_refusal_and_shutdown_cleanup() {
     }
     #[cfg(target_os = "linux")]
     {
-        // The kill is delivered by the kernel; give it a bounded time to land
-        // on a loaded machine and fail if the grandchild is still running.
-        let gone = |status: std::io::Result<String>| {
-            status.is_err() || status.unwrap().split_whitespace().nth(2) == Some("Z")
-        };
-        let end = std::time::Instant::now() + Duration::from_secs(3);
-        while !gone(std::fs::read_to_string(format!("/proc/{pid}/stat")))
-            && std::time::Instant::now() < end
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
         assert!(
-            gone(std::fs::read_to_string(format!("/proc/{pid}/stat"))),
-            "owned grandchild survived"
+            proc_gone_or_zombie(pid),
+            "owned grandchild survived pool.stop()"
         );
     }
     #[cfg(not(target_os = "linux"))]
     {
-        tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(
             nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err(),
-            "owned grandchild survived"
+            "owned grandchild survived pool.stop()"
         );
     }
 }
@@ -547,9 +545,8 @@ async fn idle_leader_exit_with_descendant_retaining_framed_pipe_is_recovered() {
             .unwrap()["selected"],
         "continue"
     );
-    let status = std::fs::read_to_string(format!("/proc/{descendant}/stat"));
     assert!(
-        status.is_err() || status.unwrap().split_whitespace().nth(2) == Some("Z"),
+        proc_gone_or_zombie(descendant),
         "owned pipe-retaining descendant survived replacement"
     );
     assert!(

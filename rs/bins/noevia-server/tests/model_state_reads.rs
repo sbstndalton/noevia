@@ -694,45 +694,6 @@ async fn with_no_model_manager_the_answers_are_nodes_recorded_ones() {
     assert!(v.get("estimateError").is_none());
 }
 
-/// sbstndalton/noevia#3481, through real HTTP: a multimodal embedding preset the router lists with
-/// `image` among its input modalities (an `--mmproj`, no `--embedding` flag, as the live router
-/// lists embeddinggemma) comes back without a `vision` label; a chat model listed the same way keeps it.
-#[tokio::test]
-async fn a_multimodal_embedding_model_is_not_labelled_vision() {
-    let d = tempfile::tempdir().unwrap();
-    lay(d.path());
-    let _db = seed(d.path(), None);
-    let (np, _n) = node(json!({"sidecarNames":[],"sidecarLoaded":[],"scan":null})).await;
-    let mm = json!([
-        "--model",
-        "/models/m.gguf",
-        "--mmproj",
-        "/models/mmproj.gguf"
-    ]);
-    let modalities = json!({"input_modalities":["text","image","audio"]});
-    let (ep, _e) = router(json!({"data":[
-        {"id":"syn-embeddinggemma-mm","source":"preset","status":{"value":"unloaded","args":mm},"architecture":modalities},
-        {"id":"syn-chat-mm","source":"preset","status":{"value":"unloaded","args":mm},"architecture":modalities},
-    ]}))
-    .await;
-    let addr = front(d.path(), np, Some(ep)).await;
-    let (status, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
-    assert_eq!(status, 200, "{body}");
-    let labels: Vec<(String, Value)> = parse(&body)
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| (r["name"].as_str().unwrap().to_owned(), r["labels"].clone()))
-        .collect();
-    assert_eq!(
-        labels,
-        vec![
-            ("syn-embeddinggemma-mm".to_owned(), json!([])),
-            ("syn-chat-mm".to_owned(), json!(["vision"])),
-        ]
-    );
-}
-
 // ── noevia#3551: a model whose projector does not fit its text model is not servable ──────────────
 
 mod gg {
@@ -974,4 +935,97 @@ async fn fit_bench() {
     std::fs::write(d.path().join("models.ini"), ini("; edited\n")).unwrap();
     timed("first request after models.ini changed").await;
     timed("warm request").await;
+}
+
+// ── sbstndalton/noevia#3516: roles, labels and the first-loaded pick come from metadata ───────
+
+/// A minimal GGUF v3 header (string and u32 metadata, no tensors). Synthetic.
+fn gguf_3516(strings: &[(&str, &str)], ints: &[(&str, u32)]) -> Vec<u8> {
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend(0u64.to_le_bytes());
+    out.extend(((strings.len() + ints.len()) as u64).to_le_bytes());
+    let key = |out: &mut Vec<u8>, k: &str| {
+        out.extend((k.len() as u64).to_le_bytes());
+        out.extend(k.as_bytes());
+    };
+    for (k, v) in strings {
+        key(&mut out, k);
+        out.extend(8u32.to_le_bytes());
+        out.extend((v.len() as u64).to_le_bytes());
+        out.extend(v.as_bytes());
+    }
+    for (k, v) in ints {
+        key(&mut out, k);
+        out.extend(4u32.to_le_bytes());
+        out.extend(v.to_le_bytes());
+    }
+    out
+}
+
+fn row_3516<'a>(list: &'a Value, name: &str) -> &'a Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == name)
+        .unwrap()
+}
+
+/// The router lists, loaded and first, an embedding model started WITHOUT any embedding flag (its
+/// GGUF header pools vectors, and it carries a projector so the router reports image input), then
+/// the embedding service's assigned model (a plain header, no flag), then a model whose name holds
+/// "embed" but whose header is a text generator. The installed list's first-loaded pick (sent to
+/// Core as `firstLoaded` and adopted as the default model) is that last one, and the labels and
+/// kinds come from the metadata, never from the names.
+#[tokio::test]
+async fn the_first_loaded_pick_and_labels_come_from_metadata_not_flags_or_names() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path(), None);
+    let models = d.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(
+        models.join("v.gguf"),
+        gguf_3516(
+            &[("general.architecture", "synpool")],
+            &[("synpool.pooling_type", 1)],
+        ),
+    )
+    .unwrap();
+    let text = gguf_3516(&[("general.architecture", "syn-text")], &[]);
+    std::fs::write(models.join("a.gguf"), &text).unwrap();
+    std::fs::write(models.join("c.gguf"), &text).unwrap();
+    std::fs::write(d.path().join("models.ini"), "version = 1\n").unwrap();
+    let listing = json!({"data":[
+        {"id":"syn-vectors","source":"cache","status":{"value":"loaded","args":["--model","/models/v.gguf","--mmproj","/models/mm.gguf"]},"architecture":{"input_modalities":["text","image"]}},
+        {"id":"syn-assigned","source":"cache","status":{"value":"loaded","args":["--model","/models/a.gguf"]}},
+        {"id":"syn-embed-chat","source":"cache","status":{"value":"loaded","args":["--model","/models/c.gguf"]},"architecture":{"input_modalities":["text","image"]}},
+    ]});
+    let (np, n) = node(json!({"sidecarNames":[],"sidecarLoaded":[],"scan":null})).await;
+    let (ep, _e) = router(listing).await;
+    let addr = front_with(
+        d.path(),
+        np,
+        Some(ep),
+        &[("EMBEDDING_MODEL", "syn-assigned")],
+    )
+    .await;
+    let (status, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
+    assert_eq!(status, 200, "{body}");
+    let asked = n.seen();
+    assert_eq!(asked.len(), 1);
+    let sent = parse(asked[0].split_once("\r\n\r\n").unwrap().1);
+    assert_eq!(sent["firstLoaded"], "syn-embed-chat", "{sent}");
+    let list = parse(&body);
+    let vectors = row_3516(&list, "syn-vectors");
+    assert_eq!(vectors["kind"], "embedding", "{vectors}");
+    assert_eq!(vectors["labels"], json!(["embeddings"]), "no vision on it");
+    assert_eq!(vectors["chatCapable"], false);
+    let assigned = row_3516(&list, "syn-assigned");
+    assert_eq!(assigned["kind"], "embedding", "{assigned}");
+    assert_eq!(assigned["labels"], json!(["embeddings"]));
+    assert_eq!(assigned["chatCapable"], false);
+    let chat = row_3516(&list, "syn-embed-chat");
+    assert_eq!(chat["kind"], "vision", "{chat}");
+    assert_eq!(chat["labels"], json!(["vision"]));
+    assert_eq!(chat["chatCapable"], true);
 }

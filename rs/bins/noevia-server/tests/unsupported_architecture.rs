@@ -474,7 +474,7 @@ impl Rig {
     }
     /// Polls until `check` holds (a background look needs a moment).
     async fn until<F: Fn(&Value) -> bool>(&self, model: &str, check: F) -> Value {
-        for _ in 0..100 {
+        for _ in 0..600 {
             let r = self.row(model).await;
             if check(&r) {
                 return r;
@@ -489,6 +489,21 @@ impl Rig {
         }
         let _ = self.task.await;
     }
+}
+
+/// The verdict file once it holds what `check` wants. The verdict is visible in memory a moment
+/// before `persist()` writes it, so reading the file at once raced the write (test purge 2026-12-06).
+async fn persisted<F: Fn(&str) -> bool>(data: &std::path::Path, check: F) -> String {
+    let path = data.join("engine-architectures.json");
+    for _ in 0..600 {
+        if let Ok(file) = std::fs::read_to_string(&path) {
+            if check(&file) {
+                return file;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{}", std::fs::read_to_string(&path).unwrap_or_default());
 }
 
 fn is_unsupported(body: &Value) -> bool {
@@ -557,12 +572,11 @@ async fn a_failed_load_teaches_the_verdict_and_an_engine_update_clears_it() {
         .await;
     assert_eq!(ink["servable"], false);
     assert_eq!(ink["architecture"], "inkling2_loop");
-    // Persisted with the engine build.
-    let file = std::fs::read_to_string(r.data.join("engine-architectures.json")).unwrap();
-    assert!(
-        file.contains("\"engineBuild\":\"b-1\"") && file.contains("inkling2_loop"),
-        "{file}"
-    );
+    // Persisted with the engine build (written just after the verdict is visible: wait for it).
+    persisted(&r.data, |file| {
+        file.contains("\"engineBuild\":\"b-1\"") && file.contains("inkling2_loop")
+    })
+    .await;
     // The next attempts are refused at once: the router sees no further change.
     for _ in 0..2 {
         let (st, body) = r.load("ink").await;
@@ -582,11 +596,10 @@ async fn a_failed_load_teaches_the_verdict_and_an_engine_update_clears_it() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(reached_router, "the verdict never cleared");
-    let file = std::fs::read_to_string(r.data.join("engine-architectures.json")).unwrap();
-    assert!(
-        file.contains("\"engineBuild\":\"b-2\"") && !file.contains("inkling2_loop"),
-        "{file}"
-    );
+    persisted(&r.data, |file| {
+        file.contains("\"engineBuild\":\"b-2\"") && !file.contains("inkling2_loop")
+    })
+    .await;
     r.stop().await;
 }
 

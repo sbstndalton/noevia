@@ -409,6 +409,7 @@ fn prepared(
     previous: &JValue,
     catalogue: &JValue,
     section_roles: &std::collections::HashMap<String, String>,
+    assigned: &crate::model_header_kind::SidecarKinds,
 ) -> Result<JValue, String> {
     let mut items = Vec::new();
     for role in ROLES {
@@ -458,7 +459,11 @@ fn prepared(
                 ),
                 _ => None,
             });
-        if !crate::model_kind::is_chat_generation_model(section_roles, name, labels.as_deref()) {
+        // #3516: the catalogue's labels (from each model's metadata) and the services' assigned
+        // models decide, never the name.
+        if assigned.kind_of(name).is_some()
+            || !crate::model_kind::is_chat_generation_model(section_roles, name, labels.as_deref())
+        {
             return Err(format!("The {role} role needs a chat model; {name} is an embedding, reranking or routing model."));
         }
     }
@@ -478,10 +483,11 @@ fn commit_roles(
     body: &JValue,
     catalogue: &JValue,
     section_roles: &std::collections::HashMap<String, String>,
+    assigned: &crate::model_header_kind::SidecarKinds,
 ) -> Result<JValue, Option<String>> {
     for _ in 0..32 {
         let (generation, previous) = writer.read(dir).map_err(|_| None)?;
-        let roles = prepared(body, &previous, catalogue, section_roles).map_err(Some)?;
+        let roles = prepared(body, &previous, catalogue, section_roles, assigned).map_err(Some)?;
         let staged = stage(dir, &roles).map_err(|_| None)?;
         if writer.publish(generation, &staged).map_err(|_| None)? {
             return Ok(roles);
@@ -692,6 +698,7 @@ async fn served_catalogue_for_put(app: &App) -> JValue {
     if crate::model_state_routes::data_rows(&listing).is_none() {
         return JValue::Null;
     }
+    let sources = crate::model_header_kind::SidecarSources::from_app(app);
     tokio::task::spawn_blocking(move || {
         let Some(raw) = crate::model_state_routes::data_rows(&listing) else {
             return JValue::Null;
@@ -700,10 +707,8 @@ async fn served_catalogue_for_put(app: &App) -> JValue {
             .iter()
             .filter(|r| crate::model_state_routes::id_of(r).is_some())
             .collect();
-        let presets = sizing
-            .presets_path()
-            .and_then(|p| crate::model_sizing::read_presets(p).ok());
-        let pairs = crate::model_state_routes::long_pairs(raw, presets.as_ref());
+        let kinds = crate::model_state_routes::RowKinds::read(&sizing, &sources, raw);
+        let pairs = crate::model_state_routes::long_pairs(raw, kinds.presets.as_ref());
         let long_of: std::collections::HashSet<&str> =
             pairs.iter().map(|(l, _)| l.as_str()).collect();
         let out = rows
@@ -713,7 +718,7 @@ async fn served_catalogue_for_put(app: &App) -> JValue {
                 if crate::model_state_routes::hash_id(&id) || long_of.contains(id.as_str()) {
                     return None;
                 }
-                let labels = crate::model_state_routes::native_labels(row);
+                let labels = crate::model_state_routes::native_labels(row, kinds.kind(row, None));
                 Some(JValue::obj([
                     ("name", JValue::Str(id)),
                     ("labels", crate::model_state_routes::labels_json(&labels)),
@@ -829,9 +834,11 @@ async fn save(
         let catalogue = served_catalogue_for_put(app).await;
         let writer = app.auto_roles.user(user);
         let presets = app.config.sizing.presets_path().map(Path::to_path_buf);
+        let sources = crate::model_header_kind::SidecarSources::from_app(app);
         let roles = match tokio::task::spawn_blocking(move || {
             let section_roles = crate::model_kind::roles_beside(presets.as_deref());
-            commit_roles(&writer, &dir, &body, &catalogue, &section_roles)
+            let assigned = crate::model_header_kind::SidecarKinds::read_from(&sources);
+            commit_roles(&writer, &dir, &body, &catalogue, &section_roles, &assigned)
         })
         .await
         {
@@ -862,9 +869,18 @@ async fn save(
         };
         let writer = app.auto_roles.user(user);
         let presets = app.config.sizing.presets_path().map(Path::to_path_buf);
+        let sources = crate::model_header_kind::SidecarSources::from_app(app);
         let roles = match tokio::task::spawn_blocking(move || {
             let section_roles = crate::model_kind::roles_beside(presets.as_deref());
-            commit_roles(&writer, &dir, &body, facts.get("catalogue"), &section_roles)
+            let assigned = crate::model_header_kind::SidecarKinds::read_from(&sources);
+            commit_roles(
+                &writer,
+                &dir,
+                &body,
+                facts.get("catalogue"),
+                &section_roles,
+                &assigned,
+            )
         })
         .await
         {
@@ -1318,12 +1334,39 @@ mod writer_tests {
                 return;
             };
             wtf16::set(&mut body, role, JValue::from("vectors"));
-            assert_eq!(prepared(&JValue::Obj(body),&JValue::Null,&rows,&Default::default()).unwrap_err(),format!("The {role} role needs a chat model; vectors is an embedding, reranking or routing model."));
+            assert_eq!(prepared(&JValue::Obj(body),&JValue::Null,&rows,&Default::default(),&Default::default()).unwrap_err(),format!("The {role} role needs a chat model; vectors is an embedding, reranking or routing model."));
         }
+        // #3516: with no catalogue the embedding service's assigned model is refused by its
+        // assignment; an unassigned name is never refused for its text.
+        let body = wtf16::parse(r#"{"fast":"syn-vectors","smart":"a"}"#).unwrap();
+        let mut assigned = crate::model_header_kind::SidecarKinds::default();
+        assigned.embedding.insert("syn-vectors".to_owned());
+        assert!(prepared(
+            &body,
+            &JValue::Null,
+            &JValue::Null,
+            &Default::default(),
+            &assigned
+        )
+        .is_err());
         let body = wtf16::parse(r#"{"fast":"embedding-synthetic","smart":"a"}"#).unwrap();
-        assert!(prepared(&body, &JValue::Null, &JValue::Null, &Default::default()).is_err());
+        assert!(prepared(
+            &body,
+            &JValue::Null,
+            &JValue::Null,
+            &Default::default(),
+            &Default::default()
+        )
+        .is_ok());
         let body = wtf16::parse(r#"{"fast":"a","smart":"a","vision":"a","code":"a"}"#).unwrap();
-        assert!(prepared(&body, &JValue::Null, &rows, &Default::default()).is_ok());
+        assert!(prepared(
+            &body,
+            &JValue::Null,
+            &rows,
+            &Default::default(),
+            &Default::default()
+        )
+        .is_ok());
     }
 }
 

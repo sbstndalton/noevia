@@ -4,10 +4,10 @@
 //! scores, and Laya is the internal routing model; pinning one as a project's model would send
 //! every message to it (#409, #206).
 //!
-//! The labels are the router's: an entry of its `/models` listing whose `status.args` carry
-//! `--embedding(s)` or `--rerank(ing)` (llamacpp-manager.cjs `nativeLabels`). A model the listing
-//! does not name, or a listing that could not be read, is judged by name alone, as core does with
-//! an unreadable catalogue. The explicit roles are `models.roles.json` beside `models.ini`
+//! The labels come from the model's metadata (`model_state_routes::native_labels` over the
+//! classifier's `kind`: GGUF header, launch flags, presets, service assignments). Unlike core, the
+//! name never makes a model an embedding or reranking model (sbstndalton/noevia#3516): a model
+//! nothing labels is a chat model. The explicit roles are `models.roles.json` beside `models.ini`
 //! (`LLAMACPP_PRESET_PATH`): a section named there is a system model when its role is
 //! `system-routing` (or the legacy `laya`); only a name without a role falls back to the
 //! deprecated Laya name rule.
@@ -106,38 +106,7 @@ pub fn is_system_model_at(roles: &HashMap<String, String>, id: &str, path: Optio
     })
 }
 
-/// The labels the router's listing gives `model` (`nativeLabels`), `None` when the listing does not
-/// name it or is not a listing.
-pub fn labels_of(listing: &Value, model: &str) -> Option<Vec<String>> {
-    let Some(Value::Arr(rows)) = listing.get("data") else {
-        return None;
-    };
-    let same = |s: &[u16]| s.iter().copied().eq(model.encode_utf16());
-    let entry = rows
-        .iter()
-        .find(|m| matches!(m.get("id"), Some(Value::Str(id)) if same(id)))?;
-    let args: Vec<Vec<u16>> = match entry.get("status").and_then(|s| s.get("args")) {
-        Some(Value::Arr(items)) => items
-            .iter()
-            .filter_map(|a| a.as_str().map(<[u16]>::to_vec))
-            .collect(),
-        _ => Vec::new(),
-    };
-    let has = |names: [&str; 2]| {
-        args.iter()
-            .any(|a| names.iter().any(|n| a.iter().copied().eq(n.encode_utf16())))
-    };
-    let mut labels = Vec::new();
-    if has(["--embedding", "--embeddings"]) {
-        labels.push("embeddings".to_string());
-    }
-    if has(["--rerank", "--reranking"]) {
-        labels.push("reranking".to_string());
-    }
-    Some(labels)
-}
-
-/// `isChatGenerationModel(name, labels)`.
+/// `isChatGenerationModel(name, labels)` without core's `/embed|rerank/i` name rule (#3516).
 pub fn is_chat_generation_model(
     roles: &HashMap<String, String>,
     name: &str,
@@ -146,12 +115,7 @@ pub fn is_chat_generation_model(
     if name.is_empty() || is_system_model(roles, name) {
         return false;
     }
-    // `/embed|rerank/i` and the label pattern fold ASCII only (no `u` flag): the Kelvin sign
-    // is not a `k` there.
-    let lower = name.to_ascii_lowercase();
-    if lower.contains("embed") || lower.contains("rerank") {
-        return false;
-    }
+    // The label pattern folds ASCII only (no `u` flag): the Kelvin sign is not a `k` there.
     !labels.unwrap_or_default().iter().any(|l| {
         matches!(
             l.to_ascii_lowercase().as_str(),
@@ -172,18 +136,11 @@ mod tests {
     #[test]
     fn names_roles_and_labels_decide() {
         let none = HashMap::new();
-        for chat in ["gemma-chat", "qwen3", "Llama"] {
+        // #3516: a name never makes a model an embedding or reranking model.
+        for chat in ["syn-chat", "syn-embed-chat", "syn-Reranker-chat"] {
             assert!(is_chat_generation_model(&none, chat, None), "{chat}");
         }
-        for not in [
-            "",
-            "embeddinggemma",
-            "BGE-Reranker",
-            "laya",
-            "Laya_v2",
-            "laya.x",
-            " laya-1 ",
-        ] {
+        for not in ["", "laya", "Laya_v2", "laya.x", " laya-1 "] {
             assert!(!is_chat_generation_model(&none, not, None), "{not:?}");
         }
         assert!(
@@ -210,27 +167,6 @@ mod tests {
         assert!(!is_chat_generation_model(&r, "old", None));
         assert!(is_chat_generation_model(&r, "bad", None));
         assert!(roles("not json").is_empty() && roles("[1]").is_empty());
-    }
-
-    #[test]
-    fn the_labels_are_native_labels_of_the_listing() {
-        let parse = |t: &str| prompt_framing::json::parse_utf8(t.as_bytes(), 64).unwrap();
-        let listing = parse(
-            r#"{"data":[{"id":"e","status":{"args":["--embeddings","--x"]}},{"id":"r","status":{"args":["--reranking"]}},{"id":"c","status":{"args":["-m","f"]}},{"id":"n"}]}"#,
-        );
-        assert_eq!(
-            labels_of(&listing, "e"),
-            Some(vec!["embeddings".to_string()])
-        );
-        assert_eq!(
-            labels_of(&listing, "r"),
-            Some(vec!["reranking".to_string()])
-        );
-        assert_eq!(labels_of(&listing, "c"), Some(vec![]));
-        assert_eq!(labels_of(&listing, "n"), Some(vec![]));
-        assert_eq!(labels_of(&listing, "missing"), None);
-        assert_eq!(labels_of(&parse(r#"{"data": 5}"#), "e"), None);
-        assert_eq!(labels_of(&parse("null"), "e"), None);
     }
 
     #[test]

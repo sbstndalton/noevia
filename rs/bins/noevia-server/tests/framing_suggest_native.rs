@@ -139,9 +139,7 @@ async fn front(s: Setup) -> Front {
         stand_in(bridge).await
     } else {
         // Node stopped: a port nothing listens on.
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap();
-        drop(l);
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], test_ports::closed_port()));
         (addr, Arc::new(Mutex::new(Vec::new())))
     };
     let dir = tempfile::tempdir().unwrap();

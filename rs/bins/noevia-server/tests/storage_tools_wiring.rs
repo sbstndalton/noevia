@@ -160,8 +160,8 @@ mod rate_limit {
     /// An in-process server whose in-app answer is always `.0`.
     struct Fake(&'static str);
 
-    /// An in-process server whose storage hook is OFF (`NOEVIA_RUST_STORAGE_TOOLS` unset): it counts every
-    /// in-app hook and server call it is given (noevia#3034).
+    /// An in-process server that counts every in-app hook and server call it is given (noevia#3034: with no
+    /// storage-hook exemption on this line, a back-off refuses a storage-named call before any hook).
     #[derive(Default)]
     struct HookOff {
         writes: AtomicUsize,
@@ -393,8 +393,8 @@ mod rate_limit {
     }
 
     #[tokio::test]
-    async fn a_storage_call_during_a_back_off_is_refused_at_once_when_the_hook_is_off() {
-        // noevia#3034: the storage hook is off, so nothing claims the call: the back-off answers before the
+    async fn a_storage_call_during_a_back_off_is_refused_at_once_before_any_hook() {
+        // noevia#3034: with the storage hook off nothing claims a storage-named call during a back-off, so the refusal comes before the
         // in-app write hook, the project read (a queued blocking task) or the downstream server is reached.
         let limits = Mutex::new(RateLimit::default());
         let earlier = Fake(DONE).now_ms() - 1_000.0;

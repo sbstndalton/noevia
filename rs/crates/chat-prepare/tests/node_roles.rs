@@ -79,6 +79,41 @@ fn outcome(c: &JValue) -> String {
     }
 }
 
+/// sbstndalton/noevia#3516: core still refuses a name matching `/embed|rerank/i` before it looks at
+/// the labels; the port lets the model's metadata (its labels) decide. Where that name rule made
+/// Node answer `false`, the port's answer from the labels (`true`, `false`, or the labels' own
+/// coercion error that the rule used to short-circuit) is the intended one.
+fn without_name_rule(c: &JValue, node: String, got: &str) -> String {
+    if name_rule(c.get("name")) && node == "false" {
+        return got.to_owned();
+    }
+    node
+}
+
+/// Core's `/embed|rerank/i` over `String(name)` (ASCII folding).
+fn name_rule(name: &JValue) -> bool {
+    name.truthy()
+        && js_json::to_js_string(name).is_ok_and(|n| {
+            let lower = n.to_ascii_lowercase();
+            lower.contains("embed") || lower.contains("rerank")
+        })
+}
+
+/// #3516 in a recorded turn: Node refused the turn's model only by core's name rule (its 409 names
+/// a model matching `/embed|rerank/i`); the port, which lets the model's metadata decide, routed it
+/// with the same calls. Any other difference still fails.
+fn name_rule_turn(node_out: &JValue, rust_out: &JValue) -> bool {
+    let Some(error) = node_out.get("refusal").get("body").get("error").as_str() else {
+        return false;
+    };
+    let Some(name) = error.strip_suffix(
+        " is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup.",
+    ) else {
+        return false;
+    };
+    name_rule(&JValue::from(name)) && rust_out.get("refusal").is_nullish()
+}
+
 fn answered<T>(r: Result<T, impl std::fmt::Debug>, f: impl FnOnce(T) -> JValue) -> String {
     match r {
         Ok(v) => stringify(&f(v)),
@@ -421,7 +456,8 @@ fn the_chat_model_kind_matches_node() {
                 .as_str()
                 .is_some_and(|n| roles::is_system_model(n, &map)),
         );
-        d.check(c, &outcome(c), &answered(got, JValue::Bool));
+        let got = answered(got, JValue::Bool);
+        d.check(c, &without_name_rule(c, outcome(c), &got), &got);
     }
     assert!(system >= 100, "only {system} system models");
     d.done("chatModels", 2000);
@@ -572,7 +608,13 @@ fn the_turns_route_as_node_does() {
         ] {
             *seen.entry(what).or_default() += usize::from(hit);
         }
-        d.check(c, &both(c.get("out"), c.get("calls")), &both(&out, &calls));
+        let want = both(c.get("out"), c.get("calls"));
+        let got = both(&out, &calls);
+        if name_rule_turn(c.get("out"), &out) && stringify(c.get("calls")) == stringify(&calls) {
+            d.check(c, &got, &got);
+            continue;
+        }
+        d.check(c, &want, &got);
     }
     // Enough of each outcome to mean something.
     for (what, min) in [

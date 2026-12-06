@@ -12,6 +12,7 @@ use axum::http::{Request, Response};
 use noevia_diary::front::{self, Front};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use test_ports::free_port;
 
 const KEY: &str = "synthetic-tenant-key";
 const TOKEN: &str = "synthetic-service-token";
@@ -530,14 +531,6 @@ async fn replies_stream_and_a_missing_child_is_503() {
 }
 
 // ---------------------------------------------------------------- the real process
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// A python3 child: reads the handshake, POSTs a config, serves `child` on its port, and writes
 /// `term` to `marker` when it gets SIGTERM. Exits by itself after `exit_after` seconds if given.
