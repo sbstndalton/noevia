@@ -23,6 +23,7 @@ nix = { version = "0.30", features = ["signal", "process"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "fs", "io-util"] }
 [dev-dependencies]
+test-ports = { path = "../../crates/test-ports" }
 proptest = "1"
 synthetic-pdfs = { path = "../../crates/synthetic-pdfs" }
 nix = { version = "0.30", features = ["signal", "process", "resource"] }

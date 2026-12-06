@@ -805,9 +805,7 @@ async fn source_is_an_empty_list_when_the_sidecar_answered_without_a_month_list(
 #[tokio::test]
 async fn source_says_unavailable_when_the_diary_cannot_be_reached() {
     let w = World::new(&[]);
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = format!("http://{}", l.local_addr().unwrap());
-    drop(l);
+    let dead = test_ports::closed_base();
     let d = Diary::new(server_diary::DiaryConfig::new(
         dead,
         BEARER,
@@ -1141,9 +1139,7 @@ const UNAVAILABLE: &str =
 #[tokio::test]
 async fn an_unreachable_or_gateway_failing_diary_is_a_clear_503_on_every_route() {
     let w = World::new(&[]);
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = format!("http://{}", l.local_addr().unwrap());
-    drop(l);
+    let dead = test_ports::closed_base();
     let d = Diary::new(server_diary::DiaryConfig::new(
         dead.clone(),
         BEARER,
@@ -2011,9 +2007,7 @@ async fn import_caps_the_reply_and_keeps_secrets_out_of_failure_text() {
     );
     assert_eq!(Limits::default().import_max_reply, 24 * 1024 * 1024);
     // A dead sidecar: the same fixed text, nothing about the connection or the credential.
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = format!("http://{}", l.local_addr().unwrap());
-    drop(l);
+    let dead = test_ports::closed_base();
     let d = Diary::new(server_diary::DiaryConfig::new(
         dead,
         BEARER,
