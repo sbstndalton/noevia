@@ -1177,7 +1177,8 @@ async fn native_mode_serves_get_put_and_clear_with_zero_node_calls_under_nodeoff
     .unwrap();
     assert_eq!(cleared, vec!["creative"]);
 
-    // Engine unreachable -> PUT falls back to unknown-names-allowed (still refusing non-chat names),
+    // Engine unreachable -> PUT falls back to unknown-names-allowed (still refusing the embedding
+    // service's assigned model, #3516: by its assignment, never its name),
     // GET reports missing: [] while preserving machineModels.
     *stub.models_body.lock().unwrap() = None;
     let saved_down = put_roles(
@@ -1195,7 +1196,7 @@ async fn native_mode_serves_get_put_and_clear_with_zero_node_calls_under_nodeoff
     );
     let bad_down = put_roles(
         addr_on,
-        r#"{"fast":"embedding-model","smart":"also-chat"}"#,
+        r#"{"fast":"sidecar-emb","smart":"also-chat"}"#,
         COOKIE_A,
     )
     .await;
@@ -1380,4 +1381,103 @@ fn a_required_oracle_without_a_core_checkout_fails() {
     oracle_skip(None);
     oracle_skip(Some("0"));
     assert!(std::panic::catch_unwind(|| oracle_skip(Some("1"))).is_err());
+}
+
+/// A minimal GGUF v3 header (string and u32 metadata, no tensors): what the front reads to learn a
+/// model's kind. Synthetic.
+fn gguf_3516(strings: &[(&str, &str)], ints: &[(&str, u32)]) -> Vec<u8> {
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend(0u64.to_le_bytes());
+    out.extend(((strings.len() + ints.len()) as u64).to_le_bytes());
+    let key = |out: &mut Vec<u8>, k: &str| {
+        out.extend((k.len() as u64).to_le_bytes());
+        out.extend(k.as_bytes());
+    };
+    for (k, v) in strings {
+        key(&mut out, k);
+        out.extend(8u32.to_le_bytes());
+        out.extend((v.len() as u64).to_le_bytes());
+        out.extend(v.as_bytes());
+    }
+    for (k, v) in ints {
+        key(&mut out, k);
+        out.extend(4u32.to_le_bytes());
+        out.extend(v.to_le_bytes());
+    }
+    out
+}
+
+/// sbstndalton/noevia#3516, through real HTTP: the auto-roles PUT judges a model by its metadata,
+/// never its name. A model whose name holds "embed" but whose GGUF header is a text generator keeps
+/// its chat role; a model started without any embedding flag whose header says it pools vectors
+/// is refused.
+#[tokio::test]
+async fn auto_roles_judge_models_by_metadata_not_by_name() {
+    let dir = data();
+    let node = node_off_stub().await;
+    let router_json = serde_json::json!({
+        "object": "list",
+        "data": [
+            {"id": "syn-embed-chat", "source": "preset", "status": {"value": "loaded", "args": ["--model", "/models/c.gguf"]}},
+            {"id": "syn-vectors", "source": "preset", "status": {"value": "loaded", "args": ["--model", "/models/e.gguf"]}},
+            {"id": "syn-plain", "source": "preset", "status": {"value": "unloaded", "args": ["--model", "/models/p.gguf"]}}
+        ]
+    })
+    .to_string();
+    let stub = router_and_loader_stub(&router_json, r#"{"models":[]}"#).await;
+    let presets_dir = tempfile::tempdir().unwrap();
+    let presets_path = presets_dir.path().join("models.ini");
+    std::fs::write(&presets_path, "version = 1\n").unwrap();
+    let models = presets_dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    let text = gguf_3516(&[("general.architecture", "syn-text")], &[]);
+    std::fs::write(models.join("c.gguf"), &text).unwrap();
+    std::fs::write(models.join("p.gguf"), &text).unwrap();
+    std::fs::write(
+        models.join("e.gguf"),
+        gguf_3516(
+            &[("general.architecture", "synpool")],
+            &[("synpool.pooling_type", 1)],
+        ),
+    )
+    .unwrap();
+    let (addr, _) = front_with_env(
+        dir.path(),
+        node.addr,
+        &[
+            ("NOEVIA_RUST_AUTO_ROLES_NATIVE", "1".to_owned()),
+            ("MODEL_MANAGER_KIND", "llamacpp".to_owned()),
+            ("MODEL_MANAGER_BASE_URL", format!("http://{}", stub.addr)),
+            ("MODEL_LOADER_URL", format!("http://{}", stub.addr)),
+            ("LLAMACPP_PRESET_PATH", presets_path.display().to_string()),
+            ("LLAMACPP_MODELS_PATH", models.display().to_string()),
+        ],
+    )
+    .await;
+    let kept = put_roles(
+        addr,
+        r#"{"fast":"syn-embed-chat","smart":"syn-plain"}"#,
+        COOKIE_A,
+    )
+    .await;
+    assert_eq!(
+        (kept.status, kept.text.as_str()),
+        (
+            200,
+            r#"{"configured":true,"roles":{"fast":"syn-embed-chat","smart":"syn-plain"}}"#
+        )
+    );
+    let refused = put_roles(
+        addr,
+        r#"{"fast":"syn-plain","smart":"syn-vectors"}"#,
+        COOKIE_A,
+    )
+    .await;
+    assert_eq!(refused.status, 400, "{}", refused.text);
+    assert!(
+        refused.text.contains("syn-vectors is an embedding"),
+        "{}",
+        refused.text
+    );
 }
