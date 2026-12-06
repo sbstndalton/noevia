@@ -15,7 +15,6 @@ ap.add_argument("--container", default="", help="fake docker container to regist
 ap.add_argument("--hang", action="store_true", help="accept requests and never answer (a wedged engine)")
 ap.add_argument("--abort-file", default="", help="append a line here when a client disconnects mid-stream")
 a = ap.parse_args(); T0 = time.monotonic()
-TAG = os.environ.get("FAKE_BACKEND_TAG", "")
 if a.ignore_term:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if a.container:
@@ -32,15 +31,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         if self.path == "/health":
-            if time.monotonic() - T0 >= a.delay:
-                body = {"status": "ok", "name": a.name}
-                if TAG:
-                    body["tag"] = TAG
-                return self._j(200, body)
-            body = {"status": "loading"}
-            if TAG:
-                body["tag"] = TAG
-            return self._j(503, body)
+            return self._j(200, {"status": "ok", "name": a.name}) if time.monotonic() - T0 >= a.delay else self._j(503, {"status": "loading"})
         self._j(404, {})
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
