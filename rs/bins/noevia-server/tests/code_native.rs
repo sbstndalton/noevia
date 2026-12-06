@@ -1875,9 +1875,10 @@ async fn a_cowork_start_whose_chat_gate_is_lost_midway_still_answers_with_its_ta
         *r.agent.lock().unwrap() = Agent::Ask;
         {
             let mut c = r.core.lock().unwrap();
-            // Renewed every 300 ms (a margin against a loaded runner before the start); ended from
-            // the start's engine-facts call on, which takes 2.5 s.
-            c.gate_ttl_ms = Some(900);
+            // Renewed every second (a wide margin against a loaded host before the start: at 900 ms a
+            // stall of 600 ms lost the lease before core could end it); ended from the start's
+            // engine-facts call on, which takes 2.5 s (two renewals meet the ended lease).
+            c.gate_ttl_ms = Some(3000);
             c.end_gates_at_engine = true;
             c.engine_delay = Duration::from_millis(2500);
         }

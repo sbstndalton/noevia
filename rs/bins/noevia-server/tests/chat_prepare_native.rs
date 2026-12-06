@@ -405,9 +405,11 @@ async fn spawn_front(
         env.insert(k, v.to_owned());
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
-    if install_latch {
-        ensure_shared_latch();
-    }
+    // The latch is process-wide (see ensure_shared_latch). Every front needs it, whether or not it asked to
+    // install it: a test that never installed one used to pass only when a sibling test of the same process
+    // had (cargo test shares one process; one test per process, as cargo-nextest runs them, got a 502).
+    let _ = install_latch;
+    ensure_shared_latch();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(

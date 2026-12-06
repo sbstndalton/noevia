@@ -474,7 +474,7 @@ impl Rig {
     }
     /// Polls until `check` holds (a background look needs a moment).
     async fn until<F: Fn(&Value) -> bool>(&self, model: &str, check: F) -> Value {
-        for _ in 0..100 {
+        for _ in 0..600 {
             let r = self.row(model).await;
             if check(&r) {
                 return r;
@@ -495,7 +495,7 @@ impl Rig {
 /// before `persist()` writes it, so reading the file at once raced the write (test purge 2026-12-06).
 async fn persisted<F: Fn(&str) -> bool>(data: &std::path::Path, check: F) -> String {
     let path = data.join("engine-architectures.json");
-    for _ in 0..100 {
+    for _ in 0..600 {
         if let Ok(file) = std::fs::read_to_string(&path) {
             if check(&file) {
                 return file;
