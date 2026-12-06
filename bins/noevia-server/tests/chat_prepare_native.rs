@@ -3498,7 +3498,7 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
     let f = spawn_front(
         true,
         true,
-        false,
+        true,
         &[
             ("NOEVIA_FEATURE_TOOL_GATE", "1"),
             // Nothing listens: the gate's Stage 2 falls back to no tool.
