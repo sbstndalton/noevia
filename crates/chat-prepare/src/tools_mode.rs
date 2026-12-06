@@ -35,10 +35,13 @@ pub const WEB_SEARCH_BOX: &str = "web-search";
 /// Search-engine MCP connectors are explicit installs and are not covered by the chip.
 pub const WEB_EGRESS_BOXES: [&str; 2] = [WEB_SEARCH_BOX, "web-crawl"];
 /// noevia-rs#972 (privacy): whether tool `name`, offered by any box, reaches the public web by the
-/// maintained list in `web_egress_tools.json` (data, not code). The name is matched lower-cased with
-/// every character but `a-z0-9` dropped, against whole `names` and against `parts` anywhere in it, so a
-/// change of case or separator does not escape it. Only the tool's own name is read: never its server's,
-/// box's or the model's.
+/// maintained list in `web_egress_tools.json` (data, not code). Only the tool's own name is read: never its
+/// server's, box's or the model's. Two rules:
+/// - `parts` match anywhere in the name lower-cased with every character but `a-z0-9` dropped, so a change of
+///   case or separator does not escape them (`web_search`, `Web-Search` and `webSearch` are one name);
+/// - `names` match as whole words of the name ([`name_words`]): the whole name, or any run of its words, so a
+///   server's namespace in front (`playwright_navigate`, `mcp_fetch`, `my_http_get`, `serverOpenUrl`) does not
+///   escape them, while a word that only contains one (`prefetch`, `fetcher`, `refetch_cache`) is not a web tool.
 pub fn is_web_egress_tool(name: &str) -> bool {
     static LIST: OnceLock<(Vec<String>, Vec<String>)> = OnceLock::new();
     let (names, parts) = LIST.get_or_init(|| {
@@ -54,8 +57,11 @@ pub fn is_web_egress_tool(name: &str) -> bool {
         };
         (words("names"), words("parts"))
     });
-    let name = squash(name);
-    names.contains(&name) || parts.iter().any(|p| name.contains(p.as_str()))
+    if parts.iter().any(|p| squash(name).contains(p.as_str())) {
+        return true;
+    }
+    let words = name_words(name);
+    names.iter().any(|n| word_run(&words, n))
 }
 
 /// `name` lower-cased with every character but `a-z0-9` dropped.
@@ -64,6 +70,58 @@ fn squash(name: &str) -> String {
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect()
+}
+
+/// The words of a tool name, lower-cased: split at every character but `a-z0-9` and at a camelCase edge
+/// (`openUrl` is `open`, `url`; `HTTPGet` is `http`, `get`).
+fn name_words(name: &str) -> Vec<String> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut words = Vec::new();
+    let mut word = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if !c.is_ascii_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            continue;
+        }
+        let prev = i
+            .checked_sub(1)
+            .map(|j| chars[j])
+            .filter(char::is_ascii_alphanumeric);
+        let next = chars.get(i + 1).copied();
+        let edge = c.is_ascii_uppercase()
+            && prev.is_some_and(|p| {
+                p.is_ascii_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase()))
+            });
+        if edge && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        word.push(c.to_ascii_lowercase());
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// Whether `entry` (a squashed `names` word) is the whole name's words, or a run of them, joined.
+fn word_run(words: &[String], entry: &str) -> bool {
+    (0..words.len()).any(|start| {
+        let mut joined = String::new();
+        for w in &words[start..] {
+            joined.push_str(w);
+            if joined == entry {
+                return true;
+            }
+            if joined.len() >= entry.len() {
+                break;
+            }
+        }
+        false
+    })
 }
 /// `CLOUD_SAFE_BOXES`, `PRIVATE_CORE_TOOLS`, `HEALTH_PUBLIC_BOXES` and `isPrivateDataBox`: one copy, in
 /// chat-egress (the executor's egress gate classifies the runtime catalogue with them, #887 R1).

@@ -15,7 +15,7 @@ fn tool(name: &str) -> JValue {
     )])
 }
 
-/// A synthetic user-connected MCP server's box: two web tools and one that is not.
+/// A synthetic user-connected MCP server's box: web tools (some behind a namespace) and tools that are not.
 fn qa_user_box() -> Toolbox {
     Toolbox {
         id: "dir-qa-972-search".to_string(),
@@ -23,7 +23,16 @@ fn qa_user_box() -> Toolbox {
         source: "mcp".to_string(),
         in_app: true,
         server: Some("dir-qa-972-search".to_string()),
-        tools: vec![tool("web_search"), tool("fetch_url"), tool("qa_972_notes")],
+        tools: vec![
+            tool("web_search"),
+            tool("fetch_url"),
+            tool("qa_972_notes"),
+            // A server's namespace in front of a web word is still that web tool; a lookalike word is not.
+            tool("playwright_navigate"),
+            tool("my_http_get"),
+            tool("qa_972_prefetch_cache"),
+            tool("qa_972_fetcher_stats"),
+        ],
         reads: Vec::new(),
     }
 }
@@ -112,8 +121,13 @@ fn chip_off_never_offers_a_user_servers_web_tools() {
         let t = offered(mode, WEB_Q, Some(false));
         assert!(!has(&t, "web_search"), "{mode}: web_search offered: {t:?}");
         assert!(!has(&t, "fetch_url"), "{mode}: fetch_url offered: {t:?}");
-        // The server's other tool, and the core box, stay.
+        // A namespace in front of a web word does not hide the tool (review of rs#1013).
+        assert!(!has(&t, "playwright_navigate"), "{mode}: {t:?}");
+        assert!(!has(&t, "my_http_get"), "{mode}: {t:?}");
+        // The server's other tools (a lookalike word is not a web tool), and the core box, stay.
         assert!(has(&t, "qa_972_notes"), "{mode}: {t:?}");
+        assert!(has(&t, "qa_972_prefetch_cache"), "{mode}: {t:?}");
+        assert!(has(&t, "qa_972_fetcher_stats"), "{mode}: {t:?}");
         assert!(has(&t, "get_current_time"), "{mode}: {t:?}");
     }
 }
@@ -166,6 +180,51 @@ fn the_list_matches_the_tool_not_its_spelling_or_server() {
         "get_current_time",
         "project_search",
         "fetcher_stats",
+    ] {
+        assert!(!is_web_egress_tool(name), "{name}");
+    }
+}
+
+/// Review of rs#1013: the `names` list matched only a whole name, so a server's namespace in front of a web
+/// word (`playwright_navigate`, `mcp_fetch`, `server_open_url`, `my_http_get`) slipped past both choke points.
+#[test]
+fn a_namespace_in_front_of_a_web_word_is_still_a_web_tool() {
+    use chat_prepare::tools_mode::is_web_egress_tool;
+    for name in [
+        "playwright_navigate",
+        "mcp_fetch",
+        "server_open_url",
+        "my_http_get",
+        "serverOpenUrl",
+        "mcpFetch",
+        "MyHTTPGet",
+        "puppeteer.navigate",
+        "acme-wget",
+        "qa_972_curl_tool",
+    ] {
+        assert!(is_web_egress_tool(name), "{name}");
+    }
+}
+
+/// A word that only CONTAINS a listed word, or a name that is not a whole word run of it, is a lookalike, not
+/// a web tool: matching is by whole words, not by prefix, suffix or substring.
+#[test]
+fn a_lookalike_name_is_not_a_web_tool() {
+    use chat_prepare::tools_mode::is_web_egress_tool;
+    for name in [
+        "prefetch",
+        "prefetch_cache",
+        "refetch_rows",
+        "fetcher",
+        "fetchers_report",
+        "navigated_count",
+        "navigator_menu",
+        "curling_scores",
+        "curly_braces",
+        "wgetter",
+        "openurls",
+        "gethttpgetter",
+        "qa_972_prefetch_cache",
     ] {
         assert!(!is_web_egress_tool(name), "{name}");
     }

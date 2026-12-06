@@ -138,3 +138,27 @@ async fn chip_on_still_runs_a_user_servers_web_tools() {
         vec![format!("{SERVER}:web_search")]
     );
 }
+
+/// Review of rs#1013: a server's namespace in front of a web word (`playwright_navigate`, `my_http_get`) is still
+/// that web tool and is refused; a lookalike name (`qa_972_prefetch_cache`) is not a web tool and still runs.
+#[tokio::test]
+async fn chip_off_matches_web_tool_names_by_whole_word_not_prefix() {
+    let user = "qa-972-user-words";
+    let limits = Mutex::new(RateLimit::default());
+    let server = QaServer::default();
+    let mark = web_chip_turns::mark(user, &turn(false)).expect("a chip-OFF turn is marked");
+    for name in ["playwright_navigate", "my_http_get", "mcpFetch"] {
+        let a = execute(&server, &limits, &request(user, name)).await;
+        assert!(a.text.contains("was not run"), "{name}: {}", a.text);
+    }
+    assert!(
+        server.called.lock().unwrap().is_empty(),
+        "nothing reached the server: {:?}",
+        server.called.lock().unwrap()
+    );
+    for name in ["qa_972_prefetch_cache", "qa_972_fetcher_stats"] {
+        let a = execute(&server, &limits, &request(user, name)).await;
+        assert!(a.text.contains("QA 972 page text"), "{name}: {}", a.text);
+    }
+    mark.end();
+}
