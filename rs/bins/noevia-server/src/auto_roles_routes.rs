@@ -1118,11 +1118,14 @@ async fn serve_default(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
             }
         };
         let presets = app.config.sizing.presets_path().map(Path::to_path_buf);
+        let sources = crate::model_header_kind::SidecarSources::from_app(&app);
         let done = tokio::task::spawn_blocking(move || -> Result<JValue, Option<String>> {
             let section_roles = crate::model_kind::roles_beside(presets.as_deref());
+            let assigned = crate::model_header_kind::SidecarKinds::read_from(&sources);
             let _held = DEFAULT_COMMIT.lock().unwrap_or_else(|p| p.into_inner());
             let previous = read_default(&data_dir);
-            let roles = prepared(&body, &previous, &catalogue, &section_roles).map_err(Some)?;
+            let roles =
+                prepared(&body, &previous, &catalogue, &section_roles, &assigned).map_err(Some)?;
             let text = wtf16::stringify_pretty(&roles).ok_or(None)?;
             server_store::json::write_root_default_roles(&data_dir, &text).map_err(|_| None)?;
             Ok(roles)
