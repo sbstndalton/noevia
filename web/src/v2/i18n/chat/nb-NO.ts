@@ -8,6 +8,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.tool.running": "Kjører",
   "chat.tool.done": "Ferdig",
   "chat.tool.stopped": "Stoppet",
+  "chat.tool.notRunWebOff": "Ikke kjørt (nettsøk er av)",
   "chat.tool.error": "Mislyktes",
   "chat.approval.provenanceUnchecked": "Det kunne ikke sjekkes hvor argumentene til dette kallet kom fra, så det spørres om for seg.",
   "chat.approval.provenance": "Inneholder tekst fra {source} i «{field}». Sjekk den før du tillater: dette kallet spørres om selv om du har tillatt denne chatten.",

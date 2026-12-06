@@ -1493,7 +1493,7 @@ fn or_val<'v>(a: &'v JValue, b: &'v JValue) -> &'v JValue {
 /// `createReadOnlyFeatures` (`DecisionChoice` via `decision_settings_routes`, `SystemOne` via
 /// decision service or `COWORK_SYSTEM_ONE_URL`, `Static` always available). Returns `None` if the
 /// settings DB cannot be read (callers must fail closed and defer).
-fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, bool)> {
+pub(crate) fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, bool)> {
     use crate::decision_settings_routes::{machine_url_for, parse_service_url, saved, view};
     use server_features::{Availability, AvailabilityKind};
 
@@ -2545,6 +2545,11 @@ async fn serve(
                 backend: backend.as_ref(),
                 timeout_ms: &timeout,
                 bias: frame::gate_bias(stored_frame.as_ref()),
+                // noevia-rs#995: the chip as the offer reads it (`webChip`, else an older client's pick).
+                web_chip: offer::web_chip_on(
+                    body.get("webChip").as_bool(),
+                    body.get("turnToolboxes"),
+                ),
             };
             let gate = match crate::chat_decision_native::gate_evaluate(
                 message,
@@ -2663,6 +2668,27 @@ async fn serve(
     let instructions = account::read(instructions_bytes.as_deref());
     let mem = memory::read(memory_bytes.as_deref());
     let mut trailing: Vec<(PartKind, String)> = Vec::new();
+    // noevia-rs#994: the runtime identity block, from this turn's data once the model is final (after
+    // the #1550 move). A turn prepared here is always answered by the local engine (a remote machine
+    // or a provider row defers above). Not on a compaction, which answers no question.
+    if !compact {
+        let host = crate::inference_machines::HostIdentity::from_env(
+            &|k| app.config.host_identity_env.get(k),
+            None,
+            HashMap::new(),
+        );
+        let machine = crate::inference_machines::engine_label(&machines_state, &host);
+        trailing.push((
+            PartKind::Other("runtimeIdentity"),
+            chat_prepare::identity::part(&chat_prepare::identity::Runtime {
+                model: Some(model.as_str()),
+                served_by: chat_prepare::identity::ServedBy::Local {
+                    machine: machine.as_deref(),
+                },
+                tools_offered: !offered.resolved.tools.is_empty(),
+            }),
+        ));
+    }
     if let Some(f) = &stored_frame {
         if let Some(p) = frame::frame_part(Some(f)) {
             trailing.push(p);

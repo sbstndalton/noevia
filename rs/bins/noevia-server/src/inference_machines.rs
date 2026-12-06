@@ -713,6 +713,19 @@ pub fn sanitize_hostname(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+/// noevia-rs#994: the label of the machine the built-in engine runs on, as the inference machines
+/// settings show it: the name of the added machine record merged with the engine host, else the
+/// deployment's `NOEVIA_ENGINE_NAME`. `None` when neither names it (never an address, never a guess).
+pub fn engine_label(state: &Value, id: &HostIdentity) -> Option<String> {
+    let merged = id.merged_added_machine_id(state).and_then(|m| {
+        machine(state, &m)?
+            .get("name")?
+            .as_str()
+            .and_then(sanitize_hostname)
+    });
+    merged.or_else(|| id.engine_name_env.clone())
+}
+
 /// Detects the web host's default label at startup (`NOEVIA_WEB_NAME` ->
 /// `/proc/sys/kernel/hostname` -> `HOSTNAME` -> `"web"`).
 pub fn detect_web_hostname_from(

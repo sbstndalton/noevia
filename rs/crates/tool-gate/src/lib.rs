@@ -790,7 +790,10 @@ fn fits(tool: &Tool, key: Key, value: Vec<u16>) -> Option<Args> {
     (required_ok && keys_ok).then_some(Args::One(key, value))
 }
 
-/// `deriveArgs(kind, tool, message, now, stage)`.
+/// `deriveArgs(kind, tool, message, now, stage)`. `web_chip` (noevia-rs#995): the turn's Web chip is
+/// ON, so a search the model must write itself (an anaphoric follow-up, a thin derived query) derives
+/// nothing and the rule requires the tool instead of prefetching.
+#[allow(clippy::too_many_arguments)]
 fn derive(
     pats: &Patterns,
     kind: &str,
@@ -798,6 +801,7 @@ fn derive(
     message: &[u16],
     now: f64,
     stage: Stage,
+    web_chip: bool,
     work: &mut Work,
 ) -> R<Option<Args>> {
     work.charge(tool.required.len())?;
@@ -825,13 +829,24 @@ fn derive(
             if stage != Stage::Rule || !prefetchable(message, work)? {
                 return Ok(None);
             }
-            if tool.truthy(Key::Query) {
-                return Ok(fits(tool, Key::Query, search_query(pats, message, work)?));
+            let key = if tool.truthy(Key::Query) {
+                Key::Query
+            } else if tool.truthy(Key::Q) {
+                Key::Q
+            } else {
+                return Ok(None);
+            };
+            let query = search_query(pats, message, work)?;
+            // noevia-rs#995: "search it up" derived the query "up". With the Web chip ON, a follow-up
+            // that points back at the conversation, or a query with too few topic words, is left to
+            // the model (the rule requires the tool), which writes it from the whole conversation.
+            if web_chip {
+                work.charge(message.len().saturating_add(query.len()))?;
+                if intent::follow_up(message) || intent::weak_query(&query) {
+                    return Ok(None);
+                }
             }
-            if tool.truthy(Key::Q) {
-                return Ok(fits(tool, Key::Q, search_query(pats, message, work)?));
-            }
-            Ok(None)
+            Ok(fits(tool, key, query))
         }
         "diary" => {
             if tool.required.is_empty() && !tool.truthy(Key::Month) {
@@ -893,6 +908,24 @@ pub fn rule(
     now: f64,
     work: &mut Work,
 ) -> R<Option<(&'static str, Decision)>> {
+    rule_for(pats, message, offered, boxes, now, false, work)
+}
+
+/// [`rule`] for a turn whose composer Web chip is ON (`web_chip`, noevia-rs#995): an anaphoric
+/// follow-up ("search it up", "figure it out") also matches the search rule, and a search the model
+/// must write itself ([`intent::follow_up`], [`intent::weak_query`]) is required, never prefetched with
+/// the thin derived query. With `web_chip` false this is [`rule`] exactly: a chip-OFF turn gets nothing
+/// new on the web.
+#[allow(clippy::too_many_arguments)]
+pub fn rule_for(
+    pats: &Patterns,
+    message: &[u16],
+    offered: &Offered,
+    boxes: &Boxes,
+    now: f64,
+    web_chip: bool,
+    work: &mut Work,
+) -> R<Option<(&'static str, Decision)>> {
     let mut kinds: Vec<&'static str> = Vec::new();
     if pats.url.test(message, work)? {
         kinds.push("url");
@@ -911,6 +944,11 @@ pub fn rule(
     }
     if pats.search.test(message, work)? {
         kinds.push("search");
+    } else if web_chip {
+        work.charge(message.len())?;
+        if intent::follow_up(message) {
+            kinds.push("search");
+        }
     }
     let named_date = match pats.named.find(message, 0, work)? {
         Some(c) => group(&c, 1).is_some() || group(&c, 3).is_some() || group(&c, 4).is_some(),
@@ -931,13 +969,14 @@ pub fn rule(
             if !tool.read_only {
                 continue;
             }
-            let decision = match derive(pats, kind, tool, message, now, Stage::Rule, work)? {
-                Some(args) => Decision::Prefetch {
-                    tool: name.clone(),
-                    args,
-                },
-                None => Decision::Require { tool: name.clone() },
-            };
+            let decision =
+                match derive(pats, kind, tool, message, now, Stage::Rule, web_chip, work)? {
+                    Some(args) => Decision::Prefetch {
+                        tool: name.clone(),
+                        args,
+                    },
+                    None => Decision::Require { tool: name.clone() },
+                };
             return Ok(Some((kind, decision)));
         }
     }
@@ -1236,7 +1275,7 @@ pub fn stage2(
         }
     }
     let args = match kind {
-        Some(k) => derive(pats, &k, tool, message, now, Stage::Decision, work)?,
+        Some(k) => derive(pats, &k, tool, message, now, Stage::Decision, false, work)?,
         None => None,
     };
     Ok(Read::Decision(match args {
@@ -1391,12 +1430,27 @@ fn run(op: u8, args: &[Value], work: &mut Work) -> R<Vec<u8>> {
     let pats = Patterns::new();
     let mut out = Vec::new();
     match (op, args) {
-        (1, [m, tools, now, boxes]) => {
+        (1, [m, tools, now, boxes, chip @ ..]) => {
+            // noevia-rs#995: an optional fifth argument, the turn's Web chip (a boolean). Core's host
+            // sends four, which is `false`: the rules as before.
+            let web_chip = match chip {
+                [] => false,
+                [Value::Bool(b)] => *b,
+                _ => return Err(Refusal::Input),
+            };
             let message = string(m)?;
             let tools = tools_of(tools, work)?;
             let offered = Offered::new(&tools, work)?;
             let boxes = boxes_from(boxes, work)?;
-            match rule(&pats, &message, &offered, &boxes, number(now)?, work)? {
+            match rule_for(
+                &pats,
+                &message,
+                &offered,
+                &boxes,
+                number(now)?,
+                web_chip,
+                work,
+            )? {
                 None => out.extend_from_slice(b"{\"rule\":null}"),
                 Some((kind, d)) => {
                     out.extend_from_slice(b"{\"rule\":");
@@ -1535,7 +1589,9 @@ fn run(op: u8, args: &[Value], work: &mut Work) -> R<Vec<u8>> {
 /// are `[[kind, [name|null, …]], …]`; a number is a JSON number, `null` (NaN) or one of
 /// `"Infinity"`, `"-Infinity"`, `"NaN"`.
 ///
-/// - op 1 `[message, tools, now, boxes]` → `{"rule":null}` or
+/// - op 1 `[message, tools, now, boxes]` or `[message, tools, now, boxes, webChip]` (noevia-rs#995:
+///   `true` runs [`rule_for`] with the Web chip ON; four arguments or `false` is [`rule`]) →
+///   `{"rule":null}` or
 ///   `{"rule":kind,"decision":{"tool","mode":"require"}|{"tool","mode":"prefetch","args":{…}}}`;
 /// - op 2 `[tools, prefer|null, hint|null, limits|null, boxes]` →
 ///   `{"trimmed":n,"options":[{"id","label"},…]}` (limits `{maxOptions, maxLabelChars,

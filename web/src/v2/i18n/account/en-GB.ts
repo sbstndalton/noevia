@@ -281,7 +281,6 @@ export const EN_GB_ACCOUNT = {
   "account.admin.copyLink": "Copy link",
   "account.admin.copyFailed": "Could not copy it automatically. Select the link above and copy it by hand.",
   "account.admin.expires": "Expires {when}.",
-  "account.admin.copiedIt": "I have copied it",
   "account.admin.removeTitle": "Remove {name}?",
   "account.admin.switchOffTitle": "Switch off {name}?",
   "account.admin.removeBody": "This permanently deletes the account @{username}. They can no longer sign in, and this cannot be undone. Files kept in connected storage are not deleted.",

@@ -8,6 +8,7 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.tool.running": "En ejecución",
   "chat.tool.done": "Listo",
   "chat.tool.stopped": "Detenido",
+  "chat.tool.notRunWebOff": "Sin ejecutar (la búsqueda web está desactivada)",
   "chat.tool.error": "Error",
   "chat.approval.provenanceUnchecked": "No se pudo comprobar de dónde vienen los argumentos de esta llamada, así que se pregunta por separado.",
   "chat.approval.provenance": "Contiene texto de {source} en «{field}». Revísalo antes de permitirlo: esta llamada se pregunta aunque hayas permitido este chat.",

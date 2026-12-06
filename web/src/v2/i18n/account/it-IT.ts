@@ -282,7 +282,6 @@ export const IT_IT_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.copyLink": "Copia link",
   "account.admin.copyFailed": "Non è stato possibile copiarlo automaticamente. Seleziona il link qui sopra e copialo a mano.",
   "account.admin.expires": "Scade il {when}.",
-  "account.admin.copiedIt": "L’ho copiato",
   "account.admin.removeTitle": "Rimuovere {name}?",
   "account.admin.switchOffTitle": "Disattivare {name}?",
   "account.admin.removeBody": "Questo elimina definitivamente l’account @{username}. La persona non potrà più accedere e l’azione non si può annullare. I file nello spazio collegato non vengono eliminati.",

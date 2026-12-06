@@ -282,7 +282,6 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.copyLink": "Kopiera länk",
   "account.admin.copyFailed": "Det gick inte att kopiera automatiskt. Markera länken ovan och kopiera för hand.",
   "account.admin.expires": "Går ut {when}.",
-  "account.admin.copiedIt": "Jag har kopierat den",
   "account.admin.removeTitle": "Ta bort {name}?",
   "account.admin.switchOffTitle": "Stänga av {name}?",
   "account.admin.removeBody": "Det här raderar kontot @{username} för gott. Personen kan inte längre logga in, och det går inte att ångra. Filer i ansluten lagring raderas inte.",

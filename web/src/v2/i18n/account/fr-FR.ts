@@ -282,7 +282,6 @@ export const FR_FR_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.copyLink": "Copier le lien",
   "account.admin.copyFailed": "Impossible de le copier automatiquement. Sélectionnez le lien ci-dessus et copiez-le à la main.",
   "account.admin.expires": "Expire le {when}.",
-  "account.admin.copiedIt": "Je l’ai copié",
   "account.admin.removeTitle": "Supprimer {name} ?",
   "account.admin.switchOffTitle": "Désactiver {name} ?",
   "account.admin.removeBody": "Cela supprime définitivement le compte @{username}. La personne ne pourra plus se connecter, et cette action est irréversible. Les fichiers du stockage connecté ne sont pas supprimés.",

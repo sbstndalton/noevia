@@ -282,7 +282,6 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.copyLink": "Link kopiëren",
   "account.admin.copyFailed": "Kopiëren lukte niet automatisch. Selecteer de link hierboven en kopieer hem handmatig.",
   "account.admin.expires": "Verloopt {when}.",
-  "account.admin.copiedIt": "Ik heb hem gekopieerd",
   "account.admin.removeTitle": "{name} verwijderen?",
   "account.admin.switchOffTitle": "{name} uitzetten?",
   "account.admin.removeBody": "Hiermee wordt het account @{username} definitief verwijderd. Die persoon kan niet meer inloggen en dit kan niet ongedaan worden gemaakt. Bestanden in gekoppelde opslag worden niet verwijderd.",

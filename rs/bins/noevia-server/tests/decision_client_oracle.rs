@@ -370,6 +370,7 @@ async fn run_native(case: &JValue) -> (Vec<(String, bool, bool, String)>, JValue
             backend: backend.as_ref(),
             timeout_ms: &timeout,
             bias: bias_of(case.get("bias").as_str()),
+            web_chip: false,
         };
         let gate = match native::gate_evaluate(message, &tools, &|_| true, &cfg).await {
             Ok(g) => g,
