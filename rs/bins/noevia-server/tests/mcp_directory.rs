@@ -1024,7 +1024,19 @@ async fn an_add_the_client_abandons_is_still_finished_and_nothing_is_stranded() 
     );
     sock.write_all(head.as_bytes()).await.unwrap();
     sock.write_all(body).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Hang up only once the handler is listing the tools (the stub has the call, and answers it
+    // 800 ms later). A fixed 300 ms sleep could hang up before a loaded host had even read the
+    // request, so nothing was added and the test failed (flake, 2026-12-05 batch-3551).
+    for _ in 0..400 {
+        if s.lists.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        s.lists.load(Ordering::SeqCst) >= 1,
+        "the add never listed the tools"
+    );
     drop(sock);
     // The task the handler spawned finishes the add.
     let mut done = false;
