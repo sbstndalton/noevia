@@ -799,7 +799,11 @@ mod tests {
         let started = AtomicBool::new(false);
         linger(ids[0], now + GRACE, &started, counted);
         linger(ids[1], now + 2 * GRACE, &started, counted);
-        assert_eq!(STARTS.load(Ordering::SeqCst), 1, "one sweeper, started once");
+        assert_eq!(
+            STARTS.load(Ordering::SeqCst),
+            1,
+            "one sweeper, started once"
+        );
         assert!(refused_at(&user, "tavily_search", now).is_some());
         assert!(
             refused_at(&user, "tavily_search", now + GRACE).is_some(),
@@ -834,7 +838,11 @@ mod tests {
         left.sort_unstable();
         assert_eq!(left, [0, 2]);
         sweep(&mut map, now + GRACE);
-        assert_eq!(map.keys().copied().collect::<Vec<_>>(), [0], "held marks stay");
+        assert_eq!(
+            map.keys().copied().collect::<Vec<_>>(),
+            [0],
+            "held marks stay"
+        );
     }
 
     #[test]
