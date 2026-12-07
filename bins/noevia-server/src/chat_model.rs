@@ -24,8 +24,10 @@
 //! Node (core `rust-chat-turn.cjs` `relayedChoice`) to read those two fields for this turn with the same
 //! meaning as here: the chat's choice outranks the project's. Node answers a model it cannot serve
 //! itself (409 `chat_model_unavailable` / `chat_model_not_chat`) and an invalid field (400
-//! [`INVALID_CODE`], already answered here first). One turn is not relayed: a gone model under a routing
-//! mode that could send it to a cloud model is answered here with 409 [`UNAVAILABLE_CODE`] (noevia#3556). The header is set only with the flag on, and any
+//! [`INVALID_CODE`], already answered here first). One turn is not relayed: a model that is gone, or
+//! that cannot be checked (the engine list is unreadable, or the model folder is not scanned yet), under a
+//! routing mode that could send it to a cloud model is answered here with 409 [`UNAVAILABLE_CODE`]
+//! (noevia#3556). The header is set only with the flag on, and any
 //! copy a client sends is removed, so with the flag off Node reads nothing: today's behaviour.
 
 use axum::body::Body;
@@ -44,6 +46,9 @@ pub const UNAVAILABLE_CODE: &str = "chat_model_unavailable";
 /// Its text.
 pub const UNAVAILABLE_TEXT: &str =
     "The model picked for this chat is not available. Nothing was sent. Pick Auto or another model.";
+/// Its text when whether the model is served cannot be told.
+pub const UNVERIFIED_TEXT: &str =
+    "The model picked for this chat could not be checked, so nothing was sent. Try again in a moment, or pick Auto or another model.";
 /// The request header that tells Node to honour a relayed turn's `routing` / `model` (core
 /// `rust-chat-turn.cjs`). Only this front sets it; a client's copy is removed.
 pub const CHOICE_HEADER: &str = "x-noevia-chat-choice";
@@ -177,9 +182,14 @@ fn coded(status: StatusCode, error: &str, code: &str) -> Response<Body> {
     reply::json_text(status, body, true)
 }
 
-/// 409 `{ error, code: "chat_model_unavailable" }`.
-pub fn unavailable_response() -> Response<Body> {
-    coded(StatusCode::CONFLICT, UNAVAILABLE_TEXT, UNAVAILABLE_CODE)
+/// 409 `{ error, code: "chat_model_unavailable" }` for a pick that is not relayed.
+pub fn held_response(held: crate::chat_prepare_native::HeldPick) -> Response<Body> {
+    use crate::chat_prepare_native::HeldPick;
+    let text = match held {
+        HeldPick::Gone => UNAVAILABLE_TEXT,
+        HeldPick::Unverified => UNVERIFIED_TEXT,
+    };
+    coded(StatusCode::CONFLICT, text, UNAVAILABLE_CODE)
 }
 
 /// 400 `{ error, code: "chat_model_invalid" }`.
