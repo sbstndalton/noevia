@@ -26,6 +26,7 @@ use diary_answer::deadline::{Budget, AUX_STEP_DEADLINE_S};
 use diary_answer::exchange::{answer_messages, Answered, Exchange, ExchangeError};
 use diary_answer::model::Client;
 use diary_answer::search::{IndexSearch, Shared};
+use diary_core::assembler::ContextError;
 use diary_core::assembler::{Assembler, Store, StoreError};
 use diary_core::llm;
 use diary_core::pipeline::{
@@ -3283,30 +3284,69 @@ fn handle_external_import(app: &App, state: &LegacyTenantState, req: &ImportReq)
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let noon = NaiveTime::from_hms_opt(12, 0, 0).unwrap_or(NaiveTime::MIN);
-    let xid = match log_exchange_legacy(
-        state,
-        day,
-        noon,
-        &format!("Imported: {fname}"),
-        &text,
-        "",
-        None,
-    ) {
-        Ok((xid, _)) => xid,
-        Err(_) => {
-            return server::detail(502, "import failed; check the Diary service log");
+    let topic = format!("Imported: {fname}");
+    let saved = state.serialized(|| {
+        apply_pending_txn(state);
+        if let Some((xid, queued)) = already_imported_legacy(state, day, &text)? {
+            return Ok((xid, true, queued));
         }
+        log_exchange_txn(state, day, noon, &topic, &text, "", None)
+            .map(|(xid, _)| (xid, false, false))
+    });
+    let Ok(Ok((xid, duplicate, queued))) = saved else {
+        return server::detail(502, "import failed; check the Diary service log");
     };
     reindex_dirty_legacy(app, state);
-    server::json_response(
-        200,
-        &json!({
-            "imported": true,
-            "xid": xid,
-            "day": day.format("%Y-%m-%d").to_string(),
-            "date_source": if inferred.is_some() { method } else { "today" },
-        }),
-    )
+    let mut reply = Map::new();
+    reply.insert("imported".into(), json!(!duplicate));
+    reply.insert("xid".into(), json!(xid));
+    reply.insert("day".into(), json!(day.format("%Y-%m-%d").to_string()));
+    reply.insert(
+        "date_source".into(),
+        json!(if inferred.is_some() { method } else { "today" }),
+    );
+    if duplicate {
+        reply.insert("duplicate".into(), json!(true));
+    }
+    if queued {
+        reply.insert("queued".into(), json!(true));
+    }
+    server::json_response(200, &Value::Object(reply))
+}
+
+/// `CorpusStore.import_exchange`'s check (noevia#2978): the entry of `day` that already holds
+/// exactly `text`, as (xid, still queued). `Err`: unreadable, so nothing may be written.
+fn already_imported_legacy(
+    state: &LegacyTenantState,
+    day: NaiveDate,
+    text: &str,
+) -> Result<Option<(String, bool)>, String> {
+    let header = cw::canonical_day_header(day).ok_or("invalid day")?;
+    let day_iso = day.format("%Y-%m-%d").to_string();
+    let journal = LegacyJournal::open(state.index_db_path.clone())?;
+    for row in journal.pending_entries()? {
+        if row.kind != "exchange"
+            || row.payload.get("day").and_then(Value::as_str) != Some(day_iso.as_str())
+        {
+            continue;
+        }
+        let field = |key: &str| row.payload.get(key).and_then(Value::as_str);
+        let body = field("body").unwrap_or_default();
+        if cw::find_exchange(&format!("{header}\n{body}"), day, text, "").is_some() {
+            let xid = field("xid").ok_or("journal row without xid")?;
+            return Ok(Some((xid.to_owned(), true)));
+        }
+    }
+    for path in corpus::entry_paths(&state.layout.layout, day) {
+        let current = state
+            .backend
+            .get_text(&state.layout.join(&[&path]))
+            .map_err(|e| e.py_type().to_owned())?;
+        if let Some(xid) = current.and_then(|(t, _)| cw::find_exchange(&t, day, text, "")) {
+            return Ok(Some((xid, false)));
+        }
+    }
+    Ok(None)
 }
 
 // ------------------------------------------------------------------------------- Non-managed POST /v1/chat/completions
@@ -3496,21 +3536,22 @@ async fn run_legacy_exchange(
         templates: setup.templates.clone(),
     };
     let messages = tokio::task::block_in_place(|| {
-        let search = app.save_embedder.get().and_then(|embedder| {
-            Retriever::open_existing(
-                &state.index_db_path,
-                Shared(embedder.clone()),
-                crate::answer::ReadOnly,
-                RetrievalOptions {
-                    adopt_on_read: false,
-                    ..RetrievalOptions::default()
-                },
-            )
-            .ok()
-            .map(|retriever| IndexSearch {
-                retriever: Mutex::new(retriever),
-            })
-        });
+        // noevia#2979: no search, no answer. `open` creates a new tenant's missing index tables.
+        let unavailable = || ExchangeError::Context(ContextError::SearchUnavailable);
+        let embedder = app.save_embedder.get().ok_or_else(unavailable)?;
+        let retriever = Retriever::open(
+            &state.index_db_path,
+            Shared(embedder.clone()),
+            DirectPublication,
+            RetrievalOptions {
+                adopt_on_read: false,
+                ..RetrievalOptions::default()
+            },
+        )
+        .map_err(|_| unavailable())?;
+        let search = IndexSearch {
+            retriever: Mutex::new(retriever),
+        };
         let store = LegacyContextStore {
             state,
             memory,
@@ -3518,9 +3559,7 @@ async fn run_legacy_exchange(
         };
         let assembler = Assembler {
             store: &store,
-            search: search
-                .as_ref()
-                .map(|s| s as &dyn diary_core::assembler::Search),
+            search: Some(&search),
             cfg: &setup.settings.cfg,
             system_prompt: setup.system_prompt.text().unwrap_or_default(),
             local_reference: String::new(),
@@ -5787,6 +5826,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_repeat_import_is_found_saved_or_queued() {
+        let tmp = TempDir::new().unwrap();
+        let state = test_legacy_state(&tmp, "88888888-8888-4888-8888-888888888888", false);
+        let day = NaiveDate::from_ymd_opt(2026, 8, 15).unwrap();
+        let noon = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+        let find = |text: &str| already_imported_legacy(&state, day, text).unwrap();
+        assert_eq!(find("synthetic note"), None);
+        let (xid, _) = log_exchange_legacy(
+            &state,
+            day,
+            noon,
+            "Imported: a.md",
+            "synthetic note\r\nline two",
+            "",
+            None,
+        )
+        .unwrap();
+        assert_eq!(find("synthetic note\nline two"), Some((xid, false)));
+        assert_eq!(find("synthetic note\nline three"), None);
+        let body = cw::render_exchange("queued note", "", "abc-1");
+        LegacyJournal::open(state.index_db_path.clone())
+            .unwrap()
+            .enqueue(
+                "exchange",
+                &json!({"xid": "abc-1", "day": "2026-08-15", "body": body}).to_string(),
+            )
+            .unwrap();
+        assert_eq!(find("queued note"), Some(("abc-1".to_owned(), true)));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn r3_non_streaming_chat_runs_recover_state() {
         let tmp = TempDir::new().unwrap();
@@ -5871,7 +5941,21 @@ mod tests {
         )
         .await
         .expect("response");
-        assert_eq!(resp.status().as_u16(), 200);
+        // noevia#2979: this app has no embedder, so there is no search and the exchange is
+        // refused with nothing saved. Recovery has run before that.
+        assert_eq!(resp.status().as_u16(), 503);
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["code"], "context_unavailable");
+        assert!(!state
+            .backend
+            .get_text("2026-11.md")
+            .unwrap()
+            .unwrap()
+            .0
+            .contains("Hello"));
         assert!(
             journal.is_applied(&jid).unwrap(),
             "non-streaming chat turn must run recover_state and replay pending journal"

@@ -391,6 +391,14 @@ pub(crate) fn month_filename(l: &Layout, day: NaiveDate) -> String {
         .replace("{month_name}", month_name(day.month()))
 }
 
+/// Where `day`'s entries can be, in either layout (Python `month_path`, `daily_path`).
+pub(crate) fn entry_paths(l: &Layout, day: NaiveDate) -> [String; 2] {
+    [
+        join(&[&l.monthly_prefix, &month_filename(l, day)]),
+        daily_path(l, day),
+    ]
+}
+
 pub(crate) fn document_path(l: &Layout, day: NaiveDate) -> String {
     if l.daily {
         daily_path(l, day)

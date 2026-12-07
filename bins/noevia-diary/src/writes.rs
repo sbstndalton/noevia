@@ -976,6 +976,39 @@ struct Imported<'a> {
     xid: &'a str,
     day: String,
     date_source: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    duplicate: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    queued: bool,
+}
+
+/// The entry of `day` that already holds exactly `text`, as (xid, still queued): the check of
+/// `CorpusStore.import_exchange` (noevia#2978). `Err`: the journal or a document is unreadable,
+/// so it is unknown and nothing may be written.
+fn already_imported(c: &Ctx<'_>, day: NaiveDate, text: &str) -> Result<Option<(String, bool)>, ()> {
+    let header = cw::canonical_day_header(day).ok_or(())?;
+    let day_iso = day.format("%Y-%m-%d").to_string();
+    for entry in c.journal.unapplied(-1).map_err(|_| ())? {
+        if entry.kind != "exchange" {
+            continue;
+        }
+        let row: Value = serde_json::from_str(&entry.payload).map_err(|_| ())?;
+        if row.get("day").and_then(Value::as_str) != Some(day_iso.as_str()) {
+            continue;
+        }
+        let body = row.get("body").and_then(Value::as_str).unwrap_or_default();
+        if cw::find_exchange(&format!("{header}\n{body}"), day, text, "").is_some() {
+            let xid = row.get("xid").and_then(Value::as_str).ok_or(())?;
+            return Ok(Some((xid.to_owned(), true)));
+        }
+    }
+    for path in corpus::entry_paths(c.layout, day) {
+        let current = c.reader.get_text(&path).map_err(|_| ())?;
+        if let Some(xid) = current.and_then(|t| cw::find_exchange(&t, day, text, "")) {
+            return Ok(Some((xid, false)));
+        }
+    }
+    Ok(None)
 }
 
 /// `api_external_sources_import` after `_tenant_state` (the caller holds the writer slot and has
@@ -1021,6 +1054,30 @@ pub fn external_import(
     let Some(name) = target.file_name().and_then(|n| n.to_str()) else {
         return (Reply::Decline, None);
     };
+    let date_source = if file_date.is_some() { method } else { "today" };
+    match already_imported(c, day, &text) {
+        Ok(Some((xid, queued))) => {
+            let reply = json_reply(
+                200,
+                &Imported {
+                    imported: false,
+                    xid: &xid,
+                    day: day.format("%Y-%m-%d").to_string(),
+                    date_source,
+                    duplicate: true,
+                    queued,
+                },
+            );
+            return (reply, Some(corpus::document_path(c.layout, day)));
+        }
+        Ok(None) => {}
+        Err(()) => {
+            return (
+                detail(502, "import failed; check the Diary service log"),
+                None,
+            )
+        }
+    }
     // Pre-check INDEX.md capacity & path safety before any mutation/enqueue so over-capacity
     // documents decline cleanly to Python.
     let month = corpus::month_filename(c.layout, day);
@@ -1046,7 +1103,9 @@ pub fn external_import(
                     imported: true,
                     xid: &xid,
                     day: day.format("%Y-%m-%d").to_string(),
-                    date_source: if file_date.is_some() { method } else { "today" },
+                    date_source,
+                    duplicate: false,
+                    queued: false,
                 },
             );
             (reply, Some(corpus::document_path(c.layout, day)))

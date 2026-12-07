@@ -314,6 +314,57 @@ pub fn exchange_text(text: Option<&str>, xid: &str) -> Option<String> {
     Some(py_strip(&lines.get(start..end)?.join("\n")).to_owned())
 }
 
+/// Python `find_exchange` (noevia#2978): the xid of an entry under `day` whose saved text is
+/// exactly `me`/`claude`. Only line endings are normalised.
+pub fn find_exchange(text: &str, day: NaiveDate, me: &str, claude: &str) -> Option<String> {
+    let unix = |v: &str| v.replace("\r\n", "\n").replace('\r', "\n");
+    let probe = "00000000";
+    let block = exchange_text(
+        Some(&render_exchange(&unix(me), &unix(claude), probe)),
+        probe,
+    )?;
+    // An edit writes an entry with no reply without the Assistant label.
+    let bare = if py_strip(claude).is_empty() {
+        block
+            .rfind("**Assistant:**")
+            .and_then(|at| block.get(..at))
+            .map(|s| py_strip(s).to_owned())
+    } else {
+        None
+    };
+    let header = canonical_day_header(day)?;
+    let text = unix(text);
+    let mut section: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for line in text.split('\n') {
+        if line.starts_with("## ") {
+            inside = line.trim_end() == header;
+            section.clear();
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        section.push(line);
+        let Some(xid) = line
+            .split_once("<!-- xid:")
+            .and_then(|(_, rest)| rest.split_once(" -->"))
+            .map(|(xid, _)| xid)
+        else {
+            continue;
+        };
+        let saved = exchange_text(Some(&section.join("\n")), xid);
+        if saved
+            .as_ref()
+            .is_some_and(|s| *s == block || bare.as_ref() == Some(s))
+        {
+            return Some(xid.to_owned());
+        }
+        section.clear();
+    }
+    None
+}
+
 pub fn exchange_hash(text: Option<&str>, xid: &str) -> Option<String> {
     let block = exchange_text(text, xid)?;
     Some(format!("{:x}", Sha256::digest(block.as_bytes())))

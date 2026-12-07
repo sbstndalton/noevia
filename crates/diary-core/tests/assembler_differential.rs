@@ -142,6 +142,19 @@ fn run(case: &Value, expected: &Value, system_prompt: &str) -> TestResult {
         case["today_header"].as_str(),
         trace.as_mut(),
     );
+    // noevia#2979: the recording is older than the fail-closed rule. Where its search raised,
+    // nothing is built now.
+    let search_raised = case["retriever"]["raise"].as_bool() == Some(true)
+        && expected["search_calls"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty());
+    if search_raised {
+        assert!(
+            matches!(built, Err(ContextError::SearchUnavailable)),
+            "{name}: a failed search built a context"
+        );
+        return Ok(());
+    }
     match built {
         Ok(messages) => {
             assert!(
