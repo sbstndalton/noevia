@@ -147,6 +147,9 @@ struct MockEngine {
     load_requests: Mutex<Vec<String>>,
     /// Looped Depth: the `loop_adapter` object `/props` advertises (none: the engine has no such feature).
     loop_adapter: Mutex<Option<serde_json::Value>>,
+    /// noevia-rs#1034: while set to a path, a request for it waits; `held` counts those that did.
+    hold: tokio::sync::watch::Sender<Option<&'static str>>,
+    held: std::sync::atomic::AtomicUsize,
 }
 
 async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
@@ -163,6 +166,8 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         chat_requests: Mutex::new(Vec::new()),
         load_requests: Mutex::new(Vec::new()),
         loop_adapter: Mutex::new(None),
+        hold: tokio::sync::watch::Sender::new(None),
+        held: std::sync::atomic::AtomicUsize::new(0),
     });
     let e = Arc::clone(&eng);
     tokio::spawn(async move {
@@ -175,6 +180,11 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                         let method = req.method().as_str().to_owned();
                         let path = req.uri().path().to_owned();
                         let raw = req.collect().await.unwrap().to_bytes();
+                        let mut hold = e.hold.subscribe();
+                        if *hold.borrow() == Some(path.as_str()) {
+                            e.held.fetch_add(1, Ordering::SeqCst);
+                            let _ = hold.wait_for(|h| *h != Some(path.as_str())).await;
+                        }
                         if path.starts_with("/gate/") {
                             return Ok::<_, std::io::Error>(json_res(
                                 404,
@@ -3638,4 +3648,250 @@ async fn loop_depth_is_dropped_when_the_engine_does_not_advertise_it() {
         assert_eq!(st, 200, "{fields} -> {body}");
         assert_eq!(streamed_request(&f)["loop_depth"], 2, "{fields}");
     }
+}
+
+// noevia-rs#1034: a client that leaves before its answer begins (a reload within a second of Send).
+
+const HELLO: &str = "Hello from native prepare.";
+
+/// The turn§s user message saved, as the page saves it before it sends.
+fn seed_turn(f: &TestFront, chat: &str, message: &str) {
+    let data = f.user_dir.parent().unwrap().parent().unwrap();
+    let user = js_json::JValue::Str(message.into());
+    let entry = chat_turn::js::obj([("role", chat_turn::js::s("user")), ("content", user)]);
+    server_projects::transcript::write(
+        data,
+        &f.user,
+        chat,
+        &[entry],
+        &server_projects::transcript::Base::Any,
+        None,
+    )
+    .unwrap();
+}
+
+/// The saved chat§s entries as (role, content).
+fn saved_turns(f: &TestFront, chat: &str) -> Vec<(String, String)> {
+    let data = f.user_dir.parent().unwrap().parent().unwrap();
+    let now = server_projects::transcript::read(data, &f.user, chat).unwrap();
+    let js_json::JValue::Arr(history) = now.history else {
+        return Vec::new();
+    };
+    history
+        .iter()
+        .map(|m| {
+            let text = |k: &str| m.get(k).as_str().unwrap_or("").to_owned();
+            (text("role"), text("content"))
+        })
+        .collect()
+}
+
+/// `POST /api/chat` as the web client sends a chat turn, the connection returned unread. `turn`: the turn§s name.
+async fn send_turn(f: &TestFront, chat: &str, message: &str, turn: Option<&str>) -> TcpStream {
+    let body = serde_json::json!({ "chatId": chat, "message": message, "history": [] }).to_string();
+    let named = turn.map_or_else(String::new, |t| format!("x-noevia-turn: {t}\r\n"));
+    let req = format!(
+        "POST /api/chat HTTP/1.1\r\nhost: front.test\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncookie: {}\r\nx-csrf-token: {}\r\nx-noevia-detach: 1\r\n{named}content-length: {}\r\n\r\n{body}",
+        f.jar,
+        f.csrf,
+        body.len()
+    );
+    let mut s = TcpStream::connect(f.addr).await.unwrap();
+    s.write_all(req.as_bytes()).await.unwrap();
+    s
+}
+
+/// `POST /api/chat/stop` or `/api/chat/running`: the status and the answer.
+async fn ask_turn(f: &TestFront, path: &str, chat: &str, turn: &str) -> (u16, String) {
+    let body = serde_json::json!({ "chatId": chat, "turn": turn }).to_string();
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncookie: {}\r\nx-csrf-token: {}\r\ncontent-length: {}\r\n\r\n{body}",
+        f.jar,
+        f.csrf,
+        body.len()
+    );
+    let mut s = TcpStream::connect(f.addr).await.unwrap();
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).await.unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let answer = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    (status, answer.to_owned())
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The front§s own preparation is holding on the engine§s model list.
+async fn preparing(f: &TestFront) {
+    until("the preparation asked the engine", || {
+        f.engine.held.load(Ordering::SeqCst) > 0
+    })
+    .await;
+}
+
+/// The client goes, and the front has the time to see it.
+async fn leave(client: TcpStream) {
+    drop(client);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+}
+
+fn streamed_turns(f: &TestFront) -> usize {
+    let asked = f.engine.chat_requests.lock().unwrap();
+    asked
+        .iter()
+        .filter(|r| r["stream"].as_bool() == Some(true))
+        .count()
+}
+
+fn replied(f: &TestFront, chat: &str) -> bool {
+    saved_turns(f, chat)
+        .last()
+        .is_some_and(|(role, content)| role == "assistant" && content == HELLO)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_gone_before_the_answer_headers_still_gets_its_reply_saved() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-1", "QA synthetic: reload");
+    seed_turn(&f, chat, message);
+    f.engine.hold.send_replace(Some("/models"));
+    let client = send_turn(&f, chat, message, Some("qa-turn-1")).await;
+    preparing(&f).await;
+    leave(client).await;
+    let (status, answer) = ask_turn(&f, "/api/chat/running", chat, "qa-turn-1").await;
+    f.engine.hold.send_replace(None);
+    until("the reply was saved", || replied(&f, chat)).await;
+    // While it was being prepared, with its client gone, it was still there.
+    assert_eq!((status, answer.as_str()), (200, r#"{"running":true}"#));
+    assert_eq!(saved_turns(&f, chat).len(), 2);
+    assert!(f.node.hits.lock().unwrap().is_empty());
+    // The turn ends and is gone.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while ask_turn(&f, "/api/chat/running", chat, "qa-turn-1").await.1 != r#"{"running":false}"# {
+        assert!(tokio::time::Instant::now() < deadline, "the turn stays");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_gone_before_the_first_frame_still_gets_its_reply_saved() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-2", "QA synthetic: reload at the headers");
+    seed_turn(&f, chat, message);
+    f.engine.hold.send_replace(Some("/v1/chat/completions"));
+    let mut client = send_turn(&f, chat, message, Some("qa-turn-2")).await;
+    // The status line only: no event of the stream is read.
+    let mut head = [0u8; 12];
+    client.read_exact(&mut head).await.unwrap();
+    assert_eq!(&head, b"HTTP/1.1 200");
+    leave(client).await;
+    f.engine.hold.send_replace(None);
+    until("the reply was saved", || replied(&f, chat)).await;
+}
+
+/// A client that does not name its turn is served as before: leaving before the answer ends the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unnamed_turn_ends_with_a_client_gone_before_the_answer() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-3", "QA synthetic: old client");
+    seed_turn(&f, chat, message);
+    f.engine.hold.send_replace(Some("/models"));
+    let client = send_turn(&f, chat, message, None).await;
+    preparing(&f).await;
+    leave(client).await;
+    f.engine.hold.send_replace(None);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(streamed_turns(&f), 0);
+    assert_eq!(saved_turns(&f, chat).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_the_preparation_ends_the_turn() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-4", "QA synthetic: stop early");
+    seed_turn(&f, chat, message);
+    f.engine.hold.send_replace(Some("/models"));
+    let mut client = send_turn(&f, chat, message, Some("qa-turn-4")).await;
+    preparing(&f).await;
+    // Another turn§s name stops nothing.
+    let (_, answer) = ask_turn(&f, "/api/chat/stop", chat, "qa-turn-other").await;
+    assert_eq!(answer, r#"{"stopped":false}"#);
+    let (status, answer) = ask_turn(&f, "/api/chat/stop", chat, "qa-turn-4").await;
+    assert_eq!((status, answer.as_str()), (200, r#"{"stopped":true}"#));
+    // Answered at once, the engine still holding.
+    let mut head = [0u8; 12];
+    client.read_exact(&mut head).await.unwrap();
+    assert_eq!(&head, b"HTTP/1.1 409");
+    leave(client).await;
+    f.engine.hold.send_replace(None);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(streamed_turns(&f), 0);
+    assert_eq!(saved_turns(&f, chat).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_arrives_before_its_turn_still_stops_it() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-5", "QA synthetic: stop first");
+    seed_turn(&f, chat, message);
+    let (status, answer) = ask_turn(&f, "/api/chat/stop", chat, "qa-turn-5").await;
+    assert_eq!((status, answer.as_str()), (200, r#"{"stopped":false}"#));
+    let mut client = send_turn(&f, chat, message, Some("qa-turn-5")).await;
+    let mut head = [0u8; 12];
+    client.read_exact(&mut head).await.unwrap();
+    assert_eq!(&head, b"HTTP/1.1 409");
+    assert_eq!(streamed_turns(&f), 0);
+    // The next turn of the chat is not touched.
+    let next = send_turn(&f, chat, message, Some("qa-turn-5b")).await;
+    until("the reply was saved", || replied(&f, chat)).await;
+    drop(next);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_deleted_after_its_client_left_is_not_written_again() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-6", "QA synthetic: deleted");
+    seed_turn(&f, chat, message);
+    f.engine.hold.send_replace(Some("/models"));
+    let client = send_turn(&f, chat, message, Some("qa-turn-6")).await;
+    preparing(&f).await;
+    leave(client).await;
+    // The chat's files in the account's folder.
+    let kept = || {
+        std::fs::read_dir(&f.user_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(chat))
+            .collect::<Vec<_>>()
+    };
+    assert!(!kept().is_empty());
+    // Deleted as the store records it: the tombstone, and the transcript gone.
+    std::fs::write(
+        f.user_dir.join(server_projects::chats::TOMBSTONES_FILE),
+        format!(r#"["{chat}"]"#),
+    )
+    .unwrap();
+    for name in kept() {
+        std::fs::remove_file(f.user_dir.join(name)).unwrap();
+    }
+    f.engine.hold.send_replace(None);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while ask_turn(&f, "/api/chat/running", chat, "qa-turn-6").await.1 != r#"{"running":false}"# {
+        assert!(tokio::time::Instant::now() < deadline, "the turn stays");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(kept(), Vec::<String>::new());
 }

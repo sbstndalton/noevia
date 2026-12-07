@@ -134,6 +134,8 @@ struct Leaving {
     is_gone: AtomicBool,
     /// noevia-rs#918: what `POST /api/chat/stop` answered (status, stopped) when the client stopped as it left.
     stop_answer: Mutex<Option<(u16, bool)>>,
+    /// noevia-rs#1034: the fake Core holds the turn here until the client has gone: `arrived` once it does.
+    arrived: Notify,
 }
 
 impl Leaving {
@@ -763,6 +765,40 @@ async fn a_detached_turn_outlives_a_reset_client(
         .map_err(|e| format!("detached turn, reset client: {e}"))
 }
 
+/// noevia-rs#1034 (preparation OFF: Core prepares and hands the turn over): the recorded `plain` turn, named by its
+/// client, which goes before the answer begins. Core hands over all the same, the front runs the turn and the chat
+/// keeps the finished reply. Before, the dropped request took the hand-off with it and nothing was ever saved.
+async fn a_named_turn_outlives_a_client_gone_before_the_answer(
+    fixture: &JValue,
+    cases: &[JValue],
+    current: &Arc<Mutex<Option<Shared>>>,
+) -> Result<(), String> {
+    for at in ["headers", "frame"] {
+        let mut case = cases
+            .iter()
+            .find(|c| c.get("name").as_str() == Some("plain"))
+            .ok_or("no recorded plain turn")?
+            .clone();
+        let mut input = case.get("input").clone();
+        js::set(&mut input, "detach", JValue::Bool(true));
+        js::set(&mut input, "dropBefore", js::s(at));
+        js::set(
+            &mut input,
+            "keptReply",
+            js::obj([
+                ("content", js::s("Hello from QA.")),
+                ("interrupted", JValue::Bool(false)),
+            ]),
+        );
+        js::set(&mut case, "input", input);
+        js::set(&mut case, "events", JValue::Arr(Vec::new()));
+        run_case(fixture, &case, current, None, false, false)
+            .await
+            .map_err(|e| format!("client gone before the {at}: {e}"))?;
+    }
+    Ok(())
+}
+
 async fn detached_plain(
     fixture: &JValue,
     cases: &[JValue],
@@ -905,6 +941,58 @@ fn tool_bridge(sc: &mut Script, op: &str, sent: &JValue) -> Option<JValue> {
     Some(next)
 }
 
+/// A body whose first frame waits for `wait` (noevia-rs#1034).
+struct Held {
+    wait: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + Sync>>,
+    waited: bool,
+    body: UpBody,
+}
+
+impl hyper::body::Body for Held {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, std::io::Error>>> {
+        if !self.waited {
+            if self.wait.as_mut().poll(cx).is_pending() {
+                return std::task::Poll::Pending;
+            }
+            self.waited = true;
+        }
+        std::pin::Pin::new(&mut self.body).poll_frame(cx)
+    }
+}
+
+/// noevia-rs#1034: the client goes while Core still prepares (`dropBefore: "headers"`) or has answered its headers
+/// and no event yet (`"frame"`); Core goes on a moment after. `None` for any other case.
+async fn held_handoff(s: &Shared, headers: &HashMap<String, String>) -> Option<Response<UpBody>> {
+    let (at, answer, leaving) = {
+        let mut sc = s.lock().unwrap();
+        let at = sc.case.get("input").get("dropBefore").as_str()?.to_string();
+        sc.calls.push("POST /internal/chat/turn".into());
+        sc.handoff_header = headers.get("x-noevia-chat-handoff").cloned();
+        (at, handoff(&sc), Arc::clone(&sc.leaving))
+    };
+    let gone = async move {
+        leaving.arrived.notify_one();
+        leaving.wait_gone().await;
+    };
+    if at == "headers" {
+        gone.await;
+        return Some(answer);
+    }
+    let (parts, body) = answer.into_parts();
+    let body = Held {
+        wait: Box::pin(gone),
+        waited: false,
+        body,
+    };
+    Some(Response::from_parts(parts, body.boxed()))
+}
+
 async fn core_service(
     s: Shared,
     req: Request<Incoming>,
@@ -916,6 +1004,11 @@ async fn core_service(
     } else {
         wtf16::parse(&body).unwrap_or(JValue::Null)
     };
+    if path == "/internal/chat/turn" {
+        if let Some(answer) = held_handoff(&s, &headers).await {
+            return Ok(answer);
+        }
+    }
     let mut sc = s.lock().unwrap();
     sc.calls.push(format!("{method} {path}"));
     let input = sc.case.get("input").clone();
@@ -1784,6 +1877,7 @@ async fn chat(
     detach: bool,
     stop: Option<&str>,
     reset: bool,
+    early: bool,
 ) -> (u16, String, Vec<(String, u16)>, bool) {
     let stream = TcpStream::connect(f.addr).await.unwrap();
     if reset {
@@ -1807,7 +1901,24 @@ async fn chat(
     if detach {
         req = req.header("x-noevia-detach", "1");
     }
+    if early {
+        req = req.header("x-noevia-turn", "qa-turn-early");
+    }
     let req = req.body(Full::new(Bytes::from(body.to_string()))).unwrap();
+    // noevia-rs#1034: gone before the answer, once Core has the turn.
+    if early {
+        let sent = send.send_request(req);
+        tokio::select! {
+            _ = sent => panic!("answered before the client left"),
+            () = leaving.arrived.notified() => {}
+        }
+        drop(send);
+        conn.abort();
+        let _ = conn.await;
+        leaving.is_gone.store(true, Ordering::SeqCst);
+        leaving.gone.notify_waiters();
+        return (200, String::new(), Vec::new(), false);
+    }
     let res = send.send_request(req).await.unwrap();
     let status = res.status().as_u16();
     let kept_header = res.headers().get("x-noevia-detached").is_some();
@@ -2306,6 +2417,11 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         {
             failures.push(e);
         }
+        if let Err(e) =
+            a_named_turn_outlives_a_client_gone_before_the_answer(&fixture, &cases, &current).await
+        {
+            failures.push(e);
+        }
         if let Err(e) = a_detached_turn_outlives_its_client(&fixture, &cases, &current).await {
             failures.push(e);
         }
@@ -2544,6 +2660,7 @@ async fn run_case(
     }
     // noevia-rs#951: the client leaves by resetting its connection, not by closing it.
     let reset = input.get("leaveByReset") == &JValue::Bool(true);
+    let early = input.get("dropBefore").as_str().is_some();
     let (status, sse, decided, kept_header) = chat(
         &f,
         &js::stringify(&sent),
@@ -2552,6 +2669,7 @@ async fn run_case(
         detach,
         stop,
         reset,
+        early,
     )
     .await;
     if status != 200 {
@@ -2789,7 +2907,7 @@ async fn run_case(
     }
     // noevia-rs#918 review M1: a turn that asked to be detached is told once whether the front keeps it (`kept`), and
     // carries the kept header only when it does; a turn that did not ask hears nothing of it.
-    let want_told: Vec<bool> = if detach {
+    let want_told: Vec<bool> = if detach && !early {
         vec![input.get("expectKept") != &JValue::Bool(false)]
     } else {
         Vec::new()

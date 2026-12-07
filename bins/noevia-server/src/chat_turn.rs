@@ -69,7 +69,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     if app.proxy.is_in_process() {
         return app.proxy.forward(conn.peer, req).await;
     }
-    let (mut parts, body) = req.into_parts();
+    let (parts, body) = req.into_parts();
     let creds = identity::creds_of(&parts);
     let (gate_creds, gate_path) = (creds.clone(), path.clone());
     let layer = Arc::clone(&app.identity);
@@ -82,6 +82,35 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    // noevia-rs#1034: a native turn whose client named it runs on a task of its own from here, so a client that
+    // leaves before the answer (a reload while the turn is admitted and prepared) does not drop it. Its Stop is
+    // a request of its own (chat_detach.rs).
+    let outlives = crate::chat_detach::asked(&parts.headers)
+        && crate::chat_detach::turn_id(&parts.headers).is_some()
+        && crate::chat_native::wanted(app, &authn.user.id);
+    let rest = turn(Arc::clone(app), conn, parts, body, creds, path, authn, now);
+    if outlives {
+        crate::chat_detach::keep_running(rest)
+            .await
+            .unwrap_or_else(unavailable)
+    } else {
+        rest.await
+    }
+}
+
+/// [`serve`] once the request is authenticated.
+#[allow(clippy::too_many_arguments)]
+async fn turn(
+    app: Arc<App>,
+    conn: Conn,
+    mut parts: axum::http::request::Parts,
+    body: Body,
+    creds: server_auth::Creds,
+    path: String,
+    authn: server_auth::Identity,
+    now: i64,
+) -> Response<Body> {
+    let app = &app;
     // Node's inference gate first: a call is counted only once the gate let it in.
     let lease = match chat_admission::admit(app, chat_admission::Gate::Chat).await {
         Ok(lease) => lease,
@@ -197,10 +226,12 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // the front's to read, never relayed.
     // A turn that asked and is not detached (no `chatId`, or an account core runs) says so in its stream.
     let asked = target == TURN_PATH && crate::chat_detach::asked(&parts.headers);
+    let named = crate::chat_detach::turn_id(&parts.headers);
     let detach = (native && asked)
-        .then(|| crate::chat_detach::Detach::start(&authn.user.id, &bytes))
+        .then(|| crate::chat_detach::Detach::start_named(&authn.user.id, &bytes, named))
         .flatten();
     parts.headers.remove(crate::chat_detach::HEADER);
+    parts.headers.remove(crate::chat_detach::TURN_HEADER);
     // Port worker 6: native chat turn preparation (NOEVIA_RUST_CHAT_PREPARE=1, strict opt-in).
     // Covered turns prepare and run entirely in the Rust front without calling Node; uncovered
     // turns return Defer and fall through cleanly to Core's `/internal/chat/turn`.
@@ -212,8 +243,12 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     }
     if native && app.config.chat_prepare_native {
         let preparing = crate::chat_prepare_native::try_serve(app, &authn, &bytes, detach.clone());
+        let preparing = crate::chat_detach::unless_stopped(detach.as_ref(), preparing);
         let Some(outcome) = chat_admission::until_lost(&lease, preparing).await else {
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
+        };
+        let Some(outcome) = outcome else {
+            return stopped();
         };
         // noevia-rs#681: one secret-free line per turn, the live proof of native vs deferred.
         eprintln!("{}", outcome.log_line());
@@ -342,8 +377,12 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 .await
         }
     };
+    let relaying = crate::chat_detach::unless_stopped(detach.as_ref(), relaying);
     let Some(res) = chat_admission::until_lost(&lease, relaying).await else {
         return chat_admission::lost_answer(chat_admission::Gate::Chat);
+    };
+    let Some(res) = res else {
+        return stopped();
     };
     let Some(res) = res else {
         return unavailable();
@@ -356,10 +395,15 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     if chat_wire::is_ndjson(res.headers()) {
         let res = not_kept(res, asked, detach.as_ref());
         // The headers wait for Core's first event; a loss before it is the gate's 503.
-        let Some((stream, completed)) =
-            chat_admission::until_lost(&lease, chat_wire::stream_with_completion(res)).await
-        else {
+        let first = crate::chat_detach::unless_stopped(
+            detach.as_ref(),
+            chat_wire::stream_with_completion(res),
+        );
+        let Some(first) = chat_admission::until_lost(&lease, first).await else {
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
+        };
+        let Some((stream, completed)) = first else {
+            return stopped();
         };
         let done = Arc::clone(&completed);
         // #2494: a loss after the turn's `done` ends the body cleanly, with no failure event.
@@ -377,6 +421,11 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     } else {
         chat_admission::hold_until_end(res, lease, chat_admission::OnLoss::Abort)
     }
+}
+
+/// A turn stopped before its answer began (noevia-rs#1034): its client has asked for that and is not waiting.
+fn stopped() -> Response<Body> {
+    reply::error(StatusCode::CONFLICT, "The turn was stopped.", true)
 }
 
 /// A detached turn's event stream, read to its end whatever its client does (chat_detach.rs, noevia-rs#918).
