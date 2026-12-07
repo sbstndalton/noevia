@@ -727,6 +727,49 @@ class CorpusStore:
         return xid
 
     @serialized
+    def import_exchange(
+        self, day: date, sub_header: str, me_text: str, now: Optional[datetime] = None,
+    ) -> Tuple[str, bool, bool, Optional[List[str]]]:
+        """log_exchange for an imported file, once per date and content (noevia#2978).
+
+        Returns (xid, duplicate, queued, differs_from). An entry of that day with exactly this
+        text is not written again: ``queued`` says it is still waiting in the journal, and the
+        xid is empty when the match is the whole editor file. Anything else is appended and no
+        existing entry is changed; when the day already holds other content, the new entry's
+        header says so and ``differs_from`` lists the other entries' xids (empty for text with
+        no marker; None when the day held nothing else). A read that fails raises, so nothing
+        is written while it is unknown whether the entry is already there.
+        """
+        self.apply_pending()
+        header = fmt.canonical_day_header(day)
+        differs = False
+        others: List[str] = []
+        for entry in self.journal.unapplied(limit=-1):
+            if entry.kind != "exchange" or entry.payload.get("day") != day.isoformat():
+                continue
+            waiting = f"{header}\n{entry.payload.get('body', '')}"
+            xid, other, xids = fmt.compare_day(waiting, day, me_text)
+            if xid is not None:
+                return entry.payload["xid"], True, True, None
+            differs = differs or other
+            others += xids
+        editor = self.editor_path(day)
+        wanted = me_text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        for path in (self.month_path(day), self.daily_path(day), editor):
+            current, _ = self.backend.get_text(path)
+            if path == editor and (current or "").replace("\r\n", "\n").replace("\r", "\n").strip() == wanted:
+                return "", True, False, None
+            xid, other, xids = fmt.compare_day(current, day, me_text, whole=path != self.month_path(day))
+            if xid is not None:
+                return xid, True, False, None
+            differs = differs or other
+            others += xids
+        if differs:
+            sub_header = f"{sub_header} (differs from another entry on this date)"
+        xid = self.log_exchange(day=day, sub_header=sub_header, me_text=me_text, claude_text="", now=now)
+        return xid, False, False, list(dict.fromkeys(others)) if differs else None
+
+    @serialized
     def update_standing_sections(self, open_question_ops: list, timeline_ops: list, today: str) -> Optional[str]:
         """Enqueue + apply INDEX.md standing-section edits. Returns journal id."""
         if not self.index_enabled:

@@ -16,7 +16,9 @@ detail as competing with another's. This module needs no model call.
     match     names the entity in full; the surname of a name of two or more words may carry a trailing
               "s" or a possessive ("Alder Brannocks boat", "Alder Brannock's", services#148);
     extended  names it with a middle name or initial, or in reverse order ("Alder J. Brannock");
-    partial   names only part of a multi-word name on its own ("Alder called", "Dr. Brannock");
+    partial   names only part of a multi-word name on its own ("Alder called", "Dr. Brannock"). A family-group
+              mention ("the Brannocks") is such a surname-only mention and counts when one member is asked about
+              (services#159): it is kept, unlabelled, and never dropped for a name or its score;
     near      names a similar but different spelling (every word equal or within a small edit distance);
     variant   names a possible short form or initial ("Al", "A. Brannock", "Will" for "William", "Jan" for
               "Janet" from a small explicit table): never a different person. A short form that is also an
@@ -535,8 +537,9 @@ def classify(text: str, entity: Entity) -> Tuple[Optional[str], Optional[str]]:
         if len(keys) < n and _subsequence(keys, e):
             kinds.append("partial")  # "Alder called", "Dr. Brannock": part of a longer name on its own
         windows = [keys[i:i + n] for i in range(len(keys) - n + 1)]
-        if n >= 2 and len(keys) == 1 and _plural_of(keys[0], e[-1]):
-            kinds.append("partial")  # "the Brannocks": the surname on its own with a trailing "s" (#148)
+        if n >= 2 and _plural_of(keys[-1], e[-1]) and (len(keys) == 1 or keys[-2] == "the"):
+            # "the Brannocks", also opening a sentence ("The Brannocks"): the surname on its own (#148, #159)
+            kinds.append("partial")
         elif n >= 2 and len(keys) == 1 and len(keys[0]) > 1:  # a lone word (not a lone letter) vs each name
             rel = [_relation(keys[0], e[0]), _relation(keys[0], e[-1])]
             if "near" in rel:

@@ -69,7 +69,7 @@ from . import journal as journal_mod
 from .llm import (DEFAULT_MAX_ANSWER_TOKENS, DEFAULT_MAX_REASONING_TOKENS, EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, EngineUnreachable, LengthCapError, LLMClient, LLMError, ModelNotServed, one_listing_per_check,
                   strip_reasoning, with_shortened_note)
 from .pipeline import LoggingPipeline
-from .retrieval import Retriever
+from .retrieval import Retriever, SEARCH_UNAVAILABLE_TEXT, SearchUnavailable
 from . import retrieval as retrieval_mod
 from .retrieval_trace import RetrievalTrace, attach as attach_trace, trace_requested
 from . import embedding as embedding_mod
@@ -1549,6 +1549,10 @@ def api_external_sources_import(body: ImportRequest, request: Request) -> JSONRe
     applier exactly like a chat-logged exchange — but skips the AI classifier
     and summarizer: the user explicitly asked to import this file, so its
     text is kept as-is. The original file is only ever read.
+
+    A repeat import is skipped when that date already holds exactly this text
+    (``imported: false, duplicate: true``, noevia#2978). Changed text is added
+    as a new entry; no existing entry is overwritten.
     """
     if not check_auth(request):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
@@ -1577,11 +1581,10 @@ def api_external_sources_import(body: ImportRequest, request: Request) -> JSONRe
     file_date, _method = infer_date(target)
     day = file_date or datetime.now().date()
     try:
-        xid = st.store.log_exchange(
+        xid, duplicate, queued, differs_from = st.store.import_exchange(
             day=day,
             sub_header=f"Imported: {target.name}",
             me_text=text,
-            claude_text="",
             now=datetime.now().replace(hour=12, minute=0, second=0, microsecond=0),
         )
     except Exception as exc:  # noqa: BLE001
@@ -1594,10 +1597,13 @@ def api_external_sources_import(body: ImportRequest, request: Request) -> JSONRe
         daemon=True,
     ).start()
     return JSONResponse({
-        "imported": True,
+        "imported": not duplicate,
         "xid": xid,
         "day": day.isoformat(),
         "date_source": _method if file_date else "today",
+        **({"duplicate": True} if duplicate else {}),
+        **({"queued": True} if queued else {}),
+        **({"differs": True, "differs_from": differs_from} if differs_from is not None else {}),
     })
 
 
@@ -2015,6 +2021,9 @@ async def v1_chat_completions(request: Request) -> JSONResponse:
         result = await run_in_threadpool(_run_exchange, st, last, session_id, tenant_id, entry_time, entry_day, True, optional_reference(body), **trace_kw)
     except HTTPException:
         raise
+    except SearchUnavailable:
+        return JSONResponse({"error": {"message": SEARCH_UNAVAILABLE_TEXT, "type": "api_error",
+                                       "code": "context_unavailable"}}, status_code=503)
     except TemporalUnavailable:
         return JSONResponse({"error": {"message": TEMPORAL_UNAVAILABLE_TEXT, "type": "api_error",
                                        "code": "context_unavailable"}}, status_code=503)
