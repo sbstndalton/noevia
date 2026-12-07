@@ -349,7 +349,8 @@ kit_switch_requires() {
     "NOEVIA_RUST_CHAT_BRIDGES NOEVIA_RUST_USAGE_WRITES" \
     "CODE_ENGINE_RELAY_PORT NOEVIA_RUST_CODE_RELAY" \
     "NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_ADMISSION_LATCH rust" \
-    "NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_TURN_FENCE"
+    "NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_TURN_FENCE" \
+    "NOEVIA_RUST_BUDGET_AUTO NOEVIA_RUST_INFERENCE_BUDGET"
 }
 # Coupled rollback pairs (sbstndalton/noevia#3333): rolling back either key via rollback-switch.sh
 # automatically adds the partner when present in .env or web override so a coupled port-only state

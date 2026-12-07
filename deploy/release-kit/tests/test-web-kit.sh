@@ -1772,5 +1772,14 @@ run bash -c '
 check "#3085: KIT_ROLLBACK_BOUND_CAP only tightens deadlines (never raises, zeroes, or disables)" \
   '[ $rc = 0 ] && [ "$out" = "15 15 15 15 15 15 2 " ]'
 
+# noevia#3504: the automatic memory budget's row and its dependency on the native budget reader.
+check "#3504: NOEVIA_RUST_BUDGET_AUTO has its ^(shadow|1)$ front row once and is not held" '[ "$(grep -cxF "NOEVIA_RUST_BUDGET_AUTO ^(shadow|1)\$ front" "$kit/web-switches.txt")" = 1 ] && ! grep -qx NOEVIA_RUST_BUDGET_AUTO "$kit/held-switches.txt"'
+setup ba1; before=$(h "$A/config/.env" "$C/docker-compose.override.yml"); run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_BUDGET_AUTO shadow -
+check "#3504: switch.sh refuses BUDGET_AUTO without NOEVIA_RUST_INFERENCE_BUDGET=1, nothing changed" '[ $rc != 0 ] && grep -qF "env_dependency_missing:NOEVIA_RUST_BUDGET_AUTO>NOEVIA_RUST_INFERENCE_BUDGET" <<<"$out" && [ "$before" = "$(h "$A/config/.env" "$C/docker-compose.override.yml")" ]'
+printf 'NOEVIA_RUST_INFERENCE_BUDGET=1\n' >>"$A/config/.env"; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_BUDGET_AUTO shadow -
+check "#3504: with the native budget on, switch.sh plans BUDGET_AUTO=shadow (DRY)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web NOEVIA_RUST_BUDGET_AUTO=\[shadow\]" <<<"$out"'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_BUDGET_AUTO on -
+check "#3504: a value outside shadow|1 is refused" '[ $rc != 0 ] && ! grep -q "^DRY: compose resolves web NOEVIA_RUST_BUDGET_AUTO" <<<"$out"'
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]

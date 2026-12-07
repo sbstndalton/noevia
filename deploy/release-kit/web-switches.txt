@@ -74,3 +74,7 @@ NOEVIA_AGENTS_FEED ^1$ front
 # PB29: serve the new UI (v2) at / and every client place, and 302 the old classic-only paths to / (front only,
 # strict ^1$, off by default). NOT held: the release flips it with the normal rollback-dry/flip procedure; rollback removes the key.
 NOEVIA_UI_V2_DEFAULT ^1$ front
+# Automatic inference memory budget (sbstndalton/noevia#3504): shadow computes and logs the figure, 1 lets an administrator's
+# "Automatic" enforce it (front only; needs NOEVIA_RUST_INFERENCE_BUDGET=1, lib.sh kit_switch_requires; off by default). A saved
+# number still wins at 1: save a number again BEFORE rolling this switch back, or the row keeps the last Auto figure.
+NOEVIA_RUST_BUDGET_AUTO ^(shadow|1)$ front
