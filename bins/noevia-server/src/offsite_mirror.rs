@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub const FOLDER: &str = "noevia-offsite";
-const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
+pub(crate) const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 pub const MAX_DELETE: usize = 500;
 const MAX_DELETE_SHARE: f64 = 0.25;
 const SHARE_FLOOR: f64 = 8.0;
@@ -55,7 +55,7 @@ fn store_empty() -> Fail {
 }
 
 /// `^noevia-offsite(?: \((\d+)\))?$`: the folder's number (1 for the plain name).
-fn folder_number(name: &str) -> Option<u64> {
+pub(crate) fn folder_number(name: &str) -> Option<u64> {
     if name == FOLDER {
         return Some(1);
     }

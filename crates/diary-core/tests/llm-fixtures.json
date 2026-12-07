@@ -355,10 +355,6 @@
       "type": "mtp"
      },
      {
-      "text": " ",
-      "type": "delta"
-     },
-     {
       "text": "ok]\n",
       "type": "delta"
      },
@@ -615,7 +611,7 @@
     "alive_calls": 31,
     "events": [
      {
-      "text": " t",
+      "text": "t",
       "type": "delta"
      },
      {
@@ -1047,7 +1043,7 @@
       "type": "mtp"
      },
      {
-      "text": "\n é 🌿\n ",
+      "text": "é 🌿\n ",
       "type": "delta"
      },
      {
@@ -2196,7 +2192,7 @@
       "type": "mtp"
      },
      {
-      "text": " more there é é éreasoning\n[LOG: skip]  ",
+      "text": "more there é é éreasoning\n[LOG: skip]  ",
       "type": "delta"
      },
      {
@@ -3605,10 +3601,6 @@
       "type": "mtp"
      },
      {
-      "text": " ",
-      "type": "delta"
-     },
-     {
       "text": "🌿<t",
       "type": "delta"
      },
@@ -3751,7 +3743,7 @@
       "type": "mtp"
      },
      {
-      "text": " é\n[L",
+      "text": "é\n[L",
       "type": "delta"
      },
      {
@@ -4017,7 +4009,7 @@
       "type": "mtp"
      },
      {
-      "text": "   🌿   漢字 Synthetic Q",
+      "text": "🌿   漢字 Synthetic Q",
       "type": "delta"
      },
      {
@@ -4169,7 +4161,7 @@
     "alive_calls": 33,
     "events": [
      {
-      "text": " mo",
+      "text": "mo",
       "type": "delta"
      },
      {
@@ -5162,7 +5154,7 @@
       "type": "mtp"
      },
      {
-      "text": " answer</thinking> 漢字\n[LOG: ",
+      "text": "answer</thinking> 漢字\n[LOG: ",
       "type": "delta"
      },
      {
@@ -7611,7 +7603,7 @@
     "alive_calls": 34,
     "events": [
      {
-      "text": "\n[L",
+      "text": "[L",
       "type": "delta"
      },
      {
@@ -7749,7 +7741,7 @@
       "type": "mtp"
      },
      {
-      "text": " ok]<t",
+      "text": "ok]<t",
       "type": "delta"
      },
      {
@@ -10645,10 +10637,6 @@
     "alive_calls": 133,
     "events": [
      {
-      "text": "   ",
-      "type": "delta"
-     },
-     {
       "text": "there</thin",
       "type": "delta"
      },
@@ -10929,7 +10917,7 @@
     "alive_calls": 67,
     "events": [
      {
-      "text": " Synthetic QA ",
+      "text": "Synthetic QA ",
       "type": "delta"
      },
      {
@@ -13124,7 +13112,7 @@
     "alive_calls": 71,
     "events": [
      {
-      "text": " answer more ok],\n 🌿 there   🌿 漢字 🌿Hello\n[LOG",
+      "text": "answer more ok],\n 🌿 there   🌿 漢字 🌿Hello\n[LOG",
       "type": "delta"
      },
      {
@@ -13227,7 +13215,7 @@
  ],
  "httpx": "0.28.1",
  "pinned_sha256": {
-  "agent/llm.py": "6f9ea191529525e5ab5fd1a365d02654ce7b81deac37d9d079cfa335f1098fb6",
+  "agent/llm.py": "88046316a17e4e1ec0468495bf58589e54cd1ddb0e06330e51af00979e10d0fe",
   "agent/util.py": "f1cfedf68937724331989b9083e2fff661b0c8b09db86659f32e41803ea4dfe9"
  },
  "python": "3.12.16",

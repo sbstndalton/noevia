@@ -12,6 +12,7 @@
 mod support;
 use support::*;
 
+use noevia_server::gdrive::Slot;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -731,6 +732,115 @@ async fn a_sign_in_that_finishes_after_the_account_was_deleted_saves_no_file() {
         sign_in_while(true).await.is_none(),
         "no token file for a deleted account"
     );
+}
+
+/// noevia#3563: a front where administrator ADMIN2 has a backup sign-in that Google has not approved
+/// yet. Approving is `approve(&up)`.
+async fn unapproved_backup_sign_in() -> (tempfile::TempDir, tempfile::TempDir, Front, Upstream) {
+    let up = upstream().await;
+    let (d, root, f) = backup_front(&up, &[]).await;
+    up.set(|r: &Seen| match r.path.as_str() {
+        "/device/code" => reply("200 OK", r#"{"device_code":"d","user_code":"WXYZ","verification_uri":"https://g.example/device","expires_in":1800,"interval":1}"#),
+        "/token" => reply("428 Precondition Required", r#"{"error":"authorization_pending"}"#),
+        _ => reply("404 Not Found", ""),
+    });
+    start_pending(&f).await;
+    (d, root, f, up)
+}
+
+fn approve(up: &Upstream) {
+    up.set(|r: &Seen| match r.path.as_str() {
+        "/token" => reply(
+            "200 OK",
+            r#"{"access_token":"a","refresh_token":"rr","expires_in":3600}"#,
+        ),
+        _ => reply("404 Not Found", ""),
+    });
+}
+
+/// The account id of the ADMIN2 session (the owner of the pending sign-in).
+fn pending_owner(f: &Front) -> String {
+    let state = f.app.drive.as_ref().unwrap().state(&Slot::Backup);
+    state
+        .owner
+        .expect("a pending backup sign-in names its owner")
+}
+
+#[tokio::test]
+async fn deleting_an_administrator_ends_their_pending_backup_sign_in() {
+    let (d, _root, f, up) = unapproved_backup_sign_in().await;
+    let drive = f.app.drive.as_ref().unwrap();
+    let owner = pending_owner(&f);
+    // Another account\u{2019}s deletion leaves it pending.
+    drive.forget(B).await;
+    assert_eq!(drive.state(&Slot::Backup).state, "pending");
+    drive.forget(&owner).await;
+    let after = drive.state(&Slot::Backup);
+    assert_eq!(after.state, "disconnected");
+    assert!(after.owner.is_none());
+    approve(&up);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(
+        !d.path().join("google-drive.sealed").exists(),
+        "a late approval saves nothing"
+    );
+}
+
+/// The commit itself refuses too: the account row is gone but forget has not arrived (or never does).
+#[tokio::test]
+async fn a_late_approval_never_saves_a_deleted_administrator_as_backup_owner() {
+    let (d, _root, f, up) = unapproved_backup_sign_in().await;
+    let owner = pending_owner(&f);
+    let db = server_store::rusqlite::Connection::open(d.path().join("cowork.db")).unwrap();
+    assert_eq!(
+        db.execute("DELETE FROM users WHERE id=?1", [&owner])
+            .unwrap(),
+        1
+    );
+    let before = up.seen().iter().filter(|s| s.path == "/token").count();
+    approve(&up);
+    up.wait_for("/token", before + 1).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert!(!d.path().join("google-drive.sealed").exists());
+    let state = f.app.drive.as_ref().unwrap().state(&Slot::Backup);
+    assert_eq!(state.state, "disconnected");
+    assert!(state.owner.is_none());
+}
+
+/// Deleted while Google was still starting the sign-in: forget found nothing pending yet.
+#[tokio::test]
+async fn a_backup_sign_in_that_starts_after_its_administrator_was_deleted_is_not_kept() {
+    let up = upstream().await;
+    let (d, _root, f) = backup_front(&up, &[]).await;
+    up.set(|r: &Seen| match r.path.as_str() {
+        "/device/code" => (Duration::from_millis(900), reply("200 OK", r#"{"device_code":"d","user_code":"WXYZ","verification_uri":"https://g.example/device","expires_in":1800,"interval":1}"#).1),
+        "/token" => reply(
+            "200 OK",
+            r#"{"access_token":"a","refresh_token":"rr","expires_in":3600}"#,
+        ),
+        _ => reply("404 Not Found", ""),
+    });
+    let addr = f.addr;
+    let connecting = tokio::spawn(async move {
+        send(
+            addr,
+            "POST",
+            "/api/admin/offsite-backup/google/connect",
+            ADMIN2,
+            "",
+        )
+        .await
+    });
+    up.wait_for("/device/code", 1).await;
+    let db = server_store::rusqlite::Connection::open(d.path().join("cowork.db")).unwrap();
+    db.execute("DELETE FROM users WHERE id=?1", [C]).unwrap();
+    let drive = f.app.drive.as_ref().unwrap();
+    drive.forget(C).await;
+    let _ = connecting.await.unwrap();
+    assert_eq!(drive.state(&Slot::Backup).state, "disconnected");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!up.seen().iter().any(|s| s.path == "/token"), "no poll");
+    assert!(!d.path().join("google-drive.sealed").exists());
 }
 
 #[tokio::test]

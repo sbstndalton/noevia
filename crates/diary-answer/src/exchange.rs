@@ -11,7 +11,9 @@
 use chrono::NaiveDate;
 use diary_core::assembler::{Assembler, ContextError, Message};
 use diary_core::llm::{self, Event, LlmError};
-use diary_core::pipeline::{Aux, AuxBudget, Failed, Journal, NativeWriteUnavailable, Pipeline};
+use diary_core::pipeline::{
+    Aux, AuxBudget, AuxReply, Failed, Journal, NativeWriteUnavailable, Pipeline,
+};
 use diary_core::retrieval_trace::{self, RetrievalTrace};
 use serde_json::{json, Map, Value};
 
@@ -46,7 +48,7 @@ struct AuxModel<'a> {
 }
 
 impl Aux for AuxModel<'_> {
-    fn call(&mut self, budget: AuxBudget, system: &str, prompt: &str) -> Result<String, Failed> {
+    fn call(&mut self, budget: AuxBudget, system: &str, prompt: &str) -> Result<AuxReply, Failed> {
         let messages =
             json!([{"role": "system", "content": system}, {"role": "user", "content": prompt}]);
         let maintenance = Budget::new(Some(AUX_STEP_DEADLINE_S), None);
@@ -63,7 +65,10 @@ impl Aux for AuxModel<'_> {
                     .await
             }));
         match reply {
-            Ok(Ok(r)) => Ok(r.content),
+            Ok(Ok(r)) => Ok(AuxReply {
+                text: r.content,
+                truncated: r.truncated,
+            }),
             _ => Err(Failed),
         }
     }

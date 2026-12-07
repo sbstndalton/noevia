@@ -39,7 +39,7 @@
 //! never marked.
 use axum::body::{Body, Bytes};
 use axum::http::{header, Response, StatusCode};
-use chat_prepare::offer::web_egress_off;
+use chat_prepare::offer::{at_mentions, web_chip_on, web_egress_off, web_tool_off};
 use js_json::{wtf16, JValue};
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -54,11 +54,13 @@ pub const GRACE: Duration = Duration::from_secs(30);
 /// What a turn with `webChip: false` is answered when this front cannot keep it off the web.
 pub const UNENFORCEABLE: &str = "Web search is off for this message, and this server cannot keep it off the web right now, so it was not sent. Turn Web search on for it, or ask an administrator.";
 
-/// A marked turn: its account, the web egress boxes it rules out, and once its [`Mark`] is dropped without
-/// [`Mark::end`], when the mark goes.
+/// A marked turn: its account, the web egress boxes it rules out, the names its message `@` mentions
+/// (noevia-rs#972: a mentioned web tool of another server stays allowed, as offer.rs keeps it), and once its
+/// [`Mark`] is dropped without [`Mark::end`], when the mark goes.
 struct Turn {
     user: String,
     off: Vec<&'static str>,
+    mentioned: Vec<String>,
     until: Option<Instant>,
 }
 
@@ -230,24 +232,26 @@ fn ran_public(turn: &Relayed, name: &str) -> bool {
     of_name.peek().is_some() && of_name.all(|(_, o)| o.as_deref().is_some_and(public_server))
 }
 
-/// Notes a chat turn of `user` with request body `body` before it goes to core. `None` when the body rules
-/// out no web egress box (the chip is ON, or every box is `@` mentioned). A body that is not a JSON object
-/// is never a turn core runs (its edge refuses it), so it is not marked.
+/// Notes a chat turn of `user` with request body `body` before it goes to core. `None` when the Web chip is
+/// ON ([`web_chip_on`]). A chip-OFF turn is marked even when it `@` mentions every curated web box, since
+/// another server's web tools are still ruled out (noevia-rs#972). A body that is not a JSON object is never
+/// a turn core runs (its edge refuses it), so it is not marked.
 pub fn mark(user: &str, body: &[u8]) -> Option<Mark> {
     let text = std::str::from_utf8(body).ok()?;
     let body = wtf16::parse(text).ok().filter(JValue::is_object)?;
     let message = body.get("message").as_str().unwrap_or("");
     let chip = body.get("webChip").as_bool();
-    let off = web_egress_off(chip, body.get("turnToolboxes"), message, &offers);
-    if off.is_empty() {
+    if web_chip_on(chip, body.get("turnToolboxes")) {
         return None;
     }
+    let off = web_egress_off(chip, body.get("turnToolboxes"), message, &offers);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     turns().insert(
         id,
         Turn {
             user: user.to_owned(),
             off: off.clone(),
+            mentioned: at_mentions(message),
             until: None,
         },
     );
@@ -260,18 +264,25 @@ pub fn mark(user: &str, body: &[u8]) -> Option<Mark> {
 }
 
 /// The answer to a call of `user` to tool `name` while a marked turn of `user` rules out a box offering
-/// it: the text the model gets, with nothing sent. A call that names no account cannot be told apart, so
-/// any marked turn rules it out. `None` lets the call run.
+/// it, or rules out that web tool of any other server (noevia-rs#972, [`web_tool_off`]): the text the model
+/// gets, with nothing sent. A call that names no account cannot be told apart, so any marked turn rules it
+/// out. `None` lets the call run.
 pub fn refused(user: &str, name: &str) -> Option<String> {
     refused_at(user, name, Instant::now())
 }
 
 /// [`refused`] at `now`: a mark past its deadline no longer counts, swept or not.
 fn refused_at(user: &str, name: &str, now: Instant) -> Option<String> {
+    let curated = |n: &str| {
+        chat_prepare::tools_mode::WEB_EGRESS_BOXES
+            .iter()
+            .any(|id| offers(id, n))
+    };
     let blocked = turns().values().any(|t| {
         t.holds(now)
             && (t.user == user || user.is_empty())
-            && t.off.iter().any(|id| offers(id, name))
+            && (t.off.iter().any(|id| offers(id, name))
+                || web_tool_off(name, &t.mentioned, &curated))
     });
     blocked.then(|| refusal(name))
 }
@@ -615,11 +626,35 @@ mod tests {
         assert_eq!(refused(&user, "tavily_map"), None);
         assert!(refused(&user, "tavily_search").is_some());
         m.end();
-        assert!(mark(
+        // Both curated boxes mentioned: they run, but another server's web tools are still off (#972).
+        let m = mark(
             &user,
-            br#"{"message":"@web-search and @web-crawl","webChip":false}"#
+            br#"{"message":"@web-search and @web-crawl","webChip":false}"#,
         )
-        .is_none());
+        .expect("still marked for other servers' web tools");
+        assert_eq!(refused(&user, "tavily_search"), None);
+        assert_eq!(refused(&user, "tavily_crawl"), None);
+        assert!(refused(&user, "fetch_url").is_some());
+        m.end();
+    }
+
+    #[test]
+    fn the_web_tool_list_names_no_curated_tool_outside_the_web_boxes() {
+        // noevia-rs#972: the maintained list must not take a Nextcloud, Diary or project tool off a chip-OFF turn.
+        for b in BOXES.iter() {
+            let id = b.get("id").as_str().unwrap_or_default();
+            if chat_prepare::tools_mode::WEB_EGRESS_BOXES.contains(&id) {
+                continue;
+            }
+            if let JValue::Arr(tools) = b.get("tools") {
+                for name in tools.iter().filter_map(JValue::as_str) {
+                    assert!(
+                        !chat_prepare::tools_mode::is_web_egress_tool(name),
+                        "{id}: {name}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -984,6 +1019,7 @@ mod tests {
         let turn = |until| Turn {
             user: USER.to_owned(),
             off: vec!["web-search"],
+            mentioned: Vec::new(),
             until,
         };
         let mut map = HashMap::from([
