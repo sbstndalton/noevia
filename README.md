@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/noevia-lockup-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/noevia-lockup-light.svg">
+  <img alt="noevia" src="docs/brand/noevia-lockup-light.svg" height="44">
+</picture>
+
 # noevia-rs
 
 Rust workspace for noevia strangler slices: self-contained Rust replacements for

@@ -121,6 +121,13 @@ pub struct Prepared {
     /// one on an external or cloud-route turn is refused at the cut (noevia-server chat_provider.rs `plan`), and the
     /// executor runs a turn only when the frame and the gate it is handed agree ([`crate::native::run_gated`]).
     pub egress: Option<chat_egress::Frame>,
+    /// Looped Depth: the depth this turn asks of a loop-capable engine (`loopDepth`, present only then; this front's
+    /// own prepare writes it, and only for a local-engine model whose `/props` advertises `loop_adapter`: 2 or more,
+    /// or 1 for an explicit Off to an engine whose live default is on). Absent: the engine request is exactly what it
+    /// was without the feature.
+    pub loop_depth: Option<u8>,
+    /// Looped Depth: the optional `loop_cd_omega` (`loopCdOmega`, 0 to 0.25; only beside `loopDepth`).
+    pub loop_cd_omega: Option<f64>,
 }
 
 /// The project's whole tool selection, as chat.cjs resolves it when the model calls `more_tools`.
@@ -480,7 +487,34 @@ impl Prepared {
                 }
             },
             egress: egress(frame.get("egress"))?,
+            loop_depth: match frame.get("loopDepth") {
+                JValue::Undefined => None,
+                JValue::Num(n) if n.fract() == 0.0 && (1.0..=16.0).contains(n) =>
+                {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    Some(*n as u8)
+                }
+                _ => {
+                    return Err(Unreadable(
+                        "prepared.loopDepth is not a depth from 1 to 16".into(),
+                    ))
+                }
+            },
+            loop_cd_omega: match frame.get("loopCdOmega") {
+                JValue::Undefined => None,
+                JValue::Num(n) if n.is_finite() && (0.0..=0.25).contains(n) => Some(*n),
+                _ => {
+                    return Err(Unreadable(
+                        "prepared.loopCdOmega is not a number from 0 to 0.25".into(),
+                    ))
+                }
+            },
         };
+        if prepared.loop_cd_omega.is_some() && prepared.loop_depth.is_none_or(|d| d < 2) {
+            return Err(Unreadable(
+                "prepared.loopCdOmega comes without a loopDepth above 1".into(),
+            ));
+        }
         // chat.cjs never forces or prefetches a write (`forcedTool` is an offered read): a frame naming one, or the
         // once-only page save, is refused rather than run without its card (R15 review).
         if let Some(tool) = &prepared.gate_tool {
