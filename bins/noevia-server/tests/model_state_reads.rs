@@ -481,11 +481,22 @@ async fn the_installed_list_is_nodes_row_for_row() {
         ),
         "{body}"
     );
+    // Looped Depth: one listing, then one read-only `/props` look at each loaded chat model (the engine here
+    // advertises nothing: the rows above carry no `loopAdapter`).
+    let seen = e.seen();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen[0].starts_with("GET /models "), "{seen:?}");
+    let mut props: Vec<&str> = seen[1..]
+        .iter()
+        .map(|r| r.lines().next().unwrap())
+        .collect();
+    props.sort_unstable();
     assert_eq!(
-        e.seen().len(),
-        1,
-        "one listing and no /props: {:?}",
-        e.seen()
+        props,
+        [
+            "GET /props?model=good&autoload=false HTTP/1.1",
+            "GET /props?model=syn-sleeper&autoload=false HTTP/1.1"
+        ]
     );
     let asked = n.seen();
     assert_eq!(asked.len(), 1);
@@ -1028,4 +1039,87 @@ async fn the_first_loaded_pick_and_labels_come_from_metadata_not_flags_or_names(
     assert_eq!(chat["kind"], "vision", "{chat}");
     assert_eq!(chat["labels"], json!(["vision"]));
     assert_eq!(chat["chatCapable"], true);
+}
+
+/// Looped Depth: the installed list shows `loopAdapter: {available, maxDepth, defaultDepth}` on a loaded chat model whose
+/// engine advertises it on `/props`, and nowhere else; a malformed or off advertisement and an unreachable `/props` leave
+/// the list as it was (never an error).
+#[tokio::test]
+async fn a_loaded_model_shows_the_loop_adapter_its_engine_advertises_and_nothing_else_changes() {
+    let facts = installed_facts();
+    let run = |props: Option<(u16, String)>| {
+        let facts = facts.clone();
+        async move {
+            let d = tempfile::tempdir().unwrap();
+            lay(d.path());
+            let _db = seed(d.path(), None);
+            let (np, _n) = node(facts).await;
+            let (ep, _e) = stub((200, listing().to_string()), move |req, current| {
+                if req.starts_with("GET /models ") {
+                    current.clone()
+                } else if req.starts_with("GET /props?model=") {
+                    props.clone().unwrap_or((404, "{}".to_owned()))
+                } else {
+                    (404, "{}".to_owned())
+                }
+            })
+            .await;
+            let addr = front(d.path(), np, Some(ep)).await;
+            let (status, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
+            assert_eq!(status, 200, "{body}");
+            parse(&body)
+        }
+    };
+    // The engine's own shape (llama-strata-sycl `/props`); the brief's `available` / `default_depth` shape is read the
+    // same way (loop_adapter.rs unit tests).
+    let advertised = r#"{"loop_adapter":{"loaded":true,"enabled":false,"depth":1,"max_depth":3,"cd_omega":0.0,"default_cd_omega":0.0,"has_dflash_bridges":false}}"#;
+    let list = run(Some((200, advertised.to_owned()))).await;
+    let rows = list.as_array().unwrap();
+    let with: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.get("loopAdapter").is_some())
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    // The loaded chat models only: not the unloaded rows, not the embedding sidecar.
+    assert_eq!(with, ["good", "syn-sleeper"]);
+    assert_eq!(
+        row_3516(&list, "good")["loopAdapter"],
+        json!({"available":true,"maxDepth":3,"defaultDepth":1})
+    );
+    // Every other key of every row is what it was without the feature.
+    let plain = run(None).await;
+    let strip = |l: &Value| {
+        let mut l = l.clone();
+        for r in l.as_array_mut().unwrap() {
+            r.as_object_mut().unwrap().remove("loopAdapter");
+        }
+        l
+    };
+    assert_eq!(strip(&list), plain);
+    assert!(plain
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r.get("loopAdapter").is_none()));
+    for props in [
+        (200, r#"{"chat_template":"x"}"#.to_owned()),
+        (
+            200,
+            r#"{"loop_adapter":{"available":false,"max_depth":3}}"#.to_owned(),
+        ),
+        (
+            200,
+            r#"{"loop_adapter":{"loaded":false,"enabled":false,"depth":1,"max_depth":1}}"#
+                .to_owned(),
+        ),
+        (
+            200,
+            r#"{"loop_adapter":{"available":true,"max_depth":"3"}}"#.to_owned(),
+        ),
+        (200, r#"{"loop_adapter":{"available":true}}"#.to_owned()),
+        (200, "not json".to_owned()),
+        (500, "{}".to_owned()),
+    ] {
+        assert_eq!(run(Some(props.clone())).await, plain, "{props:?}");
+    }
 }

@@ -368,6 +368,7 @@ impl<H: Host> Turn<'_, H> {
                 js::obj([("enable_thinking", JValue::Bool(false))]),
             );
         }
+        super::apply_loop(p, &mut request);
         // chat.cjs offers the tools here even on the final-answer round (requestTools() only).
         if let Some(tools) = tools {
             if forced.is_none_or(|tool| !super::narrow_to_forced(tools, tool, &mut request)) {
