@@ -527,3 +527,78 @@ async fn cancel_while_starting_is_kept() {
     assert_eq!(runner.snapshot().status, "cancelled");
     assert_eq!(run_rows(dir.path())[0].0, "cancelled");
 }
+
+/// A synthetic inference gate whose lease count the test sets.
+async fn fake_gate(leases: Arc<AtomicU64>) -> String {
+    let app = axum::Router::new().route(
+        "/gate/v1/status",
+        axum::routing::get(move || {
+            let held = leases.load(Ordering::SeqCst);
+            async move {
+                axum::Json(json!({"scheduler":{"router_up":true,"leases":held,
+                    "session_holds":0,"in_flight":{}}}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    base
+}
+
+/// noevia#2138: a benchmark asked for during a held chat is refused, and one already accepted
+/// waits for the chat before it sends the engine anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_chat_refuses_a_start_and_makes_a_run_wait() {
+    use noevia_model_manager::engine_gate::{EngineGate, BUSY};
+    let dir = tempfile::tempdir().unwrap();
+    let leases = Arc::new(AtomicU64::new(1));
+    let reached = Arc::new(AtomicU64::new(0));
+    let count = reached.clone();
+    let engine = axum::Router::new().fallback(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        async { axum::Json(json!({"data":[]})) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, engine).await.unwrap();
+    });
+    let (runner, held) = held_runner(
+        dir.path(),
+        Arc::new(move |_backend: String| {
+            let address = address.clone();
+            Box::pin(async move { Ok(address) })
+        }),
+    );
+    let mut gate = EngineGate::from_setting(&fake_gate(leases.clone()).await)
+        .unwrap()
+        .unwrap();
+    gate.poll = std::time::Duration::from_millis(10);
+    runner.set_gate(Arc::new(gate));
+
+    assert_eq!(
+        runner.start(suite_request()).await,
+        Ok(Err(BUSY.to_owned()))
+    );
+    assert!(run_rows(dir.path()).is_empty());
+    assert_eq!(runner.snapshot().status, "idle");
+
+    leases.store(0, Ordering::SeqCst);
+    assert_eq!(runner.start(suite_request()).await, Ok(Ok(())));
+    // A chat takes the engine between the start and the first model switch.
+    leases.store(1, Ordering::SeqCst);
+    let task = held.lock().unwrap().pop().unwrap();
+    let run = tokio::spawn(task);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!run.is_finished(), "the run waits for the chat");
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+    leases.store(0, Ordering::SeqCst);
+    tokio::time::timeout(std::time::Duration::from_secs(30), run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reached.load(Ordering::SeqCst) > 0);
+}

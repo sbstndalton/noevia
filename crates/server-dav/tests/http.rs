@@ -981,3 +981,47 @@ async fn revocation_during_backend_write_is_enforced_at_mutation() -> TestResult
     task.abort();
     Ok(())
 }
+
+/// sbstndalton/noevia#2143: the served authority follows the address as it is changed, without a
+/// restart; an address that cannot serve refuses everything and a failed read keeps the last one.
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn the_served_authority_follows_the_address() {
+    let address = Arc::new(std::sync::Mutex::new(Some("http://one.test".to_owned())));
+    let read = Arc::clone(&address);
+    let service = DavService::new(
+        Synthetic::new(),
+        Config::new("http://one.test", Scope::Lan, None).unwrap(),
+    )
+    .follow_origin(Arc::new(move || {
+        let now = read.lock().unwrap().clone();
+        Box::pin(async move { now })
+    }));
+    let status = |host: &str| {
+        let request = Request::builder()
+            .uri("/dav/alice/")
+            .header("host", host)
+            .body(Body::empty())
+            .unwrap();
+        let service = &service;
+        async move {
+            service
+                .handle(request, "127.0.0.1".parse().unwrap())
+                .await
+                .status()
+                .as_u16()
+        }
+    };
+    // 401: past the authority check, asked to sign in. 421: wrong sharing authority.
+    assert_eq!(status("one.test").await, 401);
+    *address.lock().unwrap() = Some("http://two.test".into());
+    assert_eq!(status("one.test").await, 421);
+    assert_eq!(status("two.test").await, 401);
+    *address.lock().unwrap() = None;
+    assert_eq!(status("two.test").await, 401);
+    for unusable in ["", "ftp://three.test", "https://three.test"] {
+        *address.lock().unwrap() = Some(unusable.into());
+        assert_eq!(status("two.test").await, 421, "{unusable}");
+        assert_eq!(status("three.test").await, 421, "{unusable}");
+    }
+}
