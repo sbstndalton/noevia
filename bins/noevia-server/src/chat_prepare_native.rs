@@ -1300,7 +1300,9 @@ pub async fn gone_pick_may_leave(app: &Arc<App>, user: &str, bytes: &[u8]) -> bo
             let on_machine = ["fast", "smart", "code", "creative", "vision"]
                 .iter()
                 .any(|role| {
-                    crate::inference_machines::target(&machines, role)["model"].as_str()
+                    crate::inference_machines::target(&machines, role)
+                        .get("model")
+                        .and_then(|m| m.as_str())
                         == Some(model.as_str())
                 });
             if on_machine {
