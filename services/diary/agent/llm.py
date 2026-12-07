@@ -44,6 +44,29 @@ def strip_reasoning(text: str, final: bool = True) -> str:
     return text
 
 
+class _AnswerStart:
+    """services#166: the offset in a growing reply at which strip_reasoning(content, final=False).lstrip() starts.
+    The leading reasoning is not scanned again on every delta: once the answer has begun the offset is fixed, and
+    inside an unclosed block only a closing tag can change anything."""
+
+    def __init__(self) -> None:
+        self.at, self.found, self.in_block = 0, False, False
+
+    def find(self, content: str, added: str) -> Optional[int]:
+        if self.found:
+            return self.at
+        if self.in_block and not (">" in added and "</" in content[-len(added) - 10:]):
+            return None
+        while block := _THINK_LEAD_BLOCK_RE.match(content, self.at):
+            self.at = block.end()
+        self.in_block = bool(_THINK_LEAD_OPEN_RE.match(content, self.at))
+        rest = content[self.at:]
+        if self.in_block or not strip_reasoning(rest, final=False):
+            return None
+        self.at, self.found = len(content) - len(rest.lstrip()), True
+        return self.at
+
+
 # #127: the default answer-length cap (tokens) of the companion answer; llm.max_answer_tokens overrides it.
 DEFAULT_MAX_ANSWER_TOKENS = 1024
 # #164: the extra tokens a model that streams reasoning may spend before its answer. The model call is sent
@@ -625,6 +648,7 @@ class LLMClient:
         # text runs MARKER_SLACK_CHARS past the cap the stream is closed, which stops the model server.
         limit = visible_char_cap(max_tokens)
         capped = False
+        answer = _AnswerStart()
         try:
             with self._client.stream("POST", "/chat/completions", json=payload, extensions={"trace": trace}) as response:
                 holder["response"] = response
@@ -675,7 +699,8 @@ class LLMClient:
                                 continue
                             # One visible-text computation per delta, shared by the cap and the deltas sent.
                             # services#166: lstrip, as the saved answer is stripped: joined deltas must be a prefix of it.
-                            shown = strip_reasoning(content, final=False).lstrip()
+                            start = answer.find(content, text)
+                            shown = "" if start is None else content[start:]
                             if limit is not None and len(shown.strip()) > limit + MARKER_SLACK_CHARS:
                                 completed, capped = True, True
                                 break  # leaving the block closes the stream; the cut is made below
