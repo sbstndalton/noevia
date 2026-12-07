@@ -408,12 +408,9 @@ impl Marked {
         let ready: Vec<u8> = pending.drain(..cut).collect();
         let mut out = Vec::with_capacity(ready.len());
         for line in ready.split_inclusive(|b| *b == b'\n') {
-            match std::str::from_utf8(line)
-                .ok()
-                .and_then(|l| {
-                    scope_without(l, off).or_else(|| with_marks(l, marked, user).map(Some))
-                })
-            {
+            match std::str::from_utf8(line).ok().and_then(|l| {
+                scope_without(l, off).or_else(|| with_marks(l, marked, user).map(Some))
+            }) {
                 Some(Some(kept)) => {
                     out.extend_from_slice(kept.as_bytes());
                     if line.ends_with(b"\n") {
