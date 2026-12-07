@@ -1247,6 +1247,126 @@ fn route_modes(
     }
 }
 
+/// noevia#3556: whether relaying this turn to core could send a chat's gone model pick to a cloud route.
+/// Core falls back to Auto for a model this box no longer serves and then applies the routing mode, so the
+/// front refuses such a turn instead ([`crate::chat_model::unavailable_response`]). True only when all of
+/// this holds: the chat names a model (`perChatModel`), the catalogue says it is gone and no chat role's
+/// machine serves it, Auto is set up, and the mode in force for the turn is `hybrid` or `cloud` with a
+/// cloud provider chosen. Flags, settings or projects that cannot be read count as such a mode (fail closed).
+pub async fn gone_pick_may_leave(app: &Arc<App>, user: &str, bytes: &[u8]) -> bool {
+    if !app.config.per_chat_model {
+        return false;
+    }
+    let Some(body) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| wtf16::parse(s).ok())
+    else {
+        return false;
+    };
+    let Ok(Choice::Manual(model)) = chat_model::parse(&body) else {
+        return false;
+    };
+    // A Diary turn is kept on this box by core whatever the mode.
+    if body
+        .get("spaceId")
+        .as_str()
+        .is_some_and(|s| s.starts_with("diary"))
+    {
+        return false;
+    }
+    // The mode first: with none in force (the usual case) the engine is not asked for its list.
+    let a = Arc::clone(app);
+    let (user, turn) = (user.to_owned(), body.clone());
+    let in_force =
+        tokio::task::spawn_blocking(move || cloud_mode_in_force(&a, &user, &turn).unwrap_or(true))
+            .await
+            .unwrap_or(true);
+    if !in_force {
+        return false;
+    }
+    let mut catalogue = served_catalogue_and_loaded(app).await;
+    mark_missing_file(app, catalogue.as_mut(), &model);
+    let installed = catalogue
+        .as_ref()
+        .map_or(JValue::Null, EngineCatalogue::as_jvalue);
+    if chat_model_fallback_why(&installed, &model).is_none() {
+        return false;
+    }
+    let listed = catalogue
+        .as_ref()
+        .is_some_and(|c| c.rows.iter().any(|r| r.name == model));
+    if !listed {
+        if let Ok(machines) = crate::machine_service::read(app).await {
+            let on_machine = ["fast", "smart", "code", "creative", "vision"]
+                .iter()
+                .any(|role| {
+                    crate::inference_machines::target(&machines, role)["model"].as_str()
+                        == Some(model.as_str())
+                });
+            if on_machine {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The routing half of [`gone_pick_may_leave`]; `None` when something cannot be read.
+fn cloud_mode_in_force(app: &App, user: &str, body: &JValue) -> Option<bool> {
+    let (_, _, _, _, routing_modes, _, _) = read_chat_flags(app)?;
+    if !routing_modes {
+        return Some(false);
+    }
+    let data_dir = app.config.data_dir.as_deref()?;
+    let user_dir = server_projects::store::user_dir(data_dir, user).ok()?;
+    if !crate::auto_roles_routes::read_effective_roles(&user_dir).truthy() {
+        return Some(false);
+    }
+    let setting = server_routing_mode::storage::Root::open(data_dir)
+        .ok()?
+        .read(user, &std::sync::atomic::AtomicBool::new(false))
+        .ok()?;
+    let default_id = crate::provider_deployment::deployment_from(|k| std::env::var(k).ok()).id;
+    if setting.provider.is_empty() || setting.provider == default_id {
+        return Some(false);
+    }
+    let allowed = app
+        .writes
+        .writer()
+        .ok()?
+        .read(server_routing_mode::allowed)
+        .ok()?;
+    // The turn's project as core reads it: the named one, else a free chat's own context project.
+    let project_id = match body.get("projectId").as_str() {
+        Some(id) => Some(id.to_owned()),
+        None if body.get("spaceId").as_str() == Some("free") => {
+            retrieval::chat_project_id(body.get("chatId"))
+        }
+        None => None,
+    };
+    let doc =
+        server_projects::store::read_json(&user_dir.join(server_projects::store::PROJECTS_FILE))
+            .ok()?;
+    let project = project_id.and_then(|id| match doc.as_ref()?.get("projects") {
+        JValue::Arr(list) => list
+            .iter()
+            .find(|p| p.get("id").as_str() == Some(id.as_str()))
+            .cloned(),
+        _ => None,
+    });
+    if project
+        .as_ref()
+        .is_some_and(|p| p.get("id").as_str() == Some(retrieval::DIARY_EXTRAS_PROJECT))
+    {
+        return Some(false);
+    }
+    let settings = routing_settings(&setting, project.as_ref(), &allowed);
+    Some(matches!(
+        settings.get("mode").as_str(),
+        Some("hybrid" | "cloud")
+    ))
+}
+
 /// index.cjs `routingModes.settings(project)`: the account's setting with the project's override
 /// (routing-modes.cjs `withProjectOverride`), its mode then the one in force (`effectiveMode`: one an
 /// administrator no longer allows reads as local).
@@ -2039,8 +2159,11 @@ async fn serve(
     // it on) are answered here. A cloud route, the sensitivity check (a decision call core would make again) and
     // the routing question still go to core, each with its own reason; a setting that cannot be read defers
     // (`routing-modes-read`, fail closed: core would read it as "not chosen").
+    // noevia#3556: not for the Auto that stands in for a chat's gone model. The person picked a model on this
+    // box for this chat, so the stand-in stays on this box whatever the mode says; a turn like this that goes
+    // to core instead is refused before the relay ([`gone_pick_may_leave`]), since core applies the mode.
     let mut routed: Option<Routed> = None;
-    if routing_modes && wants_auto {
+    if routing_modes && wants_auto && chat_gone.is_none() {
         let dd = data_dir.clone();
         let uid = authn.user.id.clone();
         let a = Arc::clone(app);

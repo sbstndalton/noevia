@@ -24,7 +24,8 @@
 //! Node (core `rust-chat-turn.cjs` `relayedChoice`) to read those two fields for this turn with the same
 //! meaning as here: the chat's choice outranks the project's. Node answers a model it cannot serve
 //! itself (409 `chat_model_unavailable` / `chat_model_not_chat`) and an invalid field (400
-//! [`INVALID_CODE`], already answered here first). The header is set only with the flag on, and any
+//! [`INVALID_CODE`], already answered here first). One turn is not relayed: a gone model under a routing
+//! mode that could send it to a cloud model is answered here with 409 [`UNAVAILABLE_CODE`] (noevia#3556). The header is set only with the flag on, and any
 //! copy a client sends is removed, so with the flag off Node reads nothing: today's behaviour.
 
 use axum::body::Body;
@@ -37,6 +38,12 @@ use crate::reply;
 pub const INVALID_CODE: &str = "chat_model_invalid";
 /// The fixed machine code of a 409 for a chosen model that is not a chat model (core's `chat_model_not_chat`).
 pub const NOT_CHAT_CODE: &str = "chat_model_not_chat";
+/// The fixed machine code of a 409 for a chosen model this box no longer serves (core's
+/// `chat_model_unavailable`, which the web already translates).
+pub const UNAVAILABLE_CODE: &str = "chat_model_unavailable";
+/// Its text.
+pub const UNAVAILABLE_TEXT: &str =
+    "The model picked for this chat is not available. Nothing was sent. Pick Auto or another model.";
 /// The request header that tells Node to honour a relayed turn's `routing` / `model` (core
 /// `rust-chat-turn.cjs`). Only this front sets it; a client's copy is removed.
 pub const CHOICE_HEADER: &str = "x-noevia-chat-choice";
@@ -168,6 +175,11 @@ fn coded(status: StatusCode, error: &str, code: &str) -> Response<Body> {
     ]))
     .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned());
     reply::json_text(status, body, true)
+}
+
+/// 409 `{ error, code: "chat_model_unavailable" }`.
+pub fn unavailable_response() -> Response<Body> {
+    coded(StatusCode::CONFLICT, UNAVAILABLE_TEXT, UNAVAILABLE_CODE)
 }
 
 /// 400 `{ error, code: "chat_model_invalid" }`.

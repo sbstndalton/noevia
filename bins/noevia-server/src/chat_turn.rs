@@ -249,10 +249,16 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // Node-free boot without needing `NOEVIA_PROJECT_STORE_TOKEN`, while still failing closed 502
     // whenever a turn defers to Node.
     // A turn that goes to Node carries the chat's choice with it: the body already holds `routing` /
-    // `model`, and the choice header below tells Node to read them (chat_model.rs). Nothing is
-    // refused here for a choice.
+    // `model`, and the choice header below tells Node to read them (chat_model.rs). The one choice refused
+    // here is a gone model that core's routing mode could send to a cloud model (noevia#3556).
     if app.config.front_only {
         return unavailable();
+    }
+    if target == TURN_PATH
+        && crate::chat_prepare_native::gone_pick_may_leave(app, &authn.user.id, &bytes).await
+    {
+        lease.release().await;
+        return chat_model::unavailable_response();
     }
     let token = app.config.research.front_token().and_then(sensitive);
     let (Some(token), Some(user), Some(lease_id)) = (

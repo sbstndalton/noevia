@@ -2727,7 +2727,8 @@ async fn a_routing_modes_deferral_carries_the_chat_choice() {
         r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"hybrid"}}]}"#,
     )
     .unwrap();
-    for fields in [r#"{"routing":"auto"}"#, r#"{"model":"vanished"}"#] {
+    {
+        let fields = r#"{"routing":"auto"}"#;
         let r = deferred_turn(&on, Some("prm"), "{}", fields).await;
         assert_eq!(r.choice_header.as_deref(), Some("1"), "{fields}");
         let sent: serde_json::Value = serde_json::from_str(fields).unwrap();
@@ -2845,11 +2846,9 @@ async fn with_the_switch_off_a_deferred_turn_carries_no_choice_header() {
     assert_eq!(r.body["model"], "alt");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_gone_chat_model_never_bricks_the_chat_when_auto_would_defer() {
-    // Routing modes are on and the project carries a routing mode of its own (hybrid, with the account's cloud
-    // provider): an Auto turn there is Node's (`routing-check`). A chosen model that is gone falls back to Auto,
-    // so this turn defers; it is relayed (no choice honoured, none refused), not a 409 on every message.
+/// noevia#3556: routing modes on, with Auto set up and the account's cloud provider chosen; project `prm`
+/// carries `mode` of its own.
+async fn gone_pick_front(mode: &str) -> TestFront {
     let env: [(&str, &str); 2] = [PER_CHAT_FLAG, ("NOEVIA_FEATURE_ROUTING_MODES", "1")];
     let on = spawn_front(true, true, true, &env).await;
     on.engine.extra.lock().unwrap().push("alt".to_owned());
@@ -2861,25 +2860,65 @@ async fn a_gone_chat_model_never_bricks_the_chat_when_auto_would_defer() {
     cloud_routing(&on.user_dir, "local");
     std::fs::write(
         on.user_dir.join(server_projects::store::PROJECTS_FILE),
-        r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"hybrid"}}]}"#,
+        format!(
+            r#"{{"projects":[{{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{{"mode":"{mode}"}}}}]}}"#
+        ),
     )
     .unwrap();
-    let (st, body) = per_chat_turn(&on, Some("prm"), r#"{"model":"vanished"}"#).await;
-    assert_eq!(st, 503, "relayed to Node, not refused: {body}");
-    assert!(!body.contains("chat_model_deferred"), "{body}");
-    assert!(on
-        .node
-        .hits
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|h| h == "POST /internal/chat/turn"));
-    // A served model in the same project is still answered natively, the choice honoured.
-    on.node.hits.lock().unwrap().clear();
-    let (st, sse) = per_chat_turn(&on, Some("prm"), r#"{"model":"alt"}"#).await;
-    assert_eq!(st, 200, "{sse}");
-    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
-    assert!(on.node.hits.lock().unwrap().is_empty());
+    on
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gone_chat_model_is_answered_here_whatever_the_routing_mode() {
+    // An Auto turn under these modes would be Node's (a cloud route, or the sensitivity check before one).
+    // A chosen model that is gone falls back to Auto on this box only: served here, nothing sent to Node.
+    for mode in ["hybrid", "cloud"] {
+        let on = gone_pick_front(mode).await;
+        let (st, sse) = per_chat_turn(&on, Some("prm"), r#"{"model":"vanished"}"#).await;
+        assert_eq!(st, 200, "{mode}: {sse}");
+        let m = meta_of(&sse);
+        assert_eq!(m["model"], "good", "{mode}: {sse}");
+        assert_eq!(m["fallbacks"][0]["was"], "vanished", "{mode}: {sse}");
+        assert!(m.get("routing").is_none(), "{mode}: {sse}");
+        assert_eq!(streamed_model(&on), "good");
+        assert!(on.node.hits.lock().unwrap().is_empty(), "{mode}");
+        // A served model in the same project is answered natively too, the choice honoured.
+        let (st, sse) = per_chat_turn(&on, Some("prm"), r#"{"model":"alt"}"#).await;
+        assert_eq!(st, 200, "{sse}");
+        assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+        assert!(on.node.hits.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gone_chat_model_is_never_relayed_where_core_could_route_it_to_the_cloud() {
+    // A pinned skill makes the turn Node's, which would fall back to Auto and apply the mode.
+    for mode in ["hybrid", "cloud"] {
+        let on = gone_pick_front(mode).await;
+        on.node.hits.lock().unwrap().clear();
+        let (st, body) =
+            per_chat_turn(&on, Some("prm"), r#"{"model":"vanished","skillId":"s1"}"#).await;
+        assert_eq!(st, 409, "{mode}: {body}");
+        assert!(body.contains("chat_model_unavailable"), "{mode}: {body}");
+        assert!(on.node.hits.lock().unwrap().is_empty(), "{mode}");
+        // Auto picked on the chat, and a model that is served, still go to Node as before.
+        for fields in [
+            r#"{"routing":"auto","skillId":"s1"}"#,
+            r#"{"model":"alt","skillId":"s1"}"#,
+        ] {
+            let (st, body) = per_chat_turn(&on, Some("prm"), fields).await;
+            assert_eq!(st, 503, "{mode} {fields}: {body}");
+        }
+    }
+    // A mode that keeps the turn on this box: relayed, as before.
+    let on = gone_pick_front("local").await;
+    let (st, body) =
+        per_chat_turn(&on, Some("prm"), r#"{"model":"vanished","skillId":"s1"}"#).await;
+    assert_eq!(st, 503, "{body}");
+    // The account's own mode counts for a free chat.
+    cloud_routing(&on.user_dir, "cloud");
+    let (st, body) = per_chat_turn(&on, None, r#"{"model":"vanished","skillId":"s1"}"#).await;
+    assert_eq!(st, 409, "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
