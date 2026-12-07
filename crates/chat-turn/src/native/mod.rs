@@ -466,6 +466,7 @@ impl<H: Host> Turn<'_, H> {
                 js::obj([("enable_thinking", JValue::Bool(false))]),
             );
         }
+        apply_loop(p, &mut body);
         if !s.final_pass && self.offers_tools(s) {
             js::set(&mut body, "tools", JValue::Arr(s.tools.clone()));
         }
@@ -1596,6 +1597,21 @@ fn fold_prefetch(messages: &mut Vec<JValue>) {
     };
     messages.truncate(n - 2);
     with_user_note(messages, &text);
+}
+
+/// Looped Depth: `loop_depth` (and `loop_cd_omega`) on an engine request, only when the turn's frame carried them and
+/// the row is the machine's own engine (a provider or cloud row never gets them, whatever a frame says). Without
+/// them the body is left exactly as it was.
+pub(super) fn apply_loop(p: &Prepared, body: &mut JValue) {
+    if !p.provider.local_engine {
+        return;
+    }
+    if let Some(depth) = p.loop_depth {
+        js::set(body, "loop_depth", js::n(f64::from(depth)));
+        if let Some(omega) = p.loop_cd_omega {
+            js::set(body, "loop_cd_omega", js::n(omega));
+        }
+    }
 }
 
 /// Narrow a request body's `tools` to only the gate-required tool and set `tool_choice: "required"`.

@@ -51,6 +51,7 @@ use server_features::Feature;
 use sha2::{Digest, Sha256};
 
 use crate::chat_model::{self, Choice};
+use crate::loop_adapter;
 use crate::{reply, App};
 
 /// Environment switch for native chat turn preparation (strict opt-in, default OFF).
@@ -1629,6 +1630,12 @@ async fn serve(
     } else {
         Choice::Inherit
     };
+    // Looped Depth: `loop_depth` / `looped` / `loop_cd_omega` are read on every turn (a wrong type or range is
+    // a 400, like a wrong model choice); they reach the engine only through `loop_adapter::resolve` below.
+    let loop_ask = match loop_adapter::parse(&body) {
+        Ok(ask) => ask,
+        Err(loop_adapter::Invalid) => return Outcome::Response(loop_adapter::invalid_response()),
+    };
     // port-18: the Compact action (chat.cjs `body.compactOnly`). Prepared here as core prepares it:
     // the replay gets no new user turn, no source wait, no stored frame, no Automatic tool additions,
     // no tool gate, no Code route note, no `sources` event and no record; the executor then forces the
@@ -2784,6 +2791,16 @@ async fn serve(
         .strip_suffix("/v1")
         .unwrap_or_else(|| dep.base_url.trim_end_matches('/'));
     let upstream_url = format!("{base_trimmed}/v1/chat/completions");
+    // Looped Depth: only a turn whose body names a depth (or `looped`), on a model of this machine's own engine,
+    // looks the engine's `/props` `loop_adapter` up (cached per engine and model); every other turn is untouched.
+    let loop_wire = if loop_ask.is_set() && local_engine && dep.kind == "llamacpp" && !compact {
+        let adapter = loop_adapter::caps()
+            .adapter(app.config.maint.router.as_ref(), &model, true)
+            .await;
+        loop_adapter::resolve(&loop_ask, true, adapter)
+    } else {
+        None
+    };
     let manager_base = app
         .config
         .maint
@@ -3084,6 +3101,12 @@ async fn serve(
         Ok(Some(token)) => set_turn_fence(&mut frame_fields, token),
         Ok(None) => {}
         Err(reason) => return Outcome::Defer(reason),
+    }
+    if let Some(wire) = loop_wire {
+        frame_fields.push(("loopDepth".to_string(), JValue::Num(f64::from(wire.depth))));
+        if let Some(omega) = wire.cd_omega {
+            frame_fields.push(("loopCdOmega".to_string(), JValue::Num(omega)));
+        }
     }
     let frame = JValue::Obj(frame_fields);
 

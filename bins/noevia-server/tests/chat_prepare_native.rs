@@ -145,6 +145,8 @@ struct MockEngine {
     failed: Mutex<Vec<String>>,
     chat_requests: Mutex<Vec<serde_json::Value>>,
     load_requests: Mutex<Vec<String>>,
+    /// Looped Depth: the `loop_adapter` object `/props` advertises (none: the engine has no such feature).
+    loop_adapter: Mutex<Option<serde_json::Value>>,
 }
 
 async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
@@ -160,6 +162,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         failed: Mutex::new(Vec::new()),
         chat_requests: Mutex::new(Vec::new()),
         load_requests: Mutex::new(Vec::new()),
+        loop_adapter: Mutex::new(None),
     });
     let e = Arc::clone(&eng);
     tokio::spawn(async move {
@@ -215,10 +218,14 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                             return Ok(json_res(200, body));
                         }
                         if path == "/props" {
-                            return Ok(json_res(
-                                200,
-                                r#"{"n_ctx":16384,"default_generation_settings":{"n_ctx":16384},"total_slots":2,"build_info":"qa-stub"}"#.to_owned(),
-                            ));
+                            let mut props: serde_json::Value = serde_json::from_str(
+                                r#"{"n_ctx":16384,"default_generation_settings":{"n_ctx":16384},"total_slots":2,"build_info":"qa-stub"}"#,
+                            )
+                            .unwrap();
+                            if let Some(a) = e.loop_adapter.lock().unwrap().clone() {
+                                props["loop_adapter"] = a;
+                            }
+                            return Ok(json_res(200, props.to_string()));
                         }
                         if method == "POST" && path == "/models/load" {
                             let v: serde_json::Value =
@@ -3474,5 +3481,161 @@ async fn a_failed_load_says_load_failed_and_a_missing_file_or_unlisted_model_say
         assert_eq!(m["fallbacks"][0], note, "{model}: {sse}");
         assert_eq!(m["routingDecision"]["fallbacks"][0], note, "{model}: {sse}");
         assert_eq!(streamed_model(&on), "good");
+    }
+}
+
+/// The one streamed request the engine got for the turn just made.
+fn streamed_request(f: &TestFront) -> serde_json::Value {
+    f.engine
+        .chat_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
+        .cloned()
+        .expect("the engine streamed the turn")
+}
+
+/// `request` without Looped Depth's two keys.
+fn without_loop(mut request: serde_json::Value) -> serde_json::Value {
+    if let Some(o) = request.as_object_mut() {
+        o.remove("loop_depth");
+        o.remove("loop_cd_omega");
+    }
+    request
+}
+
+/// Looped Depth, through the real front: with the engine advertising `loop_adapter`, a turn asking for a depth above 1
+/// reaches the engine as `loop_depth` (and `loop_cd_omega` when given); depth 1, `looped: false` and no ask send nothing;
+/// the request is otherwise the one the same turn makes without the ask; a wrong type or range is a 400 with its code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loop_depth_reaches_an_engine_that_advertises_it_and_nothing_else_changes() {
+    let f = per_chat_front(false).await;
+    // The engine's own `/props` shape (llama-strata-sycl): loaded, off by default, up to depth 3.
+    *f.engine.loop_adapter.lock().unwrap() = Some(serde_json::json!({
+        "loaded": true, "enabled": false, "depth": 1, "max_depth": 3,
+        "cd_omega": 0.0, "default_cd_omega": 0.0, "has_dflash_bridges": false
+    }));
+    let (st, body) = per_chat_turn(&f, None, "").await;
+    assert_eq!(st, 200, "{body}");
+    let plain = streamed_request(&f);
+    assert!(plain.get("loop_depth").is_none() && plain.get("loop_cd_omega").is_none());
+
+    for (fields, depth, omega) in [
+        (r#"{"loop_depth":2}"#, 2, None),
+        (r#"{"loop_depth":3,"loop_cd_omega":0.05}"#, 3, Some(0.05)),
+        (r#"{"loop_depth":2,"loop_cd_omega":0}"#, 2, Some(0.0)),
+        (r#"{"looped":true}"#, 3, None),
+        (r#"{"looped":true,"loop_cd_omega":0.25}"#, 3, Some(0.25)),
+        // loop_depth outranks looped; a depth above the advertised maximum is clamped to it.
+        (r#"{"loop_depth":2,"looped":true}"#, 2, None),
+        (r#"{"loop_depth":8}"#, 3, None),
+    ] {
+        let (st, body) = per_chat_turn(&f, None, fields).await;
+        assert_eq!(st, 200, "{fields} -> {body}");
+        let sent = streamed_request(&f);
+        assert_eq!(sent["loop_depth"], depth, "{fields}");
+        match omega {
+            Some(o) => assert_eq!(sent["loop_cd_omega"], o, "{fields}"),
+            None => assert!(sent.get("loop_cd_omega").is_none(), "{fields}"),
+        }
+        assert_eq!(
+            without_loop(sent),
+            plain,
+            "{fields}: otherwise the same request"
+        );
+    }
+    // Off or depth 1: the request is the plain one, byte for byte.
+    for fields in [
+        r#"{"loop_depth":1}"#,
+        r#"{"loop_depth":1,"loop_cd_omega":0.1}"#,
+        r#"{"looped":false}"#,
+        r#"{"loop_depth":null,"looped":null,"loop_cd_omega":null}"#,
+        r#"{"loop_cd_omega":0.1}"#,
+    ] {
+        let (st, body) = per_chat_turn(&f, None, fields).await;
+        assert_eq!(st, 200, "{fields} -> {body}");
+        assert_eq!(streamed_request(&f), plain, "{fields}");
+    }
+    // A wrong type or range is refused before any engine request, with the fixed code.
+    for fields in [
+        r#"{"loop_depth":0}"#,
+        r#"{"loop_depth":17}"#,
+        r#"{"loop_depth":2.5}"#,
+        r#"{"loop_depth":"2"}"#,
+        r#"{"loop_depth":true}"#,
+        r#"{"looped":"yes"}"#,
+        r#"{"looped":1}"#,
+        r#"{"loop_cd_omega":0.3}"#,
+        r#"{"loop_cd_omega":-0.1}"#,
+        r#"{"loop_cd_omega":"0.1"}"#,
+    ] {
+        let (st, body) = per_chat_turn(&f, None, fields).await;
+        assert_eq!(st, 400, "{fields} -> {body}");
+        assert!(body.contains("chat_loop_invalid"), "{fields} -> {body}");
+        assert!(
+            f.engine.chat_requests.lock().unwrap().is_empty(),
+            "{fields}"
+        );
+        assert!(f.node.hits.lock().unwrap().is_empty(), "{fields}");
+    }
+}
+
+/// Looped Depth: an engine that does not advertise it (or advertises it off, or malformed) gets the request exactly as
+/// before, whatever the turn asks; a smaller advertised maximum clamps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loop_depth_is_dropped_when_the_engine_does_not_advertise_it() {
+    let asks = [
+        r#"{"loop_depth":2}"#,
+        r#"{"loop_depth":3,"loop_cd_omega":0.1}"#,
+        r#"{"looped":true}"#,
+    ];
+    for advertised in [
+        None,
+        Some(serde_json::json!({"available": false, "max_depth": 3})),
+        Some(serde_json::json!({"loaded": false, "enabled": false, "depth": 1, "max_depth": 1})),
+        Some(serde_json::json!({"available": true, "max_depth": "three"})),
+        Some(serde_json::json!({"available": "yes", "max_depth": 3})),
+        Some(serde_json::json!("on")),
+    ] {
+        let f = per_chat_front(false).await;
+        *f.engine.loop_adapter.lock().unwrap() = advertised.clone();
+        let (st, body) = per_chat_turn(&f, None, "").await;
+        assert_eq!(st, 200, "{advertised:?} -> {body}");
+        let plain = streamed_request(&f);
+        for fields in asks {
+            let (st, body) = per_chat_turn(&f, None, fields).await;
+            assert_eq!(st, 200, "{advertised:?} {fields} -> {body}");
+            assert_eq!(streamed_request(&f), plain, "{advertised:?} {fields}");
+        }
+    }
+    // An engine whose live default is already on: an explicit Off says so, no ask inherits it.
+    let f = per_chat_front(false).await;
+    *f.engine.loop_adapter.lock().unwrap() = Some(serde_json::json!(
+        {"loaded": true, "enabled": true, "depth": 2, "max_depth": 3}
+    ));
+    let (st, body) = per_chat_turn(&f, None, "").await;
+    assert_eq!(st, 200, "{body}");
+    let plain = streamed_request(&f);
+    assert!(plain.get("loop_depth").is_none());
+    for fields in [r#"{"loop_depth":1}"#, r#"{"looped":false}"#] {
+        let (st, body) = per_chat_turn(&f, None, fields).await;
+        assert_eq!(st, 200, "{fields} -> {body}");
+        let sent = streamed_request(&f);
+        assert_eq!(sent["loop_depth"], 1, "{fields}");
+        assert!(sent.get("loop_cd_omega").is_none(), "{fields}");
+        assert_eq!(without_loop(sent), plain, "{fields}");
+    }
+    let (st, body) = per_chat_turn(&f, None, r#"{"loop_depth":3,"loop_cd_omega":0.1}"#).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(streamed_request(&f)["loop_depth"], 3);
+    // An engine whose maximum is 2 takes 2 for a deeper ask and for looped: true.
+    let f = per_chat_front(false).await;
+    *f.engine.loop_adapter.lock().unwrap() =
+        Some(serde_json::json!({"available": true, "max_depth": 2}));
+    for fields in [r#"{"loop_depth":3}"#, r#"{"looped":true}"#] {
+        let (st, body) = per_chat_turn(&f, None, fields).await;
+        assert_eq!(st, 200, "{fields} -> {body}");
+        assert_eq!(streamed_request(&f)["loop_depth"], 2, "{fields}");
     }
 }
