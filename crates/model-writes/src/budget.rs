@@ -199,9 +199,9 @@ pub fn saved_auto(n: f64, default_gib: f64, r: &Range) -> JValue {
 }
 
 /// One `PUT /api/models/inference-budget` `{"mode":"auto"}` while Auto is switched on: an
-/// administrator hands the figure back to Auto. `auto_gib` is the figure Auto holds now (it rides
-/// in the row so a reader that does not know Auto still reads a number; the deployment's figure
-/// when Auto cannot be read yet). `None`: not this request (anything else, including a non-admin
+/// administrator hands the figure back to Auto. `auto_gib` rides in the row so a reader that does
+/// not know Auto still reads a number: the figure Auto holds now, or when Auto cannot be read the
+/// figure enforced now (the deployment's when the caller has neither). `None`: not this request (anything else, including a non-admin
 /// and a body the port cannot hold, is [`put`]'s).
 pub fn put_auto(
     admin: bool,
