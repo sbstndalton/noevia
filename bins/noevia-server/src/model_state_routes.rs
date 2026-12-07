@@ -16,6 +16,8 @@
 //!
 //! Behaviour changed on purpose:
 //! - The `/props` probe of each loaded model is gone. Node's list threw its answers away.
+//!   (`loopAdapter`, below, is the one `/props` read this list makes: a cached, 2 s, read-only look at each loaded
+//!   model's `loop_adapter`, added only where the engine advertises it; see loop_adapter.rs.)
 //! - A router row with no string id is left out. Node sent a row without `name`, which made the web client refuse
 //!   the whole list.
 //! - No 2 s shared answer: one listing and one loopback call per GET, always current, so no write has to drop it.
@@ -139,7 +141,11 @@ pub async fn serve(app: &Arc<crate::App>, path: &str, admin: bool) -> Response<B
     }
     let listing = sizing.listing().await;
     match installed_list(app, &sizing, &listing).await {
-        Ok(rows) => answer(StatusCode::OK, &JValue::Arr(rows)),
+        Ok(mut rows) => {
+            // Looped Depth: `loopAdapter` on a row whose engine advertises it (read-only, cached; absent otherwise).
+            crate::loop_adapter::annotate(app.config.maint.router.as_ref(), &mut rows).await;
+            answer(StatusCode::OK, &JValue::Arr(rows))
+        }
         Err(ListFault::Engine) => reply::error(StatusCode::BAD_GATEWAY, LIST_FAILED, true),
         Err(ListFault::Node) => {
             reply::error(StatusCode::SERVICE_UNAVAILABLE, LIST_UNAVAILABLE, true)
