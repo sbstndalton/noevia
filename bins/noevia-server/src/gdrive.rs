@@ -830,6 +830,13 @@ impl Drive {
         BackupNotice::of(s.state, s.owner.as_deref())
     }
 
+    /// noevia#3573: `Some` when this server has an off-site backup mirror the chat's Drive tools must hide:
+    /// a backup folder is set up, or the backup slot remembers its Drive folder (the inner id).
+    pub(crate) fn backup_mirror(&self) -> Option<Option<String>> {
+        let folder = self.saved_field(&Slot::Backup, "folderId");
+        (self.off.use_dir() || folder.is_some()).then_some(folder)
+    }
+
     /// `forUser(user)`: the slot this account's tools and Connectors page use, and whether it is the
     /// backup's.
     pub fn slot_for(&self, user: &str, admin: bool) -> Result<Slot, Fail> {
@@ -1122,6 +1129,14 @@ impl Drive {
             });
             entry.generation
         };
+        // noevia#3563: the administrator was deleted while Google was starting the sign-in (their
+        // forget ran before there was anything pending): leave nothing pending and do not poll.
+        // Asked after the pending entry exists, so a deletion from here on is forget's to end.
+        if slot == Slot::Backup && owner.as_deref().is_some_and(|o| !self.account_there(o)) {
+            self.end_backup_sign_in(owner.as_deref().unwrap_or(""));
+            self.publish();
+            return Ok(self.state(&slot));
+        }
         self.publish();
         let me = Arc::clone(self);
         let poll_slot = slot.clone();
@@ -1242,15 +1257,18 @@ impl Drive {
         }
         let record = JValue::obj(record);
         // The account was deleted while its sign-in was open (the front forgot its slot first): the
-        // approval on Google's page must not bring a token file back for a person who is gone.
-        if let Slot::User(id) = slot {
-            if !self.account_there(id) {
-                self.with_slot(slot, |m| {
-                    m.pending = None;
-                    m.poll_error = None;
-                });
-                return false;
-            }
+        // approval on Google's page must not bring a token file back for a person who is gone, nor
+        // save them as the backup's owner and send the backups to their Drive (noevia#3563).
+        let account = match slot {
+            Slot::User(id) => Some(id.as_str()),
+            Slot::Backup => owner.filter(|o| !o.is_empty()),
+        };
+        if account.is_some_and(|id| !self.account_there(id)) {
+            self.with_slot(slot, |m| {
+                m.pending = None;
+                m.poll_error = None;
+            });
+            return false;
         }
         if self.save(slot, &record).is_err() {
             // Core threw out of the poll here and left the sign-in pending; say so instead.
@@ -1366,8 +1384,26 @@ impl Drive {
         // need only the Admin role); what this changes is that the deleted account's id is no longer
         // kept in the record or published. The slot stays ownerless (owns_backup is false for every
         // user) until an administrator signs in again.
+        self.end_backup_sign_in(user);
         self.release_backup_owner(user);
         self.publish();
+    }
+
+    /// noevia#3563: a backup sign-in this account started and has not finished ends with the
+    /// account, so its code can no longer be redeemed here and the slot is free for another
+    /// administrator. Under the fence, so it cannot interleave with a sign-in's commit.
+    fn end_backup_sign_in(&self, user: &str) {
+        let _fence = self.fence();
+        self.with_slot(&Slot::Backup, |m| {
+            if m.pending
+                .as_ref()
+                .is_some_and(|p| p.owner.as_deref() == Some(user))
+            {
+                m.generation += 1;
+                m.pending = None;
+                m.poll_error = None;
+            }
+        });
     }
 
     /// The deleted account no longer owns the backup connection: the owner is dropped from the
