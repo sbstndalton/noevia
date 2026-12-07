@@ -1,6 +1,9 @@
 import { useRef, type ReactNode } from 'react';
 import { ArrowUp, FileText, Square, FolderOpen, Globe, Paperclip, Plug, Plus, Wrench } from 'lucide-react';
 import { useWebChip } from '../data/web-chip';
+import { useLoopAdapter, useLoopDepth } from '../data/loop-depth';
+import { activeModelName } from '../lib/active-model';
+import { LoopDepthSwitch } from './LoopDepthSwitch';
 import { go } from '../shell/routes';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
@@ -112,6 +115,7 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
           rows={1}
           className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
         />
+        {webChat && <LoopDepthRow chatId={webChat.chatId} model={activeModelName(chatModel?.choice ?? null, project)} />}
         <div className="flex items-center gap-0.5 @lg:gap-1.5">
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5">
           {attachments && (
@@ -174,6 +178,13 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
       </div>
     </div>
   );
+}
+
+/** The Deep Loop row: only when the model that will answer advertises a loop adapter; otherwise nothing is drawn (the switch is absent, not disabled). */
+function LoopDepthRow({ chatId, model }: { chatId: string; model: string | null }) {
+  const adapter = useLoopAdapter(model);
+  const { depth, choose } = useLoopDepth(chatId, adapter);
+  return adapter ? <LoopDepthSwitch adapter={adapter} depth={depth} onChange={choose} className="px-0.5" /> : null;
 }
 
 /** The Web chip: starts as the chat's saved setting and changes for this chat only (web-chip.ts). */

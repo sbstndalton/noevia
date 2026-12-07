@@ -75,7 +75,8 @@ test('#281 mobile: tapping Auto opens the model sheet (aria-expanded true, list 
     assert.equal(chip().getAttribute('aria-expanded'), 'true', 'aria-expanded is true when sheet opens');
     const items = d.qa('[role="dialog"] [role="menuitemradio"]');
     const labels = items.map((el) => el.querySelector('span span')?.textContent.trim());
-    assert.deepEqual(labels, ['Auto', 'Synthetic-Alpha', 'Synthetic-Beta'], 'drawer lists Auto and installed chat models');
+    // Listed by capability tier, larger tier first (an 8.2 GB model is Balanced, a 4.5 GB one is Swift).
+    assert.deepEqual(labels, ['Auto', 'Synthetic-Beta', 'Synthetic-Alpha'], 'drawer lists Auto and installed chat models');
 
     const alphaRow = items.find((el) => el.textContent.includes('Synthetic-Alpha'));
     assert.ok(alphaRow, 'Synthetic-Alpha option is visible');

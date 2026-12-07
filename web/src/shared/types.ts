@@ -1,6 +1,7 @@
 import type { WireCodeTaskMode } from './legacy-wire-names';
 import type { AnsweredBy, OverflowNotice } from './answered-by';
 import type { ReplyUi, UiAnswer } from './genui-answer';
+import type { LoopAdapter } from './loop-adapter';
 export type Role = 'user' | 'assistant';
 
 export interface RoutingDecision {
@@ -525,6 +526,12 @@ export interface InstalledModel {
    *  that profile is the one loaded now. Chats choose it with Context: High. */
   longVariant?: string;
   longLoaded?: boolean;
+  /** Looped Depth: present and available when the engine can loop this model's middle layers for deeper reasoning (see shared/loop-adapter.ts). */
+  loopAdapter?: LoopAdapter | null;
+  /** The capability tier the server assigns this model ('frontier' | 'flagship' | 'balanced' | 'swift' | 'system'), when it sends one. It wins over the page's size rule; any other value is ignored. */
+  tier?: string;
+  /** Capabilities the server states for this model ('vision', 'tools', 'reasoning', 'multi-agent'), when it sends the list. The Tools, Reasoning and Multi-Agent badges come only from this list. */
+  capabilities?: string[];
 }
 
 export interface DiaryCorpus {

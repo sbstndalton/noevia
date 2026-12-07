@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Cpu, FolderKanban, Library, MoreHorizontal, Settings, SlidersHorizontal, Users } from 'lucide-react';
+import { Cpu, FolderKanban, Library, MoreHorizontal, Search, Settings, SlidersHorizontal, Users } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
@@ -247,7 +247,12 @@ export function AppShell() {
           <>
             <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
               <SheetContent side="left">
-                <SheetTitle>{t('shell.openHistory')}</SheetTitle>
+                {/* #357: the rail header's Search button does not exist on a phone, so the drawer carries its own. It asks the chat list below
+                    (the same filter field Ctrl/Cmd+K opens) to show and focus its field; pr-14 keeps the 44 px hit area clear of the sheet's Close button. */}
+                <div className="flex items-center gap-1 pr-14">
+                  <SheetTitle className="min-w-0 flex-1 truncate">{t('shell.openHistory')}</SheetTitle>
+                  <Button variant="ghost" size="icon-sm" className="min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search strokeWidth={1.75} /></Button>
+                </div>
                 <SheetDescription>{t('shell.sheetDescription')}</SheetDescription>
                 <ScrollArea className="flex-1 px-2">
                   {/* Chat, Agents, Diary and More live in the bottom bar, so the sidebar keeps only chats and projects. */}

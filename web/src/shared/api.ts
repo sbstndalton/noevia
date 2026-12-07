@@ -27,6 +27,7 @@ import { clearDeviceState } from './account-device-state';
 import { accountBlockReason, accountChangedElsewhere } from './account-session';
 import { t } from './i18n';
 import { rememberSystemModels } from './model-system';
+import { readLoopAdapter } from './loop-adapter';
 import { CSRF_COOKIE, LEGACY_CSRF_COOKIE, STORAGE_RETRY_HEADER, WIRE_CODE_TASK_MODE } from './legacy-wire-names';
 import { API_MAJOR, hasApiMajorMismatch, hasApiMajorMismatchHeader, type SkillPin } from './api-contract';
 import { withPartialTurn } from './interrupted-reply';
@@ -615,8 +616,9 @@ export function fetchInstalledModels(): Promise<InstalledModel[]> {
     rememberSystemModels(rows);
     // #228: chatCapable / servable are optional booleans; anything else counts as absent (older server or a bad value), so nothing is hidden because of it.
     return rows.map((row) => {
-      const { chatCapable, servable, ...rest } = row;
-      return { ...rest, ...(typeof chatCapable === 'boolean' ? { chatCapable } : {}), ...(typeof servable === 'boolean' ? { servable } : {}) };
+      const { chatCapable, servable, loopAdapter, ...rest } = row;
+      const loop = readLoopAdapter(loopAdapter);
+      return { ...rest, ...(typeof chatCapable === 'boolean' ? { chatCapable } : {}), ...(typeof servable === 'boolean' ? { servable } : {}), ...(loop ? { loopAdapter: loop } : {}) };
     });
   }), MODEL_READ_TTL_MS);
 }
@@ -763,6 +765,8 @@ export async function* streamChat(
     /** noevia-rs#924: the composer's Web chip for this turn. Chat turns always send it; `false` makes the server leave web search out
      *  even when the chat's saved tools list holds it. Compaction-only requests leave it out. */
     webChip?: boolean;
+    /** Looped Depth (shared/loop-adapter.ts): how many times the model loops its middle layers this turn, 1 = off. Sent only for a chat whose composer shows the Deep Loop switch. */
+    loop_depth?: number;
     /** #1512: the project image sources this message attaches. Always sent (`[]` when none), so the
      *  server describes only these and a text-only turn does no vision work. */
     turnImageIds?: string[];

@@ -2,7 +2,7 @@
 // Appends a cache-busting `?v=<version>` query to every icon/manifest URL in
 // the built dist, so a release always ships a fresh favicon and manifest
 // icons even though Cloudflare (and browsers) cache /icon.svg,
-// /apple-touch-icon.png, /icon-192.png and /icon-512.png by extension for
+// /apple-touch-icon.png, /icon-192.png, /icon-512.png and /icon-maskable-512.png by extension for
 // hours, and those files live outside the hashed /v2-assets/ bundle so their
 // filenames never change on their own. See issue #311: after 20a24c2 shipped
 // the new leaf mark, the JS bundle updated immediately (hashed filename) but
@@ -19,7 +19,7 @@ const pkg = require('../package.json');
 const version = process.env.STAMP_VERSION || pkg.version;
 const distDir = process.argv[2] || path.join(__dirname, '..', 'dist');
 
-const ICON_FILES = ['icon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable.svg'];
+const ICON_FILES = ['icon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable.svg', 'icon-maskable-512.png', 'favicon-32.png'];
 
 function stampUrls(text) {
   let out = text;

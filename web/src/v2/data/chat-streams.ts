@@ -32,6 +32,8 @@ import {
 } from '../../shared/transcript-variants';
 import type { ChatMeta, Message, ReplyPause, ToolCallView } from '../../shared/types';
 import { metaFields, requestFields, type ChatModelChoice } from '../lib/chat-model-choice';
+import { loopDepthRequest } from '../../shared/loop-adapter';
+import { loopDepthForTurn } from './loop-depth';
 import { markChatStreaming, registerChatStreamClearer, resetStreamingState } from './streaming-state';
 import type { ChatRow } from './workspace';
 
@@ -501,6 +503,7 @@ export async function startChatStream(opts: {
     const turnToolboxes = webChip ? turnBoxesFor(text, boxes, [WEB_BOX]) : [];
     for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, webChip,
       ...(turnToolboxes.length ? { turnToolboxes } : {}),
+      ...loopDepthRequest(loopDepthForTurn(chatId)),
       ...(turn.skill ? { skill: turn.skill } : {}),
       ...requestFields(modelPick),
       ...(turn.resend ? { resend: turn.resend } : {}),

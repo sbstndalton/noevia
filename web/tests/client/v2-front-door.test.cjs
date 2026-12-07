@@ -28,7 +28,7 @@ test('ui-v2.html is installable: manifest, apple-touch icon, icon, theme colours
   assert.match(html, /<meta name="application-name" content="noevia"/);
   assert.match(html, /<meta name="apple-mobile-web-app-title" content="noevia"/);
   assert.match(html, /<title>noevia<\/title>/, 'the page is no longer called a preview');
-  for (const f of ['manifest.webmanifest', 'apple-touch-icon.png', 'icon.svg', 'icon-192.png', 'icon-512.png', 'v2-boot.js', 'layout-mode.js']) assert.ok(fs.existsSync(path.join(ROOT, 'public', f)), `public/${f}`);
+  for (const f of ['manifest.webmanifest', 'apple-touch-icon.png', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'favicon-32.png', 'v2-boot.js', 'layout-mode.js']) assert.ok(fs.existsSync(path.join(ROOT, 'public', f)), `public/${f}`);
   const manifest = JSON.parse(read('public', 'manifest.webmanifest'));
   assert.equal(manifest.start_url, '/');
   assert.equal(manifest.display, 'standalone');
@@ -331,7 +331,7 @@ test('the season: classic\'s calendar and hemisphere rules drive the spark colou
   const autumn = s.seasonalFavicon(template, 'autumn');
   assert.ok(autumn.includes(PALETTE_COLOURS.autumn.dark) && autumn.includes(PALETTE_COLOURS.autumn.mid));
   assert.ok(!/#8a2a3b|#d97a8b/i.test(autumn), 'both theme accents are swapped');
-  assert.ok(autumn.includes('#1f1e1d'), 'the N keeps its own colour');
+  assert.ok(autumn.includes('#1f1e1b'), 'the vaults keep their own ink colour');
   assert.equal(s.seasonalFavicon(template, 'default'), template);
   await withDom(server, {}, async (d) => {
     const doc = d.w.document;
