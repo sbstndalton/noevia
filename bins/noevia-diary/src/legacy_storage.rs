@@ -3284,16 +3284,18 @@ fn handle_external_import(app: &App, state: &LegacyTenantState, req: &ImportReq)
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let noon = NaiveTime::from_hms_opt(12, 0, 0).unwrap_or(NaiveTime::MIN);
-    let topic = format!("Imported: {fname}");
     let saved = state.serialized(|| {
         apply_pending_txn(state);
-        if let Some((xid, queued)) = already_imported_legacy(state, day, &text)? {
-            return Ok((xid, true, queued));
-        }
+        let differs_from = match already_imported_legacy(state, day, &text)? {
+            corpus::Prior::Same(xid, queued) => return Ok((xid, true, queued, None)),
+            corpus::Prior::New(differs_from) => differs_from,
+        };
+        let note = differs_from.as_ref().map_or("", |_| corpus::DIFFERS_NOTE);
+        let topic = format!("Imported: {fname}{note}");
         log_exchange_txn(state, day, noon, &topic, &text, "", None)
-            .map(|(xid, _)| (xid, false, false))
+            .map(|(xid, _)| (xid, false, false, differs_from))
     });
-    let Ok(Ok((xid, duplicate, queued))) = saved else {
+    let Ok(Ok((xid, duplicate, queued, differs_from))) = saved else {
         return server::detail(502, "import failed; check the Diary service log");
     };
     reindex_dirty_legacy(app, state);
@@ -3311,42 +3313,36 @@ fn handle_external_import(app: &App, state: &LegacyTenantState, req: &ImportReq)
     if queued {
         reply.insert("queued".into(), json!(true));
     }
+    if let Some(others) = differs_from {
+        reply.insert("differs".into(), json!(true));
+        reply.insert("differs_from".into(), json!(others));
+    }
     server::json_response(200, &Value::Object(reply))
 }
 
-/// `CorpusStore.import_exchange`'s check (noevia#2978): the entry of `day` that already holds
-/// exactly `text`, as (xid, still queued). `Err`: unreadable, so nothing may be written.
+/// `corpus::prior_import` over the legacy journal and documents. `Err`: one is unreadable, so
+/// nothing may be written.
 fn already_imported_legacy(
     state: &LegacyTenantState,
     day: NaiveDate,
     text: &str,
-) -> Result<Option<(String, bool)>, String> {
-    let header = cw::canonical_day_header(day).ok_or("invalid day")?;
-    let day_iso = day.format("%Y-%m-%d").to_string();
+) -> Result<corpus::Prior, String> {
     let journal = LegacyJournal::open(state.index_db_path.clone())?;
-    for row in journal.pending_entries()? {
-        if row.kind != "exchange"
-            || row.payload.get("day").and_then(Value::as_str) != Some(day_iso.as_str())
-        {
-            continue;
-        }
-        let field = |key: &str| row.payload.get(key).and_then(Value::as_str);
-        let body = field("body").unwrap_or_default();
-        if cw::find_exchange(&format!("{header}\n{body}"), day, text, "").is_some() {
-            let xid = field("xid").ok_or("journal row without xid")?;
-            return Ok(Some((xid.to_owned(), true)));
-        }
-    }
-    for path in corpus::entry_paths(&state.layout.layout, day) {
-        let current = state
+    let rows: Vec<Value> = journal
+        .pending_entries()?
+        .into_iter()
+        .filter(|row| row.kind == "exchange")
+        .map(|row| row.payload)
+        .collect();
+    let read = |path: &str| {
+        state
             .backend
-            .get_text(&state.layout.join(&[&path]))
-            .map_err(|e| e.py_type().to_owned())?;
-        if let Some(xid) = current.and_then(|(t, _)| cw::find_exchange(&t, day, text, "")) {
-            return Ok(Some((xid, false)));
-        }
-    }
-    Ok(None)
+            .get_text(&state.layout.join(&[path]))
+            .map(|found| found.map(|(text, _)| text))
+            .map_err(|e| e.py_type().to_owned())
+    };
+    let corrupt = || "journal row without xid".to_owned();
+    corpus::prior_import(&state.layout.layout, day, text, &rows, read, corrupt)
 }
 
 // ------------------------------------------------------------------------------- Non-managed POST /v1/chat/completions
@@ -5832,8 +5828,12 @@ mod tests {
         let state = test_legacy_state(&tmp, "88888888-8888-4888-8888-888888888888", false);
         let day = NaiveDate::from_ymd_opt(2026, 8, 15).unwrap();
         let noon = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
-        let find = |text: &str| already_imported_legacy(&state, day, text).unwrap();
-        assert_eq!(find("synthetic note"), None);
+        // (skipped as (xid, queued), or the entries a new one differs from)
+        let find = |text: &str| match already_imported_legacy(&state, day, text).unwrap() {
+            corpus::Prior::Same(xid, queued) => Ok((xid, queued)),
+            corpus::Prior::New(differs_from) => Err(differs_from),
+        };
+        assert_eq!(find("synthetic note"), Err(None));
         let (xid, _) = log_exchange_legacy(
             &state,
             day,
@@ -5844,8 +5844,11 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(find("synthetic note\nline two"), Some((xid, false)));
-        assert_eq!(find("synthetic note\nline three"), None);
+        assert_eq!(find("synthetic note\nline two"), Ok((xid.clone(), false)));
+        assert_eq!(
+            find("synthetic note\nline three"),
+            Err(Some(vec![xid.clone()]))
+        );
         let body = cw::render_exchange("queued note", "", "abc-1");
         LegacyJournal::open(state.index_db_path.clone())
             .unwrap()
@@ -5854,7 +5857,11 @@ mod tests {
                 &json!({"xid": "abc-1", "day": "2026-08-15", "body": body}).to_string(),
             )
             .unwrap();
-        assert_eq!(find("queued note"), Some(("abc-1".to_owned(), true)));
+        assert_eq!(find("queued note"), Ok(("abc-1".to_owned(), true)));
+        assert_eq!(
+            find("another note"),
+            Err(Some(vec!["abc-1".to_owned(), xid]))
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
