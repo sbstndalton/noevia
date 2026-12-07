@@ -105,7 +105,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   one that cannot be found or read refuses (exit 64, `compose_unknown` / `compose_unreadable`). `where=[KEY@source ...]` names the source
   (`env`, `env:`, `shell`, `compose:<file>`), never a value. `env_file:` entries are not followed (the live project has none).
 - **Switch dependencies (PB23/PB24).** `lib.sh kit_switch_requires` lists pairs `<dependent> <required>` (`NOEVIA_RUST_CHAT_BRIDGES` needs
-  `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` needs `NOEVIA_RUST_CODE_RELAY=1`; `NOEVIA_RUST_ADMISSION_AUTHORITY` needs
+  `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` and `NOEVIA_RUST_CODE_RELAY_LOCAL` need `NOEVIA_RUST_CODE_RELAY=1`; `NOEVIA_RUST_ADMISSION_AUTHORITY` needs
   `NOEVIA_RUST_ADMISSION_LATCH=rust` (a third column names a required value other than `1`): flip the latch first, roll the authority back first;
   `NOEVIA_RUST_CHAT_FENCE` needs `NOEVIA_RUST_TURN_FENCE=1`). A forward `switch.sh` refuses a flip that would leave the
   dependent on without the required key set to its required value (`env_dependency_missing:<dependent>><required>`, judged on the `.env` as the full single or
