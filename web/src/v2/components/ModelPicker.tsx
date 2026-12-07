@@ -15,6 +15,7 @@ import { engineHostName } from '../lib/machines-view';
 import { PICK_WORDS, activeProviderId, contextChoiceOffered, machineModels, modelSource } from '../lib/model-pick';
 import { AUTO_CHOICE, chipName, modelChoice, type ChatModelChoice } from '../lib/chat-model-choice';
 import { AccountModels, ContextChoice, HostedModel, MachineModelRows, ProviderChoice } from './ModelSources';
+import { MODEL_SEARCH_MIN, ModelBadges, ModelSearch, TierGroups, useParamsText } from './ModelTierRows';
 import { SessionContext } from '../data/session';
 import { useWorkspace } from '../data/workspace';
 import { go } from '../shell/routes';
@@ -53,16 +54,17 @@ export function useChatModels(): { models: InstalledModel[] | null; failed: bool
   return state;
 }
 
-/** "Loaded · 17.1 GB · 128K context", or "Installed" when nothing more is known: the facts one model row shows. */
-function modelFacts(m: InstalledModel, t: ReturnType<typeof useT>): string {
-  return [m.loaded ? t('chat.model.loaded') : null, m.sizeGB ? formatSizeGB(m.sizeGB) : null, m.maxContext ? t('chat.model.context', { size: formatCount(Math.round(m.maxContext / 1024), t.locale, 0) }) : null].filter(Boolean).join(' · ') || t('chat.model.installed');
+/** "Loaded · 35B · 3B active · 17.1 GB · 128K context", or "Installed" when nothing more is known: the facts one model row shows. */
+function modelFacts(m: InstalledModel, t: ReturnType<typeof useT>, params: string | null = null): string {
+  return [m.loaded ? t('chat.model.loaded') : null, params, m.sizeGB ? formatSizeGB(m.sizeGB) : null, m.maxContext ? t('chat.model.context', { size: formatCount(Math.round(m.maxContext / 1024), t.locale, 0) }) : null].filter(Boolean).join(' · ') || t('chat.model.installed');
 }
 
 /** #223: one chat's own choice. One menu of radio items: Auto, then every installed chat model. Arrow keys move between rows, Enter or Space picks one,
  *  the checked row is the one Tab reaches (Auto when nothing is checked). A free chat with no choice reads as Auto; a project chat with none (`inherits`) ticks
  *  nothing, because what answers is its project's setting, and offers `onClear` to go back to it. Rows are at least 44 px tall. */
-function ChatModelRows({ models, choice, inherits = false, projectName, onChoose, onClear }: { models: InstalledModel[] | null; choice: ChatModelChoice | null; inherits?: boolean; projectName?: string; onChoose: (choice: ChatModelChoice) => void; onClear?: () => void }) {
+function ChatModelRows({ models, choice, inherits = false, projectName, query = '', onChoose, onClear }: { models: InstalledModel[] | null; choice: ChatModelChoice | null; inherits?: boolean; projectName?: string; query?: string; onChoose: (choice: ChatModelChoice) => void; onClear?: () => void }) {
   const t = useT();
+  const paramsOf = useParamsText();
   const labelFor = displayNamer(models?.map((m) => m.name) ?? []);
   const chosen = choice?.routing === 'manual' ? choice.model : null;
   const checkedAuto = choice ? chosen === null : !inherits;
@@ -80,7 +82,7 @@ function ChatModelRows({ models, choice, inherits = false, projectName, onChoose
   };
   const row = 'flex min-h-11 w-full items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover focus-visible:bg-hover';
   return (
-    <div role="menu" aria-label={t('chat.model.title')} onKeyDown={onKeyDown} className="flex flex-col">
+    <div role="menu" aria-label={t('chat.model.title')} data-model-list onKeyDown={onKeyDown} className="flex flex-col">
       <button type="button" role="menuitemradio" aria-checked={checkedAuto} tabIndex={stop === null ? 0 : -1} onClick={() => onChoose(AUTO_CHOICE)} className={row}>
         <span className="flex-1">
           <span className="block text-sm text-fg">{t('chat.model.auto')}</span>
@@ -88,15 +90,21 @@ function ChatModelRows({ models, choice, inherits = false, projectName, onChoose
         </span>
         {checkedAuto && <Check aria-hidden className="mt-0.5 size-4 text-brand" />}
       </button>
-      {models?.map((m) => (
-        <button key={m.name} type="button" role="menuitemradio" aria-checked={chosen === m.name} tabIndex={stop === m.name ? 0 : -1} onClick={() => onChoose(modelChoice(m.name))} className={row}>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm text-fg">{labelFor(m.name)}</span>
-            <span className="block text-xs text-fg-muted">{modelFacts(m, t)}</span>
-          </span>
-          {chosen === m.name && <Check aria-hidden className="mt-0.5 size-4 text-brand" />}
-        </button>
-      ))}
+      {models && (
+        <TierGroups models={models} nameOf={labelFor} query={query} selected={chosen} renderRow={(item) => {
+          const m = item.model;
+          return (
+            <button key={m.name} type="button" role="menuitemradio" aria-checked={chosen === m.name} tabIndex={stop === m.name ? 0 : -1} onClick={() => onChoose(modelChoice(m.name))} className={row}>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm text-fg">{labelFor(m.name)}</span>
+                <span className="block text-xs text-fg-muted">{modelFacts(m, t, paramsOf(m.name))}</span>
+                <ModelBadges item={item} />
+              </span>
+              {chosen === m.name && <Check aria-hidden className="mt-0.5 size-4 text-brand" />}
+            </button>
+          );
+        }} />
+      )}
       {onClear && choice && (
         <button type="button" role="menuitem" tabIndex={-1} onClick={onClear} className={cn(row, 'items-center border-t border-border rounded-t-none text-sm text-fg-muted hover:text-fg')}>
           {t('chat.model.useProject', { name: projectName ?? t('chat.model.auto') })}
@@ -117,6 +125,8 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
   const [effort, setEffort] = useState<{ value: Effort; admin: boolean } | null>(null);
   const [effortFailed, setEffortFailed] = useState(false);
   const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const paramsOf = useParamsText();
   // A project chat can also run on a cloud service, on another machine, or with the long-context profile (C13): asked for only here, when the list is open.
   const [providers, setProviders] = useState<Provider[]>([]);
   const [roles, setRoles] = useState<Awaited<ReturnType<typeof fetchAutoRoles>> | null>(null);
@@ -193,16 +203,22 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
       {project && source === 'hosted' && <HostedModel key={providerId} project={project} busy={busy} onSet={(m) => void save({ routing: 'manual', model: m }, true)} />}
       {source === 'local' && models === null && !modelsFailed && <span className="px-2 py-2 text-xs text-fg-subtle">{t('chat.model.loading')}</span>}
       {source === 'local' && modelsFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.loadError')}</p>}
-      {perChat && <ChatModelRows models={models} choice={chatModel.choice} onChoose={(c) => { chatModel.onChoose(c); onDone(); }} />}
-      {!perChat && source === 'local' && models?.map((m) => (
-        <button key={m.name} type="button" disabled={!project || busy} onClick={() => void pickModel(m.name)} className="flex items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover disabled:hover:bg-transparent">
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm text-fg">{labelFor(m.name)}</span>
-            <span className="block text-xs text-fg-subtle">{modelFacts(m, t)}</span>
-          </span>
-          {!auto && project?.model === m.name && <Check className="mt-0.5 size-4 text-brand" />}
-        </button>
-      ))}
+      {perChat && <ChatModelRows models={models} choice={chatModel.choice} query={query} onChoose={(c) => { chatModel.onChoose(c); onDone(); }} />}
+      {!perChat && source === 'local' && models && (
+        <TierGroups models={models} nameOf={labelFor} query={query} selected={!auto ? project?.model ?? null : null} renderRow={(item) => {
+          const m = item.model;
+          return (
+            <button key={m.name} type="button" disabled={!project || busy} onClick={() => void pickModel(m.name)} className="flex items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover disabled:hover:bg-transparent">
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm text-fg">{labelFor(m.name)}</span>
+                <span className="block text-xs text-fg-subtle">{modelFacts(m, t, paramsOf(m.name))}</span>
+                <ModelBadges item={item} />
+              </span>
+              {!auto && project?.model === m.name && <Check className="mt-0.5 size-4 text-brand" />}
+            </button>
+          );
+        }} />
+      )}
       {project && source === 'local' && <MachineModelRows rows={otherMachines} project={project} busy={busy} onPick={(m) => void save({ routing: 'manual', model: m }, true)} />}
       {project && offerContext && <ContextChoice project={project} auto={auto} busy={busy} onPick={(v) => void save({ contextProfile: v }, false)} />}
       <div className="my-1 h-px bg-border" />
@@ -222,13 +238,14 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
 
   return (
     <div className="flex flex-col">
+      {(perChat || override || source === 'local') && (models?.length ?? 0) >= MODEL_SEARCH_MIN && <ModelSearch value={query} onChange={setQuery} />}
       {override && (
         <section aria-labelledby={`${sectionId}-chat`} className="flex flex-col">
           <h3 id={`${sectionId}-chat`} className="px-2 pt-1 text-xs font-semibold text-fg">{t('chat.model.sectionThisChat')}</h3>
           <p className="px-2 pb-1 text-xs text-fg-muted">{t('chat.model.thisChat')}</p>
           {source !== 'local' && models === null && !modelsFailed && <span className="px-2 py-2 text-xs text-fg-muted">{t('chat.model.loading')}</span>}
           {source !== 'local' && modelsFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.loadError')}</p>}
-          <ChatModelRows models={models} choice={chatModel.choice} inherits projectName={projectName} onChoose={(c) => { chatModel.onChoose(c); onDone(); }} onClear={chatModel.onClear && (() => { chatModel.onClear?.(); onDone(); })} />
+          <ChatModelRows models={models} choice={chatModel.choice} inherits projectName={projectName} query={query} onChoose={(c) => { chatModel.onChoose(c); onDone(); }} onClear={chatModel.onClear && (() => { chatModel.onClear?.(); onDone(); })} />
           <div className="my-2 h-px bg-border" />
         </section>
       )}

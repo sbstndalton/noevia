@@ -51,6 +51,7 @@ use server_features::Feature;
 use sha2::{Digest, Sha256};
 
 use crate::chat_model::{self, Choice};
+use crate::loop_adapter;
 use crate::{reply, App};
 
 /// Environment switch for native chat turn preparation (strict opt-in, default OFF).
@@ -1629,6 +1630,12 @@ async fn serve(
     } else {
         Choice::Inherit
     };
+    // Looped Depth: `loop_depth` / `looped` / `loop_cd_omega` are read on every turn (a wrong type or range is
+    // a 400, like a wrong model choice); they reach the engine only through `loop_adapter::resolve` below.
+    let loop_ask = match loop_adapter::parse(&body) {
+        Ok(ask) => ask,
+        Err(loop_adapter::Invalid) => return Outcome::Response(loop_adapter::invalid_response()),
+    };
     // port-18: the Compact action (chat.cjs `body.compactOnly`). Prepared here as core prepares it:
     // the replay gets no new user turn, no source wait, no stored frame, no Automatic tool additions,
     // no tool gate, no Code route note, no `sources` event and no record; the executor then forces the
@@ -1845,7 +1852,8 @@ async fn serve(
                 return Err("deleted");
             }
         }
-        let roles = crate::auto_roles_routes::read_roles(&ud);
+        // noevia-rs#991: the account's roles, the server default filling the ones it does not set.
+        let roles = crate::auto_roles_routes::read_effective_roles(&ud);
         Ok(WorkspaceLoad::Loaded {
             instructions,
             memory,
@@ -2505,8 +2513,6 @@ async fn serve(
         };
     let mut gate_frame: Option<JValue> = None;
     let mut gate_none = false;
-    // The tool the gate prefetches or requires (noevia-rs#920: a Diary one drops the grounding line).
-    let mut gate_tool: Option<String> = None;
     // chat.cjs: `toolGate && !body.compactOnly ? evaluate(...) : null` (no gate, no gate log).
     if tool_gate && !compact {
         if offered.resolved.tools.is_empty() {
@@ -2633,7 +2639,6 @@ async fn serve(
                         return Outcome::Defer("gate-reasoner");
                     }
                     let tool = d.get("tool").as_str().unwrap_or("");
-                    gate_tool = Some(tool.to_owned());
                     let active = offered
                         .active_tools
                         .iter()
@@ -2786,6 +2791,16 @@ async fn serve(
         .strip_suffix("/v1")
         .unwrap_or_else(|| dep.base_url.trim_end_matches('/'));
     let upstream_url = format!("{base_trimmed}/v1/chat/completions");
+    // Looped Depth: only a turn whose body names a depth (or `looped`), on a model of this machine's own engine,
+    // looks the engine's `/props` `loop_adapter` up (cached per engine and model); every other turn is untouched.
+    let loop_wire = if loop_ask.is_set() && local_engine && dep.kind == "llamacpp" && !compact {
+        let adapter = loop_adapter::caps()
+            .adapter(app.config.maint.router.as_ref(), &model, true)
+            .await;
+        loop_adapter::resolve(&loop_ask, true, adapter)
+    } else {
+        None
+    };
     let manager_base = app
         .config
         .maint
@@ -2803,7 +2818,10 @@ async fn serve(
     } else {
         route_note_some
     };
-    let route_note = offer::grounded_route_note(route_note, grounding, gate_tool.as_deref());
+    // noevia-rs#920, #978: a Diary tool the gate prefetches or requires (in the frame, so only a tool that is
+    // active and not a write) drops the grounding line.
+    let gate_tool = gate_frame.as_ref().and_then(|g| g.get("tool").as_str());
+    let route_note = offer::grounded_route_note(route_note, grounding, gate_tool);
 
     // Recent writes fingerprints from history.
     let mut recent_writes: Vec<JValue> = Vec::new();
@@ -3083,6 +3101,12 @@ async fn serve(
         Ok(Some(token)) => set_turn_fence(&mut frame_fields, token),
         Ok(None) => {}
         Err(reason) => return Outcome::Defer(reason),
+    }
+    if let Some(wire) = loop_wire {
+        frame_fields.push(("loopDepth".to_string(), JValue::Num(f64::from(wire.depth))));
+        if let Some(omega) = wire.cd_omega {
+            frame_fields.push(("loopCdOmega".to_string(), JValue::Num(omega)));
+        }
     }
     let frame = JValue::Obj(frame_fields);
 

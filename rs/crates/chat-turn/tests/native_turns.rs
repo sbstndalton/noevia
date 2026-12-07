@@ -4019,3 +4019,143 @@ fn an_answer_showing_the_markup_in_a_code_block_is_left_alone() {
     assert_eq!(saved, answer);
     assert_eq!(script.requests.lock().unwrap().len(), 1);
 }
+
+/// `case` whose prepared frame carries `fields` (Looped Depth's `loopDepth` / `loopCdOmega`).
+fn with_prepared(case: &JValue, fields: &[(&str, JValue)]) -> JValue {
+    let mut c = case.clone();
+    for (k, v) in fields {
+        js::set(
+            field_mut(field_mut(&mut c, "handoff"), "prepared"),
+            k,
+            v.clone(),
+        );
+    }
+    c
+}
+
+/// Looped Depth: a frame without `loopDepth` reads as no ask, and the engine requests are the recorded ones byte for
+/// byte (`assert_node_after_the_cut` above holds that for every recorded turn); a frame with it reads, and a frame that
+/// holds a wrong depth, a wrong omega, or an omega without a depth is refused (never read as off).
+#[test]
+fn the_loop_fields_of_a_frame_are_read_or_refused() {
+    let f = fixture();
+    let plain = case_named(&f, "plain");
+    let p = Prepared::read(plain.get("handoff").get("prepared")).unwrap();
+    assert_eq!((p.loop_depth, p.loop_cd_omega), (None, None));
+    let asked = with_prepared(
+        &plain,
+        &[("loopDepth", js::n(3.0)), ("loopCdOmega", js::n(0.1))],
+    );
+    let p = Prepared::read(asked.get("handoff").get("prepared")).unwrap();
+    assert_eq!((p.loop_depth, p.loop_cd_omega), (Some(3), Some(0.1)));
+    let two = with_prepared(&plain, &[("loopDepth", js::n(2.0))]);
+    let p = Prepared::read(two.get("handoff").get("prepared")).unwrap();
+    assert_eq!((p.loop_depth, p.loop_cd_omega), (Some(2), None));
+    let off = with_prepared(&plain, &[("loopDepth", js::n(1.0))]);
+    let p = Prepared::read(off.get("handoff").get("prepared")).unwrap();
+    assert_eq!((p.loop_depth, p.loop_cd_omega), (Some(1), None));
+    for bad in [
+        vec![("loopDepth", js::n(0.0))],
+        vec![("loopDepth", js::n(17.0))],
+        vec![("loopDepth", js::n(1.0)), ("loopCdOmega", js::n(0.1))],
+        vec![("loopDepth", js::n(2.5))],
+        vec![("loopDepth", js::s("2"))],
+        vec![("loopDepth", JValue::Null)],
+        vec![("loopDepth", JValue::Bool(true))],
+        vec![("loopDepth", js::n(2.0)), ("loopCdOmega", js::n(0.3))],
+        vec![("loopDepth", js::n(2.0)), ("loopCdOmega", js::n(-0.1))],
+        vec![("loopDepth", js::n(2.0)), ("loopCdOmega", js::s("0.1"))],
+        vec![("loopDepth", js::n(2.0)), ("loopCdOmega", JValue::Null)],
+        vec![("loopCdOmega", js::n(0.1))],
+    ] {
+        let c = with_prepared(&plain, &bad);
+        assert!(
+            Prepared::read(c.get("handoff").get("prepared")).is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
+/// Looped Depth: with `loopDepth` in the frame every streamed round of the turn asks the engine for it (and the optional
+/// omega); the request is otherwise exactly the recorded one; the title request (not a reply round) never carries it.
+/// Without it no request mentions a loop at all.
+#[test]
+fn a_looped_turn_asks_every_round_and_an_unlooped_one_asks_nothing() {
+    let f = fixture();
+    for name in ["plain", "final_pass"] {
+        let case = case_named(&f, name);
+        let (base, ended) = replay(&f, &case);
+        assert!(matches!(ended, Ended::Done), "{name}");
+        let base_bodies: Vec<String> = base
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.body.clone())
+            .collect();
+        assert!(!base_bodies.is_empty());
+        for b in &base_bodies {
+            assert!(
+                !b.contains("loop_depth") && !b.contains("loop_cd_omega"),
+                "{name}: {b}"
+            );
+        }
+        for (omega, want_omega) in [(None, false), (Some(0.0), true), (Some(0.25), true)] {
+            let mut fields = vec![("loopDepth", js::n(3.0))];
+            if let Some(o) = omega {
+                fields.push(("loopCdOmega", js::n(o)));
+            }
+            let (script, ended) = replay(&f, &with_prepared(&case, &fields));
+            assert!(matches!(ended, Ended::Done), "{name}");
+            let sent = script.requests.lock().unwrap().clone();
+            assert_eq!(sent.len(), base_bodies.len(), "{name}: same requests");
+            let mut rounds = 0;
+            for (s, was) in sent.iter().zip(&base_bodies) {
+                let mut body = wtf16::parse(&s.body).unwrap();
+                if !s.stream {
+                    // The title request: untouched.
+                    assert_eq!(&s.body, was, "{name}: a non-reply request is unchanged");
+                    continue;
+                }
+                rounds += 1;
+                assert_eq!(body.get("loop_depth").as_num(), Some(3.0), "{name}");
+                assert_eq!(body.get("loop_cd_omega").as_num(), omega, "{name}");
+                assert_eq!(body.get("loop_cd_omega").is_nullish(), !want_omega);
+                // Take the loop keys out again: what is left is the recorded request, byte for byte.
+                if let JValue::Obj(pairs) = &mut body {
+                    pairs.retain(|(k, _)| k != "loop_depth" && k != "loop_cd_omega");
+                }
+                assert_eq!(js::stringify(&body), *was, "{name}: otherwise unchanged");
+            }
+            assert!(rounds >= 1, "{name}");
+        }
+    }
+}
+
+/// Looped Depth: a provider or cloud row (`localEngine: false`) never gets the loop keys, whatever its frame says.
+#[test]
+fn a_row_that_is_not_the_local_engine_is_never_asked_for_a_loop() {
+    let f = fixture();
+    let mut case = with_prepared(
+        &case_named(&f, "plain"),
+        &[("loopDepth", js::n(3.0)), ("loopCdOmega", js::n(0.1))],
+    );
+    js::set(
+        field_mut(
+            field_mut(field_mut(&mut case, "handoff"), "prepared"),
+            "provider",
+        ),
+        "localEngine",
+        JValue::Bool(false),
+    );
+    let (script, _) = replay(&f, &case);
+    let sent = script.requests.lock().unwrap().clone();
+    assert!(!sent.is_empty());
+    for r in &sent {
+        assert!(
+            !r.body.contains("loop_depth") && !r.body.contains("loop_cd_omega"),
+            "{}",
+            r.body
+        );
+    }
+}
