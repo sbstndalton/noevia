@@ -315,11 +315,15 @@ The model manager image can stay, since its default command is unchanged.
   request. The gate does not see this reload, so it cannot protect a model in use from it. Expect
   that request to wait on the reload, and the resident model may be unloaded. Run downloads while
   chat is idle.
-- The model manager still reaches the router directly, outside the gate, for more than presets:
-  its backend restart (which restarts the router and cuts every stream), its backend test (a chat
-  completion) and its benchmark runner (loads and completions). These are admin-only paths. Use
-  them only while the engine is idle. Routing them through the gate is tracked in
-  sbstndalton/noevia#2138.
+- The model manager reaches the router directly, outside the gate, for more than presets: its
+  backend restart (which restarts the router and cuts every stream), its backend test (a chat
+  completion) and its benchmark runner (loads and completions). These are admin-only paths.
+  - With `INFERENCE_GATE_URL` set (the one-host files set it), a model manager image that has the
+    sbstndalton/noevia#2138 check asks the gate first: restart and test are refused, and a
+    benchmark waits, while a chat uses the engine. It is a check, not a lease: a chat that starts
+    just after it is not held off.
+  - Without it (the separate-inference-machine override does not set it), nothing is asked. Use
+    these paths only while the engine is idle (sbstndalton/noevia#2138).
 
 **Host firewall (#2122). Release step: add the gate's port to the host's model-port firewall script.**
 

@@ -191,6 +191,9 @@ services:
       MODEL_MANAGER_KIND: ${MODEL_MANAGER_KIND:-none}
       MODEL_MANAGER_BASE_URL: ${MODEL_MANAGER_BASE_URL:-http://host.docker.internal:11434}
       MODEL_MANAGER_API_KEY: ${MODEL_MANAGER_API_KEY:-}
+      # noevia#2346: Node (its built-in ICU) and Rust read different time zone databases, so the web
+      # container stays on UTC, where they cannot disagree.
+      TZ: UTC
       # noevia#2115: the inference gate's admin token (the same secret as the gate's). Blank: an
       # administrator cannot unload a model that is answering a request.
       INFERENCE_GATE_ADMIN_TOKEN: ${INFERENCE_GATE_ADMIN_TOKEN:-}
