@@ -46,6 +46,8 @@ pub mod model_list;
 pub mod model_updates;
 #[cfg(feature = "native-prompts")]
 pub mod prompts;
+#[cfg(feature = "native-backend-control")]
+pub mod router_key;
 #[cfg(feature = "native-routing")]
 pub mod routing;
 #[cfg(feature = "native-search")]

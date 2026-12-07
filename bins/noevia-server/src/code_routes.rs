@@ -114,6 +114,10 @@ const UNAVAILABLE: &str = "Code tasks are unavailable right now. Try again short
 pub const BUDGET_UNCHECKED: &str =
     "The inference memory budget could not be checked, so no model was pinned for this task.";
 const ON_A_MACHINE: &str = "The Code role runs on an inference machine, which this server's native Code executor cannot reach yet. Move the Code role back to this machine, or ask an administrator.";
+/// noevia#2122: the sandbox would be handed the model engine's key.
+pub const KEY_NEEDS_RELAY: &str = "The model engine has a key, and this server would have to give it to the code sandbox. The task was not started. Ask an administrator to turn on the Code relay for this machine (NOEVIA_RUST_CODE_RELAY_LOCAL).";
+/// noevia#2122: the local relay is wanted but its listener never came up.
+const LOCAL_RELAY_UNAVAILABLE: &str = "The Code relay is not running, so the sandbox has no route to the model. The task was not started.";
 /// core `readJson`'s limit.
 const BODY_LIMIT: usize = 1024 * 1024;
 
@@ -938,12 +942,48 @@ async fn resolve(
     native.store(true, std::sync::atomic::Ordering::Relaxed);
     let e = facts.get("engine");
     let text = |v: &JValue| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    let engine = Engine {
+    let mut engine = Engine {
         base_url: text(e.get("baseUrl")),
         api_key: text(e.get("apiKey")),
         model: text(e.get("model")),
         context_tokens: e.get("contextTokens").as_num(),
     };
+    // noevia#2122, this machine's engine. Switch on: the harness gets the relay and a per-run token in
+    // place of the engine's address and key, and nothing else is offered when the relay cannot open (never
+    // the engine itself). Switch off: as before, except that the engine's key is never handed over.
+    let mut local = None;
+    if !on_a_machine {
+        if app.config.code_relay_local {
+            let relay = app
+                .code_relay
+                .get()
+                .ok_or_else(|| fail(409, LOCAL_RELAY_UNAVAILABLE))?;
+            let opened = relay
+                .open_local(
+                    &user,
+                    &project,
+                    engine.base_url.as_deref(),
+                    // The model the task names, else the one the facts chose: pinned for the run.
+                    named.as_deref().or(engine.model.as_deref()),
+                    engine.api_key.as_deref(),
+                    engine.context_tokens,
+                )
+                .map_err(|r| fail(409, &r.message))?;
+            engine = Engine {
+                base_url: Some(opened.base_url.clone()),
+                api_key: Some(opened.token.clone()),
+                model: Some(opened.model.clone()),
+                context_tokens: opened.context_tokens,
+            };
+            local = Some(opened);
+        } else if engine
+            .api_key
+            .as_deref()
+            .is_some_and(|k| app.config.code.facts.is_engine_key(k))
+        {
+            return Err(fail(409, KEY_NEEDS_RELAY));
+        }
+    }
     let gate = FrontGate {
         paused: facts.get("paused").as_bool() == Some(true),
         model: engine.model.clone().unwrap_or_else(|| "code".into()),
@@ -951,9 +991,17 @@ async fn resolve(
         rt: tokio::runtime::Handle::current(),
     };
     let Some(relay) = relay else {
+        // A local relay lease is held by the run's gate, as a machine's is.
+        let inference: Arc<dyn Inference> = match local {
+            Some(opened) => Arc::new(crate::code_relay::RelayGate::new(
+                Arc::new(gate),
+                Ok(opened),
+            )),
+            None => Arc::new(gate),
+        };
         return Ok(Resolved {
             engine: Some(engine),
-            inference: Some(Arc::new(gate)),
+            inference: Some(inference),
             context: facts.get("context").as_str().unwrap_or("").to_string(),
             facts: Some(facts),
         });

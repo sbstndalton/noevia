@@ -262,6 +262,26 @@ impl Backends {
         })
     }
 
+    /// noevia#2122: send the router's key on the probe and the test. Unset: nothing changes.
+    pub fn with_router_key(
+        mut self,
+        key: &crate::router_key::RouterKey,
+    ) -> Result<Self, reqwest::Error> {
+        if key.is_set() {
+            self.probe = key
+                .apply(reqwest::Client::builder())
+                .connect_timeout(Duration::from_secs(2))
+                .timeout(Duration::from_secs(5))
+                .build()?;
+            self.chat = key
+                .apply(reqwest::Client::builder())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(190))
+                .build()?;
+        }
+        Ok(self)
+    }
+
     /// Why the gate does not let the engine be touched now, if there is a gate and it does not.
     pub async fn refusal(&self) -> Option<&str> {
         match &self.gate {
