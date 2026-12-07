@@ -294,3 +294,81 @@ async fn exchanges_match_python() -> TestResult {
     }
     Ok(())
 }
+
+/// noevia-services#166 item 9: a summary the engine cut at its length cap is never saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_summary_saves_the_answer_verbatim() -> TestResult {
+    let fx: Value = serde_json::from_str(include_str!("exchange-fixtures.json"))?;
+    let pipeline = Pipeline {
+        templates: fx["templates"].as_object().cloned().ok_or("templates")?,
+    };
+    // The aux calls are streamed internally, so a plain JSON completion is a valid reply to them.
+    let reply = |text: &str, finish: &str| {
+        json!([
+            200,
+            "application/json",
+            json!({"choices": [{"message": {"content": text}, "finish_reason": finish}]})
+                .to_string()
+        ])
+    };
+    let main_engine = Arc::new(Mutex::new(Engine::default()));
+    let aux_engine = Arc::new(Mutex::new(Engine::default()));
+    let answer = "The boat is at the north quay.";
+    main_engine
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .responses = vec![reply(answer, "stop")];
+    aux_engine
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .responses = vec![
+        reply("LOG", "stop"),
+        reply("Alder Brannock said the boat is at", "length"),
+    ];
+    let main = client(&serve(main_engine.clone()).await?, "qa-chat")?;
+    let aux = client(&serve(aux_engine.clone()).await?, "qa-aux")?;
+    let store = FakeStore {
+        spec: json!({}),
+        calls: Mutex::new(Vec::new()),
+    };
+    let cfg = json!({"retrieval": {}, "context": {}});
+    let assembler = Assembler {
+        store: &store,
+        search: None,
+        cfg: &cfg,
+        system_prompt: "Synthetic prompt.".into(),
+        local_reference: String::new(),
+    };
+    let exchange = Exchange {
+        assembler: &assembler,
+        main: &main,
+        aux: &aux,
+        pipeline: &pipeline,
+        max_answer_tokens: 1024,
+    };
+    let mut journal = JournalView(&store);
+    let day = NaiveDate::from_ymd_opt(2031, 3, 20).ok_or("day")?;
+    exchange
+        .run(
+            &mut journal,
+            "Where is the boat?",
+            &mut Vec::new(),
+            day,
+            "",
+            None,
+            None,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let calls = store
+        .calls
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let saved = calls
+        .iter()
+        .find(|c| c[0] == json!("log_exchange"))
+        .ok_or("nothing saved")?;
+    assert_eq!(saved[4], json!(answer));
+    Ok(())
+}
