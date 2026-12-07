@@ -212,13 +212,16 @@ vector pool (4x top_k) lexically, with no model call, and never reorders it:
   "sister-in-law", "the wife of Alder Brannock") drops nothing for not naming the asked entity.
 - An entry naming an asked person in full is labelled "names the asked person ... exactly" (services#178); a
   near spelling never gets that label. A name-less follow-up that refers back to the previous exchange ("and
-  her email?", "Is that written in my diary?") carries the person of the previous question (services#177).
+  her email?", "Is that written in my diary?", "Where did you get this?") carries the person of the previous
+  question (services#177, noevia#3511).
 - An earlier entry is labelled superseded only by an explicit correction of the same entity that replaces a
   value found in it ("..., not smoked lapsang").
 
 Accepted recall limits, each pinned by a test: an entry about the asked person that never names them (a
 pronoun only, a nickname unrelated to the name and not in the short-form table, such as "Ziggy") is dropped when it confidently names
-another person or falls below the margin; a work title read as a full name ("Moby Dick") counts as a person. When anything was dropped for not naming the asked entities, the
+another person or falls below the margin; a work title read as a full name ("Moby Dick") counts as a person; a person actually called "Jack Frost",
+"Jack Russell" or "Dawn Chorus" does not, and neither does a season before the asked surname in the plural
+("Summer Brannocks fete", services#163). When anything was dropped for not naming the asked entities, the
 note says the list may be incomplete.
 
 A short note opens the retrieved block. Messages without a name or anchor are unaffected, and
