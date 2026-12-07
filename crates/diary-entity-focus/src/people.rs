@@ -38,6 +38,29 @@ pub(crate) fn body(text: &str) -> Result<String, Error> {
     clean(&re.replace_all(text, "\n"))
 }
 
+// noevia-services#163. Hand-written: the generated tables are frozen at an older Python source.
+/// Set phrases that start with a given name and name nobody. Whole phrases only.
+const NAME_IDIOMS: [[&str; 2]; 3] = [["jack", "frost"], ["dawn", "chorus"], ["jack", "russell"]];
+const SEASONS: [&str; 4] = ["spring", "summer", "autumn", "winter"];
+
+/// An idiom, or a season and an asked surname in the plural ("Summer Brannocks fete": the family's
+/// event). Any other first word keeps the possessive reading ("Wren Brannocks").
+fn names_nobody(k: &[String], asked: &[Entity]) -> bool {
+    let [first, last] = k else {
+        return false;
+    };
+    NAME_IDIOMS
+        .iter()
+        .any(|[a, b]| first.as_str() == *a && last.as_str() == *b)
+        || (SEASONS.contains(&first.as_str())
+            && asked.iter().any(|entity| {
+                entity.keys.len() >= 2
+                    && entity.keys.last().is_some_and(|surname| {
+                        surname.chars().count() >= 2 && *last == format!("{surname}s")
+                    })
+            }))
+}
+
 fn short_form(k: &str) -> bool {
     rules::SHORT_FORMS
         .binary_search_by_key(&k, |(name, _)| name)
@@ -204,7 +227,7 @@ pub fn identified_people(text: &str, asked: Option<&[Entity]>) -> Result<Vec<Vec
         }
         let lead = trailing_word_same_line(&text, *first_pos);
         if let Some(k) = person_keys(&words, &lead) {
-            if !out.contains(&k) {
+            if !out.contains(&k) && !names_nobody(&k, asked.unwrap_or_default()) {
                 out.push(k);
             }
         }

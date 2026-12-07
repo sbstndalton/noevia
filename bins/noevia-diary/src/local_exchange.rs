@@ -24,7 +24,7 @@ use diary_answer::model::Client;
 use diary_core::assembler::{Assembler, Store, StoreError};
 use diary_core::llm::{self, LlmError, EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT};
 use diary_core::pipeline::{
-    Aux, AuxBudget, Failed, Journal as ExchangeJournal, NativeWriteUnavailable, Pipeline,
+    Aux, AuxBudget, AuxReply, Failed, Journal as ExchangeJournal, NativeWriteUnavailable, Pipeline,
 };
 use diary_core::streaming::{self, Failure, MODEL_TIMEOUT_TEXT};
 use diary_corpus_write as cw;
@@ -541,7 +541,7 @@ struct AuxModel<'a> {
 }
 
 impl Aux for AuxModel<'_> {
-    fn call(&mut self, budget: AuxBudget, system: &str, prompt: &str) -> Result<String, Failed> {
+    fn call(&mut self, budget: AuxBudget, system: &str, prompt: &str) -> Result<AuxReply, Failed> {
         let messages =
             json!([{"role": "system", "content": system}, {"role": "user", "content": prompt}]);
         let maintenance = Budget::new(Some(AUX_STEP_DEADLINE_S), None);
@@ -558,7 +558,10 @@ impl Aux for AuxModel<'_> {
                     .await
             }));
         match reply {
-            Ok(Ok(r)) => Ok(r.content),
+            Ok(Ok(r)) => Ok(AuxReply {
+                text: r.content,
+                truncated: r.truncated,
+            }),
             _ => Err(Failed),
         }
     }

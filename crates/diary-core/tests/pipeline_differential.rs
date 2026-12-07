@@ -3,7 +3,7 @@
 //! and fake store: outcome, progress events, every aux prompt and every store call must match.
 #![allow(clippy::indexing_slicing)] // serde_json `Value[...]` on fixture data
 
-use diary_core::pipeline::{self, Aux, AuxBudget, Failed, Journal, Pipeline};
+use diary_core::pipeline::{self, Aux, AuxBudget, AuxReply, Failed, Journal, Pipeline};
 use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -14,7 +14,7 @@ struct FakeAux {
 }
 
 impl Aux for FakeAux {
-    fn call(&mut self, _budget: AuxBudget, system: &str, prompt: &str) -> Result<String, Failed> {
+    fn call(&mut self, _budget: AuxBudget, system: &str, prompt: &str) -> Result<AuxReply, Failed> {
         self.calls.push(json!({"system": system, "prompt": prompt, "temperature": 0.1, "max_tokens": 2048, "stop": null}));
         let reply = if self.script.is_empty() {
             json!({"raise": true})
@@ -24,7 +24,10 @@ impl Aux for FakeAux {
         if reply["raise"].as_bool().unwrap_or(false) {
             return Err(Failed);
         }
-        Ok(reply["text"].as_str().unwrap_or("").to_owned())
+        Ok(AuxReply {
+            text: reply["text"].as_str().unwrap_or("").to_owned(),
+            truncated: false,
+        })
     }
 }
 
