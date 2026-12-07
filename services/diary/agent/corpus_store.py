@@ -727,6 +727,33 @@ class CorpusStore:
         return xid
 
     @serialized
+    def import_exchange(
+        self, day: date, sub_header: str, me_text: str, now: Optional[datetime] = None,
+    ) -> Tuple[str, bool, bool]:
+        """log_exchange for an imported file, once per date and content (noevia#2978).
+
+        Returns (xid, duplicate, queued). An entry of that day with exactly this text is not
+        written again: ``queued`` says it is still waiting in the journal. Anything else is
+        appended; no existing entry is changed. A read that fails raises, so nothing is written
+        while it is unknown whether the entry is already there.
+        """
+        self.apply_pending()
+        header = fmt.canonical_day_header(day)
+        for entry in self.journal.unapplied(limit=-1):
+            if entry.kind != "exchange" or entry.payload.get("day") != day.isoformat():
+                continue
+            queued = f"{header}\n{entry.payload.get('body', '')}"
+            if fmt.find_exchange(queued, day, me_text) is not None:
+                return entry.payload["xid"], True, True
+        for path in (self.month_path(day), self.daily_path(day)):
+            current, _ = self.backend.get_text(path)
+            xid = fmt.find_exchange(current, day, me_text)
+            if xid is not None:
+                return xid, True, False
+        xid = self.log_exchange(day=day, sub_header=sub_header, me_text=me_text, claude_text="", now=now)
+        return xid, False, False
+
+    @serialized
     def update_standing_sections(self, open_question_ops: list, timeline_ops: list, today: str) -> Optional[str]:
         """Enqueue + apply INDEX.md standing-section edits. Returns journal id."""
         if not self.index_enabled:

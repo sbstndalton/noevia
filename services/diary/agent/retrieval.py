@@ -76,6 +76,16 @@ def _load_vec_extension(conn: sqlite3.Connection) -> bool:
         return False
 
 
+SEARCH_UNAVAILABLE_TEXT = (
+    "Diary search is not working, so there is no answer and nothing was saved. Try again once search is back."
+)
+
+
+class SearchUnavailable(RuntimeError):
+    """Diary search failed: the exchange is refused rather than answered without Diary context
+    (noevia#2979)."""
+
+
 @dataclass
 class ReindexPlan:
     """Parsed chunks of one document plus the embeddings computed for them."""
@@ -340,24 +350,31 @@ class Retriever:
                diag: Optional[dict] = None) -> List[dict]:
         """Cosine-similarity search over past chunks. Returns [{'day','header','text','score'}].
 
-        ``with_ids`` and ``diag`` serve retrieval tracing only: ``with_ids`` adds each chunk's ``id``; ``diag`` (a dict)
-        receives ``status`` saying why a search came back empty. Results and behaviour are otherwise identical."""
+        ``with_ids`` adds each chunk's ``id`` (retrieval tracing). ``diag`` (a dict) receives ``status`` saying why a
+        search came back empty, and ``failed``: true when it could not search entries that exist (noevia#2979)."""
         if not self.vec_available:
-            if diag is not None:
-                diag["status"] = "index_unavailable"
+            self._no_index(diag)
             return []
         # #1636: only the active model's slot, with a query embedded by that model. No slot yet
         # (its re-index has not reached this file) means no vector search, never another model's.
         target, slot = self._active_slot()
         if slot is None:
-            if diag is not None:
-                diag["status"] = "index_unavailable"
+            self._no_index(diag)
             return []
         # Embed outside the lock: apply_reindex runs under the store write
         # lock and must not wait behind a slow query embedding.
         q = self._embed_one(query, target, "query")
         with self._lock:
             return self._search_vector(q, top_k, min_score, slot, with_ids, diag)
+
+    def _no_index(self, diag: Optional[dict]) -> None:
+        """No vector index to search. Only a diary with nothing indexed or waiting is not a failure."""
+        if diag is None:
+            return
+        with self._lock:
+            held = self._conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM chunks) OR EXISTS(SELECT 1 FROM dirty_documents)").fetchone()[0]
+        diag.update(status="index_unavailable", failed=bool(held))
 
     def _search_vector(self, q: Optional[List[float]], top_k: int, min_score: float, slot: Optional[dict] = None,
                        with_ids: bool = False, diag: Optional[dict] = None) -> List[dict]:
@@ -368,6 +385,7 @@ class Retriever:
             if diag is not None:
                 diag["status"] = ("index_unavailable" if slot is None else
                                   "embed_failed" if q is None else "embed_dim_mismatch")
+                diag["failed"] = True
             return []
         try:
             rows = self._conn.execute(
@@ -385,7 +403,7 @@ class Retriever:
         except sqlite3.Error as exc:
             log.warning("vector search failed: %s", exc)
             if diag is not None:
-                diag["status"] = "search_error"
+                diag.update(status="search_error", failed=True)
             return []
         if with_ids:
             return [

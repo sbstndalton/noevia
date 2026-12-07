@@ -325,6 +325,38 @@ def replace_exchange_text(text: str, xid: str, new_me: str, new_claude: str) -> 
     return "\n".join(out)
 
 
+def find_exchange(text: Optional[str], day: date, me: str, claude: str = "") -> Optional[str]:
+    """The xid of an entry under ``day`` whose saved text is exactly ``me``/``claude``, else None.
+
+    Used to skip a repeat import (noevia#2978). Only line endings are normalised: any other
+    difference counts as different content.
+    """
+    def unix(value: str) -> str:
+        return value.replace("\r\n", "\n").replace("\r", "\n")
+
+    probe = "00000000"
+    block = exchange_text(render_exchange(unix(me), unix(claude), probe), probe)
+    wanted = {block}
+    if not claude.strip():  # an edit writes an entry with no reply without the Assistant label
+        wanted.add(block[: block.rfind("**Assistant:**")].strip())
+    header = canonical_day_header(day)
+    section: List[str] = []
+    inside = False
+    for line in unix(text or "").split("\n"):
+        if line.startswith("## "):
+            inside, section = line.rstrip() == header, []
+            continue
+        if not inside:
+            continue
+        section.append(line)
+        marker = MARKER_RE.search(line)
+        if marker:
+            if exchange_text("\n".join(section), marker["xid"]) in wanted:
+                return marker["xid"]
+            section = []
+    return None
+
+
 # ---------------- markers ----------------
 
 
