@@ -192,7 +192,7 @@ pub struct CatalogueRow {
 
 /// Marks `missing_file` on the row of `model` when it is an unloaded preset the cached folder scan
 /// holds no file for (core `missingFile`, the same rule as auto-roles). Never waits: no cached scan (a
-/// cold cache fills in the background) means nothing is missing, as before. `true` when a row changed.
+/// cold cache fills in the background) means nothing is marked, as before. `true` when a row changed.
 fn mark_missing_file(app: &App, cat: Option<&mut EngineCatalogue>, model: &str) -> bool {
     let Some(cat) = cat else {
         return false;
@@ -204,25 +204,28 @@ fn mark_missing_file(app: &App, cat: Option<&mut EngineCatalogue>, model: &str) 
     else {
         return false;
     };
-    let Some(scan) = crate::model_manager_scan::cached_models(app) else {
+    let Some(missing) = preset_file_missing(app, row) else {
         return false;
     };
-    let Some(dir) = app.config.data_dir.as_deref() else {
-        return false;
-    };
-    let Ok(sidecars) = crate::auto_roles_routes::sidecar_names_native(app, dir) else {
-        return false;
-    };
+    row.missing_file = missing;
+    row.missing_file
+}
+
+/// Whether the cached folder scan holds no file for an unloaded preset row; `None` when that cannot be
+/// told (no cached scan yet, an empty one, or no data directory or sidecar list). Never waits.
+fn preset_file_missing(app: &App, row: &CatalogueRow) -> Option<bool> {
+    let scan = crate::model_manager_scan::cached_models(app)?;
+    let dir = app.config.data_dir.as_deref()?;
+    let sidecars = crate::auto_roles_routes::sidecar_names_native(app, dir).ok()?;
     let section_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
-    row.missing_file = crate::model_state_routes::row_missing_file(
+    Some(crate::model_state_routes::row_missing_file(
         true,
         row.model_path.as_deref(),
-        model,
+        &row.name,
         Some(&scan),
         &section_roles,
         &sidecars,
-    );
-    row.missing_file
+    ))
 }
 
 /// Native served catalogue snapshot plus the first loaded chat model (for `last_loaded` adoption).
@@ -1247,6 +1250,200 @@ fn route_modes(
     }
 }
 
+/// Why a turn with its own model pick is kept from core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldPick {
+    /// The picked model is not served.
+    Gone,
+    /// Whether it is served cannot be told here.
+    Unverified,
+}
+
+/// noevia#3556: why relaying this turn to core could send a chat model pick to a cloud route; `None` when
+/// the turn may be relayed. Core falls back to Auto for a picked model it does not serve and then applies
+/// the routing mode, so the front refuses such a turn instead. Held only when all of this holds: the chat
+/// names a model (`perChatModel`), the mode in force for the turn is `hybrid` or `cloud` with a cloud
+/// provider chosen and Auto set up, and the model is not provably served ([`picked_state`]). Flags,
+/// settings or projects that cannot be read count as such a mode (fail closed).
+pub async fn held_pick(app: &Arc<App>, user: &str, bytes: &[u8]) -> Option<HeldPick> {
+    if !app.config.per_chat_model {
+        return None;
+    }
+    let pick = relayed_pick(bytes)?;
+    // A Diary turn is kept on this box by core whatever the mode.
+    if pick
+        .turn
+        .get("spaceId")
+        .as_str()
+        .is_some_and(|s| s.starts_with("diary"))
+    {
+        return None;
+    }
+    // The mode first: with none in force (the usual case) the engine is not asked for its list.
+    let a = Arc::clone(app);
+    let (user, turn, whole) = (user.to_owned(), pick.turn, pick.whole);
+    let in_force = tokio::task::spawn_blocking(move || {
+        // A turn whose project cannot be told may be in any mode.
+        !whole || cloud_mode_in_force(&a, &user, &turn).unwrap_or(true)
+    })
+    .await
+    .unwrap_or(true);
+    if !in_force {
+        return None;
+    }
+    let Some(model) = pick.model else {
+        return Some(HeldPick::Unverified);
+    };
+    picked_state(app, &model).await
+}
+
+/// What the guard reads from a relayed turn body.
+struct RelayedPick {
+    /// The picked model; `None` when the body names one that cannot be held here.
+    model: Option<String>,
+    /// `spaceId`, `projectId` and `chatId`, as read.
+    turn: JValue,
+    /// False when one of those three could not be held here.
+    whole: bool,
+}
+
+/// The pick of a relayed body, read as core reads it (`JSON.parse` of the bytes decoded with
+/// replacement characters), so a body the stricter parser here refuses cannot pass unread. `None` when
+/// the body names no model.
+fn relayed_pick(bytes: &[u8]) -> Option<RelayedPick> {
+    let Some(js_json::raw::Top::Object(fields)) =
+        js_json::raw::read(&String::from_utf8_lossy(bytes))
+    else {
+        return None;
+    };
+    let written = |name: &str| {
+        fields
+            .iter()
+            .find(|f| js_json::raw::is_key(&f.key, name))
+            .map(|f| f.value.as_str())
+            .filter(|v| *v != "null")
+    };
+    let model = wtf16::parse(written("model")?)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned));
+    let mut turn = Vec::new();
+    let mut whole = true;
+    for name in ["spaceId", "projectId", "chatId"] {
+        match written(name).map(wtf16::parse) {
+            Some(Ok(v)) => turn.push((name.to_owned(), v)),
+            Some(Err(_)) => whole = false,
+            None => {}
+        }
+    }
+    Some(RelayedPick {
+        model,
+        turn: JValue::Obj(turn),
+        whole,
+    })
+}
+
+/// Whether `model` is provably served: `None` when it is. Served means the engine lists it, it has not
+/// failed to load and, for an unloaded preset, the folder scan holds its file; or a chat role on another
+/// machine serves it and this engine does not list it.
+async fn picked_state(app: &Arc<App>, model: &str) -> Option<HeldPick> {
+    let catalogue = served_catalogue_and_loaded(app).await;
+    let row = catalogue
+        .as_ref()
+        .and_then(|c| c.rows.iter().find(|r| r.name == model));
+    let Some(row) = row else {
+        if let Ok(machines) = crate::machine_service::read(app).await {
+            let on_machine = ["fast", "smart", "code", "creative", "vision"]
+                .iter()
+                .any(|role| {
+                    crate::inference_machines::target(&machines, role)
+                        .get("model")
+                        .and_then(|m| m.as_str())
+                        == Some(model)
+                });
+            if on_machine {
+                return None;
+            }
+        }
+        return Some(match catalogue {
+            Some(_) => HeldPick::Gone,
+            None => HeldPick::Unverified,
+        });
+    };
+    if row.loaded {
+        return None;
+    }
+    if row.failed {
+        return Some(HeldPick::Gone);
+    }
+    if !row.preset {
+        return None;
+    }
+    match preset_file_missing(app, row) {
+        Some(false) => None,
+        Some(true) => Some(HeldPick::Gone),
+        None => Some(HeldPick::Unverified),
+    }
+}
+
+/// The routing half of [`held_pick`]; `None` when something cannot be read.
+fn cloud_mode_in_force(app: &App, user: &str, body: &JValue) -> Option<bool> {
+    let (_, _, _, _, routing_modes, _, _) = read_chat_flags(app)?;
+    if !routing_modes {
+        return Some(false);
+    }
+    let data_dir = app.config.data_dir.as_deref()?;
+    let user_dir = server_projects::store::user_dir(data_dir, user).ok()?;
+    if !crate::auto_roles_routes::read_effective_roles(&user_dir).truthy() {
+        return Some(false);
+    }
+    let setting = server_routing_mode::storage::Root::open(data_dir)
+        .ok()?
+        .read(user, &std::sync::atomic::AtomicBool::new(false))
+        .ok()?;
+    let default_id = crate::provider_deployment::deployment_from(|k| std::env::var(k).ok()).id;
+    if setting.provider.is_empty() || setting.provider == default_id {
+        return Some(false);
+    }
+    let allowed = app
+        .writes
+        .writer()
+        .ok()?
+        .read(server_routing_mode::allowed)
+        .ok()?;
+    // The turn's project as core reads it: the named one, else a free chat's own context project.
+    // An empty or other falsy `projectId` is none to core; a truthy one that is not text cannot be told.
+    let named = body.get("projectId");
+    let project_id = match named.as_str().filter(|id| !id.is_empty()) {
+        Some(id) => Some(id.to_owned()),
+        None if named.truthy() => return None,
+        None if body.get("spaceId").as_str() == Some("free") => {
+            retrieval::chat_project_id(body.get("chatId"))
+        }
+        None => None,
+    };
+    let doc =
+        server_projects::store::read_json(&user_dir.join(server_projects::store::PROJECTS_FILE))
+            .ok()?;
+    let project = project_id.and_then(|id| match doc.as_ref()?.get("projects") {
+        JValue::Arr(list) => list
+            .iter()
+            .find(|p| p.get("id").as_str() == Some(id.as_str()))
+            .cloned(),
+        _ => None,
+    });
+    if project
+        .as_ref()
+        .is_some_and(|p| p.get("id").as_str() == Some(retrieval::DIARY_EXTRAS_PROJECT))
+    {
+        return Some(false);
+    }
+    let settings = routing_settings(&setting, project.as_ref(), &allowed);
+    Some(matches!(
+        settings.get("mode").as_str(),
+        Some("hybrid" | "cloud")
+    ))
+}
+
 /// index.cjs `routingModes.settings(project)`: the account's setting with the project's override
 /// (routing-modes.cjs `withProjectOverride`), its mode then the one in force (`effectiveMode`: one an
 /// administrator no longer allows reads as local).
@@ -2039,8 +2236,11 @@ async fn serve(
     // it on) are answered here. A cloud route, the sensitivity check (a decision call core would make again) and
     // the routing question still go to core, each with its own reason; a setting that cannot be read defers
     // (`routing-modes-read`, fail closed: core would read it as "not chosen").
+    // noevia#3556: not for the Auto that stands in for a chat's gone model. The person picked a model on this
+    // box for this chat, so the stand-in stays on this box whatever the mode says; a turn like this that goes
+    // to core instead is refused before the relay ([`held_pick`]), since core applies the mode.
     let mut routed: Option<Routed> = None;
-    if routing_modes && wants_auto {
+    if routing_modes && wants_auto && chat_gone.is_none() {
         let dd = data_dir.clone();
         let uid = authn.user.id.clone();
         let a = Arc::clone(app);

@@ -570,7 +570,12 @@ impl SqlStore {
         })
         .ok()
     }
-    pub fn drop_slot(&self, index: &Index, target: &Target) -> Result<(), String> {
+    pub fn drop_slot(
+        &self,
+        index: &Index,
+        target: &Target,
+        control: &Control,
+    ) -> Result<(), String> {
         self.fenced(index, false, |db| {
             if let Some(slot) = find(db, target)? {
                 let config = self.config()?;
@@ -581,6 +586,11 @@ impl SqlStore {
                         .is_some_and(|p| target.same_identity(p))
                 {
                     return Ok(());
+                }
+                control.renew_publication_proof()?;
+                if !control.ownership_fresh() {
+                    control.suspend();
+                    return Err("ownership proof expired while waiting to drop vectors".into());
                 }
                 if slot.table == "vec_items" {
                     db.execute_batch("DELETE FROM vec_items")

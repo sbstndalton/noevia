@@ -59,8 +59,13 @@ impl Host for HostStub {
             }))
         })
     }
-    fn drop_slot(&self, _: &Index, _: &Target) -> Result<(), String> {
-        Ok(())
+    fn drop_slot<'a>(
+        &'a self,
+        _: &'a Index,
+        _: &'a Target,
+        _: &'a Control,
+    ) -> Task<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
     }
     fn sleep<'a>(&'a self, ms: u64, _: &'a Control) -> Task<'a, ()> {
         Box::pin(async move {

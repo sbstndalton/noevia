@@ -28,10 +28,18 @@ pub enum AuxBudget {
     Maintenance,
 }
 
-/// One aux model call: (system prompt, user prompt) → the reply text, or a failure of any kind
+/// An aux model's reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuxReply {
+    pub text: String,
+    /// The reply was cut at the length cap.
+    pub truncated: bool,
+}
+
+/// One aux model call: (system prompt, user prompt) → the reply, or a failure of any kind
 /// (model error, deadline). Implementations send temperature 0.1, max_tokens 2048, no stop.
 pub trait Aux {
-    fn call(&mut self, budget: AuxBudget, system: &str, prompt: &str) -> Result<String, Failed>;
+    fn call(&mut self, budget: AuxBudget, system: &str, prompt: &str) -> Result<AuxReply, Failed>;
 }
 
 /// The corpus side of a save.
@@ -197,7 +205,7 @@ impl Pipeline {
         budget: AuxBudget,
         key: &str,
         fields: &[(&str, &str)],
-    ) -> Result<String, Failed> {
+    ) -> Result<AuxReply, Failed> {
         let prompt = format_template(self.template(key)?, fields)?;
         aux.call(budget, THINKING_MODEL_HINT, &prompt)
     }
@@ -213,7 +221,7 @@ impl Pipeline {
                 ("assistant_message", assistant_message),
             ],
         ) {
-            Ok(verdict) => keeps(&verdict),
+            Ok(verdict) => keeps(&verdict.text),
             Err(Failed) => true, // a classifier failure must never lose a diary entry
         }
     }
@@ -226,8 +234,9 @@ impl Pipeline {
             "summarizer",
             &[("assistant_message", assistant_message)],
         ) {
-            Ok(out) => summary_prose(&out),
-            Err(Failed) => strip(assistant_message).to_owned(),
+            // noevia-services#166: a summary cut at the length cap ends mid-sentence; never save it.
+            Ok(out) if !out.truncated => summary_prose(&out.text),
+            _ => strip(assistant_message).to_owned(),
         }
     }
 
@@ -251,7 +260,7 @@ impl Pipeline {
                 ("current_sections", current.as_str()),
             ];
             let gate = self.aux(aux, AuxBudget::Maintenance, "index_maintenance", &fields)?;
-            if !strip(&gate).to_uppercase().starts_with("UPDATE") {
+            if !strip(&gate.text).to_uppercase().starts_with("UPDATE") {
                 return Ok(false);
             }
             let fields = [
@@ -261,7 +270,8 @@ impl Pipeline {
                 ("today", today),
             ];
             let raw = self.aux(aux, AuxBudget::Maintenance, "index_edit", &fields)?;
-            let data: Value = serde_json::from_str(&json_extract(&raw)?).map_err(|_| Failed)?;
+            let data: Value =
+                serde_json::from_str(&json_extract(&raw.text)?).map_err(|_| Failed)?;
             let empty = json!([]);
             let changed = store.update_standing_sections(
                 ops(&data, "open_questions", &empty)?,

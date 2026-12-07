@@ -25,6 +25,8 @@ pub type Clock = std::sync::Arc<dyn Fn() -> f64 + Send + Sync>;
 
 pub struct Backends {
     pub default_port: Option<u16>,
+    /// The inference gate asked before the engine is restarted or tested (noevia#2138).
+    pub gate: Option<std::sync::Arc<crate::engine_gate::EngineGate>>,
     clock: Clock,
     probe: reqwest::Client,
     chat: reqwest::Client,
@@ -247,6 +249,7 @@ impl Backends {
         };
         Ok(Self {
             default_port,
+            gate: None,
             clock,
             probe: base()
                 .connect_timeout(Duration::from_secs(2))
@@ -279,6 +282,14 @@ impl Backends {
         Ok(self)
     }
 
+    /// Why the gate does not let the engine be touched now, if there is a gate and it does not.
+    pub async fn refusal(&self) -> Option<&str> {
+        match &self.gate {
+            Some(gate) => gate.refusal().await,
+            None => None,
+        }
+    }
+
     /// `services.test_prompt(name, prompt, max_tokens)`.
     pub async fn test(
         &self,
@@ -287,6 +298,9 @@ impl Backends {
         prompt: &str,
         max_tokens: i64,
     ) -> TestAnswer {
+        if let Some(reason) = self.refusal().await {
+            return fail(reason, None);
+        }
         let port = match docker.backend_spec(name).await {
             Ok(Some(spec)) => internal_port(&spec, self.default_port),
             _ => None,

@@ -31,9 +31,15 @@
 //! tool ([`public_tool`]: offered by a search or Wikipedia box of the curated manifest and by no private-data box, as
 //! chat-prepare `is_public_tool_name` reads the turn's boxes), unless it was an applied write or already says. Core's
 //! answer for such a turn (a routing mode's cloud route, any other defer) is what the client's Sources row reads.
+//!
+//! noevia-rs#983 (privacy): the name alone is not enough, since any server the account connects may offer a tool of
+//! that name. A result is marked only when every run of that tool in the account's current turn went, through this
+//! front ([`ran`], from mcp_call.rs `execute`), to the server of a public curated box and not to a directory server.
+//! [`begin`] forgets the account's runs as its turn starts; a tool this front did not run (core ran it itself) is
+//! never marked.
 use axum::body::{Body, Bytes};
 use axum::http::{header, Response, StatusCode};
-use chat_prepare::offer::web_egress_off;
+use chat_prepare::offer::{at_mentions, web_chip_on, web_egress_off, web_tool_off};
 use js_json::{wtf16, JValue};
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -48,11 +54,13 @@ pub const GRACE: Duration = Duration::from_secs(30);
 /// What a turn with `webChip: false` is answered when this front cannot keep it off the web.
 pub const UNENFORCEABLE: &str = "Web search is off for this message, and this server cannot keep it off the web right now, so it was not sent. Turn Web search on for it, or ask an administrator.";
 
-/// A marked turn: its account, the web egress boxes it rules out, and once its [`Mark`] is dropped without
-/// [`Mark::end`], when the mark goes.
+/// A marked turn: its account, the web egress boxes it rules out, the names its message `@` mentions
+/// (noevia-rs#972: a mentioned web tool of another server stays allowed, as offer.rs keeps it), and once its
+/// [`Mark`] is dropped without [`Mark::end`], when the mark goes.
 struct Turn {
     user: String,
     off: Vec<&'static str>,
+    mentioned: Vec<String>,
     until: Option<Instant>,
 }
 
@@ -163,24 +171,87 @@ fn offers(id: &str, name: &str) -> bool {
         })
 }
 
-/// Notes a chat turn of `user` with request body `body` before it goes to core. `None` when the body rules
-/// out no web egress box (the chip is ON, or every box is `@` mentioned). A body that is not a JSON object
-/// is never a turn core runs (its edge refuses it), so it is not marked.
+/// Where a tool ran: its server's id, `None` for a directory server (one a person adds, whatever its id).
+type Origin = Option<String>;
+/// noevia-rs#983: each account's newest relayed turn and the runs since it began, as (tool name, origin).
+type Runs = HashMap<String, (u64, Vec<(String, Origin)>)>;
+static RUNS: LazyLock<Mutex<Runs>> = LazyLock::new(Mutex::default);
+
+fn runs() -> std::sync::MutexGuard<'static, Runs> {
+    RUNS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One relayed turn of an account: only the newest may mark a result public.
+pub struct Relayed {
+    user: String,
+    id: u64,
+}
+
+/// A relayed turn of `user` starts: earlier runs are forgotten, and an earlier turn still streaming marks nothing more
+/// (a later turn's run must not stand in for its own: fail closed).
+pub fn begin(user: &str) -> Relayed {
+    static RELAYS: AtomicU64 = AtomicU64::new(1);
+    let mut runs = runs();
+    let id = RELAYS.fetch_add(1, Ordering::Relaxed);
+    runs.insert(user.to_owned(), (id, Vec::new()));
+    Relayed {
+        user: user.to_owned(),
+        id,
+    }
+}
+
+/// This front runs tool `name` of `user` on server `server` (`directory`: a directory server).
+pub fn ran(user: &str, name: &str, server: &str, directory: bool) {
+    let run = (name.to_owned(), (!directory).then(|| server.to_owned()));
+    let mut runs = runs();
+    let (_, of_user) = runs.entry(user.to_owned()).or_default();
+    // Once each: the list is only as long as the tools and servers the account has.
+    if !of_user.contains(&run) {
+        of_user.push(run);
+    }
+}
+
+/// Whether `turn` is still its account's newest and ran `name`, and only on the server of a public curated box.
+fn ran_public(turn: &Relayed, name: &str) -> bool {
+    let public_server = |id: &str| {
+        BOXES.iter().any(|b| {
+            b.get("id")
+                .as_str()
+                .is_some_and(|b| chat_prepare::tools_mode::HEALTH_PUBLIC_BOXES.contains(&b))
+                && b.get("server").as_str() == Some(id)
+        })
+    };
+    let runs = runs();
+    let mut of_name = runs
+        .get(&turn.user)
+        .filter(|(id, _)| *id == turn.id)
+        .into_iter()
+        .flat_map(|(_, of_user)| of_user)
+        .filter(|(n, _)| n == name)
+        .peekable();
+    of_name.peek().is_some() && of_name.all(|(_, o)| o.as_deref().is_some_and(public_server))
+}
+
+/// Notes a chat turn of `user` with request body `body` before it goes to core. `None` when the Web chip is
+/// ON ([`web_chip_on`]). A chip-OFF turn is marked even when it `@` mentions every curated web box, since
+/// another server's web tools are still ruled out (noevia-rs#972). A body that is not a JSON object is never
+/// a turn core runs (its edge refuses it), so it is not marked.
 pub fn mark(user: &str, body: &[u8]) -> Option<Mark> {
     let text = std::str::from_utf8(body).ok()?;
     let body = wtf16::parse(text).ok().filter(JValue::is_object)?;
     let message = body.get("message").as_str().unwrap_or("");
     let chip = body.get("webChip").as_bool();
-    let off = web_egress_off(chip, body.get("turnToolboxes"), message, &offers);
-    if off.is_empty() {
+    if web_chip_on(chip, body.get("turnToolboxes")) {
         return None;
     }
+    let off = web_egress_off(chip, body.get("turnToolboxes"), message, &offers);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     turns().insert(
         id,
         Turn {
             user: user.to_owned(),
             off: off.clone(),
+            mentioned: at_mentions(message),
             until: None,
         },
     );
@@ -193,18 +264,25 @@ pub fn mark(user: &str, body: &[u8]) -> Option<Mark> {
 }
 
 /// The answer to a call of `user` to tool `name` while a marked turn of `user` rules out a box offering
-/// it: the text the model gets, with nothing sent. A call that names no account cannot be told apart, so
-/// any marked turn rules it out. `None` lets the call run.
+/// it, or rules out that web tool of any other server (noevia-rs#972, [`web_tool_off`]): the text the model
+/// gets, with nothing sent. A call that names no account cannot be told apart, so any marked turn rules it
+/// out. `None` lets the call run.
 pub fn refused(user: &str, name: &str) -> Option<String> {
     refused_at(user, name, Instant::now())
 }
 
 /// [`refused`] at `now`: a mark past its deadline no longer counts, swept or not.
 fn refused_at(user: &str, name: &str, now: Instant) -> Option<String> {
+    let curated = |n: &str| {
+        chat_prepare::tools_mode::WEB_EGRESS_BOXES
+            .iter()
+            .any(|id| offers(id, n))
+    };
     let blocked = turns().values().any(|t| {
         t.holds(now)
             && (t.user == user || user.is_empty())
-            && t.off.iter().any(|id| offers(id, name))
+            && (t.off.iter().any(|id| offers(id, name))
+                || web_tool_off(name, &t.mentioned, &curated))
     });
     blocked.then(|| refusal(name))
 }
@@ -235,8 +313,9 @@ pub fn unenforceable() -> Response<Body> {
 }
 
 /// Core's answer `res` with `mark` (if any) held until its body is done with. NDJSON events pass through with the
-/// ruled-out boxes taken out of each `tools_scope`, and a public tool's result marked public (noevia-rs#976).
-pub fn hold(res: Response<Body>, mark: Option<Mark>) -> Response<Body> {
+/// ruled-out boxes taken out of each `tools_scope`, and a public tool's result of `turn` marked public
+/// (noevia-rs#976, #983).
+pub fn hold(res: Response<Body>, mark: Option<Mark>, turn: Relayed) -> Response<Body> {
     let ndjson = crate::chat_wire::is_ndjson(res.headers());
     if !ndjson && mark.is_none() {
         return res;
@@ -246,7 +325,7 @@ pub fn hold(res: Response<Body>, mark: Option<Mark>) -> Response<Body> {
         // The events may change length.
         res.headers_mut().remove(header::CONTENT_LENGTH);
     }
-    res.map(|body| Body::new(Marked::new(body, mark, ndjson)))
+    res.map(|body| Body::new(Marked::new(body, mark, ndjson, turn)))
 }
 
 /// tools-mode.cjs `isPublicToolName` over the curated boxes: offered by a search or Wikipedia box and by no
@@ -270,11 +349,12 @@ fn public_tool(name: &str) -> bool {
 }
 
 /// `line` when it is a `tool_result` to add to, else `None`:
-/// - a [`public_tool`]'s result that does not say whether it is public and was not an applied write gets
-///   `public: true` (chat.cjs `...(!applied && isPublicTool(tc.name) ? { public: true } : {})`);
+/// - a [`public_tool`]'s result that `turn` ran only on a public box's server ([`ran_public`]), that does not say
+///   whether it is public and was not an applied write gets `public: true` (chat.cjs
+///   `...(!applied && isPublicTool(tc.name) ? { public: true } : {})`; noevia-rs#983: by where it ran, not by name alone);
 /// - on a `marked` turn, [`refused`]'s answer to the call gets `notRun: true` and `reason: "webOff"`
 ///   (noevia-rs#989), which the client shows as a call the Web chip kept off the web.
-fn with_marks(line: &str, marked: bool) -> Option<String> {
+fn with_marks(line: &str, marked: bool, turn: &Relayed) -> Option<String> {
     if !line.contains("tool_result") {
         return None;
     }
@@ -285,7 +365,8 @@ fn with_marks(line: &str, marked: bool) -> Option<String> {
     let name = event.get("name").as_str().unwrap_or_default().to_owned();
     let public = event.get("applied") != &JValue::Bool(true)
         && event.get("public") == &JValue::Undefined
-        && public_tool(&name);
+        && public_tool(&name)
+        && ran_public(turn, &name);
     let web_off = marked
         && event.get("reason") == &JValue::Undefined
         && event.get("text").as_str() == Some(refusal(&name).as_str());
@@ -309,16 +390,19 @@ fn with_marks(line: &str, marked: bool) -> Option<String> {
 struct Marked {
     body: Body,
     mark: Option<Mark>,
+    /// The relayed turn (its account's runs say which results are public).
+    turn: Relayed,
     /// NDJSON: the bytes of a line not yet complete; `None` for any other answer (passed through).
     pending: Option<Vec<u8>>,
     done: bool,
 }
 
 impl Marked {
-    fn new(body: Body, mark: Option<Mark>, ndjson: bool) -> Marked {
+    fn new(body: Body, mark: Option<Mark>, ndjson: bool, turn: Relayed) -> Marked {
         Marked {
             body,
             mark,
+            turn,
             pending: ndjson.then(Vec::new),
             done: false,
         }
@@ -339,6 +423,7 @@ impl Marked {
             return Bytes::new();
         };
         let off: &[&str] = self.mark.as_ref().map_or(&[], |m| m.off.as_slice());
+        let turn = &self.turn;
         let marked = self.mark.is_some();
         let cut = if all {
             pending.len()
@@ -351,10 +436,9 @@ impl Marked {
         let ready: Vec<u8> = pending.drain(..cut).collect();
         let mut out = Vec::with_capacity(ready.len());
         for line in ready.split_inclusive(|b| *b == b'\n') {
-            match std::str::from_utf8(line)
-                .ok()
-                .and_then(|l| scope_without(l, off).or_else(|| with_marks(l, marked).map(Some)))
-            {
+            match std::str::from_utf8(line).ok().and_then(|l| {
+                scope_without(l, off).or_else(|| with_marks(l, marked, turn).map(Some))
+            }) {
                 Some(Some(kept)) => {
                     out.extend_from_slice(kept.as_bytes());
                     if line.ends_with(b"\n") {
@@ -542,11 +626,35 @@ mod tests {
         assert_eq!(refused(&user, "tavily_map"), None);
         assert!(refused(&user, "tavily_search").is_some());
         m.end();
-        assert!(mark(
+        // Both curated boxes mentioned: they run, but another server's web tools are still off (#972).
+        let m = mark(
             &user,
-            br#"{"message":"@web-search and @web-crawl","webChip":false}"#
+            br#"{"message":"@web-search and @web-crawl","webChip":false}"#,
         )
-        .is_none());
+        .expect("still marked for other servers' web tools");
+        assert_eq!(refused(&user, "tavily_search"), None);
+        assert_eq!(refused(&user, "tavily_crawl"), None);
+        assert!(refused(&user, "fetch_url").is_some());
+        m.end();
+    }
+
+    #[test]
+    fn the_web_tool_list_names_no_curated_tool_outside_the_web_boxes() {
+        // noevia-rs#972: the maintained list must not take a Nextcloud, Diary or project tool off a chip-OFF turn.
+        for b in BOXES.iter() {
+            let id = b.get("id").as_str().unwrap_or_default();
+            if chat_prepare::tools_mode::WEB_EGRESS_BOXES.contains(&id) {
+                continue;
+            }
+            if let JValue::Arr(tools) = b.get("tools") {
+                for name in tools.iter().filter_map(JValue::as_str) {
+                    assert!(
+                        !chat_prepare::tools_mode::is_web_egress_tool(name),
+                        "{id}: {name}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -562,7 +670,7 @@ mod tests {
     async fn an_answer_read_to_its_end_clears_the_mark_at_once() {
         let user = format!("{USER}-held");
         let m = mark(&user, &body(r#""webChip":false"#));
-        let res = hold(Response::new(Body::from("{}\n")), m);
+        let res = hold(Response::new(Body::from("{}\n")), m, begin(&user));
         assert!(refused(&user, "tavily_search").is_some(), "held");
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&bytes[..], b"{}\n");
@@ -575,6 +683,7 @@ mod tests {
         let res = hold(
             Response::new(Body::from("{\"ok\":true}")),
             mark(&user, &body(r#""webChip":false"#)),
+            begin(&user),
         );
         let mut body = res.into_body();
         let first = body.frame().await.unwrap().unwrap();
@@ -593,7 +702,7 @@ mod tests {
         let user = format!("{USER}-left");
         let (mut tx, rx) = http_body_util::channel::Channel::<Bytes, axum::Error>::new(1);
         let m = mark(&user, &body(r#""webChip":false"#));
-        let res = hold(Response::new(Body::new(rx)), m);
+        let res = hold(Response::new(Body::new(rx)), m, begin(&user));
         tx.send_data(Bytes::from_static(b"{}\n")).await.unwrap();
         let mut body = res.into_body();
         let first = body.frame().await.unwrap().unwrap();
@@ -625,7 +734,7 @@ mod tests {
             header::CONTENT_TYPE,
             "application/x-ndjson".parse().unwrap(),
         );
-        let res = hold(res, mark(&user, &body(r#""webChip":false"#)));
+        let res = hold(res, mark(&user, &body(r#""webChip":false"#)), begin(&user));
         // A line split across frames, a scope with nothing left, and an unrelated line.
         let all = format!(
             "{{\"type\":\"status\",\"text\":\"qa\"}}\n{scope}\n{only_web}\n{{\"type\":\"done\"}}"
@@ -652,9 +761,39 @@ mod tests {
         assert!(!offers("web-search", "tavily_crawl"));
     }
 
+    /// `lines` as core's NDJSON answer of `turn`, relayed.
+    async fn relayed(lines: &[&str], turn: Relayed) -> String {
+        let mut res = Response::new(Body::from(lines.join("\n")));
+        res.headers_mut().insert(
+            header::CONTENT_TYPE,
+            "application/x-ndjson".parse().unwrap(),
+        );
+        let out = hold(res, None, turn)
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        String::from_utf8(out.to_vec()).unwrap()
+    }
+
     /// noevia-rs#976: a relayed answer (marked or not) gets `public: true` on a public tool's result only.
     #[tokio::test]
     async fn a_relayed_public_tool_result_is_marked_public() {
+        let user = "qa-976-public-user";
+        let turn = begin(user);
+        for name in ["tavily_search", "tavily_crawl", "read_project_file"] {
+            ran(
+                user,
+                name,
+                if name == "read_project_file" {
+                    "noevia"
+                } else {
+                    "tavily"
+                },
+                false,
+            );
+        }
         let lines = [
             r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"{\"results\":[]}"}"#,
             r#"{"type":"tool_result","index":1,"name":"tavily_search","text":"x","public":true}"#,
@@ -663,18 +802,8 @@ mod tests {
             r#"{"type":"tool_result","index":4,"name":"read_project_file","text":"x"}"#,
             r#"{"type":"done"}"#,
         ];
-        let mut res = Response::new(Body::from(lines.join("\n")));
-        res.headers_mut().insert(
-            header::CONTENT_TYPE,
-            "application/x-ndjson".parse().unwrap(),
-        );
-        let out = hold(res, None)
-            .into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes();
-        let out: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+        let out = relayed(&lines, turn).await;
+        let out: Vec<&str> = out.lines().collect();
         assert_eq!(
             out[0],
             r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"{\"results\":[]}","public":true}"#
@@ -685,8 +814,72 @@ mod tests {
             "already public, an applied write, not a search box, the core reader"
         );
         // Not NDJSON and not marked: the answer as it is.
-        let plain = hold(Response::new(Body::from("{}")), None);
+        let plain = hold(Response::new(Body::from("{}")), None, begin(user));
         assert!(plain.headers().get(header::CONTENT_TYPE).is_none());
+    }
+
+    /// noevia-rs#983 (privacy): public goes by where the tool ran, never by its name alone.
+    #[tokio::test]
+    async fn a_clashing_tool_name_of_another_server_is_not_marked_public() {
+        let line =
+            r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"QA private note"}"#;
+        // A server the person added (a directory server), even one named like the curated one.
+        let user = "qa-983-directory-user";
+        let turn = begin(user);
+        ran(user, "tavily_search", "tavily", true);
+        assert_eq!(relayed(&[line], turn).await, line);
+        // Another configured server offering a tool of that name.
+        let user = "qa-983-other-server-user";
+        let turn = begin(user);
+        ran(user, "tavily_search", "qa-notes", false);
+        assert_eq!(relayed(&[line], turn).await, line);
+        // One run on the public server and one on another: not marked (fail closed).
+        let user = "qa-983-mixed-user";
+        let turn = begin(user);
+        ran(user, "tavily_search", "tavily", false);
+        ran(user, "tavily_search", "qa-notes", false);
+        assert_eq!(relayed(&[line], turn).await, line);
+        // Not run by this front at all (core ran it itself): not marked.
+        let user = "qa-983-unseen-user";
+        let turn = begin(user);
+        assert_eq!(relayed(&[line], turn).await, line);
+        // A run of an earlier turn is forgotten when the next begins.
+        let user = "qa-983-earlier-turn-user";
+        ran(user, "tavily_search", "tavily", false);
+        let turn = begin(user);
+        assert_eq!(relayed(&[line], turn).await, line);
+        // The public server's run: marked.
+        let turn = begin(user);
+        ran(user, "tavily_search", "tavily", false);
+        assert!(relayed(&[line], turn).await.ends_with(r#","public":true}"#));
+        // Two turns at once: the first must not take the second's public run for its own private one.
+        let user = "qa-983-overlap-user";
+        let first = begin(user);
+        ran(user, "tavily_search", "qa-notes", false);
+        let second = begin(user);
+        ran(user, "tavily_search", "tavily", false);
+        assert_eq!(relayed(&[line], first).await, line);
+        assert!(relayed(&[line], second)
+            .await
+            .ends_with(r#","public":true}"#));
+    }
+
+    /// noevia-rs#983 F4: a result whose text is one JSON string is marked like any other and its text kept as it is; a
+    /// line that is a bare JSON string is no event and passes through.
+    #[tokio::test]
+    async fn a_bare_json_string_result_is_marked_and_kept() {
+        let user = "qa-983-bare-string-user";
+        let turn = begin(user);
+        ran(user, "tavily_search", "tavily", false);
+        let result = r#"{"type":"tool_result","index":0,"name":"tavily_search","text":"\"QA \\u00e9 \\ud83d\\ude00\""}"#;
+        let bare = r#""tool_result""#;
+        let out = relayed(&[result, bare], turn).await;
+        let out: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            out[0],
+            format!("{}{}", &result[..result.len() - 1], r#","public":true}"#)
+        );
+        assert_eq!(out[1], bare);
     }
 
     fn ndjson(lines: &[String]) -> Response<Body> {
@@ -729,7 +922,7 @@ mod tests {
             result(1, "tavily_search", "{\"results\":[]}"),
             result(2, "read_project_file", "x"),
         ];
-        let out = events(hold(ndjson(&lines), Some(m))).await;
+        let out = events(hold(ndjson(&lines), Some(m), begin(&user))).await;
         assert_eq!(out[0].get("notRun"), &JValue::Bool(true));
         assert_eq!(out[0].get("reason").as_str(), Some("webOff"));
         assert_eq!(out[0].get("text").as_str(), Some(text.as_str()));
@@ -738,7 +931,7 @@ mod tests {
             assert_eq!(e.get("reason"), &JValue::Undefined, "{i}");
         }
         // Chip ON: the turn is not marked, so nothing is added (the same text included).
-        let out = events(hold(ndjson(&lines), None)).await;
+        let out = events(hold(ndjson(&lines), None, begin(&user))).await;
         for (i, e) in out.iter().enumerate() {
             assert_eq!(e.get("notRun"), &JValue::Undefined, "{i}");
             assert_eq!(e.get("reason"), &JValue::Undefined, "{i}");
@@ -826,6 +1019,7 @@ mod tests {
         let turn = |until| Turn {
             user: USER.to_owned(),
             off: vec!["web-search"],
+            mentioned: Vec::new(),
             until,
         };
         let mut map = HashMap::from([

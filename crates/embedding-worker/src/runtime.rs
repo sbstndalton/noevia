@@ -233,11 +233,19 @@ impl Host for NativeHost {
             .await
         })
     }
-    fn drop_slot(&self, index: &Index, target: &Target) -> Result<(), String> {
-        if !self.valid.load(Ordering::Acquire) {
-            return Err("embedding unavailable".into());
-        }
-        self.store.drop_slot(index, target)
+    fn drop_slot<'a>(
+        &'a self,
+        index: &'a Index,
+        target: &'a Target,
+        control: &'a Control,
+    ) -> Task<'a, Result<(), String>> {
+        Box::pin(async move {
+            if !self.valid.load(Ordering::Acquire) {
+                return Err("embedding unavailable".into());
+            }
+            crate::fill::Embed::authorize(&self.http, control).await?;
+            self.store.drop_slot(index, target, control)
+        })
     }
     fn sleep<'a>(&'a self, ms: u64, control: &'a Control) -> Task<'a, ()> {
         Box::pin(async move {

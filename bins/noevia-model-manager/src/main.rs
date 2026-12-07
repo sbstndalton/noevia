@@ -253,6 +253,13 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
     let router_key = noevia_model_manager::router_key::RouterKey::from_lookup(|k| {
         std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
     })?;
+    // noevia#2138: the inference gate in front of the router, when the deployment has one.
+    #[cfg(feature = "native-backend-control")]
+    let engine_gate = noevia_model_manager::engine_gate::EngineGate::from_setting(&environment(
+        "INFERENCE_GATE_URL",
+        "",
+    )?)?
+    .map(Arc::new);
     #[cfg(feature = "native-benchmark-runner")]
     let bench_runner = match (runner_mode.as_str(), overview_roots.as_ref()) {
         ("rust", Some((data, ini))) => {
@@ -267,6 +274,9 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
                 },
             )?;
             runner.set_router_key(&router_key)?;
+            if let Some(gate) = &engine_gate {
+                runner.set_gate(gate.clone());
+            }
             Some(runner)
         }
         _ => None,
@@ -402,10 +412,10 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
     });
     #[cfg(feature = "native-backend-control")]
     let backends = if control_mode == "rust" {
-        Some(Arc::new(
-            noevia_model_manager::backends::Backends::new(default_port)?
-                .with_router_key(&router_key)?,
-        ))
+        let mut control = noevia_model_manager::backends::Backends::new(default_port)?
+            .with_router_key(&router_key)?;
+        control.gate = engine_gate.clone();
+        Some(Arc::new(control))
     } else {
         None
     };

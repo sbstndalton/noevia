@@ -29,6 +29,8 @@ pub mod downloads;
 pub mod draft_heads;
 pub mod embedding;
 pub mod engine_facts;
+#[cfg(feature = "native-backend-control")]
+pub mod engine_gate;
 pub mod healthcheck;
 pub mod host;
 #[cfg(feature = "native-check-updates")]
@@ -2149,6 +2151,9 @@ async fn native_backend_control(
             Ok(Some(_)) => {}
             Ok(None) => return answer(false, "container not found"),
             Err(e) => return answer(false, &format!("docker error: {e}")),
+        }
+        if let Some(reason) = control.refusal().await {
+            return answer(false, reason);
         }
         #[cfg(feature = "native-backends")]
         if let Some(stats) = &state.backend_stats {

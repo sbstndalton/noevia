@@ -11,9 +11,9 @@
 use js_json::{wtf16, JValue};
 use model_writes::budget::{self, Stored};
 use model_writes::budget_auto::{
-    self, audit_detail_auto, auto, choose, extend, is_auto_request, parse_switch, reserve_gib,
-    row_auto, row_is_auto, stored_is_auto, AutoFigure, EngineHost, HostGpu, Switch, MODE_ADMIN,
-    MODE_AUTO, MODE_DEPLOYMENT,
+    self, audit_detail_auto, auto, choose, extend, gpu_reserve_gib, is_auto_request, parse_switch,
+    reserve_gib, row_auto, row_is_auto, stored_is_auto, AutoFigure, EngineHost, HostGpu, Switch,
+    MODE_ADMIN, MODE_AUTO, MODE_DEPLOYMENT,
 };
 
 fn gpu(id: &str, mib: f64) -> HostGpu {
@@ -38,17 +38,18 @@ fn ms02() -> EngineHost {
 }
 
 fn figure(host: &EngineHost) -> Option<AutoFigure> {
-    auto(host, 8.0, "local", 1_000.0)
+    auto(host, 8.0, 1.0, "local", 1_000.0)
 }
 
 #[test]
-fn ms02_is_71_8_gib() {
+fn ms02_is_69_8_gib() {
     let a = figure(&ms02()).unwrap();
-    assert_eq!(a.gib, 71.8);
+    assert_eq!(a.gib, 69.8);
     assert_eq!(
         (a.vram_gib, a.ram_total_gib, a.reserve_gib),
-        (31.8, 61.5, 8.0)
+        (29.8, 61.5, 8.0)
     );
+    assert_eq!((a.vram_total_gib, a.gpu_reserve_gib), (31.8, 1.0));
     assert_eq!(
         (a.other_services_gib, a.engine_limit_gib),
         (Some(10.5), Some(40.0))
@@ -60,14 +61,14 @@ fn ms02_is_71_8_gib() {
 #[test]
 fn the_engine_limit_and_the_free_machine_each_cap_the_ram_part() {
     // The limit (40) is below RAM - 8 - others (43): the limit binds.
-    assert_eq!(figure(&ms02()).unwrap().gib, 71.8);
+    assert_eq!(figure(&ms02()).unwrap().gib, 69.8);
     // No limit: the machine's 43 binds.
     let mut host = ms02();
     host.engine_limit_gib = None;
-    assert_eq!(figure(&host).unwrap().gib, 74.8);
+    assert_eq!(figure(&host).unwrap().gib, 72.8);
     // A limit above the machine's share does not add memory that is not there.
     host.engine_limit_gib = Some(100.0);
-    assert_eq!(figure(&host).unwrap().gib, 74.8);
+    assert_eq!(figure(&host).unwrap().gib, 72.8);
     // Other services unknown is unknown, never 0 (85.3 would be 13.5 GiB more than the engine's
     // 40 GiB container can hold): no figure.
     let mut host = ms02();
@@ -78,10 +79,10 @@ fn the_engine_limit_and_the_free_machine_each_cap_the_ram_part() {
     // More services than the machine can hold leave only the VRAM, never less.
     let mut host = ms02();
     host.other_services_gib = Some(90.0);
-    assert_eq!(figure(&host).unwrap().gib, 31.8);
+    assert_eq!(figure(&host).unwrap().gib, 29.8);
     // The reserve is a setting.
-    assert_eq!(auto(&ms02(), 20.0, "local", 0.0).unwrap().gib, 62.8);
-    assert_eq!(auto(&ms02(), 30.0, "local", 0.0).unwrap().gib, 52.8);
+    assert_eq!(auto(&ms02(), 20.0, 1.0, "local", 0.0).unwrap().gib, 60.8);
+    assert_eq!(auto(&ms02(), 30.0, 1.0, "local", 0.0).unwrap().gib, 50.8);
 }
 
 #[test]
@@ -113,8 +114,10 @@ fn a_ram_only_box_is_its_ram_and_an_unknown_box_is_none() {
     let mut host = ms02();
     host.ram_total_gib = Some(f64::NAN);
     assert!(figure(&host).is_none());
-    assert!(auto(&ms02(), f64::NAN, "local", 0.0).is_none());
-    assert!(auto(&ms02(), -1.0, "local", 0.0).is_none());
+    assert!(auto(&ms02(), f64::NAN, 1.0, "local", 0.0).is_none());
+    assert!(auto(&ms02(), -1.0, 1.0, "local", 0.0).is_none());
+    assert!(auto(&ms02(), 8.0, f64::NAN, "local", 0.0).is_none());
+    assert!(auto(&ms02(), 8.0, -1.0, "local", 0.0).is_none());
 }
 
 #[test]
@@ -123,7 +126,7 @@ fn the_auto_object_has_the_planned_shape() {
     let text = wtf16::stringify(&json).unwrap();
     assert_eq!(
         text,
-        r#"{"gib":71.8,"vramGib":31.8,"ramTotalGib":61.5,"reserveGib":8,"otherServicesGib":10.5,"engineLimitGib":40,"gpus":[{"id":"card0","vramGib":15.9,"source":"env"},{"id":"card1","vramGib":15.9,"source":"env"}],"machine":"local","measuredAt":1000}"#
+        r#"{"gib":69.8,"vramGib":29.8,"vramTotalGib":31.8,"gpuReserveGib":1,"ramTotalGib":61.5,"reserveGib":8,"otherServicesGib":10.5,"engineLimitGib":40,"gpus":[{"id":"card0","vramGib":15.9,"source":"env"},{"id":"card1","vramGib":15.9,"source":"env"}],"machine":"local","measuredAt":1000}"#
     );
     // Read, and the engine has no limit: the limit is null in the answer.
     let mut host = ms02();
@@ -166,7 +169,7 @@ fn switch_on_enforces_auto_and_an_admin_number_wins() {
     let a = figure(&ms02()).unwrap();
     // ON, no row: Auto.
     let c = choose(Switch::On, None, false, Some(&a), 16.0);
-    assert_eq!((c.gib, c.mode), (71.8, MODE_AUTO));
+    assert_eq!((c.gib, c.mode), (69.8, MODE_AUTO));
     // ON, an admin number: the number wins, above or below Auto.
     let c = choose(Switch::On, Some(24.0), false, Some(&a), 16.0);
     assert_eq!((c.gib, c.mode), (24.0, MODE_ADMIN));
@@ -174,7 +177,7 @@ fn switch_on_enforces_auto_and_an_admin_number_wins() {
     assert_eq!((c.gib, c.mode), (120.0, MODE_ADMIN));
     // ON, an Automatic row: Auto, even though the row carries an older number.
     let c = choose(Switch::On, Some(60.0), true, Some(&a), 16.0);
-    assert_eq!((c.gib, c.mode), (71.8, MODE_AUTO));
+    assert_eq!((c.gib, c.mode), (69.8, MODE_AUTO));
     // ON, Auto unreadable: the last good figure the Automatic row kept, else the deployment's.
     let c = choose(Switch::On, Some(60.0), true, None, 16.0);
     assert_eq!((c.gib, c.mode), (60.0, MODE_AUTO));
@@ -189,7 +192,7 @@ fn switch_on_enforces_auto_and_an_admin_number_wins() {
 fn shadow_and_off_never_enforce_auto() {
     let a = figure(&ms02()).unwrap();
     for switch in [Switch::Shadow, Switch::Off] {
-        // No row: the deployment's figure, though Auto is known (71.8 is only shown).
+        // No row: the deployment's figure, though Auto is known (69.8 is only shown).
         let c = choose(switch, None, false, Some(&a), 16.0);
         assert_eq!((c.gib, c.mode), (16.0, MODE_DEPLOYMENT), "{switch:?}");
         // A saved number: that number, as today.
@@ -209,7 +212,7 @@ fn the_get_object_gains_mode_auto_and_above_machine() {
     let body = extend(base.clone(), &c, Some(&a));
     assert!(matches!(body.get("mode"), JValue::Str(m) if m == "admin"));
     assert!(matches!(body.get("aboveMachine"), JValue::Bool(true)));
-    assert_eq!(body.get("auto").get("gib").as_num(), Some(71.8));
+    assert_eq!(body.get("auto").get("gib").as_num(), Some(69.8));
     // Below Auto is not above the machine; Auto itself is not an admin number.
     let c = choose(Switch::On, Some(24.0), false, Some(&a), 16.0);
     assert!(matches!(
@@ -228,20 +231,20 @@ fn the_get_object_gains_mode_auto_and_above_machine() {
 
 #[test]
 fn the_automatic_row_round_trips() {
-    assert_eq!(row_auto(71.8), r#"{"mode":"auto","budgetGib":71.8}"#);
-    assert!(row_is_auto(&row_auto(71.8)));
+    assert_eq!(row_auto(69.8), r#"{"mode":"auto","budgetGib":69.8}"#);
+    assert!(row_is_auto(&row_auto(69.8)));
     assert!(!row_is_auto(&budget::row(24.0)));
     assert!(!row_is_auto("not json"));
     assert!(!row_is_auto(r#"{"mode":"manual","budgetGib":5}"#));
     // The figure rides in the row: the old reader's `Number(JSON.parse(row)?.budgetGib)` reads it.
-    let stored = Stored::Text(row_auto(71.8).into_bytes());
+    let stored = Stored::Text(row_auto(69.8).into_bytes());
     assert!(stored_is_auto(&stored));
-    assert_eq!(budget::parse_stored(&stored), budget::Parsed::Number(71.8));
+    assert_eq!(budget::parse_stored(&stored), budget::Parsed::Number(69.8));
     assert!(!stored_is_auto(&Stored::Missing));
     assert!(!stored_is_auto(&Stored::Integer(5)));
     assert_eq!(
-        wtf16::stringify(&audit_detail_auto(71.8)).unwrap(),
-        r#"{"mode":"auto","budgetGib":71.8}"#
+        wtf16::stringify(&audit_detail_auto(69.8)).unwrap(),
+        r#"{"mode":"auto","budgetGib":69.8}"#
     );
 }
 
@@ -261,23 +264,23 @@ fn only_the_exact_automatic_request_is_taken() {
         r#"{}"#,
     ] {
         assert!(!is_auto_request(&wtf16::parse(not).unwrap()), "{not}");
-        assert!(put(not, Some(71.8)).is_none(), "{not}");
+        assert!(put(not, Some(69.8)).is_none(), "{not}");
     }
     // A non-admin, no body and an unreadable body are `put`'s (403, 400, core).
-    assert!(budget::put_auto(false, Some(br#"{"mode":"auto"}"#), 16.0, None, Some(71.8)).is_none());
-    assert!(budget::put_auto(true, None, 16.0, None, Some(71.8)).is_none());
-    assert!(put("{", Some(71.8)).is_none());
+    assert!(budget::put_auto(false, Some(br#"{"mode":"auto"}"#), 16.0, None, Some(69.8)).is_none());
+    assert!(budget::put_auto(true, None, 16.0, None, Some(69.8)).is_none());
+    assert!(put("{", Some(69.8)).is_none());
 }
 
 #[test]
 fn the_automatic_put_saves_the_auto_figure_and_says_it_is_not_an_admin_number() {
-    let p = put(r#"{"mode":"auto"}"#, Some(71.8)).unwrap();
+    let p = put(r#"{"mode":"auto"}"#, Some(69.8)).unwrap();
     assert_eq!(
         (p.status, p.save, p.auto, p.no_store),
-        (200, Some(71.8), true, true)
+        (200, Some(69.8), true, true)
     );
     assert!(matches!(p.body.get("source"), JValue::Str(s) if s == "deployment"));
-    assert_eq!(p.body.get("budgetGib").as_num(), Some(71.8));
+    assert_eq!(p.body.get("budgetGib").as_num(), Some(69.8));
     // Auto not readable yet: the deployment's figure rides in the row.
     let p = put(r#"{"mode":"auto"}"#, None).unwrap();
     assert_eq!((p.save, p.auto), (Some(16.0), true));
@@ -294,7 +297,7 @@ fn the_log_line_has_numbers_only() {
     let c = choose(Switch::Shadow, None, false, Some(&a), 16.0);
     assert_eq!(
         budget_auto::log_line(Switch::Shadow, Some(&a), &c),
-        "[inference-budget] auto=71.8 effective=16 mode=deployment switch=shadow"
+        "[inference-budget] auto=69.8 effective=16 mode=deployment switch=shadow"
     );
     let c = choose(Switch::On, None, false, None, 16.0);
     assert_eq!(
@@ -312,4 +315,24 @@ fn the_ram_floor_is_4_unless_set_to_a_number() {
     assert_eq!(ram_floor_gib(Some("0")), 0.0);
     assert_eq!(ram_floor_gib(Some("-1")), 4.0);
     assert_eq!(ram_floor_gib(Some("x")), 4.0);
+}
+
+#[test]
+fn the_gpu_reserve_is_per_card_and_never_below_zero() {
+    assert_eq!(gpu_reserve_gib(None), 1.0);
+    assert_eq!(gpu_reserve_gib(Some("")), 1.0);
+    assert_eq!(gpu_reserve_gib(Some("2.5")), 2.5);
+    assert_eq!(gpu_reserve_gib(Some("0")), 0.0);
+    assert_eq!(gpu_reserve_gib(Some("-1")), 1.0);
+    assert_eq!(gpu_reserve_gib(Some("x")), 1.0);
+    // 0: all the VRAM, the figure before noevia#3504.
+    let a = auto(&ms02(), 8.0, 0.0, "local", 0.0).unwrap();
+    assert_eq!((a.gib, a.vram_gib), (71.8, 31.8));
+    // A reserve larger than a card leaves that card at zero, it never eats the RAM share.
+    let a = auto(&ms02(), 8.0, 100.0, "local", 0.0).unwrap();
+    assert_eq!((a.gib, a.vram_gib), (40.0, 0.0));
+    // A card whose size could not be read adds nothing (never a guess).
+    let mut host = ms02();
+    host.gpus = Some(vec![gpu("card0", 16303.0), gpu("card1", f64::NAN)]);
+    assert_eq!(figure(&host).unwrap().vram_gib, 14.9);
 }

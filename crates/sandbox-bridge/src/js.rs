@@ -31,43 +31,11 @@ pub fn truthy(v: &Value<'_>) -> bool {
     }
 }
 
-/// `Number.prototype.toString()` (radix 10), ECMAScript Number::toString.
+/// `Number.prototype.toString()` (radix 10), ECMAScript Number::toString. `ryu-js` picks the
+/// same shortest digits as V8, including on a tie, where Rust's own formatter differs
+/// (sbstndalton/noevia#2343).
 pub fn number_to_string(x: f64) -> String {
-    if x.is_nan() {
-        return "NaN".to_owned();
-    }
-    if x == 0.0 {
-        return "0".to_owned();
-    }
-    if x.is_infinite() {
-        return if x < 0.0 { "-Infinity" } else { "Infinity" }.to_owned();
-    }
-    let sign = if x < 0.0 { "-" } else { "" };
-    // Shortest round-trip digits, as `d.ddde±N`.
-    let sci = format!("{:e}", x.abs());
-    let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
-    let digits: String = mant.chars().filter(|c| *c != '.').collect();
-    let e: i64 = exp.parse().unwrap_or(0);
-    let k = digits.len() as i64;
-    let n = e + 1;
-    let body = if k <= n && n <= 21 {
-        format!("{digits}{}", "0".repeat((n - k) as usize))
-    } else if 0 < n && n <= 21 {
-        let (a, b) = digits.split_at(n as usize);
-        format!("{a}.{b}")
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat((-n) as usize))
-    } else {
-        let es = if n > 0 { '+' } else { '-' };
-        let ea = (n - 1).abs();
-        if k == 1 {
-            format!("{digits}e{es}{ea}")
-        } else {
-            let (a, b) = digits.split_at(1);
-            format!("{a}.{b}e{es}{ea}")
-        }
-    };
-    format!("{sign}{body}")
+    ryu_js::Buffer::new().format(x).to_owned()
 }
 
 /// `String(value)` for a JSON value, as UTF-16 code units.
