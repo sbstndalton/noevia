@@ -274,6 +274,7 @@ async fn a_live_task_token_only_two_paths_only_the_model_forced_and_nothing_afte
             body: format!(
                 r#"{{"stream":true,"model":"{MODEL}","messages":[{{"role":"user","content":"QA-SYNTH"}}]}}"#
             ),
+            local: None,
         },
         "the machine's model in place; no token or credentials are part of a forward"
     );
@@ -1052,4 +1053,170 @@ async fn the_target_function_runs_off_the_async_tasks() {
     assert_ne!(*seen.lock().unwrap(), Some(std::thread::current().id()));
     assert!(ticks.load(std::sync::atomic::Ordering::SeqCst) > 0);
     lease.close();
+}
+
+// ── the engine on this machine (noevia#2122) ──
+
+const ENGINE: &str = "http://qa-router.invalid:8080/v1";
+const ENGINE_KEY: &str = "qa-synthetic-router-key";
+
+fn local(r: &Rig, key: Option<&str>) -> code_engine_relay::Opened {
+    r.relay
+        .open_local("qa-owner", "local-1", Some(ENGINE), Some(MODEL), key, None)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_local_lease_relays_chat_only_and_never_a_management_route() {
+    let r = rig();
+    // The role registry plays no part: this machine's lease holds with no machine at all.
+    *r.where_.lock().unwrap() = None;
+    let lease = local(&r, Some(ENGINE_KEY));
+    let token = lease.token.clone();
+    assert_eq!(lease.base_url, "http://egress:8095/v1");
+    assert_eq!(lease.model, MODEL);
+    let body = r#"{"model":"synthetic-other"}"#;
+    for (method, path) in [
+        ("POST", "/models/load"),
+        ("POST", "/v1/models/load"),
+        ("POST", "/models/unload"),
+        ("POST", "/v1/models/unload"),
+        ("DELETE", "/models"),
+        ("DELETE", "/v1/models"),
+        ("DELETE", "/models/synthetic-other"),
+        ("GET", "/models?reload=1&x=/load"),
+        ("POST", "/models"),
+        ("GET", "/props"),
+        ("POST", "/props"),
+        ("GET", "/slots"),
+        ("POST", "/slots/0?action=erase"),
+        ("GET", "/metrics"),
+        ("POST", "/lora-adapters"),
+        ("POST", "/chat/completions/../models/unload"),
+        ("POST", "//chat/completions"),
+        ("POST", "/v1/chat/completions/"),
+    ] {
+        let reply = r.relay.handle(req(method, path, Some(&token), body)).await;
+        // `GET /models?...` is the relay's own one-model list: answered here, never forwarded.
+        if method == "GET" && path.starts_with("/models") {
+            assert_eq!(json(reply).0, 200, "{method} {path}");
+        } else {
+            assert_eq!(
+                json(reply),
+                error(404, "Only chat completions are relayed.", None),
+                "{method} {path}"
+            );
+        }
+        assert_eq!(
+            json(r.relay.handle(req(method, path, None, body)).await),
+            error(401, "No running Code task holds this token.", None),
+            "no token: {method} {path}"
+        );
+    }
+    assert!(
+        r.fake.sent.lock().unwrap().is_empty(),
+        "nothing reached the engine"
+    );
+    assert_eq!(r.fake.turns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_local_completion_carries_the_key_and_the_lease_s_model_only() {
+    let r = rig();
+    for (key, sent_key) in [
+        (Some(ENGINE_KEY), Some(ENGINE_KEY)),
+        (None, None),
+        (Some(""), None),
+    ] {
+        let lease = local(&r, key);
+        // Two `model` members, one of them escaped: whichever the harness meant, the lease's is sent.
+        let body = r#"{"model":"synthetic-a","messages":[],"\u006dodel":"synthetic-b"}"#;
+        let Reply::Stream(s) = r
+            .relay
+            .handle(req(
+                "POST",
+                "/v1/chat/completions?model=synthetic-c&autoload=true",
+                Some(&lease.token),
+                body,
+            ))
+            .await
+        else {
+            panic!("not relayed");
+        };
+        drop(s);
+        let sent = r.fake.sent.lock().unwrap().pop().unwrap();
+        assert_eq!(sent.url, format!("{ENGINE}/chat/completions"), "no query");
+        assert_eq!(sent.body, format!(r#"{{"model":"{MODEL}","messages":[]}}"#));
+        let local = sent.local.clone().expect("a local forward");
+        assert_eq!(local.key.as_ref().map(|k| k.expose()), sent_key);
+        let printed = format!("{sent:?}");
+        assert!(!printed.contains(ENGINE_KEY), "{printed}");
+        assert!(!sent.body.contains(&lease.token));
+        lease.close();
+        assert_eq!(
+            json(
+                r.relay
+                    .handle(req("GET", "/v1/models", Some(&lease.token), ""))
+                    .await
+            )
+            .0,
+            401,
+            "the token dies with the run"
+        );
+    }
+    for e in events(&r) {
+        assert!(!e.contains(ENGINE_KEY), "{e}");
+    }
+}
+
+#[tokio::test]
+async fn an_unanswering_local_engine_is_named_without_its_address() {
+    let r = rig();
+    let lease = local(&r, Some(ENGINE_KEY));
+    r.fake.refuse_connect.store(true, Ordering::SeqCst);
+    assert_eq!(
+        json(
+            r.relay
+                .handle(req("POST", CHAT, Some(&lease.token), "{}"))
+                .await
+        ),
+        error(
+            502,
+            code_engine_relay::LOCAL_UNREACHABLE,
+            Some("engineUnreachable")
+        )
+    );
+}
+
+#[test]
+fn a_local_lease_is_refused_without_a_relay_a_model_or_an_address() {
+    let r = rig();
+    let open = |engine, model| {
+        r.relay
+            .open_local("qa-owner", "local-2", engine, model, Some(ENGINE_KEY), None)
+            .map(|_| ())
+            .map_err(|e| e.code)
+    };
+    assert_eq!(
+        open(Some(ENGINE), None),
+        Err("localRelayNoModel".to_string())
+    );
+    assert_eq!(
+        open(Some(ENGINE), Some("")),
+        Err("localRelayNoModel".to_string())
+    );
+    assert_eq!(
+        open(None, Some(MODEL)),
+        Err("localRelayNoEngine".to_string())
+    );
+    assert_eq!(
+        open(Some("llama:8080"), Some(MODEL)),
+        Err("localRelayNoEngine".to_string())
+    );
+    r.relay.disable();
+    assert_eq!(
+        open(Some(ENGINE), Some(MODEL)),
+        Err("localRelayOff".to_string())
+    );
+    assert_eq!(r.relay.active(), 0);
 }

@@ -331,6 +331,8 @@ pub struct Runner {
     database: PathBuf,
     clock: Clock,
     http: reqwest::Client,
+    /// noevia#2122: the client carrying the router's key, once one is set.
+    keyed: std::sync::OnceLock<reqwest::Client>,
     spawn: Spawner,
     observe: Observer,
     #[cfg(feature = "native-bench-observe")]
@@ -378,6 +380,7 @@ impl Runner {
             database: data.join("model_loader.db"),
             clock,
             http,
+            keyed: std::sync::OnceLock::new(),
             spawn,
             observe,
             #[cfg(feature = "native-bench-observe")]
@@ -385,6 +388,27 @@ impl Runner {
             resolve,
             sweeps,
         }))
+    }
+
+    /// noevia#2122: send the router's key on every call to a backend. Set at startup; unset: the
+    /// client built with the runner.
+    pub fn set_router_key(&self, key: &crate::router_key::RouterKey) -> Result<(), &'static str> {
+        if !key.is_set() {
+            return Ok(());
+        }
+        let client = key
+            .apply(reqwest::Client::builder())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .build()
+            .map_err(|_| "benchmark client could not be built")?;
+        self.keyed
+            .set(client)
+            .map_err(|_| "benchmark router key already installed")
+    }
+
+    fn http(&self) -> &reqwest::Client {
+        self.keyed.get().unwrap_or(&self.http)
     }
 
     /// Installed at startup, before requests or the child start. No child fallback after installation.
@@ -620,7 +644,7 @@ impl Runner {
             let database = self.database.clone();
             let a = alias.clone();
             let variant_id = blocking(move || add_variant(&database, run_id, &a)).await?;
-            let was_loaded = loaded_aliases(&self.http, base_url)
+            let was_loaded = loaded_aliases(self.http(), base_url)
                 .await?
                 .iter()
                 .any(|l| l == alias);
@@ -646,7 +670,7 @@ impl Runner {
                     self.with(|s| s.current = current);
                     let t_req = (self.clock.time)();
                     let m = measure(
-                        &self.http,
+                        self.http(),
                         &self.clock,
                         base_url,
                         alias,

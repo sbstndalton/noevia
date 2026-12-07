@@ -527,3 +527,64 @@ async fn cancel_while_starting_is_kept() {
     assert_eq!(runner.snapshot().status, "cancelled");
     assert_eq!(run_rows(dir.path())[0].0, "cancelled");
 }
+
+/// noevia#2122: against a router that wants a key, a benchmark run's calls (the loaded list and the
+/// completion) carry it once set, and carry nothing when it is not.
+#[tokio::test]
+async fn a_run_sends_the_router_key_only_when_one_is_set() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for key in [Some("qa-synthetic-router-key"), None] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+        let record = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 65536];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let line = head.lines().next().unwrap_or("").to_owned();
+                let keyed = head.contains("authorization: bearer qa-synthetic-router-key");
+                record.lock().unwrap().push((line, keyed));
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 401 X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                    )
+                    .await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (runner, held) = held_runner(
+            dir.path(),
+            Arc::new(move |_backend: String| {
+                Box::pin(async move { Ok(format!("http://127.0.0.1:{port}")) })
+            }),
+        );
+        let configured = noevia_model_manager::router_key::RouterKey::from_lookup(|k| {
+            (k == "ROUTER_API_KEY")
+                .then(|| key.map(str::to_owned))
+                .flatten()
+        })
+        .unwrap();
+        runner.set_router_key(&configured).unwrap();
+        assert_eq!(runner.start(suite_request()).await, Ok(Ok(())));
+        loop {
+            let task = held.lock().unwrap().pop();
+            match task {
+                Some(t) => t.await,
+                None => break,
+            }
+        }
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            seen.iter()
+                .any(|(l, _)| l.starts_with("post /v1/chat/completions")),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|(l, _)| l.starts_with("get /v1/models")),
+            "{seen:?}"
+        );
+        assert!(seen.iter().all(|(_, k)| *k == key.is_some()), "{seen:?}");
+    }
+}

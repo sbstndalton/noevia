@@ -44,6 +44,18 @@ pub const SWITCH: &str = "NOEVIA_RUST_ENGINE_FACTS";
 pub struct Settings {
     pub deployment: Option<Deployment>,
     pub env: CodeEnv,
+    /// Every value this process may present to the model engine as its key (noevia#2122).
+    pub engine_keys: EngineKeys,
+}
+
+/// The engine's keys as configured: never printed.
+#[derive(Clone, Default)]
+pub struct EngineKeys(Vec<String>);
+
+impl std::fmt::Debug for EngineKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "EngineKeys({} redacted)", self.0.len())
+    }
 }
 
 impl Settings {
@@ -51,7 +63,23 @@ impl Settings {
         Settings {
             deployment: Some(Deployment::from_lookup(get)),
             env: CodeEnv::from_lookup(get),
+            engine_keys: EngineKeys(
+                [
+                    "INFERENCE_API_KEY",
+                    "LEMONADE_API_KEY",
+                    "MODEL_MANAGER_API_KEY",
+                ]
+                .into_iter()
+                .filter_map(get)
+                .filter(|k| !k.is_empty())
+                .collect(),
+            ),
         }
+    }
+
+    /// Whether `key` is one of the engine's own keys. The sandbox must never be handed one (noevia#2122).
+    pub fn is_engine_key(&self, key: &str) -> bool {
+        self.engine_keys.0.iter().any(|k| k == key)
     }
 
     /// The default provider's key, for the Planner's leak guard (Node's Planner gives it the default

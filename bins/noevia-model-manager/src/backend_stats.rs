@@ -1618,6 +1618,22 @@ impl BackendStats {
         })
     }
 
+    /// noevia#2122: send the router's key on the loaded-model probe. Unset: nothing changes.
+    pub fn with_router_key(
+        mut self,
+        key: &crate::router_key::RouterKey,
+    ) -> Result<Self, reqwest::Error> {
+        if key.is_set() {
+            self.probe = key
+                .apply(reqwest::Client::builder())
+                .connect_timeout(Duration::from_secs(2))
+                .read_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(10))
+                .build()?;
+        }
+        Ok(self)
+    }
+
     /// The child's `_restart_errors` as this side keeps it (set or cleared by the native restart).
     pub fn set_restart_error(&self, name: &str, error: Option<&str>) {
         let mut st = lock(&self.state);
