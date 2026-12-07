@@ -198,18 +198,19 @@ pub async fn serve(
             reader.refresh_auto().await;
         }
         let auto_figure = auto_reader.as_ref().and_then(|reader| reader.auto_figure());
-        let auto_put = auto_reader
+        let enforcing = auto_reader
             .as_ref()
-            .filter(|reader| reader.auto_switch() == model_writes::budget_auto::Switch::On)
-            .and_then(|_| {
-                budget::put_auto(
-                    admin,
-                    within,
-                    default,
-                    host,
-                    auto_figure.as_ref().map(|a| a.gib),
-                )
-            });
+            .filter(|reader| reader.auto_switch() == model_writes::budget_auto::Switch::On);
+        // The number the Automatic row carries: Auto's figure. When the engine machine cannot be
+        // read, the figure enforced now, so choosing Automatic never raises the budget blindly
+        // (noevia#3504).
+        let carried = match (admin, &auto_figure, enforcing) {
+            (_, Some(a), _) => Some(a.gib),
+            (true, None, Some(reader)) => reader.budget_gib().await,
+            _ => None,
+        };
+        let auto_put =
+            enforcing.and_then(|_| budget::put_auto(admin, within, default, host, carried));
         let Some(put) = auto_put.or_else(|| budget::put(admin, within, default, host)) else {
             if native_budget {
                 return answer(

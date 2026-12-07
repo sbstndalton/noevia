@@ -155,6 +155,8 @@ pub struct Reader {
     auto_switch: Switch,
     /// `INFERENCE_SYSTEM_RESERVE_GIB`.
     reserve_gib: f64,
+    /// `INFERENCE_GPU_RESERVE_GIB` (per GPU).
+    gpu_reserve_gib: f64,
     /// The engine machine's facts (the model manager); `None`: Auto cannot be computed.
     host: Option<Box<dyn HostFacts>>,
     auto: Mutex<AutoState>,
@@ -279,6 +281,7 @@ impl Reader {
             shadow: Mutex::new(None),
             auto_switch: Switch::Off,
             reserve_gib: budget_auto::DEFAULT_RESERVE_GIB,
+            gpu_reserve_gib: budget_auto::DEFAULT_GPU_RESERVE_GIB,
             host: None,
             auto: Mutex::new(AutoState::default()),
             auto_flight: tokio::sync::Mutex::new(()),
@@ -448,6 +451,12 @@ impl Reader {
         self
     }
 
+    /// `INFERENCE_GPU_RESERVE_GIB` (per GPU).
+    pub fn with_gpu_reserve(mut self, gib: f64) -> Reader {
+        self.gpu_reserve_gib = gib;
+        self
+    }
+
     /// The Auto switch.
     pub fn auto_switch(&self) -> Switch {
         self.auto_switch
@@ -486,7 +495,9 @@ impl Reader {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |d| d.as_millis() as f64);
-        let figure = facts.and_then(|h| budget_auto::auto(&h, self.reserve_gib, "local", now_ms));
+        let figure = facts.and_then(|h| {
+            budget_auto::auto(&h, self.reserve_gib, self.gpu_reserve_gib, "local", now_ms)
+        });
         if let Ok(mut state) = self.auto.lock() {
             state.asked = Some((Instant::now(), figure.is_some()));
             if let Some(f) = figure {
@@ -812,6 +823,9 @@ pub fn build_source(
         ))
         .with_ram_check(ram_check)
         .with_max_resident(max_resident)
+        .with_gpu_reserve(budget_auto::gpu_reserve_gib(
+            get("INFERENCE_GPU_RESERVE_GIB").as_deref(),
+        ))
         .with_auto(
             auto,
             budget_auto::reserve_gib(get("INFERENCE_SYSTEM_RESERVE_GIB").as_deref()),
@@ -1172,7 +1186,7 @@ mod tests {
         assert!(matches!(json.get("source"), JValue::Str(s) if s == "deployment"));
         assert!(matches!(json.get("mode"), JValue::Str(s) if s == "deployment"));
         // Exposed: what Auto would be.
-        assert_eq!(json.get("auto").get("gib").as_num(), Some(71.8));
+        assert_eq!(json.get("auto").get("gib").as_num(), Some(69.8));
         assert!(matches!(json.get("aboveMachine"), JValue::Bool(false)));
         assert_eq!(futures_block(r.budget_gib()), Some(16.0));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
@@ -1180,21 +1194,21 @@ mod tests {
         futures_block(r.get_json_async());
         assert_eq!(
             logs.lock().unwrap().as_slice(),
-            ["[inference-budget] auto=71.8 effective=16 mode=deployment switch=shadow"]
+            ["[inference-budget] auto=69.8 effective=16 mode=deployment switch=shadow"]
         );
     }
 
     #[test]
-    fn auto_on_enforces_71_8_and_an_admin_number_wins() {
+    fn auto_on_enforces_69_8_and_an_admin_number_wins() {
         let (r, _asked, logs, _dir) = auto_reader(Switch::On, Stored::Missing, vec![Some(ms02())]);
         let json = futures_block(r.get_json_async()).unwrap();
-        assert_eq!(num(&json, "budgetGib"), Some(71.8));
+        assert_eq!(num(&json, "budgetGib"), Some(69.8));
         assert!(matches!(json.get("mode"), JValue::Str(s) if s == "auto"));
         assert!(matches!(json.get("source"), JValue::Str(s) if s == "deployment"));
-        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+        assert_eq!(futures_block(r.budget_gib()), Some(69.8));
         assert_eq!(
             logs.lock().unwrap().as_slice(),
-            ["[inference-budget] auto=71.8 effective=71.8 mode=auto switch=on"]
+            ["[inference-budget] auto=69.8 effective=69.8 mode=auto switch=on"]
         );
         // An administrator's number wins, below or above the machine.
         for (n, above) in [(24.0, false), (120.0, true)] {
@@ -1208,7 +1222,7 @@ mod tests {
             assert!(matches!(json.get("source"), JValue::Str(s) if s == "admin"));
             assert!(matches!(json.get("mode"), JValue::Str(s) if s == "admin"));
             assert!(matches!(json.get("aboveMachine"), JValue::Bool(b) if *b == above));
-            assert_eq!(json.get("auto").get("gib").as_num(), Some(71.8));
+            assert_eq!(json.get("auto").get("gib").as_num(), Some(69.8));
         }
         // An Automatic row hands it back to Auto (the row's number is the last good figure).
         let (r, _a, _l, _d) = auto_reader(
@@ -1216,7 +1230,7 @@ mod tests {
             text(r#"{"mode":"auto","budgetGib":60}"#),
             vec![Some(ms02())],
         );
-        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+        assert_eq!(futures_block(r.budget_gib()), Some(69.8));
     }
 
     #[test]
@@ -1233,9 +1247,9 @@ mod tests {
         assert_eq!(futures_block(r.budget_gib()), Some(60.0));
         // Read once, then unreadable: the last good Auto stands.
         let (r, asked, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(ms02()), None]);
-        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+        assert_eq!(futures_block(r.budget_gib()), Some(69.8));
         r.auto.lock().unwrap().asked = None;
-        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+        assert_eq!(futures_block(r.budget_gib()), Some(69.8));
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         // A host without GPU facts is unreadable for Auto.
         let mut host = ms02();
@@ -1262,7 +1276,7 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
-    /// MS02 with no engine limit: the other services' memory moves the figure (74.8 at 10.5 GiB).
+    /// MS02 with no engine limit: the other services' memory moves the figure (72.8 at 10.5 GiB).
     fn drifting(others_gib: f64) -> EngineHost {
         let mut host = ms02();
         host.engine_limit_gib = None;
@@ -1283,17 +1297,17 @@ mod tests {
             Some(drifting(11.5)),
         ];
         let (r, _a, logs, _d) = auto_reader(Switch::On, Stored::Missing, answers);
-        assert_eq!(futures_block(r.budget_gib()), Some(74.8));
-        // 74.7 and 74.4 are inside the 0.5 GiB step: the same figure, so no fence is cleared.
+        assert_eq!(futures_block(r.budget_gib()), Some(72.8));
+        // 72.7 and 72.4 are inside the 0.5 GiB step: the same figure, so no fence is cleared.
         for _ in 0..2 {
             expire(&r);
-            assert_eq!(futures_block(r.budget_gib()), Some(74.8));
+            assert_eq!(futures_block(r.budget_gib()), Some(72.8));
         }
         assert_eq!(logs.lock().unwrap().len(), 1, "{:?}", logs.lock().unwrap());
         // A move of a full step is a change (and compares against the published figure, not the
         // last measured one, so slow drift cannot creep past the step unseen).
         expire(&r);
-        assert_eq!(futures_block(r.budget_gib()), Some(73.8));
+        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
         assert_eq!(logs.lock().unwrap().len(), 2);
     }
 
@@ -1312,28 +1326,28 @@ mod tests {
         // The last good Automatic row's number is what a read that fails keeps.
         let (r, _a, _l, _d) = auto_reader(
             Switch::On,
-            text(r#"{"mode":"auto","budgetGib":71.8}"#),
+            text(r#"{"mode":"auto","budgetGib":69.8}"#),
             vec![Some(host)],
         );
-        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+        assert_eq!(futures_block(r.budget_gib()), Some(69.8));
     }
 
     #[test]
     fn switching_from_on_to_off_with_an_automatic_row_reads_its_number_as_today_would() {
-        // The row an administrator's "Automatic" saved: `{"mode":"auto","budgetGib":71.8}`.
-        let row = r#"{"mode":"auto","budgetGib":71.8}"#;
+        // The row an administrator's "Automatic" saved: `{"mode":"auto","budgetGib":69.8}`.
+        let row = r#"{"mode":"auto","budgetGib":69.8}"#;
         let (r, asked, _l, _d) = auto_reader(Switch::Off, text(row), vec![Some(ms02())]);
         let json = futures_block(r.get_json_async()).unwrap();
         // Off is today's bytes: the row's number is a saved number (the APPLY rollback restores
         // the row that was there before Automatic was chosen).
-        assert_eq!(num(&json, "budgetGib"), Some(71.8));
+        assert_eq!(num(&json, "budgetGib"), Some(69.8));
         assert!(matches!(json.get("source"), JValue::Str(s) if s == "admin"));
         assert!(matches!(json.get("mode"), JValue::Undefined));
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         // Shadow reads it the same way and shows Auto beside it.
         let (r, _a, _l, _d) = auto_reader(Switch::Shadow, text(row), vec![Some(ms02())]);
         let json = futures_block(r.get_json_async()).unwrap();
-        assert_eq!(num(&json, "budgetGib"), Some(71.8));
+        assert_eq!(num(&json, "budgetGib"), Some(69.8));
         assert!(matches!(json.get("mode"), JValue::Str(s) if s == "admin"));
     }
 
@@ -1361,7 +1375,7 @@ mod tests {
                 all.push(tokio::spawn(async move { r.budget_gib().await }));
             }
             for one in all {
-                assert_eq!(one.await.unwrap(), Some(71.8));
+                assert_eq!(one.await.unwrap(), Some(69.8));
             }
         });
         assert_eq!(reads.load(Ordering::SeqCst), 1);
@@ -1502,14 +1516,14 @@ mod tests {
 
     #[test]
     fn an_automatic_row_follows_auto_by_a_step_when_enforcing() {
-        // The row says 60 (an old Auto figure); Auto is 71.8: the row is rewritten with 71.8.
+        // The row says 60 (an old Auto figure); Auto is 69.8: the row is rewritten with 69.8.
         let auto_row = r#"{"mode":"auto","budgetGib":60}"#;
-        assert_eq!(rows_written(Switch::On, text(auto_row)), [71.8]);
+        assert_eq!(rows_written(Switch::On, text(auto_row)), [69.8]);
         // Within a step (0.5 GiB) of Auto: no write, so no churn.
-        assert!(rows_written(Switch::On, text(r#"{"mode":"auto","budgetGib":71.5}"#)).is_empty());
+        assert!(rows_written(Switch::On, text(r#"{"mode":"auto","budgetGib":69.5}"#)).is_empty());
         assert_eq!(
-            rows_written(Switch::On, text(r#"{"mode":"auto","budgetGib":71.2}"#)),
-            [71.8]
+            rows_written(Switch::On, text(r#"{"mode":"auto","budgetGib":69.2}"#)),
+            [69.8]
         );
         // An admin number is the admin's: never rewritten.
         assert!(rows_written(Switch::On, text(r#"{"budgetGib":60}"#)).is_empty());
@@ -1721,7 +1735,7 @@ mod tests {
         // The sink is told which row it may replace: exactly the text that was read.
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            [(auto_row.to_owned(), 71.8)]
+            [(auto_row.to_owned(), 69.8)]
         );
     }
 
