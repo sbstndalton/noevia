@@ -137,8 +137,12 @@ re-index has not started). A diary with nothing to search, and a search with no 
 ## Importing external files (noevia#2978)
 
 `POST /api/external-sources/import` skips a file whose text that date already holds exactly, saved or still waiting
-in the journal (`imported: false, duplicate: true`). Only line endings are ignored in the comparison. Changed text is
-added as a new entry; no existing entry is overwritten. If the diary cannot be read, nothing is imported.
+in the journal (`imported: false, duplicate: true`). Only line endings are ignored in the comparison.
+
+When the date holds other content (another entry, hand-written text or the day's editor file), the file is still
+added as a new entry and both are kept: no existing entry is changed. The new entry's header ends with
+`(differs from another entry on this date)`, and the reply says `differs: true` with `differs_from`, the ids of the
+other entries (empty when the other text has no entry id). If the diary cannot be read, nothing is imported.
 
 ## Retrieval trace (test harness only)
 

@@ -19,7 +19,7 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 DAY_HEADER_RE = re.compile(r"^## (?:(?P<dow>[A-Za-z]+), )?(?P<month>[A-Za-z]+) (?P<day>\d{1,2}), (?P<year>\d{4})\s*$")
 SUB_HEADER_RE = re.compile(r"^### (?P<rest>.+?)\s*$")
@@ -325,14 +325,20 @@ def replace_exchange_text(text: str, xid: str, new_me: str, new_claude: str) -> 
     return "\n".join(out)
 
 
-def find_exchange(text: Optional[str], day: date, me: str, claude: str = "") -> Optional[str]:
-    """The xid of an entry under ``day`` whose saved text is exactly ``me``/``claude``, else None.
+def compare_day(
+    text: Optional[str], day: date, me: str, claude: str = "", whole: bool = False,
+) -> Tuple[Optional[str], bool, List[str]]:
+    """What ``text`` already holds for ``day``, compared with ``me``/``claude`` (noevia#2978).
 
-    Used to skip a repeat import (noevia#2978). Only line endings are normalised: any other
-    difference counts as different content.
+    Returns (the xid of an entry saved with exactly this text, whether the day holds anything
+    else, the xids of those other entries). ``whole`` is for a document that belongs to one day:
+    text above any day header counts too. Only line endings are normalised.
     """
     def unix(value: str) -> str:
         return value.replace("\r\n", "\n").replace("\r", "\n")
+
+    def written(lines: List[str]) -> bool:  # anything but blank lines and headings
+        return any(line.strip() and not _HEADING_LINE_RE.match(line) for line in lines)
 
     probe = "00000000"
     block = exchange_text(render_exchange(unix(me), unix(claude), probe), probe)
@@ -340,21 +346,32 @@ def find_exchange(text: Optional[str], day: date, me: str, claude: str = "") -> 
     if not claude.strip():  # an edit writes an entry with no reply without the Assistant label
         wanted.add(block[: block.rfind("**Assistant:**")].strip())
     header = canonical_day_header(day)
+    found: Optional[str] = None
+    differs = False
+    others: List[str] = []
     section: List[str] = []
-    inside = False
+    inside = whole
     for line in unix(text or "").split("\n"):
-        if line.startswith("## "):
+        if DAY_HEADER_RE.match(line):
+            differs = differs or written(section)
             inside, section = line.rstrip() == header, []
             continue
         if not inside:
             continue
         section.append(line)
         marker = MARKER_RE.search(line)
-        if marker:
-            if exchange_text("\n".join(section), marker["xid"]) in wanted:
-                return marker["xid"]
-            section = []
-    return None
+        if not marker:
+            continue
+        xid = marker["xid"]
+        starts = [i for i, l in enumerate(section) if l.startswith("**Me:**")]
+        differs = differs or written(section[: starts[-1] if starts else 0])
+        if exchange_text("\n".join(section), xid) in wanted:
+            found = found or xid
+        else:
+            differs = True
+            others.append(xid)
+        section = []
+    return found, differs or written(section), others
 
 
 # ---------------- markers ----------------

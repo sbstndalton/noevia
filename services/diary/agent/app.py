@@ -1581,7 +1581,7 @@ def api_external_sources_import(body: ImportRequest, request: Request) -> JSONRe
     file_date, _method = infer_date(target)
     day = file_date or datetime.now().date()
     try:
-        xid, duplicate, queued = st.store.import_exchange(
+        xid, duplicate, queued, differs_from = st.store.import_exchange(
             day=day,
             sub_header=f"Imported: {target.name}",
             me_text=text,
@@ -1603,6 +1603,7 @@ def api_external_sources_import(body: ImportRequest, request: Request) -> JSONRe
         "date_source": _method if file_date else "today",
         **({"duplicate": True} if duplicate else {}),
         **({"queued": True} if queued else {}),
+        **({"differs": True, "differs_from": differs_from} if differs_from is not None else {}),
     })
 
 
