@@ -756,3 +756,55 @@ mod historical_backend_stats {
         assert!(ticks >= 140 && gets >= 12, "{ticks} {gets}");
     }
 }
+
+/// noevia#2122: the sampler's loaded-model probe carries the router's key once set, else nothing.
+#[tokio::test]
+async fn the_samplers_probe_sends_the_router_key_only_when_one_is_set() {
+    for key in [Some("qa-synthetic-router-key"), None] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = socket.read(&mut buf).await.unwrap();
+            let body = r#"{"data":[]}"#;
+            let out = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(out.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase()
+        });
+        let configured = crate::router_key::RouterKey::from_lookup(|k| {
+            (k == "ROUTER_API_KEY")
+                .then(|| key.map(str::to_owned))
+                .flatten()
+        })
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let stats = BackendStats::new(
+            Config {
+                configured: Vec::new(),
+                gpu_vram: Vec::new(),
+                default_port: Some(8080),
+                drm_root: dir.path().join("drm"),
+                meminfo: dir.path().join("meminfo"),
+                ram_reserve_gb: None,
+            },
+            Arc::new(crate::docker::UnixDocker {
+                socket: dir.path().join("absent.sock"),
+            }),
+        )
+        .unwrap()
+        .with_router_key(&configured)
+        .unwrap();
+        let _ = crate::backends::probe(&stats.probe, "127.0.0.1", u32::from(port)).await;
+        let head = seen.await.unwrap();
+        assert_eq!(
+            head.contains("authorization: bearer qa-synthetic-router-key"),
+            key.is_some(),
+            "{head}"
+        );
+        assert_eq!(head.contains("authorization:"), key.is_some(), "{head}");
+    }
+}
