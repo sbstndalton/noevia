@@ -87,7 +87,7 @@ fn name_words(name: &str) -> Vec<String> {
         }
         let prev = i
             .checked_sub(1)
-            .map(|j| chars[j])
+            .and_then(|j| chars.get(j).copied())
             .filter(char::is_ascii_alphanumeric);
         let next = chars.get(i + 1).copied();
         let edge = c.is_ascii_uppercase()
@@ -111,7 +111,7 @@ fn name_words(name: &str) -> Vec<String> {
 fn word_run(words: &[String], entry: &str) -> bool {
     (0..words.len()).any(|start| {
         let mut joined = String::new();
-        for w in &words[start..] {
+        for w in words.iter().skip(start) {
             joined.push_str(w);
             if joined == entry {
                 return true;
