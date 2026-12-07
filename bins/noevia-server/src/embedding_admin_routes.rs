@@ -640,8 +640,10 @@ impl Host for Front {
         }
         let mut deferred = std::mem::take(&mut self.deferred);
         let store = &self.store;
+        // An administrator action of this front, which owns these routes: no worker ownership
+        // proof applies, so the control carries none.
         deferred.run(
-            |index, target| store.drop_slot(index, target),
+            |index, target| store.drop_slot(index, target, &embedding_worker::Control::default()),
             || self.send_kick(),
         );
     }

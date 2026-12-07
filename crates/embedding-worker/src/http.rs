@@ -48,6 +48,13 @@ pub struct Http {
     loader_token: Option<Zeroizing<String>>,
     inference: Url,
     inference_token: Option<Zeroizing<String>>,
+    /// The one batch waiting to be published again (noevia#2363), shared by every clone.
+    kept: Arc<std::sync::Mutex<Option<Kept>>>,
+}
+struct Kept {
+    target: Target,
+    input: Vec<Vec<u16>>,
+    vectors: Vec<Vec<f32>>,
 }
 fn err() -> String {
     "embedding HTTP unavailable".into()
@@ -136,6 +143,7 @@ impl Http {
             loader_token: loader_token.map(Zeroizing::new),
             inference: url(inference)?,
             inference_token: inference_token.map(Zeroizing::new),
+            kept: Default::default(),
         })
     }
     pub fn loader_configured(&self) -> bool {
@@ -700,6 +708,26 @@ impl Loader for Http {
     }
 }
 impl Embed for Http {
+    fn keep(&self, target: &Target, input: &[Vec<u16>], vectors: Vec<Vec<f32>>) {
+        if let Ok(mut kept) = self.kept.lock() {
+            *kept = Some(Kept {
+                target: target.clone(),
+                input: input.to_vec(),
+                vectors,
+            });
+        }
+    }
+    fn take_kept(&self, target: &Target, input: &[Vec<u16>]) -> Option<Vec<Vec<f32>>> {
+        let mut kept = self.kept.lock().ok()?;
+        if kept
+            .as_ref()
+            .is_some_and(|k| k.target == *target && k.input == input)
+        {
+            kept.take().map(|k| k.vectors)
+        } else {
+            None
+        }
+    }
     fn authorize<'a>(&'a self, control: &'a Control) -> Task<'a, Result<(), String>> {
         Box::pin(async move {
             if control.stopped() || control.suspended() {

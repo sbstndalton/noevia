@@ -418,6 +418,39 @@ pub fn router(app: &Arc<App>, service: Arc<server_dav::DavService<NativeBackend>
         },
     )
 }
+/// The public address now: the administrator's setting, then PUBLIC_ORIGIN, then setup's.
+fn public_address(app: &App, store: &Store) -> Result<String, String> {
+    let configured = app
+        .config
+        .account
+        .as_ref()
+        .map(|s| s.public_origin.clone())
+        .unwrap_or_default();
+    store
+        .read(|r| {
+            for key in ["public_origin_admin", "public_origin"] {
+                if key == "public_origin" && !configured.is_empty() {
+                    return Ok(configured.clone());
+                }
+                let v = r.row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+                    r.get::<_, String>(0)
+                })?;
+                if let Some(v) = v.filter(|v| !v.is_empty()) {
+                    return Ok(v);
+                }
+            }
+            Ok(configured.clone())
+        })
+        .map_err(|_| "DAV origin unavailable".to_owned())
+}
+/// The DAV origin for the public address `public`, or empty (which refuses every request) when the
+/// environment and that address no longer make a valid endpoint.
+fn origin_for(env: &server_account::DavEnv, public: &str) -> String {
+    match server_account::dav_configuration(env, public) {
+        Ok(server_account::DavConfig::Available { origin, .. }) => origin,
+        _ => String::new(),
+    }
+}
 /// Validated before any listener starts. No configured endpoint means no bind.
 pub async fn start(
     app: &Arc<App>,
@@ -439,34 +472,7 @@ pub async fn start(
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        let public = store
-            .read(|r| {
-                for key in ["public_origin_admin", "public_origin"] {
-                    if key == "public_origin" {
-                        if let Some(value) = a
-                            .config
-                            .account
-                            .as_ref()
-                            .map(|s| s.public_origin.clone())
-                            .filter(|s| !s.is_empty())
-                        {
-                            return Ok(value);
-                        }
-                    }
-                    let v = r.row("SELECT value FROM settings WHERE key=?1", [key], |r| {
-                        r.get::<_, String>(0)
-                    })?;
-                    if let Some(v) = v.filter(|v| !v.is_empty()) {
-                        return Ok(v);
-                    }
-                }
-                Ok(a.config
-                    .account
-                    .as_ref()
-                    .map(|s| s.public_origin.clone())
-                    .unwrap_or_default())
-            })
-            .map_err(|_| "DAV origin unavailable")?;
+        let public = public_address(&a, &store)?;
         Ok((store, writer, public))
     })
     .await
@@ -496,8 +502,33 @@ pub async fn start(
         .data_dir
         .clone()
         .ok_or("DAV data directory unavailable")?;
-    let backend = NativeBackend::new(store, writer, app.config.diary.clone(), data, scope)?;
-    let service = Arc::new(server_dav::DavService::new(Arc::new(backend), config));
+    let backend = NativeBackend::new(
+        Arc::clone(&store),
+        writer,
+        app.config.diary.clone(),
+        data,
+        scope,
+    )?;
+    let mut service = server_dav::DavService::new(Arc::new(backend), config);
+    // A public endpoint without COWORK_DAV_ORIGIN is the public address, which an administrator
+    // can change while this runs (sbstndalton/noevia#2143).
+    if scope == Scope::Public && env.origin.is_none() {
+        let app = Arc::clone(app);
+        service = service.follow_origin(Arc::new(move || {
+            let (app, store, env) = (Arc::clone(&app), Arc::clone(&store), env.clone());
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    public_address(&app, &store)
+                        .ok()
+                        .map(|public| origin_for(&env, &public))
+                })
+                .await
+                .ok()
+                .flatten()
+            })
+        }));
+    }
+    let service = Arc::new(service);
     let listener =
         tokio::net::TcpListener::bind((bind_host(&|k| std::env::var(k).ok()).as_str(), port))
             .await
@@ -525,6 +556,21 @@ pub async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_changed_public_address_gives_the_new_origin_or_none_that_serves() {
+        let env = server_account::DavEnv {
+            port: 8090.0,
+            ui_port: 8021.0,
+            scope: Some("public".into()),
+            origin: None,
+            proxy_token_ok: true,
+            host: None,
+        };
+        assert_eq!(origin_for(&env, "https://two.test/"), "https://two.test");
+        for refused in ["", "http://two.test", "https://two.test/path", "not a url"] {
+            assert_eq!(origin_for(&env, refused), "", "{refused}");
+        }
+    }
     #[tokio::test]
     async fn pending_request_body_expires_without_a_detached_receiver() {
         let body = Body::from_stream(futures_util::stream::pending::<
