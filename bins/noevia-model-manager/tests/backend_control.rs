@@ -663,3 +663,70 @@ async fn backends_and_overview_report_the_samplers_restart_error() {
     assert_eq!(backends, Value::Null);
     assert_eq!(overview, Value::Null);
 }
+
+/// noevia#2138: with a chat holding the engine, neither the restart nor the test prompt touches it.
+#[tokio::test]
+async fn a_held_chat_refuses_restart_and_test() {
+    use noevia_model_manager::engine_gate::{EngineGate, BUSY};
+    let gate = axum::Router::new().route(
+        "/gate/v1/status",
+        axum::routing::get(|| async {
+            axum::Json(serde_json::json!({"scheduler":{"router_up":true,"leases":1,
+                "session_holds":0,"in_flight":{"synthetic":1}}}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, gate).await.unwrap();
+    });
+    let done = Arc::new(tokio::sync::Notify::new());
+    let docker = FakeDocker {
+        spec: Some(BackendSpec {
+            ports: vec![],
+            cmd: vec![],
+            entrypoint: vec![],
+            env: vec![],
+        }),
+        restart_error: None,
+        restart_done: Some(done.clone()),
+    };
+    let mut control = Backends::with_clock(Some(8080), Arc::new(|| 1000.0)).unwrap();
+    control.gate = Some(Arc::new(EngineGate::from_setting(&base).unwrap().unwrap()));
+    let s = state(docker, "", control);
+    for (action, body, expected) in [
+        (
+            "restart",
+            "",
+            serde_json::json!({"ok": false, "message": BUSY}),
+        ),
+        (
+            "test",
+            r#"{"prompt":"synthetic"}"#,
+            serde_json::json!({"ok": false, "err": BUSY}),
+        ),
+    ] {
+        let response = noevia_model_manager::router(s.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/backends/{NAME}/{action}"))
+                    .header("x-model-loader-token", TOKEN)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{action}");
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(answer, expected, "{action}");
+    }
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), done.notified())
+            .await
+            .is_err(),
+        "the backend was not restarted"
+    );
+}

@@ -10,6 +10,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+ryu-js = "=1.0.3"
+
 [dev-dependencies]
 proptest = "1"
 serde_json = "1"

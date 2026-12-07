@@ -116,9 +116,16 @@ impl Host for Stub {
                 .unwrap_or(Ok(Some(Batch::default())))
         })
     }
-    fn drop_slot(&self, index: &Index, t: &Target) -> Result<(), String> {
-        self.drops.lock().unwrap().push((index.clone(), t.clone()));
-        Ok(())
+    fn drop_slot<'a>(
+        &'a self,
+        index: &'a Index,
+        t: &'a Target,
+        _: &'a Control,
+    ) -> Task<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.drops.lock().unwrap().push((index.clone(), t.clone()));
+            Ok(())
+        })
     }
     fn sleep<'a>(&'a self, ms: u64, _: &'a Control) -> Task<'a, ()> {
         Box::pin(async move {
