@@ -1869,6 +1869,7 @@ async fn register_features(f: &Front) {
 /// turn the client stops (`POST /api/chat/stop`) as it leaves. `reset`: once the client has read what came before
 /// it left, it closes its connection by resetting it (TCP RST: `SO_LINGER` 0), so the front's next write fails with a
 /// connection error, not a clean close (noevia-rs#951).
+#[allow(clippy::too_many_arguments)]
 async fn chat(
     f: &Front,
     body: &str,
