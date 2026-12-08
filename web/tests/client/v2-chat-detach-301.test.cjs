@@ -30,7 +30,8 @@ function createWorld() {
   const chatRequests = [];
   const streams = [];
   const conflicts = [];
-  const opts = { stopStatus: 200, stopDelayMs: 0 };
+  const opts = { stopStatus: 200, stopDelayMs: 0, holdAnswer: false, running: true };
+  const runningPosts = [];
 
   const handler = async (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: CHAT, title: 'Detach chat', updatedAt: 100, createdAt: 100 }] };
@@ -75,6 +76,10 @@ function createWorld() {
         if (running) running.stopServerSide();
         return Promise.resolve(json({ stopped: !!running }));
       }
+      if (rel === '/api/chat/running') {
+        runningPosts.push(body);
+        return Promise.resolve(json({ running: opts.running }));
+      }
       if (rel === '/api/diary/local-exchange' || (rel === '/api/chat' && body?.mode !== 'chat')) {
         chatRequests.push({ url: rel, detach: headers.get('x-noevia-detach'), body });
         if (rel === '/api/chat') return Promise.resolve(json({ task: { taskId: 't1', branch: 'task/qa', repository: 'qa/repo' } }));
@@ -82,7 +87,7 @@ function createWorld() {
         return Promise.resolve(new Response(new ReadableStream({ start(c) { c.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'done' })}\n\n`)); c.close(); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } }));
       }
       if (rel !== '/api/chat') return inner(input, init);
-      chatRequests.push({ url: rel, detach: headers.get('x-noevia-detach'), body });
+      chatRequests.push({ url: rel, detach: headers.get('x-noevia-detach'), turn: headers.get('x-noevia-turn'), body });
       const enc = new TextEncoder();
       let ctrl;
       let text = '';
@@ -101,7 +106,7 @@ function createWorld() {
         get text() { return text; },
       };
       streams.push(s);
-      return Promise.resolve(new Response(new ReadableStream({
+      const response = new Response(new ReadableStream({
         start(controller) {
           ctrl = controller;
           init.signal?.addEventListener('abort', () => {
@@ -110,12 +115,17 @@ function createWorld() {
             try { controller.error(Object.assign(new Error('aborted'), { name: 'AbortError' })); } catch { /* closed */ }
           });
         },
-      }), { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      if (!opts.holdAnswer) return Promise.resolve(response);
+      // noevia-rs#1034: no response headers yet; the abort rejects the fetch.
+      return new Promise((resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+      });
     };
   }
 
   const assistantPosts = () => posts.filter((p) => p.history.length > EARLIER.length + 1 && p.history.slice(EARLIER.length).some((e) => e.role === 'assistant'));
-  return { store, posts, appends, historyGets, stopPosts, order, chatRequests, streams, handler, install, assistantPosts, conflicts, opts, serverAppend };
+  return { store, posts, appends, historyGets, stopPosts, order, chatRequests, streams, handler, install, assistantPosts, conflicts, opts, serverAppend, runningPosts };
 }
 
 async function setup(d, world) {
@@ -265,7 +275,7 @@ test('Stop on a kept turn: POST /api/chat/stop {chatId} goes out before the abor
     await d.act(async () => { h.chat.stop(); });
     await d.waitFor(() => world.order.includes('abort'), { what: 'the fetch aborted' });
     assert.equal(world.stopPosts.length, 1, 'one stop request');
-    assert.deepEqual(world.stopPosts[0].body, { chatId: CHAT });
+    assert.deepEqual(world.stopPosts[0].body, { chatId: CHAT, turn: world.chatRequests[0].turn });
     assert.ok(world.order.indexOf('stop') >= 0 && world.order.indexOf('stop') < world.order.indexOf('abort'), `stop before abort (${world.order.join(', ')})`);
     assert.ok(s.signal.aborted);
     await d.waitFor(() => h.flags().interrupted === true && h.chat.streaming === false, { what: 'the server\'s interrupted copy shown', timeout: 20000 });
@@ -477,4 +487,85 @@ test('#338 r3: after a reload, an answered Stop ends the kept turn (the short wa
       assert.equal(kept.ended, status === 200, `Stop answered ${status}: ended is ${status === 200}`);
     });
   }
+});
+
+/** noevia-rs#1034: Send, and stop where the server has the request but nothing of its answer has arrived. */
+async function sendUnanswered(d, h, world, text) {
+  await d.act(async () => { void h.chat.send(text); });
+  await d.waitFor(() => world.streams.at(-1)?.message === text, { what: `the turn "${text}" was sent` });
+  await d.waitFor(() => world.posts.some((p) => p.last?.role === 'user' && p.last.content === text), { what: 'the user message saved' });
+  return world.streams.at(-1);
+}
+
+/** The page goes and a fresh view of the chat is loaded. */
+async function reload(d, h, s) {
+  await d.act(async () => { d.w.dispatchEvent(new d.w.Event('pagehide')); });
+  await d.waitFor(() => s.signal.aborted, { what: 'pagehide aborted the fetch' });
+  await d.settle(200);
+  await d.act(async () => { d.w.dispatchEvent(new d.w.Event('pageshow')); });
+  await h.mounted(false);
+  // A new page has this tab's session storage and nothing else.
+  const key = `noevia:kept-turn:${CHAT}`;
+  const stored = d.w.sessionStorage.getItem(key);
+  const streams = await d.ssr('/src/v2/data/chat-streams.ts');
+  await d.act(async () => { streams.resetChatStreams(); });
+  if (stored !== null) d.w.sessionStorage.setItem(key, stored);
+  await h.mounted(true);
+}
+
+for (const [name, holdAnswer] of [['before the response headers', true], ['before the first frame', false]]) {
+  test(`rs#1034: a reload ${name}: no client copy, the reloaded chat waits and shows the server\'s reply`, async () => {
+    const world = createWorld();
+    world.opts.holdAnswer = holdAnswer;
+    await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+      const h = await setup(d, world);
+      const s = await sendUnanswered(d, h, world, `Reload ${name}`);
+      assert.equal(world.chatRequests[0].detach, '1');
+      assert.match(world.chatRequests[0].turn, /^[A-Za-z0-9_-]{1,64}$/);
+      await reload(d, h, s);
+      assert.equal(world.assistantPosts().length, 0, 'the page saved no copy of the reply');
+      await d.waitFor(() => h.chat.streaming === true && d.q('[data-testid="probe"]'), { what: 'the chat waits' });
+      assert.equal(world.stopPosts.length, 0, 'a reload is not a Stop');
+      world.serverAppend(s.message, { role: 'assistant', content: FULL, model: 'm' });
+      await d.waitFor(() => h.reply() === FULL && h.chat.streaming === false, { what: 'the server reply shown', timeout: 20000 });
+      assert.deepEqual(h.flags(), { interrupted: false, stopped: false });
+    });
+  });
+}
+
+test('rs#1034: after a reload before any answer, a turn the server does not have is shown as interrupted', async () => {
+  const world = createWorld();
+  world.opts.holdAnswer = true;
+  world.opts.running = false;
+  const now = Date.now;
+  try {
+    await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+      const h = await setup(d, world);
+      const s = await sendUnanswered(d, h, world, 'Never arrived');
+      await reload(d, h, s);
+      await d.waitFor(() => world.runningPosts.length > 0, { what: 'the server was asked', timeout: 20000 });
+      assert.equal(world.runningPosts[0].turn, world.chatRequests[0].turn);
+      assert.equal(h.chat.streaming, true, 'one "no" is not enough');
+      Date.now = () => now() + 31_000;
+      await d.waitFor(() => h.chat.streaming === false && h.flags().interrupted === true, { what: 'interrupted, with Retry', timeout: 20000 });
+      assert.equal(h.chat.messages.at(-2).content, 'Never arrived');
+      assert.equal(world.assistantPosts().length, 0);
+    });
+  } finally { Date.now = now; }
+});
+
+test('rs#1034: Stop before any answer asks the server to stop that turn, then aborts', async () => {
+  const world = createWorld();
+  world.opts.holdAnswer = true;
+  await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+    const h = await setup(d, world);
+    const s = await sendUnanswered(d, h, world, 'Stop at once');
+    await d.act(async () => { h.chat.stop(); });
+    await d.waitFor(() => s.signal.aborted, { what: 'the fetch aborted' });
+    assert.deepEqual(world.stopPosts.map((p) => p.body), [{ chatId: CHAT, turn: world.chatRequests[0].turn }]);
+    assert.ok(world.order.indexOf('stop') >= 0);
+    await d.waitFor(() => world.assistantPosts().length > 0 && h.chat.streaming === false, { what: 'the stopped reply saved' });
+    assert.equal(world.assistantPosts().at(-1).last.stopped, true);
+    assert.equal((await d.ssr('/src/v2/data/chat-streams.ts')).keptTurnOf(CHAT), null, 'nothing is waited for');
+  });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { decideRoute, decideToolApproval, fetchChatHistoryRevision, stopChatTurn } from '../../shared/api';
+import { chatTurnRunning, decideRoute, decideToolApproval, fetchChatHistoryRevision, stopChatTurn } from '../../shared/api';
 import { storablePin } from '../../shared/skill-pin-store';
 import type { SkillPin } from '../../shared/api-contract';
 import { editBase, rerunBase } from '../../shared/applied-writes';
@@ -181,6 +181,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     if (!keptPending || streamLive || loadingState) return;
     let alive = true;
     let timer: number | undefined;
+    // noevia-rs#1034: since when the server has said it does not have an unanswered turn.
+    let idleSince: number | null = null;
     // The wait is timed from the turn's end when it ended here (short: the save is due at once, or there is none), otherwise
     // from its start (long: it may still be running). The history is read before the deadline is checked, so it is always read
     // at least once after the turn ended (#338 review).
@@ -188,8 +190,12 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       ? Date.now() - (kept.endedAt ?? kept.since) > KEPT_ENDED_WAIT_MS
       : Date.now() - kept.since > KEPT_WAIT_MS);
     const giveUp = () => {
-      // The server never saved it: stop waiting, and leave what is shown (nothing more is saved from here for that turn).
-      if (!hasChatStream(chatId)) setMessages((prev) => prev.filter((m) => !m.keptRunning));
+      // The server never saved it: stop waiting, and leave what is shown (nothing more is saved from here for that turn). A turn
+      // that had not answered when the page went (noevia-rs#1034) is shown as interrupted instead, with its Retry.
+      const unanswered = keptTurnOf(chatId)?.unanswered;
+      if (!hasChatStream(chatId)) setMessages((prev) => (unanswered
+        ? prev.map((m) => (m.keptRunning ? { ...m, keptRunning: undefined, processingStatus: undefined, interrupted: true } : m))
+        : prev.filter((m) => !m.keptRunning)));
       clearKeptTurn(chatId);
     };
     const again = () => {
@@ -204,7 +210,15 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         if (!alive) return;
         const now = keptTurnOf(chatId);
         if (!now) return;
-        if (keptReplyMissing(history, now)) { again(); return; }
+        if (keptReplyMissing(history, now)) {
+          if (!now.unanswered || !now.turn) { again(); return; }
+          void chatTurnRunning(chatId, now.turn).then(({ running }) => {
+            if (!alive || !keptTurnOf(chatId)) return;
+            idleSince = running ? null : idleSince ?? Date.now();
+            if (idleSince !== null && Date.now() - idleSince > KEPT_ENDED_WAIT_MS) giveUp(); else again();
+          }, () => { if (alive) again(); });
+          return;
+        }
         const restored = withShownIds(currentMessages(), withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
         // A reply that finished here is already shown whole (with what only this tab knows: its speed, its sources); only the
         // saved copy's revision is taken, so the next save is not refused as stale. Any other is shown as the server saved it.
@@ -266,7 +280,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     else if (isKeptTurnPending(chatId)) {
       // Only an answered Stop ends the turn; a failed one leaves the long wait (the turn may still be running).
       const since = keptTurnOf(chatId)?.since;
-      void stopChatTurn(chatId).then(() => { if (since !== undefined) markKeptTurnEnded(chatId, since); }, () => undefined);
+      void stopChatTurn(chatId, keptTurnOf(chatId)?.turn).then(() => { if (since !== undefined) markKeptTurnEnded(chatId, since); }, () => undefined);
     }
   }, [chatId]);
 

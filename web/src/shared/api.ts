@@ -779,6 +779,8 @@ export async function* streamChat(
     /** Generative UI: this turn answers a card (B6). `message` is then the readable line; the server rebuilds the model's text from this. */
     uiAnswer?: import('./genui-answer').UiAnswer },
   signal?: AbortSignal,
+  /** noevia-rs#1034: the turn's own name (see TURN_HEADER). */
+  turnId?: string,
 ): AsyncGenerator<{
   type: string;
   files?: Record<string,string>;
@@ -873,7 +875,7 @@ export async function* streamChat(
   const detach = body.mode === 'chat' && !body.files && !body.compactOnly;
   const send = () => apiFetch(body.files ? '/api/diary/local-exchange' : '/api/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(detach ? { [DETACH_HEADER]: '1' } : {}) },
+    headers: { 'Content-Type': 'application/json', ...(detach ? { [DETACH_HEADER]: '1', ...(turnId ? { [TURN_HEADER]: turnId } : {}) } : {}) },
     body: JSON.stringify({...body, ...(body.spaceId === 'diary' ? {stream:true} : {})}),
     signal,
   }).catch(error => {
@@ -942,13 +944,25 @@ export async function* streamChat(
  *  and the response header of a turn it keeps. The stream's `{"type":"detach","kept"}` event is the authority. */
 export const DETACH_HEADER = 'x-noevia-detach';
 export const DETACHED_HEADER = 'x-noevia-detached';
+/** noevia-rs#1034: names one turn. Sending it promises that every Stop of the turn is a `stopChatTurn` naming it, also before the
+ *  answer has begun, so a connection lost then (a reload) does not end the turn. */
+export const TURN_HEADER = 'x-noevia-turn';
 
-/** web#301: Stop for a kept turn (an aborted fetch no longer ends it). `stopped` is false when nothing was running. */
-export async function stopChatTurn(chatId: string): Promise<{ stopped: boolean }> {
-  const res = await apiFetch('/api/chat/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId }) });
+/** web#301: Stop for a kept turn (an aborted fetch no longer ends it). `stopped` is false when nothing was running. `turn`
+ *  (noevia-rs#1034) stops only that turn, also one the server has not taken yet. */
+export async function stopChatTurn(chatId: string, turn?: string): Promise<{ stopped: boolean }> {
+  const res = await apiFetch('/api/chat/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, ...(turn ? { turn } : {}) }) });
   if (!res.ok) throw new Error(await describeFailure(res, 'Stop failed'));
   const body = await res.json().catch(() => ({})) as { stopped?: unknown };
   return { stopped: body.stopped === true };
+}
+
+/** noevia-rs#1034: whether the server is still preparing or running that turn. */
+export async function chatTurnRunning(chatId: string, turn: string): Promise<{ running: boolean }> {
+  const res = await apiFetch('/api/chat/running', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, turn }) });
+  if (!res.ok) throw new Error(await describeFailure(res, 'Check failed'));
+  const body = await res.json() as { running?: unknown };
+  return { running: body.running === true };
 }
 
 /** #237: the tools this account could use this turn, with permission state. Cached server-side ~30s. */
