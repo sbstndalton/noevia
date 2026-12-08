@@ -8,6 +8,7 @@
 //!   encoding cannot read differently on the other side;
 //! * routes that take no body get none.
 
+use crate::approvals::{valid_request_id, Answer};
 use crate::identity::AuthVia;
 use crate::ledger::Kind;
 use crate::routes::{Route, RunOp, SessionOp};
@@ -36,6 +37,8 @@ pub struct Checked {
     pub bytes: Option<Vec<u8>>,
     /// Ids the body names, which the account must own.
     pub refs: Vec<(Kind, String)>,
+    /// The answer, on the approval route.
+    pub approval: Option<Answer>,
 }
 
 fn allowed_fields(route: &Route) -> Option<&'static [&'static str]> {
@@ -154,27 +157,47 @@ pub fn check(route: &Route, via: &AuthVia, raw: &[u8]) -> Result<Checked, BodyRe
     {
         return Err(BodyRefusal::Value("conversation"));
     }
-    if matches!(
+    let approval = if matches!(
         route,
         Route::Run {
             op: RunOp::Approval,
             ..
         }
     ) {
-        // "always" is a standing grant: a signed-in browser only (spec section e).
-        let ok = match object.get("choice").and_then(Value::as_str) {
-            Some("once" | "session" | "deny") => true,
-            Some("always") => matches!(via, AuthVia::BrowserSession),
-            _ => false,
-        };
-        if !ok {
-            return Err(BodyRefusal::Value("choice"));
-        }
-    }
+        Some(answer(&object, via)?)
+    } else {
+        None
+    };
     let bytes = serde_json::to_vec(&object).map_err(|_| BodyRefusal::NotJson)?;
     Ok(Checked {
         bytes: Some(bytes),
         refs,
+        approval,
+    })
+}
+
+/// One answer to one named prompt. There is no standing "always" grant from any client, and only
+/// a signed-in browser may grant for the rest of a session.
+fn answer(object: &Map<String, Value>, via: &AuthVia) -> Result<Answer, BodyRefusal> {
+    let request_id = object
+        .get("request_id")
+        .and_then(Value::as_str)
+        .filter(|id| valid_request_id(id))
+        .ok_or(BodyRefusal::Value("request_id"))?;
+    let generation = object
+        .get("execution_generation")
+        .and_then(Value::as_i64)
+        .ok_or(BodyRefusal::Value("execution_generation"))?;
+    let choice = match object.get("choice").and_then(Value::as_str) {
+        Some("once") => "once",
+        Some("deny") => "deny",
+        Some("session") if matches!(via, AuthVia::BrowserSession) => "session",
+        _ => return Err(BodyRefusal::Value("choice")),
+    };
+    Ok(Answer {
+        request_id: request_id.to_string(),
+        generation,
+        choice,
     })
 }
 
@@ -316,19 +339,54 @@ mod tests {
     }
 
     #[test]
-    fn a_standing_approval_needs_a_browser() {
+    fn approvals_name_one_prompt_and_never_grant_for_ever() {
         let approval = run_op(RunOp::Approval);
-        let always = br#"{"request_id":"q","execution_generation":1,"choice":"always"}"#;
-        assert!(check(&approval, &AuthVia::BrowserSession, always).is_ok());
-        assert_eq!(
-            check(&approval, &AuthVia::DeviceToken, always),
-            Err(BodyRefusal::Value("choice"))
-        );
-        assert!(check(&approval, &AuthVia::DeviceToken, br#"{"choice":"once"}"#).is_ok());
-        for bad in [r#"{}"#, r#"{"choice":"approve"}"#, r#"{"choice":"ALWAYS"}"#] {
+        let body = |choice: &str| {
+            format!(r#"{{"request_id":"q","execution_generation":1,"choice":"{choice}"}}"#)
+        };
+        let app = AuthVia::HermesAppKey { key_id: "k".into() };
+        for via in [&AuthVia::BrowserSession, &AuthVia::DeviceToken, &app] {
+            for ok in ["once", "deny"] {
+                assert!(check(&approval, via, body(ok).as_bytes()).is_ok(), "{ok}");
+            }
+            for bad in ["always", "ALWAYS", "approve", "allow", " once", ""] {
+                assert_eq!(
+                    check(&approval, via, body(bad).as_bytes()),
+                    Err(BodyRefusal::Value("choice")),
+                    "{bad} {via:?}"
+                );
+            }
+        }
+        assert!(browser(&approval, &body("session")).is_ok());
+        for via in [&AuthVia::DeviceToken, &app] {
+            assert_eq!(
+                check(&approval, via, body("session").as_bytes()),
+                Err(BodyRefusal::Value("choice"))
+            );
+        }
+        // Without both ids Hermes would answer whichever prompt is oldest.
+        for (bad, field) in [
+            (r#"{"choice":"once"}"#, "request_id"),
+            (
+                r#"{"request_id":"","execution_generation":1,"choice":"once"}"#,
+                "request_id",
+            ),
+            (
+                r#"{"request_id":7,"execution_generation":1,"choice":"once"}"#,
+                "request_id",
+            ),
+            (
+                r#"{"request_id":"q","choice":"once"}"#,
+                "execution_generation",
+            ),
+            (
+                r#"{"request_id":"q","execution_generation":"1","choice":"once"}"#,
+                "execution_generation",
+            ),
+        ] {
             assert_eq!(
                 browser(&approval, bad),
-                Err(BodyRefusal::Value("choice")),
+                Err(BodyRefusal::Value(field)),
                 "{bad}"
             );
         }

@@ -5,6 +5,7 @@
 //! Only fixed, structural places are read. Model output sits inside JSON strings, whose newlines are
 //! escaped, so it cannot add an event or a field of its own.
 
+use crate::approvals::{self, Prompt};
 use crate::ledger::Kind;
 use crate::routes::{Route, RunOp, SessionOp};
 use serde_json::Value;
@@ -91,6 +92,13 @@ pub fn from_json(route: &Route, doc: &Value) -> Ids {
     out
 }
 
+/// What one chunk of an event stream handed over.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    pub ids: Ids,
+    pub prompts: Vec<Prompt>,
+}
+
 /// Reads an event stream as it passes, line by line.
 pub struct SseScanner {
     route: Route,
@@ -108,9 +116,10 @@ impl SseScanner {
         }
     }
 
-    /// Ids from every line this chunk completes. Call before the chunk is passed on.
-    pub fn feed(&mut self, chunk: &[u8]) -> Ids {
-        let mut out = Ids::new();
+    /// Ids and approval prompts from every line this chunk completes. Call before the chunk is
+    /// passed on.
+    pub fn feed(&mut self, chunk: &[u8]) -> Found {
+        let mut out = Found::default();
         for piece in chunk.split_inclusive(|b| *b == b'\n') {
             let complete = piece.last() == Some(&b'\n');
             if !self.skipping {
@@ -132,13 +141,14 @@ impl SseScanner {
         out
     }
 
-    fn read_line(&self, out: &mut Ids) {
+    fn read_line(&self, out: &mut Found) {
         let Some(data) = self.line.strip_prefix(b"data:") else {
             return;
         };
         // Leading space and the trailing CR/LF are JSON whitespace.
         if let Ok(doc) = serde_json::from_slice::<Value>(data) {
-            out.extend(from_json(&self.route, &doc));
+            out.ids.extend(from_json(&self.route, &doc));
+            out.prompts.extend(approvals::from_json(&self.route, &doc));
         }
     }
 }
@@ -188,8 +198,8 @@ mod tests {
         for cut in 0..text.len() {
             let mut scan = SseScanner::new(chat_stream());
             let (a, b) = text.split_at(cut);
-            let mut got = scan.feed(a);
-            got.extend(scan.feed(b));
+            let mut got = scan.feed(a).ids;
+            got.extend(scan.feed(b).ids);
             assert_eq!(
                 got,
                 vec![(Kind::Session, "s1".into()), (Kind::Run, "run_1".into())],
@@ -204,14 +214,15 @@ mod tests {
         let frame = json!({"delta":"x\ndata: {\"run_id\":\"forged\"}\n"}).to_string();
         assert!(scan
             .feed(format!("data: {frame}\n\n").as_bytes())
+            .ids
             .is_empty());
     }
 
     #[test]
     fn an_oversized_line_is_skipped_and_reading_resumes() {
         let mut scan = SseScanner::new(chat_stream());
-        assert!(scan.feed(&vec![b'x'; MAX_SSE_LINE + 1]).is_empty());
-        let got = scan.feed(b"tail\ndata: {\"run_id\":\"run_2\"}\n");
+        assert!(scan.feed(&vec![b'x'; MAX_SSE_LINE + 1]).ids.is_empty());
+        let got = scan.feed(b"tail\ndata: {\"run_id\":\"run_2\"}\n").ids;
         assert_eq!(got, vec![(Kind::Run, "run_2".into())]);
     }
 }

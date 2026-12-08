@@ -247,7 +247,7 @@ fn another_accounts_session_and_run_are_404() -> TestResult {
     ] {
         // Approval needs a well-formed choice before ownership is even looked at.
         let body: &[u8] = if p.ends_with("/approval") {
-            br#"{"choice":"once"}"#
+            br#"{"request_id":"q","execution_generation":1,"choice":"once"}"#
         } else {
             b""
         };

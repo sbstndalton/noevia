@@ -28,6 +28,9 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Notify};
 
+#[path = "server/phone.rs"]
+mod phone;
+
 const SCOPE: &str = "synthetic-scope-secret-0123456789abcdef";
 const UPSTREAM: &str = "synthetic-upstream-secret-0123456789abc";
 const ORIGIN: &str = "https://qa.noevia.test";
@@ -136,6 +139,10 @@ async fn instance(fake: Fake, req: Request<Incoming>) -> Result<Response<Gateway
                     "event: run.started\ndata: {{\"session_id\":\"sess_{t}\",\"run_id\":\"streamrun_{t}\"}}\n\n"
                 );
                 let _ = tx.send(Ok(Bytes::from(first))).await;
+                let prompt = format!(
+                    "event: approval.request\ndata: {{\"event\":\"approval.request\",\"run_id\":\"streamrun_{t}\",\"request_id\":\"stream_{t}\",\"execution_generation\":1}}\n\n"
+                );
+                let _ = tx.send(Ok(Bytes::from(prompt))).await;
                 release.notified().await;
                 let _ = tx.send(Ok(Bytes::from("event: done\ndata: {}\n\n"))).await;
             });
@@ -144,6 +151,25 @@ async fn instance(fake: Fake, req: Request<Incoming>) -> Result<Response<Gateway
                 .body(GatewayBody::Stream(rx))
                 .unwrap()
         }
+        // Approval prompts, in the shapes the pinned Hermes uses for a run's events and status.
+        ("GET", p) if p.ends_with("/events") => answer(
+            200,
+            "text/event-stream",
+            ["ev", "late"]
+                .map(|id| {
+                    let ttl = if id == "late" { 0 } else { 60 };
+                    format!(
+                        "id: 1\ndata: {{\"event\":\"approval.request\",\"run_id\":\"run_{t}\",\"prompt_id\":\"{id}_{t}\",\"execution_generation\":1,\"command\":\"<write to AGENTS.md>\",\"choices\":[\"once\",\"deny\"],\"timeout_s\":{ttl}}}\n\n"
+                    )
+                })
+                .concat(),
+        ),
+        ("GET", p) if p.starts_with("/v1/runs/") => json(
+            200,
+            format!(
+                r#"{{"instance":"{t}","pending_controls":[{{"kind":"approval","prompt_id":"polled_{t}","execution_generation":1}}]}}"#
+            ),
+        ),
         ("GET", "/v1/skills") => answer(200, "text/html", "<script>x()</script>".into()),
         ("GET", "/v1/toolsets") => Response::builder()
             .status(302)
@@ -493,7 +519,7 @@ async fn one_account_can_never_read_or_act_on_anothers_session_or_run() {
             continue;
         }
         let body = if path.ends_with("approval") {
-            r#"{"choice":"once"}"#
+            r#"{"request_id":"q","execution_generation":1,"choice":"once"}"#
         } else {
             ""
         };
@@ -704,7 +730,7 @@ async fn a_device_token_reaches_its_own_instance_but_cannot_grant_for_ever() {
         "POST",
         "/hermes/v1/runs/run_a/approval",
         &device,
-        r#"{"choice":"always"}"#,
+        r#"{"request_id":"q","execution_generation":1,"choice":"always"}"#,
     )
     .await;
     assert_eq!(status(res).await, 400);

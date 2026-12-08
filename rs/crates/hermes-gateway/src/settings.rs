@@ -14,20 +14,33 @@
 //! | `NOEVIA_HERMES_STATE_DIR` | on | where `ownership.db` lives |
 //! | `NOEVIA_HERMES_UPSTREAM_SOURCE` | optional | local address to dial from, so a missing link cannot fall back to another route |
 //! | `NOEVIA_HERMES_PAUSE_FILE` | optional | while it exists every request is 503 |
+//! | `NOEVIA_HERMES_AGENT_ADDRS` | with the phone listener | addresses the Hermes host appears as; requests from them are refused (optional otherwise) |
+//! | `NOEVIA_HERMES_APP_LISTENER` | optional | exactly `1` opens the phone-app listener and app keys |
+//! | `NOEVIA_HERMES_APP_BIND` | phone listener | `ipv4:port`: loopback, or the Tailscale address below |
+//! | `NOEVIA_HERMES_TAILSCALE_ADDR` | phone listener, off loopback | this host's Tailscale IPv4 address |
+//! | `NOEVIA_HERMES_APP_KEY_PEPPER_FILE` | phone listener | secret mixed into the stored key hashes |
 //!
 //! `TRUST_PROXY`, `ADDITIONAL_TRUSTED_ORIGINS` and `NOEVIA_FEATURE_NATIVE_CLIENT_AUTH` mean what
 //! they mean to the web server.
 
+use crate::api_keys::KeyHasher;
 use crate::config::{GatewayConfig, Switch, SWITCH_ENV};
 use crate::gateway::Gateway;
 use crate::identity::{derive_upstream_key, AccountId};
+use crate::key_store::KeyStore;
 use crate::ledger::Ledger;
 use crate::login::Login;
-use crate::secrets::{read_secret, read_trusted_file, TRUSTED_FORBIDDEN_MODE};
+use crate::phone;
+use crate::secrets::{
+    read_secret, read_trusted_file, SECRET_FORBIDDEN_MODE, TRUSTED_FORBIDDEN_MODE,
+};
 use crate::upstreams::{local_only, parse_allowed, Upstreams, MAX_TABLE_BYTES};
 use server_auth::AuthConfig;
+use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
+
+const MAX_PEPPER_FILE_BYTES: u64 = 4096;
 
 /// Everything a running (switched on) gateway holds.
 pub struct Live {
@@ -37,6 +50,17 @@ pub struct Live {
     pub instances: usize,
     pub upstream_source: Option<Ipv4Addr>,
     pub pause_file: Option<PathBuf>,
+    /// Requests from these addresses are refused on both listeners.
+    pub agent_addrs: BTreeSet<Ipv4Addr>,
+    /// `None` unless the phone listener is on.
+    pub phone: Option<Phone>,
+}
+
+/// What the phone listener and app keys need.
+pub struct Phone {
+    pub bind: SocketAddrV4,
+    pub keys: KeyStore,
+    pub hasher: KeyHasher,
 }
 
 pub struct Settings {
@@ -101,8 +125,63 @@ impl Settings {
                     .ok_or("NOEVIA_HERMES_UPSTREAM_SOURCE must be a local IPv4 address")?,
             ),
         };
-        let ledger = Ledger::open(Path::new(&required("NOEVIA_HERMES_STATE_DIR")?))
-            .map_err(|e| format!("ownership ledger: {}", e.0))?;
+        let phone_on = get(phone::SWITCH_ENV).as_deref() == Some("1");
+        let mut agent_addrs = match get("NOEVIA_HERMES_AGENT_ADDRS").filter(|v| !v.is_empty()) {
+            Some(list) => phone::parse_agent_addrs(&list).ok_or(
+                "NOEVIA_HERMES_AGENT_ADDRS must list IPv4 addresses, not 127.0.0.1 or 0.0.0.0",
+            )?,
+            None if phone_on => return Err("NOEVIA_HERMES_AGENT_ADDRS is required".into()),
+            None => BTreeSet::new(),
+        };
+        // The instances' own addresses never make requests of the gateway.
+        agent_addrs.extend(allowed.iter().copied().filter(|ip| !ip.is_loopback()));
+        let state_dir = PathBuf::from(required("NOEVIA_HERMES_STATE_DIR")?);
+        let phone = if phone_on {
+            let app_bind: SocketAddrV4 = required("NOEVIA_HERMES_APP_BIND")?
+                .parse()
+                .map_err(|_| "NOEVIA_HERMES_APP_BIND must be ipv4:port".to_string())?;
+            let tailscale = match get("NOEVIA_HERMES_TAILSCALE_ADDR").filter(|v| !v.is_empty()) {
+                None => None,
+                Some(v) => Some(v.parse::<Ipv4Addr>().map_err(|_| {
+                    "NOEVIA_HERMES_TAILSCALE_ADDR must be an IPv4 address".to_string()
+                })?),
+            };
+            phone::check_bind(app_bind, tailscale)?;
+            if app_bind == bind || upstreams.target_addresses().any(|t| t == app_bind) {
+                return Err("NOEVIA_HERMES_APP_BIND is already in use by the gateway".into());
+            }
+            let pepper_path = required("NOEVIA_HERMES_APP_KEY_PEPPER_FILE")?;
+            let pepper = read_trusted_file(
+                Path::new(&pepper_path),
+                SECRET_FORBIDDEN_MODE,
+                MAX_PEPPER_FILE_BYTES,
+            )?;
+            let pepper = pepper.strip_suffix(b"\n").unwrap_or(&pepper);
+            for other in [
+                "NOEVIA_HERMES_SCOPE_SECRET_FILE",
+                "NOEVIA_HERMES_UPSTREAM_SECRET_FILE",
+            ] {
+                let other = read_trusted_file(
+                    Path::new(&required(other)?),
+                    SECRET_FORBIDDEN_MODE,
+                    MAX_PEPPER_FILE_BYTES,
+                )?;
+                if other.strip_suffix(b"\n").unwrap_or(&other) == pepper {
+                    return Err("the app key pepper must differ from the other secrets".into());
+                }
+            }
+            let hasher = KeyHasher::new(pepper.to_vec())
+                .map_err(|_| format!("{pepper_path}: secret shorter than 32 bytes"))?;
+            let keys = KeyStore::open(&state_dir).map_err(|e| format!("app keys: {}", e.0))?;
+            Some(Phone {
+                bind: app_bind,
+                keys,
+                hasher,
+            })
+        } else {
+            None
+        };
+        let ledger = Ledger::open(&state_dir).map_err(|e| format!("ownership ledger: {}", e.0))?;
         let instances = upstreams.len();
         Ok(Settings {
             bind,
@@ -119,6 +198,8 @@ impl Settings {
                 ledger,
                 instances,
                 upstream_source,
+                agent_addrs,
+                phone,
                 pause_file: get("NOEVIA_HERMES_PAUSE_FILE")
                     .filter(|v| !v.is_empty())
                     .map(PathBuf::from),

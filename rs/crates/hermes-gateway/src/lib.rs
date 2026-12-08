@@ -18,12 +18,16 @@
 //! * [`secrets`] reads the root secrets from files;
 //! * [`gateway`] chains the decisions and [`serve`] is the HTTP listener and streaming;
 //! * [`settings`] turns the environment into all of the above, failing closed;
-//! * [`api_keys`] (phone-app `nvh_` keys) and [`egress`] (the per-turn Web chip) are decision code
-//!   with nothing behind them yet: no app keys are accepted and web stays off in the instances.
+//! * [`api_keys`] and [`key_store`] are the phone apps' `nvh_` keys; [`phone`] is the rules of the
+//!   second, off-by-default listener they connect to;
+//! * [`approvals`] reads approval prompts as they pass, so each is answered once by its owner;
+//! * [`egress`] (the per-turn Web chip) is decision code with nothing behind it yet: web stays off
+//!   in the instances.
 //!
 //! The switch ([`config::SWITCH_ENV`]) defaults OFF. No deployed binary depends on this crate.
 
 pub mod api_keys;
+pub mod approvals;
 pub mod body;
 pub mod config;
 pub mod egress;
@@ -31,8 +35,10 @@ pub mod gateway;
 pub mod headers;
 pub mod identity;
 pub mod ids;
+pub mod key_store;
 pub mod ledger;
 pub mod login;
+pub mod phone;
 pub mod routes;
 pub mod secrets;
 pub mod serve;

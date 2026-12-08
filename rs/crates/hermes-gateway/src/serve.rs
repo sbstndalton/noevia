@@ -1,28 +1,41 @@
-//! The HTTP listener, the upstream client and streaming.
+//! The HTTP listeners, the upstream client and streaming.
 //!
-//! Served under [`MOUNT`] only, so a reverse proxy can hand `/hermes/*` of the web origin to this
+//! Two surfaces. The web one is served under [`MOUNT`] only, so a reverse proxy can hand `/hermes/*` of the web origin to this
 //! process unchanged. Order per request: switch, pause, route allowlist, sign-in, body (bounded),
 //! the decisions in [`crate::gateway`], then one fresh connection to that account's instance. No
 //! proxy settings, no name lookup, no redirects: the address comes from the operator's table.
+//!
+//! The phone one ([`serve_phone`], off by default) serves Hermes's unprefixed paths and accepts an
+//! `nvh_` app key and nothing else. Keys are made and revoked at [`MOUNT`]`/app-keys` on the web
+//! surface, by a browser session only. Both surfaces refuse requests from the Hermes host.
+//!
+//! An approval answer is sent only after [`crate::ledger::Ledger::claim`] grants it.
 //!
 //! Ids in Hermes's answer are saved to the ledger before the bytes that carry them reach the client.
 //! Log lines hold the status, the route, the derived profile and how the user signed in; never a
 //! header value, a body or a key.
 
+use crate::api_keys::PresentedKey;
+use crate::approvals::{self, carries_prompts};
 use crate::body::MAX_BODY_BYTES;
-use crate::gateway::{AccountPolicy, InboundRequest, Prepared, Refusal, UpstreamRequest};
+use crate::egress::WebChoice;
+use crate::gateway::{
+    may_manage_app_keys, AccountPolicy, InboundRequest, Prepared, Refusal, UpstreamRequest,
+};
 use crate::headers::{filter_response_headers, valid_session_id};
-use crate::identity::{AuthenticatedUser, ProfileName};
+use crate::identity::{AuthVia, AuthenticatedUser, ProfileName, Role};
 use crate::ids::{body_names_ids, from_json, SseScanner};
-use crate::ledger::Kind;
-use crate::login::LoginRefusal;
+use crate::key_store::{IssueError, KeyInfo, MAX_LABEL_CHARS};
+use crate::ledger::{Claim, Kind};
+use crate::login::{LoginRefusal, Signed};
+use crate::phone::peer_on_tailnet;
 use crate::routes::{self, Route, SessionOp};
-use crate::settings::Live;
+use crate::settings::{Live, Phone};
 use bytes::Bytes;
 use http_body::{Frame, SizeHint};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
-use hyper::header::{HeaderName, HeaderValue, CACHE_CONTROL, CONTENT_TYPE, HOST};
+use hyper::header::{HeaderName, HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -30,6 +43,7 @@ use server_auth::Creds;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -43,6 +57,18 @@ pub const MOUNT: &str = "/hermes";
 
 /// Largest answer buffered to read ids from it.
 const MAX_BUFFERED_RESPONSE: usize = 32 * 1024 * 1024;
+
+/// Making a key needs a sign-in (password or passkey) no older than this.
+pub const FRESH_SIGN_IN_MS: i64 = 5 * 60 * 1000;
+
+/// Which listener a request arrived on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    /// The web origin: [`MOUNT`], Noevia's browser session or device token.
+    Web,
+    /// Phone apps: unprefixed paths, `nvh_` key only.
+    Phone,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -206,11 +232,223 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Answers one request.
-pub async fn handle(service: Arc<Service>, req: Request<Incoming>) -> Response<Body> {
+fn login_refusal(why: LoginRefusal) -> Response<Body> {
+    let (status, code) = match why {
+        LoginRefusal::Unauthorized => (401, "unauthorized"),
+        LoginRefusal::Csrf => (403, "invalid_csrf"),
+        LoginRefusal::BrowserOnly => (403, "browser_session_required"),
+        LoginRefusal::Unavailable => (503, "unavailable"),
+    };
+    eprintln!("hermes-gateway: refused {status} {code}");
+    error(status, code)
+}
+
+/// Noevia's own sign-in for the web surface.
+async fn web_sign_in(
+    service: &Arc<Service>,
+    req: &Request<Incoming>,
+) -> Result<Signed, LoginRefusal> {
+    let creds = Creds::from_headers(
+        req.method().as_str(),
+        req.headers()
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_bytes())),
+    );
+    let service = Arc::clone(service);
+    let pathname = req.uri().path().to_string();
+    tokio::task::spawn_blocking(move || {
+        service
+            .live()
+            .ok_or(LoginRefusal::Unavailable)?
+            .login
+            .authenticate(&creds, &pathname, now_ms())
+    })
+    .await
+    .unwrap_or(Err(LoginRefusal::Unavailable))
+}
+
+/// The phone surface: exactly one `Authorization: Bearer nvh_…`. Cookies, device tokens and the
+/// instances' own keys mean nothing here.
+async fn app_sign_in(
+    service: &Arc<Service>,
+    req: &Request<Incoming>,
+) -> Result<Signed, LoginRefusal> {
+    let mut values = req.headers().get_all(AUTHORIZATION).iter();
+    let presented = match (values.next(), values.next()) {
+        (Some(value), None) => value
+            .to_str()
+            .ok()
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .and_then(PresentedKey::parse),
+        _ => None,
+    }
+    .ok_or(LoginRefusal::Unauthorized)?;
+    let service = Arc::clone(service);
+    tokio::task::spawn_blocking(move || {
+        let live = service.live().ok_or(LoginRefusal::Unavailable)?;
+        let phone = live.phone.as_ref().ok_or(LoginRefusal::Unavailable)?;
+        let matched = phone
+            .keys
+            .authenticate(&phone.hasher, &presented, now_ms())
+            .map_err(|_| LoginRefusal::Unavailable)?
+            .ok_or(LoginRefusal::Unauthorized)?;
+        if !live
+            .login
+            .key_still_valid(&matched.account, matched.credential_epoch)?
+        {
+            return Err(LoginRefusal::Unauthorized);
+        }
+        Ok(Signed {
+            user: AuthenticatedUser {
+                account: matched.account,
+                // An app key never carries admin powers.
+                role: Role::Member,
+                via: AuthVia::HermesAppKey {
+                    key_id: matched.key_id,
+                },
+            },
+            session: None,
+        })
+    })
+    .await
+    .unwrap_or(Err(LoginRefusal::Unavailable))
+}
+
+async fn read_body(service: &Service, body: Incoming) -> Result<Bytes, Failure> {
+    match timeout(
+        service.limits.body_read,
+        Limited::new(body, MAX_BODY_BYTES).collect(),
+    )
+    .await
+    {
+        Ok(Ok(collected)) => Ok(collected.to_bytes()),
+        Ok(Err(e)) if e.is::<http_body_util::LengthLimitError>() => Err((413, "body_too_large")),
+        Ok(Err(_)) => Err((400, "bad_body")),
+        Err(_) => Err((408, "body_timeout")),
+    }
+}
+
+fn key_json(info: &KeyInfo, epoch: i64, now: i64) -> serde_json::Value {
+    serde_json::json!({
+        "id": info.id,
+        "label": info.label,
+        "created_at": info.created_at_ms,
+        "expires_at": info.expires_at_ms,
+        "last_used_at": info.last_used_at_ms,
+        "active": info.revoked_at_ms.is_none() && info.expires_at_ms > now && info.credential_epoch == epoch,
+    })
+}
+
+fn label_of(body: &[u8]) -> Option<String> {
+    let object: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body).ok()?;
+    if object.len() != 1 {
+        return None;
+    }
+    let label = object.get("label")?.as_str()?.trim();
+    let ok = !label.is_empty()
+        && label.chars().count() <= MAX_LABEL_CHARS
+        && !label.chars().any(char::is_control);
+    ok.then(|| label.to_string())
+}
+
+/// `GET|POST {MOUNT}/app-keys`, `DELETE {MOUNT}/app-keys/{id}`: the signed-in user's own keys.
+/// The gate has already applied CSRF and origin rules to the writes.
+async fn manage_keys(
+    service: &Arc<Service>,
+    phone: &Phone,
+    tail: &str,
+    req: Request<Incoming>,
+) -> Response<Body> {
+    let signed = match web_sign_in(service, &req).await {
+        Ok(signed) => signed,
+        Err(why) => return login_refusal(why),
+    };
+    let (Some(session), true) = (signed.session, may_manage_app_keys(&signed.user)) else {
+        return error(403, "browser_session_required");
+    };
+    let account = signed.user.account.clone();
+    let now = now_ms();
+    let method = req.method().clone();
+    let id = tail.strip_prefix('/');
+    match (method, id) {
+        (Method::GET, None) if tail.is_empty() => match phone.keys.list(&account) {
+            Ok(keys) => {
+                let keys: Vec<_> = keys
+                    .iter()
+                    .map(|k| key_json(k, session.credential_epoch, now))
+                    .collect();
+                reply(
+                    200,
+                    Bytes::from(serde_json::json!({ "keys": keys }).to_string()),
+                )
+            }
+            Err(_) => error(503, "unavailable"),
+        },
+        (Method::POST, None) if tail.is_empty() => {
+            if now.saturating_sub(session.created_at_ms) > FRESH_SIGN_IN_MS {
+                return error(403, "sign_in_again");
+            }
+            let body = match read_body(service, req.into_body()).await {
+                Ok(body) => body,
+                Err((status, code)) => return error(status, code),
+            };
+            let Some(label) = label_of(&body) else {
+                return error(400, "refused_body");
+            };
+            match phone.keys.issue(
+                &phone.hasher,
+                &account,
+                session.credential_epoch,
+                &label,
+                now,
+            ) {
+                Ok((key, info)) => {
+                    eprintln!("hermes-gateway: app key made id={}", info.id);
+                    // The only time the key leaves the gateway.
+                    let mut answer = key_json(&info, session.credential_epoch, now);
+                    if let Some(object) = answer.as_object_mut() {
+                        object.insert("key".into(), key.expose_once().into());
+                    }
+                    reply(201, Bytes::from(answer.to_string()))
+                }
+                Err(IssueError::TooMany) => error(409, "too_many_keys"),
+                Err(IssueError::Unavailable) => error(503, "unavailable"),
+            }
+        }
+        (Method::DELETE, Some(id)) => match phone.keys.revoke(&account, id, now) {
+            Ok(true) => {
+                eprintln!("hermes-gateway: app key revoked id={id:.8}");
+                reply(200, Bytes::from_static(b"{\"revoked\":true}"))
+            }
+            Ok(false) => refusal(&Refusal::NotFound),
+            Err(_) => error(503, "unavailable"),
+        },
+        _ => refusal(&Refusal::NotFound),
+    }
+}
+
+/// Answers one request that arrived on `surface` from `peer`.
+pub async fn handle(
+    service: Arc<Service>,
+    surface: Surface,
+    peer: IpAddr,
+    req: Request<Incoming>,
+) -> Response<Body> {
     let Some(live) = service.live() else {
         return refusal(&Refusal::Disabled);
     };
+    if surface == Surface::Phone && live.phone.is_none() {
+        return refusal(&Refusal::Disabled);
+    }
+    // Nothing on the Hermes host may speak for a user.
+    if matches!(peer, IpAddr::V4(ip) if live.agent_addrs.contains(&ip)) {
+        eprintln!("hermes-gateway: refused 403 agent_host");
+        return error(403, "agent_host");
+    }
+    if surface == Surface::Phone && !peer_on_tailnet(peer) {
+        eprintln!("hermes-gateway: refused 403 not_tailnet");
+        return error(403, "not_tailnet");
+    }
     // A pause file that cannot be checked counts as present.
     if live
         .pause_file
@@ -220,9 +458,24 @@ pub async fn handle(service: Arc<Service>, req: Request<Incoming>) -> Response<B
         return error(503, "paused");
     }
     let full_path = req.uri().path().to_string();
-    let Some(path) = full_path.strip_prefix(MOUNT).filter(|p| p.starts_with('/')) else {
+    let path = match surface {
+        Surface::Web => full_path.strip_prefix(MOUNT).filter(|p| p.starts_with('/')),
+        Surface::Phone => Some(full_path.as_str()),
+    };
+    let Some(path) = path else {
         return refusal(&Refusal::NotFound);
     };
+    if surface == Surface::Web {
+        if let Some(tail) = path
+            .strip_prefix("/app-keys")
+            .filter(|t| t.is_empty() || t.starts_with('/'))
+        {
+            return match live.phone.as_ref() {
+                Some(phone) => manage_keys(&service, phone, tail, req).await,
+                None => refusal(&Refusal::NotFound),
+            };
+        }
+    }
     let method = req.method().as_str().to_string();
     match routes::classify(&method, path) {
         Err(_) => return refusal(&Refusal::NotFound),
@@ -232,37 +485,13 @@ pub async fn handle(service: Arc<Service>, req: Request<Incoming>) -> Response<B
         Ok(_) => {}
     }
 
-    let creds = Creds::from_headers(
-        &method,
-        req.headers()
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_bytes())),
-    );
-    let user = {
-        let service = Arc::clone(&service);
-        let pathname = full_path.clone();
-        tokio::task::spawn_blocking(move || {
-            service
-                .live()
-                .ok_or(LoginRefusal::Unavailable)?
-                .login
-                .authenticate(&creds, &pathname, now_ms())
-        })
-        .await
-        .unwrap_or(Err(LoginRefusal::Unavailable))
+    let signed = match surface {
+        Surface::Web => web_sign_in(&service, &req).await,
+        Surface::Phone => app_sign_in(&service, &req).await,
     };
-    let user: AuthenticatedUser = match user {
-        Ok(user) => user,
-        Err(why) => {
-            let (status, code) = match why {
-                LoginRefusal::Unauthorized => (401, "unauthorized"),
-                LoginRefusal::Csrf => (403, "invalid_csrf"),
-                LoginRefusal::BrowserOnly => (403, "browser_session_required"),
-                LoginRefusal::Unavailable => (503, "unavailable"),
-            };
-            eprintln!("hermes-gateway: refused {status} {code}");
-            return error(status, code);
-        }
+    let user: AuthenticatedUser = match signed {
+        Ok(signed) => signed.user,
+        Err(why) => return login_refusal(why),
     };
 
     let (parts, body) = req.into_parts();
@@ -276,20 +505,15 @@ pub async fn handle(service: Arc<Service>, req: Request<Incoming>) -> Response<B
             )
         })
         .collect();
-    let body = match timeout(
-        service.limits.body_read,
-        Limited::new(body, MAX_BODY_BYTES).collect(),
-    )
-    .await
-    {
-        Ok(Ok(collected)) => collected.to_bytes(),
-        Ok(Err(e)) if e.is::<http_body_util::LengthLimitError>() => {
-            return error(413, "body_too_large")
-        }
-        Ok(Err(_)) => return error(400, "bad_body"),
-        Err(_) => return error(408, "body_timeout"),
+    let body = match read_body(&service, body).await {
+        Ok(body) => body,
+        Err((status, code)) => return error(status, code),
     };
 
+    let mut policy = AccountPolicy::default();
+    if surface == Surface::Phone {
+        policy.web_cap = WebChoice::Blocked;
+    }
     let prepared = live.gateway.prepare(
         InboundRequest {
             method: &method,
@@ -299,7 +523,7 @@ pub async fn handle(service: Arc<Service>, req: Request<Incoming>) -> Response<B
             body: &body,
         },
         Some(&user),
-        AccountPolicy::default(),
+        policy,
         &live.ledger,
     );
     let upstream = match prepared {
@@ -320,7 +544,12 @@ pub async fn handle(service: Arc<Service>, req: Request<Incoming>) -> Response<B
     let profile = upstream.scope.profile.clone();
     let res = match forward(&service, upstream, slot).await {
         Ok(res) => res,
-        Err((status, code)) => error(status, code),
+        Err((status, code)) => {
+            if code.starts_with("approval_") {
+                eprintln!("hermes-gateway: refused {status} {code}");
+            }
+            error(status, code)
+        }
     };
     eprintln!(
         "hermes-gateway: {} {label} profile={} via={:?}",
@@ -377,6 +606,28 @@ async fn forward(
         request
             .headers_mut()
             .insert(HeaderName::from_static(name), value);
+    }
+    // Claimed only once there is a connection to send on. From here the answer is used up, whatever
+    // the instance says: an unanswered prompt times out as a refusal.
+    if let Some(answer) = &upstream.approval {
+        let Route::Run { id, .. } = &upstream.route else {
+            return Err((503, "unavailable"));
+        };
+        let claim = live
+            .ledger
+            .claim(&upstream.scope.profile, id, answer, now_ms())
+            .map_err(|_| (503, "unavailable"))?;
+        match claim {
+            Claim::Granted => eprintln!(
+                "hermes-gateway: approval answered run={id} choice={}",
+                answer.choice
+            ),
+            Claim::Unseen => return Err((409, "approval_not_seen")),
+            Claim::Answered => return Err((409, "approval_already_answered")),
+            Claim::Expired => return Err((410, "approval_expired")),
+            Claim::Stale => return Err((409, "approval_stale")),
+            Claim::NotOffered => return Err((409, "approval_choice_not_offered")),
+        }
     }
     let response = timeout(limits.response_head, sender.send_request(request))
         .await
@@ -442,6 +693,7 @@ async fn forward(
     }
 
     let streamed = media == "text/event-stream";
+    let read_ids = body_names_ids(&route) || carries_prompts(&route);
     let body = if !streamed && status.is_success() && body_names_ids(&route) {
         let collected = timeout(
             limits.total,
@@ -455,10 +707,12 @@ async fn forward(
         live.ledger
             .record(&profile, &from_json(&route, &document))
             .map_err(|_| NOT_SAVED)?;
+        live.ledger
+            .saw(&profile, &approvals::from_json(&route, &document), now_ms())
+            .map_err(|_| NOT_SAVED)?;
         Body::Full(Some(collected))
     } else {
-        let scanner = (streamed && status.is_success() && body_names_ids(&route))
-            .then(|| SseScanner::new(route));
+        let scanner = (streamed && status.is_success() && read_ids).then(|| SseScanner::new(route));
         let (tx, rx) = mpsc::channel(8);
         tokio::spawn(pump(Pump {
             incoming,
@@ -533,12 +787,14 @@ async fn pump(mut p: Pump) {
             }
         };
         if let Some(scanner) = p.scanner.as_mut() {
-            let ids = scanner.feed(&data);
-            let saved = p
-                .slot
-                .service
-                .live()
-                .is_some_and(|live| live.ledger.record(&p.profile, &ids).is_ok());
+            let found = scanner.feed(&data);
+            let saved = p.slot.service.live().is_some_and(|live| {
+                live.ledger.record(&p.profile, &found.ids).is_ok()
+                    && live
+                        .ledger
+                        .saw(&p.profile, &found.prompts, now_ms())
+                        .is_ok()
+            });
             if !saved {
                 let _ = p.tx.send(cut("ownership not saved")).await;
                 return;
@@ -551,15 +807,24 @@ async fn pump(mut p: Pump) {
     }
 }
 
-/// Accepts connections until the process ends.
+/// Accepts web-surface connections until the process ends.
 pub async fn serve(listener: TcpListener, service: Arc<Service>) {
+    accept(listener, service, Surface::Web).await;
+}
+
+/// Accepts phone-app connections until the process ends.
+pub async fn serve_phone(listener: TcpListener, service: Arc<Service>) {
+    accept(listener, service, Surface::Phone).await;
+}
+
+async fn accept(listener: TcpListener, service: Arc<Service>, surface: Surface) {
     let permits = Arc::new(Semaphore::new(service.limits.connections));
     loop {
         let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
             return;
         };
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
             Err(e) => {
                 eprintln!("hermes-gateway: accept failed: {}", e.kind());
                 sleep(Duration::from_millis(100)).await;
@@ -569,9 +834,10 @@ pub async fn serve(listener: TcpListener, service: Arc<Service>) {
         let service = Arc::clone(&service);
         tokio::spawn(async move {
             let header_read = service.limits.header_read;
+            let peer = peer.ip();
             let handler = service_fn(move |req| {
                 let service = Arc::clone(&service);
-                async move { Ok::<_, Infallible>(handle(service, req).await) }
+                async move { Ok::<_, Infallible>(handle(service, surface, peer, req).await) }
             });
             let _ = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())

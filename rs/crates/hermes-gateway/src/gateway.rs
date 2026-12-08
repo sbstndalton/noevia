@@ -5,6 +5,7 @@
 //! established into the exact request to send to that account's Hermes instance, or a [`Refusal`].
 //! It opens no socket; [`crate::serve`] does the I/O.
 
+use crate::approvals::Answer;
 use crate::body::{self, BodyRefusal};
 use crate::config::GatewayConfig;
 use crate::egress::{self, WebChoice};
@@ -94,6 +95,8 @@ pub struct UpstreamRequest {
     pub headers: Vec<(&'static str, Zeroizing<String>)>,
     /// The checked, re-serialised body.
     pub body: Option<Vec<u8>>,
+    /// On the approval route: the answer, still to be claimed in the ledger before it is sent.
+    pub approval: Option<Answer>,
     pub scope: UserScope,
     /// The turn's web decision, recorded for the policy plugin when [`Route::starts_turn`].
     pub web: WebChoice,
@@ -117,6 +120,7 @@ impl fmt::Debug for UpstreamRequest {
 
 /// The outcome of [`Gateway::prepare`].
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // one short-lived value per request
 pub enum Prepared {
     /// Answer locally (health): no upstream call.
     Local(Route),
@@ -236,6 +240,7 @@ impl Gateway {
             query,
             headers,
             body: checked.bytes,
+            approval: checked.approval,
             scope,
             web,
         }))

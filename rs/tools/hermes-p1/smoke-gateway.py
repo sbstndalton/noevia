@@ -91,7 +91,7 @@ for method, path, payload in [
     ("GET", "/api/sessions/" + cid, None), ("GET", "/api/sessions/" + fork, None),
     ("GET", "/v1/runs/" + run, None), ("GET", "/v1/runs/" + run2, None), ("GET", "/v1/runs/%s/events" % run2, None),
     ("POST", "/v1/runs/%s/stop" % run2, {}), ("POST", "/v1/runs/%s/steer" % run2, {"text": "x"}),
-    ("POST", "/v1/runs/%s/approval" % run2, {"choice": "once"}),
+    ("POST", "/v1/runs/%s/approval" % run2, {"request_id": "q", "execution_generation": 1, "choice": "once"}),
     ("GET", "/v1/responses/" + resp, None), ("DELETE", "/v1/responses/" + resp, None),
     ("POST", "/v1/runs", {"input": "x", "session_id": sid}),
     ("POST", "/v1/responses", {"input": "x", "previous_response_id": resp}),
