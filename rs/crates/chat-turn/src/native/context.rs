@@ -57,7 +57,16 @@ pub(crate) fn context_id(chat: Option<&str>, space: Option<&str>) -> String {
 
 impl<H: Host> Turn<'_, H> {
     fn fail(&self, text: &str) -> Ended {
-        self.host.emit(&event("error", vec![("text", js::s(text))]));
+        self.ended_by(&event("error", vec![("text", js::s(text))]))
+    }
+
+    fn fail_coded(&self, text: &str, code: &str) -> Ended {
+        let fields = vec![("text", js::s(text)), ("code", js::s(code))];
+        self.ended_by(&event("error", fields))
+    }
+
+    fn ended_by(&self, error: &JValue) -> Ended {
+        self.host.emit(error);
         if self.host.left() {
             Ended::Left
         } else {
@@ -154,8 +163,12 @@ impl<H: Host> Turn<'_, H> {
                 // chat-context.cjs saves the meter before it refuses a turn that is still too full; that refusal
                 // only comes when no compaction ran, so the state is the saved one (its summary dropped if unused).
                 if refused.is_still_too_full() {
-                    let original: Vec<JValue> =
-                        p.messages.iter().filter(|m| others(m)).cloned().collect();
+                    let original = context_fit::without_refused_turns(
+                        &p.messages,
+                        &tools,
+                        limit,
+                        p.compact_only,
+                    );
                     let (applied, covered) = context_fit::apply_summary(&original, &saved);
                     let wire: Vec<JValue> = p
                         .messages
@@ -187,7 +200,12 @@ impl<H: Host> Turn<'_, H> {
                         return Err(self.fail(&e));
                     }
                 }
-                return Err(self.fail(&refused.0));
+                return Err(if refused.is_message_too_long() {
+                    // #3603: the code tells the client the turn was refused, not that a reply failed.
+                    self.fail_coded(&refused.0, context_fit::MESSAGE_TOO_LONG_CODE)
+                } else {
+                    self.fail(&refused.0)
+                });
             }
         };
         let compacted_now =

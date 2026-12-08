@@ -53,11 +53,16 @@ pub enum Client {
 /// The record and what it saw.
 pub struct Saving {
     pub record: TurnRecord,
+    /// #3603: why a kept detached turn failed ([`Saving::note_error`]).
+    failure: Option<JValue>,
 }
 
 impl Saving {
     pub fn new(record: TurnRecord) -> Self {
-        Saving { record }
+        Saving {
+            record,
+            failure: None,
+        }
     }
 
     /// chat.cjs `send`: every event, except an error once the client has left.
@@ -65,6 +70,25 @@ impl Saving {
         if !(left && event.get("type").as_str() == Some("error")) {
             self.record.observe(event);
         }
+    }
+
+    /// #3603: an error that ended a kept detached turn. [`Saving::observe`] does not count it as a failed reply,
+    /// so that what had streamed is kept; this remembers its words for a turn with nothing to keep.
+    pub fn note_error(&mut self, event: &JValue) {
+        let text = event.get("text");
+        if event.get("type").as_str() == Some("error") && text.truthy() {
+            self.failure = Some(text.clone());
+        }
+    }
+
+    /// The failed reply as the web client saves its own (#2116): no text, `error` and the sentence shown.
+    fn failed_entry(&self) -> Option<JValue> {
+        Some(JValue::obj([
+            ("role", JValue::from("assistant")),
+            ("content", JValue::from("")),
+            ("error", JValue::Bool(true)),
+            ("failure", self.failure.clone()?),
+        ]))
     }
 
     /// The end of the turn. `chat`: the request's own chat id (`body.chatId` when it is text).
@@ -95,6 +119,13 @@ impl Saving {
                 Client::Stopped => self
                     .record
                     .stopped_entry()
+                    .or_else(|| self.record.assistant_entry()),
+                // #3603: a kept turn that failed with nothing to show is saved as that failure, not as an empty
+                // reply, which the client reads back over the error it had shown.
+                Client::Detached { done: false } => self
+                    .record
+                    .partial_entry()
+                    .or_else(|| self.failed_entry())
                     .or_else(|| self.record.assistant_entry()),
                 _ => self
                     .record
@@ -158,6 +189,25 @@ mod tests {
             false
         }
         fn delete_unlisted(&self, _chat: &str) {}
+    }
+
+    /// #3603: a kept turn that failed before any text is saved as the failure, not as an empty reply.
+    #[test]
+    fn a_kept_turn_that_failed_with_nothing_to_show_is_saved_as_the_failure() {
+        let mut saving = Saving::new(TurnRecord::at(1));
+        let error = JValue::obj([
+            ("type", JValue::from("error")),
+            ("text", JValue::from("QA refusal")),
+        ]);
+        saving.observe(&error, true);
+        saving.note_error(&error);
+        let store = Store::default();
+        let client = Client::Detached { done: false };
+        saving.finish(&store, Some("qa-chat"), true, "QA", client, 2);
+        let entry = store.appended.borrow()[0].clone();
+        assert_eq!(entry.get("error"), &JValue::Bool(true));
+        assert_eq!(entry.get("failure").as_str(), Some("QA refusal"));
+        assert_eq!(entry.get("content").as_str(), Some(""));
     }
 
     fn kept(client: Client, error: bool) -> JValue {

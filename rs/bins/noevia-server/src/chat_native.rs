@@ -1603,6 +1603,10 @@ impl FrontHost {
         let kept = self.detach.as_ref().is_some_and(|d| d.kept());
         if let Ok(mut s) = self.saving.lock() {
             s.observe(event, left || kept);
+            // #3603: still the reply's words when nothing else is kept (a Stop's late error is not).
+            if kept && !left {
+                s.note_error(event);
+            }
         }
     }
 

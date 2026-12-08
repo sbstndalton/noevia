@@ -163,15 +163,63 @@ async fn a_message_that_fits_is_not_refused() {
 }
 
 #[test]
-fn the_meter_is_saved_for_either_still_too_full_wording_and_no_other() {
+fn the_meter_is_saved_for_the_still_too_full_refusal_and_no_other() {
     assert!(Refused(STILL_TOO_FULL.to_owned()).is_still_too_full());
-    assert!(Refused(format!("{MESSAGE_TOO_LONG}: it is about 9 tokens.")).is_still_too_full());
+    let named = Refused(format!("{MESSAGE_TOO_LONG}: it is about 9 tokens."));
+    assert!(named.is_message_too_long() && !named.is_still_too_full());
     assert!(!Refused("Compaction did not reduce the context.".to_owned()).is_still_too_full());
     assert!(!Refused(
         "Even with older messages compacted, Messages & summary alone (5 tokens) will not fit."
             .to_owned()
     )
     .is_still_too_full());
+}
+
+fn huge() -> JValue {
+    msg("user", &"QA synthetic filler sentence. ".repeat(6000))
+}
+
+/// #3603: refused before anything is compacted, so no summary call is made for a message that cannot be sent.
+#[tokio::test]
+async fn an_oversized_message_after_a_long_chat_asks_for_no_summary() {
+    let older = "QA synthetic older turn. ".repeat(400);
+    let mut messages = Vec::new();
+    for _ in 0..8 {
+        messages.push(msg("user", &older));
+        messages.push(msg("assistant", &older));
+    }
+    messages.push(huge());
+    let text = refusal(fit(&messages).await);
+    assert!(text.starts_with(MESSAGE_TOO_LONG), "{text}");
+}
+
+/// #3603: a refused message left in the history is not context: with the abandoned note after it, or followed by
+/// the next message, it is dropped and the turn fits.
+#[tokio::test]
+async fn a_refused_message_is_left_out_of_later_turns() {
+    let next = msg("user", "QA synthetic: hi");
+    let noted = [
+        huge(),
+        msg("assistant", context_fit::ABANDONED_TURN_NOTE),
+        next.clone(),
+    ];
+    for messages in [noted.to_vec(), vec![huge(), next.clone()]] {
+        let out = fit(&messages).await.expect("fits");
+        assert_eq!(out.messages, vec![next.clone()]);
+        assert_eq!(out.history_count, 1);
+    }
+}
+
+/// Only an unanswered one: a large message a reply answered stays.
+#[test]
+fn an_answered_large_message_stays() {
+    let messages = [
+        huge(),
+        msg("assistant", "QA answer"),
+        msg("user", "QA synthetic: hi"),
+    ];
+    let kept = context_fit::without_refused_turns(&messages, &tools(), LIMIT, false);
+    assert_eq!(kept, messages.to_vec());
 }
 
 /// `toLocaleString('en-US')` of a whole number, to compare with the text.
