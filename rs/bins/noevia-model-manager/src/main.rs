@@ -537,6 +537,9 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
             std::path::Path::new(&roots.data),
             &targets.declared,
         )?)?;
+        table.set_cards(noevia_model_manager::card::Cards::new(
+            std::path::Path::new(&roots.data),
+        )?)?;
     }
     #[cfg(feature = "native-model-delete")]
     let model_delete = delete_roots

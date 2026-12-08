@@ -756,6 +756,13 @@ methods = ["POST"]
 path = "/api/models/machines"
 owner = "rust"
 
+# The scripted placement plan, the front's (bins/noevia-server model_routes.rs): administrators only,
+# answered by the model management service. Node never had it; other methods stay Node's.
+[[route]]
+path = "/api/models/plan"
+owner = "rust"
+methods = ["POST"]
+
 [[route]]
 path = "/api/models/preset"
 owner = "rust"

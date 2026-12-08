@@ -532,7 +532,8 @@ pub fn native_for(route: &Route) -> Option<Native> {
                 || p == crate::autotune_untuned_routes::PATH
                 || p == crate::autotune_clear_routes::PATH
                 || p == crate::calibration_cancel_routes::PATH
-                || p == crate::calibration_routes::PATH) =>
+                || p == crate::calibration_routes::PATH
+                || p == crate::model_routes::PLAN) =>
         {
             return Some(Native::Models)
         }
@@ -1622,6 +1623,7 @@ mod tests {
                 (crate::model_maint::LOAD, &["POST"][..]),
                 (crate::model_maint::UNLOAD, &["POST"][..]),
                 (crate::inference_machines::PATH, &[][..]),
+                (crate::model_routes::PLAN, &["POST"][..]),
                 (crate::preset_read_routes::PATH, &["GET"][..]),
                 (crate::model_sizing::SUGGEST, &["GET"][..]),
                 (crate::model_maint::PRUNE, &["POST"][..]),

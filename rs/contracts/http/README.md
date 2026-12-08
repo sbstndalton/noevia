@@ -628,7 +628,8 @@ and `--features` lists `rust-model-reads`. The rest wait for batch M2 (the job r
 | route | owner | why |
 |---|---|---|
 | `/api/models/capabilities` (GET) | rust | the adapter kind, `LLAMACPP_PRESET_PATH` and `MODEL_LOADER_URL` only |
-| `/api/models/hardware` (GET) | rust | no model manager: 404; llama.cpp cannot discover hardware: `{supported:false}`; other methods keep Node's 405 |
+| `/api/models/hardware` (GET) | rust | no model manager: 404; llama.cpp: an administrator gets `{supported:true, devices, ram, budgetGib, modes}` from the model management service, everyone else and any failure gets `{supported:false}`; other methods keep Node's 405 |
+| `/api/models/plan` (POST) | rust | administrators only (403); 404 with no model management service; `{repo, file, mode: single-gpu\|all-gpus, gpu?}` to its scripted plan, with the server's inference budget; refusals as `{error}`; other methods stay Node's |
 | `/api/model-manager` | node | proxy whose `GET models` serves Node's in-memory folder scan cache (and writes it); sweep hold, delete cleanup |
 | `/api/models/autotune` | rust GET only; node otherwise | native GET composes owner metadata; POST start and every other method remain Node (#2306) |
 | `/api/models/autotune/cancel` | node | write to the running job (M2) |

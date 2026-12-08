@@ -53,7 +53,8 @@ native-section-autoconfig = ["native-draft-heads"]
 native-telemetry = ["native-section-autoconfig", "native-backends", "dep:backend-telemetry", "dep:indexmap"]
 native-bench-observe = ["native-benchmark-runner", "native-backends", "dep:backend-telemetry"]
 native-safe-defaults = ["native-section-writes", "native-section-autoconfig"]
-native-download-plan = ["native-downloads", "native-download-targets", "native-draft-heads", "dep:unicode-normalization"]
+# The card fetch and the placement plan (GET /api/v1/card, /hardware, POST /api/v1/plan) are part of planning.
+native-download-plan = ["native-downloads", "native-download-targets", "native-draft-heads", "native-host", "dep:unicode-normalization", "dep:model-card-settings", "dep:hw-baseline"]
 native-routing = ["native-badges", "native-diagnose", "native-host", "native-sections", "native-db-init", "native-token-test", "native-model-list", "native-safe-defaults", "native-download-plan", "native-bench-observe", "native-telemetry", "native-search", "native-model-delete"]
 [lints]
 workspace = true
@@ -77,6 +78,8 @@ rustix = { version = "1", features = ["fs", "process", "net"] }
 gguf = { path = "../../crates/gguf" }
 model-autoconfig = { path = "../../crates/model-autoconfig" }
 model-files = { path = "../../crates/model-files", optional = true }
+model-card-settings = { path = "../../crates/model-card-settings", optional = true }
+hw-baseline = { path = "../../crates/hw-baseline", optional = true }
 backend-telemetry = { path = "../../crates/backend-telemetry", optional = true }
 indexmap = { version = "2", optional = true }
 rusqlite = { version = "0.40", features = ["bundled", "hooks", "limits"], optional = true }
