@@ -1,5 +1,5 @@
-import { useRef, type ReactNode } from 'react';
-import { ArrowUp, FileText, Square, FolderOpen, Globe, Paperclip, Plug, Plus, Wrench } from 'lucide-react';
+import { useRef, type ReactNode, type RefObject } from 'react';
+import { ArrowUp, CornerDownRight, FileText, Square, FolderOpen, Globe, ListPlus, Paperclip, Plug, Plus, Wrench } from 'lucide-react';
 import { useWebChip } from '../data/web-chip';
 import { useLoopAdapter, useLoopDepth } from '../data/loop-depth';
 import { activeModelName } from '../lib/active-model';
@@ -15,7 +15,7 @@ import { composerKeyAction, useAccountPreferences } from '../../shared/user-pref
 import '../i18n/common';
 import '../i18n/chat';
 import { useT } from '../i18n';
-import { sendHint } from '../i18n/hints';
+import { sendHint, steerHint } from '../i18n/hints';
 import { useShowUnfinished } from '../lib/unfinished';
 import { useShell } from '../shell/shell-context';
 import { UploadList } from './UploadList';
@@ -55,26 +55,77 @@ interface Props {
   skillPin?: { options: SkillPinOption[]; value: string; onChange: (value: string) => void };
   /** C23: where the half-typed message is kept (a chat's id). Without it nothing is kept. */
   draftKey?: string;
+  /** Optional ref to focus the message textarea programmatically (e.g., after clearing the queue strip). */
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** Optional content rendered directly above the composer card (such as the queued-messages strip). */
+  aboveBox?: ReactNode;
+  /** Queue the drafted message for after the active reply (feature-flagged). Return false to keep draft text. */
+  onQueue?: (text: string) => Promise<boolean> | boolean;
+  /** Steer the active reply right away (feature-flagged). Return false to keep draft text. */
+  onSteer?: (text: string) => Promise<boolean> | boolean;
+  /** Disables queue/steer submits while a queue mutation is already in flight. */
+  steerQueueBusy?: boolean;
+  /** Optional hook run right before onStop (e.g., pausing queued auto-drain). */
+  onBeforeStop?: () => void;
   className?: string;
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder, onSend, topBar, chips, inline, showModel = true, webChat, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, skillPin, className }: Props) {
+export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline, showModel = true, webChat, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, textareaRef, skillPin, onQueue, onSteer, steerQueueBusy = false, onBeforeStop, className }: Props) {
   const t = useT();
   const { text, setText, clear: clearText } = useDraft(draftKey);
   const { sendKey } = useAccountPreferences();
   const unfinished = useShowUnfinished();
   const { openSettings } = useShell();
   const fileInput = useRef<HTMLInputElement>(null);
+  // Chats with a queue or steer submit on its way, by draft key: this composer stays mounted when another chat opens.
+  const submittingRef = useRef(new Set<string>());
+  const textRef = useRef(text);
+  textRef.current = text;
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
+
+  const isApple = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform
+    || navigator.platform
+    || navigator.userAgent,
+  );
+  const hasStagedAttachments = (attachments?.items.length ?? 0) > 0;
+  const showSteerQueueActions = streaming && Boolean(onQueue || onSteer);
+
   const send = () => {
     const message = text.trim();
-    if (!message || streaming || busy || attachments?.busy) return;
+    // web#369: a steer stops the reply before it sends, so the box looks idle meanwhile. A second Enter or click must not send it again.
+    if (!message || streaming || busy || attachments?.busy || steerQueueBusy || submittingRef.current.has(draftKey ?? '')) return;
     const turn = attachments?.take();
     onSend?.(message, turn);
     clearText();
   };
+
+  const submitDuringStream = async (action: ((msg: string) => Promise<boolean> | boolean) | undefined) => {
+    const submittedText = text;
+    const submittedKey = draftKey;
+    const message = submittedText.trim();
+    const flight = submittedKey ?? '';
+    if (!action || !message || busy || hasStagedAttachments || attachments?.busy || steerQueueBusy || submittingRef.current.has(flight)) return;
+    submittingRef.current.add(flight);
+    try {
+      const ok = await action(message);
+      if (ok !== false && draftKeyRef.current === submittedKey && textRef.current === submittedText) {
+        clearText();
+      }
+    } finally {
+      submittingRef.current.delete(flight);
+    }
+  };
+
+  const steerTitle = hasStagedAttachments ? t('chat.queue.attachmentsDisabled') : steerHint(t, isApple);
+  const queueTitle = hasStagedAttachments ? t('chat.queue.attachmentsDisabled') : t('chat.queue.hint');
+  const streamActionsDisabled = !text.trim() || busy || hasStagedAttachments || !!attachments?.busy || steerQueueBusy;
+
   return (
     <div className={cn('flex w-full flex-col', className)}>
+      {aboveBox}
       {topBar && (
         <div className="mx-3 flex items-center gap-2 rounded-t-lg bg-surface px-3 py-1.5 text-xs text-fg-muted">
           {topBar}
@@ -93,6 +144,7 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
           </>
         )}
         <Textarea
+          ref={textareaRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={attachments ? (e) => {
@@ -103,6 +155,19 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
             void attachments.addFiles(files.map((f) => { const name = pastedName(f); return name === f.name ? f : new File([f], name, { type: f.type }); }));
           } : undefined}
           onKeyDown={(e) => {
+            if (showSteerQueueActions) {
+              if (e.key === 'Enter' && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing && onSteer) {
+                e.preventDefault();
+                if (!e.repeat) void submitDuringStream(onSteer);
+                return;
+              }
+              if (!e.altKey && onQueue && composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) === 'send') {
+                e.preventDefault();
+                void submitDuringStream(onQueue);
+                return;
+              }
+              return;
+            }
             // The account's send key (Settings → Account): Enter, or ⌘/Ctrl+Enter with Enter adding a line.
             if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) === 'send') {
               e.preventDefault();
@@ -111,13 +176,13 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
           }}
           placeholder={placeholder ?? t('chat.composer.placeholder')}
           aria-label={t('chat.composer.message')}
-          title={sendHint(t, sendKey, typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent))}
+          title={sendHint(t, sendKey, isApple)}
           rows={1}
           className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
         />
         {webChat && <LoopDepthRow chatId={webChat.chatId} model={activeModelName(chatModel?.choice ?? null, project)} />}
-        <div className="flex items-center gap-0.5 @lg:gap-1.5">
-          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5">
+        <div className={showSteerQueueActions ? 'flex flex-wrap items-center justify-between gap-x-1 gap-y-1 @lg:flex-nowrap @lg:gap-1.5' : 'flex items-center gap-0.5 @lg:gap-1.5'}>
+          <div className={showSteerQueueActions ? 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5 max-md:shrink-0 max-md:basis-auto' : 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5'}>
           {attachments && (
             <Button variant="ghost" size="icon-sm" aria-label={t('chat.composer.attach')} title={t('chat.composer.attachHint')} disabled={streaming || attachments.busy} onClick={() => fileInput.current?.click()}>
               <Paperclip strokeWidth={1.75} />
@@ -162,14 +227,50 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
           {skillPin && <SkillPinSelect options={skillPin.options} value={skillPin.value} onChange={skillPin.onChange} disabled={streaming || busy} />}
           {chips}
           </div>
-          <div className="flex min-w-0 shrink items-center gap-0.5 @lg:gap-1.5">
+          <div className={showSteerQueueActions ? 'ml-auto flex min-w-0 shrink-0 items-center gap-0.5 @lg:gap-1.5' : 'flex min-w-0 shrink items-center gap-0.5 @lg:gap-1.5'}>
           {showModel && <ModelPicker project={project} chatModel={chatModel} />}
           {streaming ? (
-            <Button variant="secondary" size="round" aria-label={t('chat.composer.stop')} onClick={onStop}>
-              <Square className="fill-current" strokeWidth={2} />
-            </Button>
+            showSteerQueueActions ? (
+              <div className="flex items-center gap-1">
+                {onSteer && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-label={t('chat.steer.send')}
+                    title={steerTitle}
+                    disabled={streamActionsDisabled}
+                    onClick={() => void submitDuringStream(onSteer)}
+                  >
+                    <CornerDownRight strokeWidth={2} />
+                    <span className="hidden @sm:inline">{t('chat.steer.action')}</span>
+                  </Button>
+                )}
+                {onQueue && (
+                  <Button
+                    type="button"
+                    variant="brand"
+                    size="sm"
+                    aria-label={t('chat.queue.add')}
+                    title={queueTitle}
+                    disabled={streamActionsDisabled}
+                    onClick={() => void submitDuringStream(onQueue)}
+                  >
+                    <ListPlus strokeWidth={2} />
+                    <span className="hidden @sm:inline">{t('chat.queue.action')}</span>
+                  </Button>
+                )}
+                <Button variant="secondary" size="round" aria-label={t('chat.composer.stop')} onClick={onStop} onClickCapture={onBeforeStop}>
+                  <Square className="fill-current" strokeWidth={2} />
+                </Button>
+              </div>
+            ) : (
+              <Button variant="secondary" size="round" aria-label={t('chat.composer.stop')} onClick={onStop}>
+                <Square className="fill-current" strokeWidth={2} />
+              </Button>
+            )
           ) : (
-            <Button variant="brand" size="round" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy}>
+            <Button variant="brand" size="round" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy || steerQueueBusy}>
               <ArrowUp strokeWidth={2} />
             </Button>
           )}

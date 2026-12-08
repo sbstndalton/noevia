@@ -18,8 +18,17 @@ guardPageDraftWrites(accountChangedElsewhere);
 
 // The v2 Diary keeps unsent text per account in this tab's sessionStorage (v2/lib/diary-model.ts draftKey, diary-files-model.ts fileDraftKey).
 const V2_DIARY_DRAFT_PREFIXES = ['noevia.v2.diary.draft:', 'noevia.v2.diary.filedraft:'];
+// web#369: queued chat messages are typed text too (v2/data/streaming-state.ts QUEUE_STORE_PREFIX).
+const V2_QUEUE_PREFIX = 'noevia:steer-queue:';
+/** Whose queued messages this tab's sessionStorage holds. */
+const V2_QUEUE_OWNER_KEY = 'noevia:steer-queue-owner';
+function claimQueuedMessages(userId: string): void {
+  if (safeSession.get(V2_QUEUE_OWNER_KEY) === userId) return;
+  for (const key of safeSession.keys()) if (key.startsWith(V2_QUEUE_PREFIX)) safeSession.remove(key);
+  safeSession.set(V2_QUEUE_OWNER_KEY, userId);
+}
 function clearDiaryDrafts(): void {
-  try { for (const key of safeSession.keys()) if (V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p))) safeSession.remove(key); } catch { /* nothing to clear */ }
+  try { for (const key of safeSession.keys()) if (V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p)) || key.startsWith(V2_QUEUE_PREFIX)) safeSession.remove(key); } catch { /* nothing to clear */ }
 }
 
 /** Sign-in: called by AuthGate with the session's account before the app renders, so a different
@@ -32,6 +41,7 @@ export function claimDeviceState(userId: string): void {
   claimDrafts(userId, place?.user ?? null);
   if (place && place.user !== userId) clearLastPlace();
   claimPreferences(userId);
+  claimQueuedMessages(userId);
 }
 
 /** Sign-out: nothing typed or opened by this account stays behind on the device. */

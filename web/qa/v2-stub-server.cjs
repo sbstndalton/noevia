@@ -91,6 +91,8 @@ const RESEARCH = process.env.QA_RESEARCH || '';
 const BROWSER = process.env.QA_BROWSER || '';
 const ENGINE_VIEW = process.env.QA_ENGINE_VIEW === '1';
 const PER_CHAT_MODEL = process.env.QA_PER_CHAT_MODEL === '1';
+const STEER_QUEUE = process.env.QA_STEER_QUEUE === '1';
+const steerQueueState = { queues: new Map(), ownedSessions: new Set(), activeRuns: new Map(), seq: 0, log: [], heldStreams: new Map() };
 /** What a saved chat keeps of a model choice (noevia-rs B2): `routing` only auto or manual, `model` only a string (at most 400 characters) beside manual; a key sent as null clears it. Without the feature neither field is kept. */
 const keepModelChoice = (incoming, stored) => {
   const { routing: _r, model: _m, ...rest } = incoming;
@@ -723,6 +725,7 @@ function streamReply(res, text, opts = {}) {
     clearInterval(timer);
     if (kept) { detach.running.delete(opts.detach.chatId); appendKept({ role: 'assistant', content: text, model: opts.model || 'Synthetic-27B' }); }
     if (opts.ui) send({ type: 'ui', ...opts.ui });
+    if (opts.holdStream) { steerQueueState.heldStreams.set(opts.holdStream, { res, send, model: opts.model || 'Synthetic-27B' }); res.on('close', () => steerQueueState.heldStreams.delete(opts.holdStream)); return; }
     if (opts.holdFor) { genuiState.approvalStreams.set(opts.holdFor, { res, send, model: opts.model || 'Synthetic-27B' }); res.on('close', () => genuiState.approvalStreams.delete(opts.holdFor)); return; }
     if (opts.cut) { res.end(); return; } // connection ends before 'done' → the client marks it failed
     send({ type: 'usage', promptTokens: 120, completionTokens: words.length, totalTokens: 120 + words.length, tokensPerSecond: 38.5, timeToFirstToken: 0.72, drafted: 40, accepted: 26 });
@@ -955,7 +958,7 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
   const json = (v, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)); };
-  if (!p.startsWith('/api/')) {
+  if (!p.startsWith('/api/') && !p.startsWith('/hermes/')) {
     // A3: the build the server would serve now. QA_VERSION=<id> reports it, so a page built with another STAMP_VERSION sees itself as stale and reloads once.
     if (p === '/version.json') { if (!process.env.QA_VERSION) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end(JSON.stringify({ version: process.env.QA_VERSION })); }
     // Like the real server, an address that is not a file (an old link such as /c/<chat> or /device) answers with the page.
@@ -1007,7 +1010,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }], sessions: qaSessions(now) });
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, generativeUi: GENUI, ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -1172,11 +1175,17 @@ http.createServer(async (req, res) => {
   // web#301 (noevia-rs#931): the explicit Stop of a kept turn; the stub's QA view of what was stopped, appended and saved.
   if (p === '/api/chat/running' && req.method === 'POST') return json({ running: detach.running.has(String(b.chatId || '')) });
   if (p === '/api/chat/stop' && req.method === 'POST') {
-    const turn = detach.running.get(String(b.chatId || ''));
-    detach.stops.push({ at: Date.now(), chatId: b.chatId ?? null, csrf: req.headers['x-csrf-token'] || null, running: !!turn });
-    if (!turn) return json({ stopped: false });
-    turn.stop();
-    return json({ stopped: true });
+    const cid = String(b.chatId || '');
+    const turn = detach.running.get(cid);
+    const held = steerQueueState.heldStreams.get(cid);
+    detach.stops.push({ at: Date.now(), chatId: b.chatId ?? null, csrf: req.headers['x-csrf-token'] || null, running: !!(turn || held) });
+    if (turn) { turn.stop(); return json({ stopped: true }); }
+    if (held) {
+      steerQueueState.heldStreams.delete(cid);
+      if (!held.res.writableEnded) held.res.end();
+      return json({ stopped: true });
+    }
+    return json({ stopped: false });
   }
   if (p === '/api/qa-detach') {
     if (req.method === 'POST' && ['kept', 'notkept', 'off'].includes(b.mode)) detach.mode = b.mode;
@@ -1244,6 +1253,7 @@ http.createServer(async (req, res) => {
     if (msg.includes('review-events')) return streamReply(res, 'A reply with its routing and scope lines.', { review: true });
     if (msg.includes('markdown')) return streamReply(res, MD_REPLY, { md: true, slow: true });
     if (msg.includes('cut')) return streamReply(res, 'This synthetic reply is cut off before', { cut: true });
+    if (STEER_QUEUE && msg.includes('holdstream')) return streamReply(res, 'Working on your synthetic request', { holdStream: String(b.chatId || 'default') });
     if (msg.includes('slow')) return streamReply(res, 'A slow synthetic reply that keeps going so Stop can be pressed while it streams word by word for a while yet', { slow: true, detach: kept });
     if (Array.isArray(b.turnImageIds) && b.turnImageIds.length) return streamReply(res, `I can see ${b.turnImageIds.length} attached ${b.turnImageIds.length === 1 ? 'picture' : 'pictures'}.`, {});
     return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
@@ -1252,6 +1262,126 @@ http.createServer(async (req, res) => {
   // Every chat body (with its `webChip`) is kept in state.lastChat and read back at /api/qa-last-chat.
   if (p === '/api/toolboxes/permitted') return json({ mode: 'chat', boxes: [{ id: 'web-search', label: 'Web search', description: 'Search the web', source: 'builtin', inApp: true, state: 'available', reason: null, active: process.env.QA_WEB_SAVED === '1' && url.searchParams.get('projectId') === 'proj-qa1', tools: [{ name: 'web_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'nextcloud-files', label: 'Nextcloud files', description: 'Read and write files', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, tools: [{ name: 'files_write', description: 'Write', write: true, permission: 'needs-approval', reason: null }] }, { id: 'drive', label: 'Google Drive', description: 'x', source: 'mcp', state: 'unavailable', reason: 'Not connected', active: false, tools: [] }] });
   if (p === '/api/qa-last-chat') return json(state.lastChat);
+  if (p === '/api/qa-release-stream' && req.method === 'POST') {
+    const targetId = typeof b.chatId === 'string' && b.chatId ? b.chatId : [...steerQueueState.heldStreams.keys()][0];
+    const held = targetId ? steerQueueState.heldStreams.get(targetId) : null;
+    if (!held) return json({ released: false });
+    steerQueueState.heldStreams.delete(targetId);
+    held.send({ type: 'delta', text: ' — finished.' });
+    held.send({ type: 'done', model: held.model });
+    held.res.end();
+    return json({ released: true, chatId: targetId });
+  }
+  if (p === '/api/qa-steer-queue-log') {
+    const queues = {};
+    for (const [k, v] of steerQueueState.queues.entries()) queues[k] = v;
+    return json({
+      log: steerQueueState.log,
+      queues,
+      held: [...steerQueueState.heldStreams.keys()],
+      ownedSessions: [...steerQueueState.ownedSessions],
+      activeRuns: Object.fromEntries(steerQueueState.activeRuns),
+    });
+  }
+  if (p === '/api/qa-hermes-session' && req.method === 'POST') {
+    const sid = typeof b.sessionId === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(b.sessionId)
+      ? b.sessionId
+      : `sess_qa_${++steerQueueState.seq}`;
+    steerQueueState.ownedSessions.add(sid);
+    if (!steerQueueState.queues.has(sid)) steerQueueState.queues.set(sid, []);
+    if (typeof b.activeRunId === 'string' && b.activeRunId) steerQueueState.activeRuns.set(sid, b.activeRunId);
+    else if (b.activeRunId === null) steerQueueState.activeRuns.delete(sid);
+    return json({ session_id: sid, active_run_id: steerQueueState.activeRuns.get(sid) || null });
+  }
+  if (p.startsWith('/hermes/api/sessions/')) {
+    if (!STEER_QUEUE) return json({ error: 'not_found', code: 'not_found' }, 404);
+    const tail = p.slice('/hermes/api/sessions/'.length);
+    const segs = tail.split('/');
+    const sid = segs[0];
+    // Match crates/hermes-gateway/src/gateway.rs: reject unowned or unknown session IDs with 404.
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(sid) || sid === '.' || sid === '..' || !steerQueueState.ownedSessions.has(sid)) {
+      return json({ error: 'not_found' }, 404);
+    }
+    const qList = () => {
+      if (!steerQueueState.queues.has(sid)) steerQueueState.queues.set(sid, []);
+      return steerQueueState.queues.get(sid);
+    };
+    const reindex = (list) => list.forEach((it, idx) => { it.position = idx; });
+    steerQueueState.log.push({ at: Date.now(), method: req.method, path: p, csrf: req.headers['x-csrf-token'] || null, body: b });
+    if (segs.length === 2 && segs[1] === 'steer' && req.method === 'POST') {
+      const text = typeof b.text === 'string' ? b.text.trim() : '';
+      if (!text) return json({ error: 'empty_text' }, 400);
+      const activeRun = steerQueueState.activeRuns.get(sid) || null;
+      if (!activeRun && b.if_idle === 'reject') return json({ error: 'no_active_run' }, 409);
+      const runId = activeRun || `run_qa_${++steerQueueState.seq}`;
+      const mode = activeRun ? 'steered' : 'started';
+      return json({ object: 'hermes.session.steer', session_id: sid, run_id: runId, mode, accepted: true }, activeRun ? 200 : 202);
+    }
+    if (segs.length === 2 && segs[1] === 'queue') {
+      const list = qList();
+      if (req.method === 'GET') {
+        return json({ object: 'hermes.session.queue', session_id: sid, active_run_id: steerQueueState.activeRuns.get(sid) || null, items: list });
+      }
+      if (req.method === 'POST') {
+        const text = typeof b.text === 'string' ? b.text.trim() : '';
+        if (!text) return json({ error: 'empty_text' }, 400);
+        if (list.length >= 32) return json({ error: 'queue_full' }, 409);
+        steerQueueState.seq += 1;
+        const item = { id: `q_${steerQueueState.seq.toString(16).padStart(32, '0')}`, text, position: list.length, created_at_ms: Date.now(), updated_at_ms: Date.now() };
+        list.push(item);
+        return json({ object: 'hermes.session.queue.item', session_id: sid, item, queue_len: list.length }, 201);
+      }
+      if (req.method === 'PATCH') {
+        const ord = Array.isArray(b.order) ? b.order : [];
+        if (ord.length !== list.length) return json({ error: 'queue_order_mismatch' }, 409);
+        const byId = new Map(list.map((it) => [it.id, it]));
+        const next = [];
+        for (const id of ord) { if (!byId.has(id)) return json({ error: 'queue_order_mismatch' }, 409); next.push(byId.get(id)); }
+        reindex(next);
+        steerQueueState.queues.set(sid, next);
+        return json({ object: 'hermes.session.queue', session_id: sid, active_run_id: steerQueueState.activeRuns.get(sid) || null, items: next });
+      }
+      if (req.method === 'DELETE') {
+        const removed = list.length;
+        steerQueueState.queues.set(sid, []);
+        return json({ object: 'hermes.session.queue.cleared', session_id: sid, removed });
+      }
+    }
+    if (segs.length === 3 && segs[1] === 'queue' && segs[2] === 'drain' && req.method === 'POST') {
+      const activeRun = steerQueueState.activeRuns.get(sid) || null;
+      if (activeRun) return json({ error: 'session_busy', active_run_id: activeRun }, 409);
+      const list = qList();
+      const head = list.shift() || null;
+      reindex(list);
+      if (!head) return json({ object: 'hermes.session.queue.drained', session_id: sid, drained: false });
+      return json({ object: 'hermes.session.queue.drained', session_id: sid, item_id: head.id, run_id: `run_qa_drain_${++steerQueueState.seq}`, drained: true }, 202);
+    }
+    if (segs.length >= 3 && segs[1] === 'queue' && /^q_[0-9a-f]{32}$/.test(segs[2])) {
+      const list = qList();
+      const idx = list.findIndex((it) => it.id === segs[2]);
+      if (idx < 0) return json({ error: 'not_found' }, 404);
+      if (segs.length === 4 && segs[3] === 'promote' && req.method === 'POST') {
+        const activeRun = steerQueueState.activeRuns.get(sid) || null;
+        if (!activeRun && b.if_idle === 'reject') return json({ error: 'no_active_run' }, 409);
+        const [item] = list.splice(idx, 1);
+        reindex(list);
+        const runId = activeRun || `run_qa_${++steerQueueState.seq}`;
+        const mode = activeRun ? 'steered' : 'started';
+        return json({ object: 'hermes.session.queue.promoted', session_id: sid, item_id: item.id, run_id: runId, mode, accepted: true }, activeRun ? 200 : 202);
+      }
+      if (segs.length === 3 && req.method === 'PATCH') {
+        if (typeof b.text === 'string' && b.text.trim()) list[idx].text = b.text.trim();
+        list[idx].updated_at_ms = Date.now();
+        return json({ object: 'hermes.session.queue.item', session_id: sid, item: list[idx] });
+      }
+      if (segs.length === 3 && req.method === 'DELETE') {
+        list.splice(idx, 1);
+        reindex(list);
+        return json({ object: 'hermes.session.queue.deleted', session_id: sid, id: segs[2], deleted: true });
+      }
+    }
+    return json({ error: 'not_found' }, 404);
+  }
   if (p === '/api/qa-genui') {
     if (req.method === 'POST') { genuiState.refuseNext = ['used', 'stale', 'invalid', 'forbidden', 'drop'].includes(b.refuseNext) ? b.refuseNext : null; return json({ refuseNext: genuiState.refuseNext }); }
     return json({ answers: genuiState.answers, refuseNext: genuiState.refuseNext });

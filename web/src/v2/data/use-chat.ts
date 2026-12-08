@@ -37,6 +37,7 @@ import {
   startChatStream,
   startTaskTurn,
   stopChatStream,
+  stopChatStreamForSteer,
   subscribeChatStream,
   uid,
   watchTurnElsewhere,
@@ -58,6 +59,10 @@ export { uid };
 export const KEPT_POLL_MS = 1500;
 const KEPT_WAIT_MS = 15 * 60_000;
 const KEPT_ENDED_WAIT_MS = 30_000;
+/** web#369: how long a steer looks for the stopped reply's saved copy. The server answers a Stop a moment before it saves, so one
+ *  read straight away can come too early; past this, nothing was kept. */
+const STEER_SAVE_WAIT_MS = 2000;
+const STEER_SAVE_POLL_MS = 250;
 
 /** web#301: the saved transcript does not hold the kept turn's reply yet: it still ends with that turn's message, or (#340) it
  *  ends before that message (the page reloaded between Send and the message's save), so the reply is still to come. */
@@ -210,6 +215,15 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     return () => { live = false; };
   }, [chatId, existing, setMessages]);
 
+  /** The kept turn's reply is in the saved chat: show that copy. A reply that finished here is already shown whole (with what only
+   *  this tab knows: its speed, its sources); only the saved copy's revision is taken, so the next save is not refused as stale.
+   *  Any other is shown as the server saved it. */
+  const showSavedKept = useCallback((history: HistoryEntry[], rev: string | null, kept: KeptTurn) => {
+    const restored = withShownIds(currentMessages(), withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
+    if (hasChatStream(chatId)) { if (kept.finished) setChatStreamRevision(chatId, rev); else adoptChatStream(chatId, restored, rev); }
+    else if (loadedFor.current === chatId) { revBox.current = { chatId, rev }; setMessages(restored); }
+  }, [chatId, currentMessages, setMessages]);
+
   // web#301: a kept turn that ended here without its `done`, or ran on while this chat was away or the page reloaded: the
   // server saves its reply (finished, or so far and marked interrupted). Its saved copy is read until it holds that reply,
   // then shown in place of this tab's own copy, so a shorter copy from here is never what the chat keeps (rs#951).
@@ -262,17 +276,13 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           }, () => { if (alive) again(); });
           return;
         }
-        const restored = withShownIds(currentMessages(), withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
-        // A reply that finished here is already shown whole (with what only this tab knows: its speed, its sources); only the
-        // saved copy's revision is taken, so the next save is not refused as stale. Any other is shown as the server saved it.
-        if (hasChatStream(chatId)) { if (now.finished) setChatStreamRevision(chatId, rev); else adoptChatStream(chatId, restored, rev); }
-        else if (loadedFor.current === chatId) { revBox.current = { chatId, rev }; setMessages(restored); }
+        showSavedKept(history, rev, now);
         clearKeptTurn(chatId);
       }, () => { if (alive) again(); });
     };
     read();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [chatId, keptPending, streamLive, loadingState, setMessages, currentMessages]);
+  }, [chatId, keptPending, streamLive, loadingState, setMessages, currentMessages, showSavedKept]);
 
   const persistLocal = useCallback((id: string, msgs: Message[]) => {
     if (historyFailedRef.current) return;
@@ -326,6 +336,24 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       void stopChatTurn(chatId, keptTurnOf(chatId)?.turn).then(() => { if (since !== undefined) markKeptTurnEnded(chatId, since); }, () => undefined);
     }
   }, [chatId]);
+
+  /** Steer: stop the reply. A kept turn's saved copy is then read here, not waited for: when the Stop was answered and nothing was
+   *  saved, the wait ends, so that the steer is sent instead of failing. */
+  const stopForSteer = useCallback(() => stopChatStreamForSteer(chatId, async (deadline) => {
+    const since = keptTurnOf(chatId)?.since;
+    const until = Math.min(Date.now() + STEER_SAVE_WAIT_MS, deadline - 2 * STEER_SAVE_POLL_MS);
+    for (;;) {
+      const { history, revision: rev } = await fetchChatHistoryRevision(chatId);
+      const kept = keptTurnOf(chatId);
+      // Another chat is open now, the steer was given up, or the wait above has already read the reply.
+      if (loadedFor.current !== chatId || Date.now() >= deadline || !kept || kept.since !== since) return;
+      if (!keptReplyMissing(history, kept)) showSavedKept(history, rev, kept);
+      else if (Date.now() < until) { await new Promise((resolve) => window.setTimeout(resolve, STEER_SAVE_POLL_MS)); continue; }
+      else if (!hasChatStream(chatId)) setMessages((prev) => prev.filter((m) => !m.keptRunning));
+      clearKeptTurn(chatId);
+      return;
+    }
+  }), [chatId, setMessages, showSavedKept]);
 
   /** C27: a Task turn. Starts a code task through /api/chat (the server guards administrator, harness switch and project) and shows it as a
    *  task card in the reply. A refusal is a failed reply with Retry; it is never quietly run as a Chat turn. */
@@ -443,5 +471,5 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     }, [chatId, setMessages]),
   });
 
-  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
+  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, stopForSteer, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
 }

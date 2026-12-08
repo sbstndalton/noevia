@@ -397,6 +397,10 @@ export function persistChatStream(chatId: string, msgs: Message[]): void {
   persistEntry(entry, msgs);
 }
 
+// web#369: how many turns this page has started in each chat. A steer that stopped one turn must not send once another has begun.
+const turnCounts = new Map<string, number>();
+const turnCountOf = (chatId: string): number => turnCounts.get(chatId) ?? 0;
+
 function acquireEntry(
   chatId: string,
   initialMessages: Message[],
@@ -407,6 +411,7 @@ function acquireEntry(
   initialRevision: string | null,
   initialSaveQueue: Promise<void>,
 ): ChatStreamEntry {
+  turnCounts.set(chatId, turnCountOf(chatId) + 1);
   const existing = entries.get(chatId);
   if (existing) {
     existing.controller = controller;
@@ -716,11 +721,19 @@ async function savedAnswerChat(chatId: string, uiId: string): Promise<{ messages
   }
 }
 
-/** Stop: start a deny post for each approval card the streaming reply waits on (not for one whose answer is already on its way),
- *  mark those cards declined, abort the stream, and settle the stopped reply immediately so an immediate Send/Retry cannot race with it. */
-export function stopChatStream(chatId: string): void {
+function stopChatStreamInternal(chatId: string): Promise<boolean> {
   const entry = entries.get(chatId);
-  if (!entry || !entry.streaming) return;
+  if (!entry || !entry.streaming) {
+    if (isKeptTurnPending(chatId)) {
+      const kept = keptTurnOf(chatId);
+      const since = kept?.since;
+      return stopChatTurn(chatId, kept?.turn).then(() => {
+        if (since !== undefined) markKeptEnded(chatId, since);
+        return true;
+      }, () => false);
+    }
+    return Promise.resolve(true);
+  }
   const replyId = entry.streamingReplyId;
   const declined = replyId ? declineOnStop(entry.messages.find((m) => m.id === replyId), (id) => decideToolApproval(id, 'deny')) : [];
   if (replyId && declined.length) {
@@ -749,18 +762,62 @@ export function stopChatStream(chatId: string): void {
     // Once the server has answered the Stop, the turn has ended: the short wait applies (it may have saved nothing). A Stop that
     // failed (network, an expired CSRF token, a 5xx) has not ended it: the long wait stays, so nothing is sent over a turn still running.
     const since = run.keptSince;
-    run.stopping = stopChatTurn(chatId, run.turnId).then(() => { if (since !== null) markKeptEnded(chatId, since); }, () => undefined).finally(() => { ctrl?.abort(); });
-    return;
+    const settled = stopChatTurn(chatId, run.turnId)
+      .then(() => { if (since !== null) markKeptEnded(chatId, since); return true; }, () => false)
+      .finally(() => { ctrl?.abort(); });
+    run.stopping = settled.then(() => undefined);
+    return settled;
   }
   if (run && !run.answered) {
     // noevia-rs#1034: before any answer the server cannot tell an abort from a reload, so Stop is asked for first.
     dropUnanswered(chatId, run.turnId);
     persistEntry(entry, entry.messages);
-    run.stopping = stopChatTurn(chatId, run.turnId).then(() => undefined, () => undefined).finally(() => { ctrl?.abort(); });
-    return;
+    const settled = stopChatTurn(chatId, run.turnId)
+      .then(() => true, () => false)
+      .finally(() => { ctrl?.abort(); });
+    run.stopping = settled.then(() => undefined);
+    return settled;
   }
   persistEntry(entry, entry.messages);
   ctrl?.abort();
+  return Promise.resolve(true);
+}
+
+/** Stop: start a deny post for each approval card the streaming reply waits on (not for one whose answer is already on its way),
+ *  mark those cards declined, abort the stream, and settle the stopped reply immediately so an immediate Send/Retry cannot race with it. */
+export function stopChatStream(chatId: string): void {
+  void stopChatStreamInternal(chatId);
+}
+
+/** `superseded`: another turn began in this chat while the old one was being stopped, so nothing may be sent for this steer. */
+export type SteerStop = 'stopped' | 'failed' | 'superseded';
+
+/** web#369: for a kept turn whose Stop was answered: reads the saved chat and ends the wait for it, by `deadline` (use-chat.ts). */
+export type SettleKept = (deadline: number) => Promise<void>;
+
+/** Stops any active or kept turn for `chatId` so that a steer can be sent at once. All of it is bounded: a Stop or a history
+ *  read that never answers gives `failed` after `timeoutMs`, so the composer is never left locked. */
+export async function stopChatStreamForSteer(chatId: string, settleKept?: SettleKept, timeoutMs = 5000): Promise<SteerStop> {
+  const turn = turnCountOf(chatId);
+  const superseded = () => turnCountOf(chatId) !== turn;
+  const deadline = Date.now() + timeoutMs;
+  let over = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<SteerStop>((resolve) => { timer = setTimeout(() => { over = true; resolve(superseded() ? 'superseded' : 'failed'); }, timeoutMs); });
+  const work = async (): Promise<SteerStop> => {
+    const stopped = await stopChatStreamInternal(chatId);
+    if (superseded()) return 'superseded';
+    // `over`: the steer was already given up, so a Stop answered this late changes nothing here.
+    if (!stopped || over) return 'failed';
+    if (isKeptTurnPending(chatId)) await settleKept?.(deadline);
+    if (superseded()) return 'superseded';
+    return isChatStreaming(chatId) ? 'failed' : 'stopped';
+  };
+  try {
+    return await Promise.race([work().catch((): SteerStop => 'failed'), late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** C27: a Task turn. Starts a code task through /api/chat (the server guards administrator, harness switch and project) and shows it as a
