@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Owner commands for the home agent (run on the agent's host; needs root in the installed setup).
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+
+with_vm_stopped() { # run "$@" with the VM down, then restore its previous state
+  local was=0; eval "$HA_VM_ACTIVE" && { was=1; eval "$HA_VM_STOP"; }
+  "$@"
+  [ "$was" = 0 ] || eval "$HA_VM_START"
+}
+valid_name() { [[ $1 =~ ^[A-Za-z0-9._-]{1,60}$ ]] || { echo "bad snapshot name" >&2; exit 2; }; }
+apply() { snap -c "before-rollback-$(date -u +%Y%m%dT%H%M%SZ)"; snap -a "$1"; }
+
+case ${1:-status} in
+  status)
+    eval "$HA_VM_ACTIVE" && echo "VM: running" || echo "VM: stopped"
+    echo "internet door: $(sed -n 's/^HA_INTERNET=//p' "$HA_CONTROL/vm.env" 2>/dev/null || echo off)"
+    [ -e "$HA_CONTROL/PAUSED" ] && echo "owner pause: ON" || echo "owner pause: off"
+    [ -e "$HA_CONTROL/PAUSED-window" ] && echo "yielding: $(cat "$HA_CONTROL/PAUSED-window")"
+    [ -e "$HA_CONTROL/IMPROVE-ON" ] && echo "self-improvement: ON" || echo "self-improvement: off"
+    du -sh "$HA_STATE/disk.qcow2" 2>/dev/null ;;
+  ssh) shift; gssh "$@" ;;
+  connect)
+    echo "From your computer:  ssh -N -L $HA_API_PORT:127.0.0.1:$HA_API_PORT ${HA_HOST_NAME:-the-agent-host}"
+    echo "API:                 http://127.0.0.1:$HA_API_PORT/v1   (OpenAI-compatible, model hermes-agent)"
+    echo "Key:                 the file $HA_KEYS/api.key on the host (the installer also copies it to your home)" ;;
+  pause)
+    if [ "${HA_KIND:-vm}" = bare ]; then
+      # This board's gate is on the router host: a file here would stop nothing.
+      systemctl stop ha-hermes ha-browser
+      echo "the agent is stopped. To make the model gate refuse as well, on the router host:"
+      echo "  sudo touch /var/lib/home-agent-edge/PAUSED"
+      exit 0
+    fi
+    : > "$HA_CONTROL/PAUSED"; echo "paused: the VM stops within seconds; the model gate refuses now" ;;
+  resume)
+    if [ "${HA_KIND:-vm}" = bare ]; then
+      systemctl start ha-browser ha-hermes
+      echo "the agent is started. On the router host, if you paused the gate: sudo rm /var/lib/home-agent-edge/PAUSED"
+      exit 0
+    fi
+    rm -f "$HA_CONTROL/PAUSED"; echo "pause lifted" ;;
+  walls-test) walls_test "$(sed -n 's/^HA_INTERNET=//p' "$HA_CONTROL/vm.env")" "${2:-}" ;;
+  snapshots) snap -U -l ;;
+  snapshot) n=${2:-manual-$(date -u +%Y%m%dT%H%M%SZ)}; valid_name "$n"; with_vm_stopped snap -c "$n"; echo "snapshot $n" ;;
+  rollback) n=${2:?usage: ha rollback SNAPSHOT}; valid_name "$n"; with_vm_stopped apply "$n"; echo "rolled back to $n" ;;
+  score) exec python3 "$HA_HOST_DIR/../loop/improve.py" score ;;
+  receipts) ls -1 "$HA_RECEIPTS" 2>/dev/null ;;
+  improve-on) : > "$HA_CONTROL/IMPROVE-ON"; echo "self-improvement allowed (the timer must also be enabled)" ;;
+  improve-off) rm -f "$HA_CONTROL/IMPROVE-ON"; echo "self-improvement off" ;;
+  *) echo "usage: ha status|ssh|connect|pause|resume|walls-test|snapshots|snapshot|rollback|score|receipts|improve-on|improve-off" >&2; exit 2 ;;
+esac

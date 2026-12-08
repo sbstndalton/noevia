@@ -1,0 +1,39 @@
+# First-install settings of the home agent. This file is the agent's own: it may change it.
+model:
+  provider: custom
+  base_url: "@BASE_URL@"
+  api_key: "@API_KEY@"
+  default: "@MODEL@"          # "home": the gate's name for whatever model is loaded; it never loads one
+  context_length: @CONTEXT_LENGTH@
+providers: {}
+auth:
+  adopt_external_logins: false   # never pick up another tool's sign-in (Claude Code, Codex) found on the machine
+approvals:
+  mode: "off"                 # its own machine; the walls that matter are outside it
+agent:
+  max_turns: 40
+  reasoning_effort: low       # the home model's template takes low, high or xhigh
+model_catalog:
+  enabled: false
+browser:
+  cdp_url: "http://127.0.0.1:9222"
+web:
+  search_backend: ddgs
+  keyless_fallback: false     # no third-party search tiers
+  keyless_rescue: false
+security:
+  allow_lazy_installs: false  # Hermes fetches no plugins or packages on its own (it added a messaging one)
+# Nothing runs by itself until the owner switches it on after the security review.
+curator:
+  enabled: false
+auxiliary:
+  background_review:
+    enabled: false
+  title_generation:
+    enabled: false
+telemetry:
+  shared_metrics:
+    enabled: false
+    send: false
+updates:
+  check: false

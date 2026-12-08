@@ -1,0 +1,3 @@
+# Rockchip's recovery loader for RK3588, from Radxa. Fetch it into HA_GOLDEN_DIR as loader.bin.
+LOADER_URL=https://dl.radxa.com/rock5/sw/images/loader/rk3588_spl_loader_v1.15.113.bin
+LOADER_SHA256=26baab70e6b915364f7d73d88298366db1bfc346e34683e95d3d11b52492047f
