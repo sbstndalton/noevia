@@ -629,6 +629,8 @@ and `--features` lists `rust-model-reads`. The rest wait for batch M2 (the job r
 |---|---|---|
 | `/api/models/capabilities` (GET) | rust | the adapter kind, `LLAMACPP_PRESET_PATH` and `MODEL_LOADER_URL` only |
 | `/api/models/hardware` (GET) | rust | no model manager: 404; llama.cpp: an administrator gets `{supported:true, devices, ram, budgetGib, modes}` from the model management service, everyone else and any failure gets `{supported:false}`; other methods keep Node's 405 |
+| `/api/models/autotune/queue` (GET), `/api/models/autotune/queue/{id}/start` (POST) | rust | administrators only; 404 without the tuning engine or the model management service; items from the downloads that asked for a placement; a start needs `{confirmPause:true}` and tunes within that placement |
+| `/api/admin/quota-hub` (GET) | rust | administrators only; 404 unless `NOEVIA_QUOTA_HUB_URL` and `NOEVIA_QUOTA_HUB_TOKEN_FILE` are set; the hub's contract fields without its internal ids, at most 30 s old; `{available:false, error}` when it cannot be read |
 | `/api/models/plan` (POST) | rust | administrators only (403); 404 with no model management service; `{repo, file, mode: single-gpu\|all-gpus, gpu?}` to its scripted plan, with the server's inference budget; refusals as `{error}`; other methods stay Node's |
 | `/api/model-manager` | node | proxy whose `GET models` serves Node's in-memory folder scan cache (and writes it); sweep hold, delete cleanup |
 | `/api/models/autotune` | rust GET only; node otherwise | native GET composes owner metadata; POST start and every other method remain Node (#2306) |

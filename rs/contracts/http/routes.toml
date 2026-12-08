@@ -60,6 +60,12 @@ owner = "rust"
 path = "/api/admin/default-roles"
 owner = "rust"
 
+# The QuotaLB hub's quota view, read-only (bins/noevia-server quota_hub_routes.rs): administrators
+# only; 404 unless the hub is configured, 405 for anything but GET. Node never had it.
+[[route]]
+path = "/api/admin/quota-hub"
+owner = "rust"
+
 [[route]]
 path = "/api/admin/features"
 owner = "rust"
@@ -755,6 +761,18 @@ methods = ["POST"]
 [[route]]
 path = "/api/models/machines"
 owner = "rust"
+
+# The auto-tune queue of downloads that asked for a placement, the front's (bins/noevia-server
+# autotune_queue_routes.rs): administrators only. A start needs confirmPause. Node never had them.
+[[route]]
+path = "/api/models/autotune/queue"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/models/autotune/queue/{id}/start"
+owner = "rust"
+methods = ["POST"]
 
 # The scripted placement plan, the front's (bins/noevia-server model_routes.rs): administrators only,
 # answered by the model management service. Node never had it; other methods stay Node's.

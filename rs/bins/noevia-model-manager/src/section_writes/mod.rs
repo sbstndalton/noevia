@@ -55,6 +55,10 @@ pub enum Plan {
 
 pub type Clock = Arc<dyn Fn() -> std::time::SystemTime + Send + Sync>;
 
+/// A change to the safe defaults before they are written: the section's listed fields, and `extras`
+/// lines (`key = value`) for options the field list does not name.
+pub type Lay<'a> = &'a dyn Fn(&mut cfg::Dict, &mut String) -> serde_json::Value;
+
 pub struct SectionWrites {
     pub ini: PathBuf,
     /// `settings.cache_ram_limits`: (cap, hard maximum) in MiB.
@@ -458,14 +462,49 @@ impl SectionWrites {
     }
 
     pub fn native_defaults(&self, name: &str) -> Outcome {
+        self.native_defaults_with(name, None)
+    }
+
+    /// [`SectionWrites::native_defaults`] for a model whose download asked for a placement: the
+    /// answer and the options laid over the safe ones.
+    #[cfg(feature = "native-download-plan")]
+    pub fn native_defaults_asked(
+        &self,
+        name: &str,
+        asked: &crate::setup::Asked,
+    ) -> (Outcome, Vec<String>) {
+        let laid = std::cell::RefCell::new(Vec::new());
+        let outcome = self.native_defaults_with(
+            name,
+            Some(&|values, extras| {
+                let has_spec = values.get("spec-type").is_some();
+                let (options, left) = asked.options(has_spec);
+                for (key, value) in options {
+                    // A write keeps only its listed fields: the rest go in as extra lines.
+                    if fields().into_iter().any(|(field, _)| field == key.as_str()) {
+                        values.set(&key, &value);
+                    } else {
+                        extras.push_str(&format!("{key} = {value}\n"));
+                    }
+                    laid.borrow_mut().push(key);
+                }
+                asked.note(&laid.borrow(), &left)
+            }),
+        );
+        (outcome, laid.into_inner())
+    }
+
+    /// [`SectionWrites::native_defaults`] with more options laid over the safe ones (`lay`
+    /// changes them and says what it did, answered as `placement`).
+    pub fn native_defaults_with(&self, name: &str, lay: Option<Lay<'_>>) -> Outcome {
         #[cfg(feature = "native-safe-defaults")]
         if let Some(models) = self.safe_models.get() {
             return match crate::sections::safe_defaults::plan(models, &self.ini, name) {
-                Ok(plan) => self.safe_defaults(name, plan),
+                Ok(plan) => self.write_defaults(name, plan, lay),
                 Err(_) => detail(503, "Native safe defaults are unavailable"),
             };
         }
-        let _ = name;
+        let _ = (name, lay);
         Outcome::Failed
     }
 
@@ -914,10 +953,18 @@ impl SectionWrites {
     /// `POST /api/v1/sections/{name}/safe-defaults`, given the child's plan (the caller holds
     /// the lock while asking for it).
     pub fn safe_defaults(&self, name: &str, plan: Plan) -> Outcome {
-        let (values, mtp) = match plan {
+        self.write_defaults(name, plan, None)
+    }
+
+    fn write_defaults(&self, name: &str, plan: Plan, lay: Option<Lay<'_>>) -> Outcome {
+        let (mut values, mtp) = match plan {
             Plan::Refused(status, message) => return detail(status, &message),
             Plan::Values(values, mtp) => (values, mtp),
         };
+        let mut extras = String::new();
+        let note = lay
+            .map(|lay| format!(",\"placement\":{}", lay(&mut values, &mut extras)))
+            .unwrap_or_default();
         let Ok((bytes, _)) = current(&self.ini) else {
             return Outcome::Failed;
         };
@@ -925,7 +972,7 @@ impl SectionWrites {
             Ok(cp) => cp,
             Err(o) => return o,
         };
-        if !upsert(&mut cp, name, &values, "", self.cache) {
+        if !upsert(&mut cp, name, &values, &extras, self.cache) {
             return Outcome::Failed;
         }
         if self.replace_file(&cfg::render(&cp), None, true).is_err() {
@@ -934,7 +981,7 @@ impl SectionWrites {
         match after_write(&self.ini, Some(name)) {
             Ok((rev, section)) => Outcome::Json(
                 200,
-                ok_body(&rev, &format!(",\"section\":{section},\"mtp\":{mtp}")),
+                ok_body(&rev, &format!(",\"section\":{section},\"mtp\":{mtp}{note}")),
             ),
             Err(o) => o,
         }

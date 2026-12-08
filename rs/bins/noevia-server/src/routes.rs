@@ -81,6 +81,8 @@ pub enum Native {
     Export,
     /// GET /api/providers/chatgpt (M6, NOEVIA_RUST_CHATGPT_STATUS): crates/server-chatgpt-status.
     ChatgptStatus,
+    /// The QuotaLB hub read (quota_hub_routes.rs).
+    QuotaHub,
     /// The Diary routes the web client names (sbstndalton/noevia#2185, #2206, and the local
     /// exchange): crates/server-diary. The others stay Node's (contracts/http/README.md).
     Diary,
@@ -522,6 +524,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         "/api/usage" | "/api/usage/aggregate" if auth => return Some(Native::Usage),
         EXPORT if auth => return Some(Native::Export),
         p if auth && DIARY_ROUTES.contains(&p) => return Some(Native::Diary),
+        p if auth && p == crate::quota_hub_routes::PATH => return Some(Native::QuotaHub),
         p if auth && p == crate::reranker_routes::PATH => return Some(Native::Models),
         p if auth && p == crate::model_manager_scan::PATH => return Some(Native::Models),
         p if auth
@@ -533,7 +536,9 @@ pub fn native_for(route: &Route) -> Option<Native> {
                 || p == crate::autotune_clear_routes::PATH
                 || p == crate::calibration_cancel_routes::PATH
                 || p == crate::calibration_routes::PATH
-                || p == crate::model_routes::PLAN) =>
+                || p == crate::model_routes::PLAN
+                || p == crate::autotune_queue_routes::PATH
+                || p == crate::autotune_queue_routes::START) =>
         {
             return Some(Native::Models)
         }
@@ -726,6 +731,7 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
         || route.path == crate::model_downloads_read::PATH
         || route.path == crate::preset_read_routes::PATH
         || route.path == crate::reranker_routes::PATH
+        || route.path == crate::quota_hub_routes::PATH
         || route.path == crate::tool_approval_routes::LIST)
         && path != route.path
     {
@@ -945,6 +951,7 @@ mod tests {
                 Some(Native::AutotuneSettings) if r.path == "/api/models/autotune/settings" => {}
                 Some(Native::ToolboxPicker) if r.path == "/api/toolboxes" => {}
                 Some(Native::ToolboxesPermitted) if r.path == TOOLBOXES_PERMITTED => {}
+                Some(Native::QuotaHub) if r.path == crate::quota_hub_routes::PATH => {}
                 Some(_) => assert!(!is_account_path(r.path), "{} is an account path", r.path),
                 other @ None => assert!(
                     other.is_some(),
@@ -1623,6 +1630,8 @@ mod tests {
                 (crate::model_maint::LOAD, &["POST"][..]),
                 (crate::model_maint::UNLOAD, &["POST"][..]),
                 (crate::inference_machines::PATH, &[][..]),
+                (crate::autotune_queue_routes::PATH, &["GET"][..]),
+                (crate::autotune_queue_routes::START, &["POST"][..]),
                 (crate::model_routes::PLAN, &["POST"][..]),
                 (crate::preset_read_routes::PATH, &["GET"][..]),
                 (crate::model_sizing::SUGGEST, &["GET"][..]),
@@ -2093,6 +2102,7 @@ mod tests {
             ("GET", "/api/routing-mode/allowed", Native::RoutingMode),
             ("GET", "/api/routing-default", Native::RoutingDefault),
             ("GET", "/api/stats", Native::Stats),
+            ("GET", "/api/admin/quota-hub", Native::QuotaHub),
             ("GET", "/api/providers/chatgpt", Native::ChatgptStatus),
             ("GET", "/api/integrations/storage", Native::StorageMetadata),
             ("POST", "/api/providers/test", Native::ProviderTest),
