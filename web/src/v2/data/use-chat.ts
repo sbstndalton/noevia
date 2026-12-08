@@ -39,6 +39,7 @@ import {
   stopChatStream,
   subscribeChatStream,
   uid,
+  watchTurnElsewhere,
   type KeptTurn,
   type StreamOutcome,
   type Turn,
@@ -58,15 +59,26 @@ export const KEPT_POLL_MS = 1500;
 const KEPT_WAIT_MS = 15 * 60_000;
 const KEPT_ENDED_WAIT_MS = 30_000;
 
-/** web#301: the saved transcript does not hold the kept turn's reply yet: it still ends with that turn's message. */
+/** web#301: the saved transcript does not hold the kept turn's reply yet: it still ends with that turn's message, or (#340) it
+ *  ends before that message (the page reloaded between Send and the message's save), so the reply is still to come. */
 function keptReplyMissing(history: HistoryEntry[], kept: KeptTurn): boolean {
-  const last = history[history.length - 1];
-  return !!last && last.role === 'user' && last.content === kept.message;
+  // web#364: a turn followed from another tab was found in the saved chat, so its message is never still to be saved: the
+  // chat is waiting only while it ends with a message.
+  if (kept.elsewhere) return history[history.length - 1]?.role === 'user';
+  return keptMessageMissing(history, kept) || history[history.length - 1].role === 'user';
 }
 
-/** The saved transcript, with the kept turn's reply so far (if any) shown as still being written. */
+/** The kept turn's message is not the transcript's last user message yet (#340). */
+function keptMessageMissing(entries: { role: string; content: unknown }[], kept: KeptTurn): boolean {
+  for (let i = entries.length - 1; i >= 0; i--) if (entries[i].role === 'user') return entries[i].content !== kept.message;
+  return true;
+}
+
+/** The saved transcript, with the kept turn's reply so far (if any) shown as still being written, after its message when that
+ *  is not saved yet (#340). */
 function withKeptPlaceholder(messages: Message[], kept: KeptTurn): Message[] {
-  return [...messages, { id: uid(), role: 'assistant', content: kept.partial, keptRunning: true, processingStatus: t('chat.keptRunning') }];
+  const ask: Message[] = keptMessageMissing(messages, kept) ? [{ id: uid(), role: 'user', content: kept.message }] : [];
+  return [...messages, ...ask, { id: uid(), role: 'assistant', content: kept.partial, keptRunning: true, processingStatus: t('chat.keptRunning') }];
 }
 
 /** The saved copy, keeping the ids of the messages already on screen in the same places, so they are not drawn anew. */
@@ -114,6 +126,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const messages = useMemo(() => withUiAnswers(rawMessages), [rawMessages]);
   const streamLive = streamSnap ? streamSnap.streaming : false;
   const streaming = streamLive || keptPending;
+  // web#364: a turn sent from another tab: its approval card is still asked for here, as before that turn was followed.
+  const followingElsewhere = keptPending && keptTurnOf(chatId)?.elsewhere === true;
   const saveError = streamSnap ? streamSnap.saveError : saveErrorState;
   const loading = streamSnap ? false : loadingState;
   const historyFailed = streamSnap ? false : historyFailedState;
@@ -159,14 +173,36 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     let live = true;
     setLoading(true);
     setMessages([]);
+    // web#364: the chat ends with a message and no reply: another tab may be having it answered right now. If the server
+    // says so, the saved reply is waited for as after a reload. If not, it may have ended since the read, so read once more.
+    // A server without the route says nothing, and the chat stays as loaded.
+    const followElsewhere = (message: string, length: number) => {
+      const stale = () => !live || hasChatStream(chatId) || keptTurnOf(chatId) !== null;
+      void chatTurnRunning(chatId).then(async ({ running }) => {
+        if (stale()) return;
+        if (running) {
+          watchTurnElsewhere(chatId, message);
+          const now = keptTurnOf(chatId);
+          if (now) setMessages((prev) => withKeptPlaceholder(prev, now));
+          return;
+        }
+        const { history, revision: rev } = await fetchChatHistoryRevision(chatId);
+        if (stale() || history.length <= length) return;
+        box.rev = rev;
+        setMessages((prev) => withShownIds(prev, withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid)));
+      }).catch(() => undefined);
+    };
     fetchChatHistoryRevision(chatId)
       .then(({ history, revision: rev }) => {
         if (!live || hasChatStream(chatId)) return;
         box.rev = rev;
         const loaded = withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid);
         const kept = keptTurnOf(chatId);
-        if (kept && !keptReplyMissing(history, kept)) clearKeptTurn(chatId);
-        setMessages(kept && keptReplyMissing(history, kept) ? withKeptPlaceholder(loaded, kept) : loaded);
+        const pending = !!kept && keptReplyMissing(history, kept);
+        if (kept && !pending) clearKeptTurn(chatId);
+        setMessages(kept && pending ? withKeptPlaceholder(loaded, kept) : loaded);
+        const last = history[history.length - 1];
+        if (!kept && last?.role === 'user') followElsewhere(last.content, history.length);
       })
       // The history is unknown, so nothing may be saved over it (a send would overwrite the stored chat).
       .catch(() => { if (live && !hasChatStream(chatId)) { historyFailedRef.current = true; setHistoryFailed(true); setSaveError(t('chat.loadFailed')); } })
@@ -181,6 +217,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     if (!keptPending || streamLive || loadingState) return;
     let alive = true;
     let timer: number | undefined;
+    let lastHistory: HistoryEntry[] | null = null;
     // noevia-rs#1034: since when the server has said it does not have an unanswered turn.
     let idleSince: number | null = null;
     // The wait is timed from the turn's end when it ended here (short: the save is due at once, or there is none), otherwise
@@ -191,11 +228,16 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       : Date.now() - kept.since > KEPT_WAIT_MS);
     const giveUp = () => {
       // The server never saved it: stop waiting, and leave what is shown (nothing more is saved from here for that turn). A turn
-      // that had not answered when the page went (noevia-rs#1034) is shown as interrupted instead, with its Retry.
-      const unanswered = keptTurnOf(chatId)?.unanswered;
-      if (!hasChatStream(chatId)) setMessages((prev) => (unanswered
-        ? prev.map((m) => (m.keptRunning ? { ...m, keptRunning: undefined, processingStatus: undefined, interrupted: true } : m))
-        : prev.filter((m) => !m.keptRunning)));
+      // that had not answered when the page went (noevia-rs#1034) is shown as interrupted instead, with its Retry. When even its
+      // message was never saved (#340), the chat also says it did not save.
+      const kept = keptTurnOf(chatId);
+      if (!hasChatStream(chatId)) {
+        setMessages((prev) => (kept?.unanswered
+          ? prev.map((m) => (m.keptRunning ? { ...m, keptRunning: undefined, processingStatus: undefined, interrupted: true } : m))
+          : prev.filter((m) => !m.keptRunning)));
+        // web#364: a turn followed from another tab was already saved there, so this tab has nothing unsaved to report.
+        if (kept && !kept.elsewhere && loadedFor.current === chatId && lastHistory && keptMessageMissing(lastHistory, kept)) setSaveError(t('chat.saveFailed'));
+      }
       clearKeptTurn(chatId);
     };
     const again = () => {
@@ -210,8 +252,9 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         if (!alive) return;
         const now = keptTurnOf(chatId);
         if (!now) return;
+        lastHistory = history;
         if (keptReplyMissing(history, now)) {
-          if (!now.unanswered || !now.turn) { again(); return; }
+          if (!now.elsewhere && (!now.unanswered || !now.turn)) { again(); return; }
           void chatTurnRunning(chatId, now.turn).then(({ running }) => {
             if (!alive || !keptTurnOf(chatId)) return;
             idleSince = running ? null : idleSince ?? Date.now();
@@ -388,7 +431,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
 
   // C7: a question waiting for an answer after a reload, or in another tab or on another device.
   const approvalsElsewhere = useOpenApprovals({
-    chatId, existing, streaming, loading, messages: currentMessages,
+    chatId, existing, streaming: streaming && !followingElsewhere, loading, messages: currentMessages,
     adopt: useCallback((history: HistoryEntry[], rev: string | null) => {
       const restored = withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid);
       if (hasChatStream(chatId)) {

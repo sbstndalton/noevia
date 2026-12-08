@@ -622,7 +622,7 @@ export function ChatSurface() {
 
   const send = (text: string, turn?: { files: string[]; turnImageIds: string[] }) => {
     // A new chat gets its address now, without a remount, so its reply keeps streaming.
-    if (!sub) window.history.replaceState(null, '', `#/chat/${chatId}`);
+    if (!sub) window.history.replaceState(window.history.state, '', `#/chat/${chatId}`);
     stick.current = true;
     away.current = false;
     // C27: a Task starts a coding task in the chosen repository instead of a chat reply. A Task that cannot run is sent as Chat, with a note.

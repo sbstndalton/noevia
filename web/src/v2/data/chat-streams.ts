@@ -104,6 +104,9 @@ export interface KeptTurn {
   turn?: string;
   /** noevia-rs#1034: nothing of the answer had arrived: whether the server has the turn at all is asked while waiting. */
   unanswered?: boolean;
+  /** web#364: the turn was sent from another tab or device, so this page has no name for it: the server is asked whether
+   *  the chat has a turn running while waiting. */
+  elsewhere?: boolean;
 }
 const KEPT_KEY = 'noevia:kept-turn:';
 const keptTurns = new Map<string, KeptTurn | null>();
@@ -114,7 +117,7 @@ function keptFromStorage(chatId: string): KeptTurn | null {
     if (!raw) return null;
     const v = JSON.parse(raw) as Partial<KeptTurn>;
     if (typeof v?.message !== 'string' || typeof v.since !== 'number') return null;
-    return { message: v.message, partial: typeof v.partial === 'string' ? v.partial : '', finished: v.finished === true, ended: v.ended === true || v.finished === true, ...(typeof v.endedAt === 'number' ? { endedAt: v.endedAt } : {}), since: v.since, ...(typeof v.turn === 'string' ? { turn: v.turn } : {}), ...(v.unanswered === true ? { unanswered: true } : {}) };
+    return { message: v.message, partial: typeof v.partial === 'string' ? v.partial : '', finished: v.finished === true, ended: v.ended === true || v.finished === true, ...(typeof v.endedAt === 'number' ? { endedAt: v.endedAt } : {}), since: v.since, ...(typeof v.turn === 'string' ? { turn: v.turn } : {}), ...(v.unanswered === true ? { unanswered: true } : {}), ...(v.elsewhere === true ? { elsewhere: true } : {}) };
   } catch { return null; }
 }
 
@@ -148,6 +151,11 @@ function markKeptEnded(chatId: string, since: number, done = false): void {
  *  ended, so its saved reply is waited for only briefly. `since` is the kept turn the Stop was sent for. */
 export function markKeptTurnEnded(chatId: string, since: number): void {
   markKeptEnded(chatId, since);
+}
+
+/** web#364: the server is running a turn of this chat that this page did not send: wait for its saved reply. */
+export function watchTurnElsewhere(chatId: string, message: string): void {
+  if (!keptTurnOf(chatId)) writeKeptTurn(chatId, { message, partial: '', finished: false, ended: false, since: Date.now(), elsewhere: true });
 }
 
 /** The server's saved copy of the chat now holds the kept turn's reply (or waiting for it was given up). */

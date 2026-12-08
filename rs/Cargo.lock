@@ -1755,6 +1755,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermes-gateway"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "hmac",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand_core 0.6.4",
+ "rustix",
+ "serde_json",
+ "server-auth",
+ "server-store",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

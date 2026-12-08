@@ -957,9 +957,9 @@ export async function stopChatTurn(chatId: string, turn?: string): Promise<{ sto
   return { stopped: body.stopped === true };
 }
 
-/** noevia-rs#1034: whether the server is still preparing or running that turn. */
-export async function chatTurnRunning(chatId: string, turn: string): Promise<{ running: boolean }> {
-  const res = await apiFetch('/api/chat/running', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, turn }) });
+/** noevia-rs#1034: whether the server is still preparing or running that turn. Without `turn` (web#364), any turn of the chat. */
+export async function chatTurnRunning(chatId: string, turn?: string): Promise<{ running: boolean }> {
+  const res = await apiFetch('/api/chat/running', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, ...(turn ? { turn } : {}) }) });
   if (!res.ok) throw new Error(await describeFailure(res, 'Check failed'));
   const body = await res.json() as { running?: unknown };
   return { running: body.running === true };

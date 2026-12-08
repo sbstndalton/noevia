@@ -1,0 +1,12 @@
+# On MS-02: /etc/wireguard/wg-ha.conf (root, mode 600). This changes the production host: do it only when you
+# decide to. Do NOT start it yourself: root/install-gate.sh starts it, after its firewall is loaded.
+[Interface]
+PrivateKey = MS02_PRIVATE_KEY
+Address = 10.77.0.1/32
+ListenPort = 51820
+# Refuse to come up without the firewall (wg-quick takes the interface down again when this fails).
+PostUp = nft list table inet home_agent_edge > /dev/null
+
+[Peer]
+PublicKey = BOARD_PUBLIC_KEY
+AllowedIPs = 10.77.0.2/32

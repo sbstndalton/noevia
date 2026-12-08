@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
@@ -41,6 +41,8 @@ import '../i18n/shell';
 import { useT } from '../i18n';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
+import { ShellContext } from './shell-context';
+import { SETTINGS_PAGES } from '../lib/entry-routes';
 
 /** Each surface's icon. Its name comes from surfaceLabel(t, id): the interface language, not a string kept here. */
 export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
@@ -339,6 +341,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const tags = framing ? tagTree(rows) : [];
   // C22: besides chats, typed text finds the places Noevia has, Settings pages (by name or task word) and files in the person's projects.
   const navFacts = useNavFacts();
+  const shell = useContext(ShellContext);
   const settingsPages = SETTINGS_PAGE_LIST.filter((n) => navFacts.isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(n));
   const destinations = !tagQuery && !showArchived ? destinationHits(textQuery, (['chat', 'agents', 'projects', 'diary', 'spaces', 'assistants', 'engine'] as Place[]).filter((id) => placeVisible(id, navFacts)), settingsPages, { place: (id) => surfaceLabel(t, id), settings: (page) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page) => settingsPageLabel(t, page) }) : [];
   const fileMatches = !tagQuery && !showArchived ? fileHits(projects, textQuery) : [];
@@ -354,7 +357,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
     const id = window.setTimeout(() => { (pageSearch.current ??= createPageSearchSession()).search(textQuery, control.signal).then((r) => { if (!control.signal.aborted) { setPageHits(r.hits); setSpaceHits(r.spaces); } }).catch(() => undefined); }, 350);
     return () => { window.clearTimeout(id); control.abort(); };
   }, [wantPages, textQuery]);
-  const openDestination = (d: (typeof destinations)[number]) => { if (d.kind === 'place') go(d.id); else window.location.hash = `/settings/${d.slug}`; };
+  const openDestination = (d: (typeof destinations)[number]) => { if (d.kind === 'place') go(d.id); else if (shell) shell.openSettings(SETTINGS_PAGES[d.slug]); else window.location.hash = `/settings/${d.slug}`; };
 
   const row = (c: ChatRow) => (
     <div key={c.id} data-chat-row={c.id} data-restored={restoredShown && restored === c.id ? '' : undefined}

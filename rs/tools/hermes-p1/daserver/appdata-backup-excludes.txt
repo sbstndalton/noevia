@@ -1,0 +1,5 @@
+# Unraid Appdata Backup exclusions for Hermes Phase 1 (noevia#3586). Add before secrets.sh --apply.
+# Hermes homes live on MS02, so DaServer holds only the gateway directory: both secrets, the upstream table and the
+# ownership ledger (after a restore the ledger refills when each account lists its sessions; old runs stay unknown).
+/mnt/docker/appdata/cowork/state/web/hermes-gateway
+/mnt/user/appdata/cowork/state/web/hermes-gateway

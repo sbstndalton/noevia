@@ -17,7 +17,7 @@
 //   web#301 (noevia-rs#931): QA_DETACH=kept answers a chat turn sent with `x-noevia-detach: 1` with `x-noevia-detached: 1` and a `{"type":"detach","kept":true}`
 //   event; the reply streams on after the page goes away and the server appends it after the turn's user message (the reply so far, marked interrupted, on
 //   POST /api/chat/stop). QA_DETACH=notkept sends `kept:false`; off (the default, so other scripts keep today's turn) sends no event. Without kept the client
-//   saves. POST /api/qa-detach {mode} switches it while running; GET /api/qa-detach lists the stops, the server's appends and every history save per chat.
+//   saves. POST /api/qa-detach {mode} switches it while running ({holdNextSaveMs} holds the next history save that long, web#340); GET /api/qa-detach lists the stops, the server's appends and every history save per chat.
 //   A message containing 'longreply' streams a long reply slowly.
 //   QA_GENUI=1 turns the `generativeUi` switch on (plan 2026-12-01-web-generative-ui-in-chat §4, backend plan §3): a message starting "/ui <kind>" (choices, confirm,
 //   form, table, chart, progress, keyvalue, six; diagram and explainer are experimental; bad is refused by the client) streams one `ui` event
@@ -547,7 +547,7 @@ state.history['specialist-chat-asst-writer'] = [{ role: 'user', content: 'QA: pl
 const TOO_LONG_CHAT = process.env.QA_TOO_LONG === '1' ? 'qa-too-long' : null;
 let tooLongSaves = 0;
 // web#301: see QA_DETACH in the header.
-const detach = { mode: ['kept', 'notkept'].includes(process.env.QA_DETACH) ? process.env.QA_DETACH : 'off', running: new Map(), stops: [], appends: [], posts: {} };
+const detach = { mode: ['kept', 'notkept'].includes(process.env.QA_DETACH) ? process.env.QA_DETACH : 'off', running: new Map(), stops: [], appends: [], posts: {}, holdNextSaveMs: 0 };
 const LONG_REPLY = 'A long synthetic reply about tide pools. The water is cold all year, so the animals that live there are hardy. Anemones close up when the tide goes out, crabs hide under rocks, and limpets clamp down to keep from drying out. When the tide returns, everything opens up again and the pool is busy once more. That is the end of this long synthetic reply.';
 let tooLongMoves = 0;
 if (TOO_LONG_CHAT) {
@@ -1093,6 +1093,7 @@ http.createServer(async (req, res) => {
   if ((m = /^\/api\/chats\/([^/]+)\/history$/.exec(p))) {
     if (req.method === 'GET') return json({ history: state.history[m[1]] || [], revision: state.revision[m[1]] || 'r0' });
     if (m[1] === TOO_LONG_CHAT) { tooLongSaves++; return json({ error: 'this chat is too long, start a new chat' }, 413); }
+    if (detach.holdNextSaveMs) { const ms = detach.holdNextSaveMs; detach.holdNextSaveMs = 0; await new Promise((r) => setTimeout(r, ms)); }
     const hist = Array.isArray(b.history) ? b.history : [];
     (detach.posts[m[1]] = detach.posts[m[1]] || []).push({ at: Date.now(), entries: hist.length, lastRole: hist[hist.length - 1]?.role ?? null, last: hist[hist.length - 1] ?? null });
     state.history[m[1]] = b.history; state.revision[m[1]] = `r${Date.now()}`;
@@ -1168,6 +1169,7 @@ http.createServer(async (req, res) => {
     return json({ ok: true });
   }
   // web#301 (noevia-rs#931): the explicit Stop of a kept turn; the stub's QA view of what was stopped, appended and saved.
+  if (p === '/api/chat/running' && req.method === 'POST') return json({ running: detach.running.has(String(b.chatId || '')) });
   if (p === '/api/chat/stop' && req.method === 'POST') {
     const turn = detach.running.get(String(b.chatId || ''));
     detach.stops.push({ at: Date.now(), chatId: b.chatId ?? null, csrf: req.headers['x-csrf-token'] || null, running: !!turn });
@@ -1177,6 +1179,7 @@ http.createServer(async (req, res) => {
   }
   if (p === '/api/qa-detach') {
     if (req.method === 'POST' && ['kept', 'notkept', 'off'].includes(b.mode)) detach.mode = b.mode;
+    if (req.method === 'POST' && Number.isFinite(b.holdNextSaveMs)) detach.holdNextSaveMs = b.holdNextSaveMs;
     return json({ mode: detach.mode, stops: detach.stops, appends: detach.appends, posts: detach.posts, running: [...detach.running.keys()] });
   }
   if (p === '/api/chat') {
