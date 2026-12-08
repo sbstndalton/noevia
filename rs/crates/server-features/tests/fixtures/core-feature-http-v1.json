@@ -35,7 +35,8 @@
     "routingModes",
     "kiwix",
     "chatgptOAuth",
-    "nativeClientAuth"
+    "nativeClientAuth",
+    "steerQueue"
   ],
   "cases": [
     {
@@ -116,7 +117,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -198,7 +200,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -247,7 +250,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -294,7 +298,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -377,7 +382,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -459,7 +465,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -541,7 +548,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -590,7 +598,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -637,7 +646,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -720,7 +730,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -802,7 +813,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -884,7 +896,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -933,7 +946,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -980,7 +994,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1063,7 +1078,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1142,7 +1158,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1221,7 +1238,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1270,7 +1288,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1349,7 +1368,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1428,7 +1448,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1477,7 +1498,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1556,7 +1578,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1635,7 +1658,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1684,7 +1708,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1763,7 +1788,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1842,7 +1868,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1891,7 +1918,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -1970,7 +1998,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2049,7 +2078,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2098,7 +2128,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2177,7 +2208,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2256,7 +2288,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2305,7 +2338,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2387,7 +2421,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2469,7 +2504,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2518,7 +2554,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2599,7 +2636,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2680,7 +2718,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2729,7 +2768,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2776,7 +2816,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2858,7 +2899,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -2940,7 +2982,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3022,7 +3065,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3071,7 +3115,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3153,7 +3198,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3235,7 +3281,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3284,7 +3331,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3331,7 +3379,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3414,7 +3463,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3496,7 +3546,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3578,7 +3629,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3627,7 +3679,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3674,7 +3727,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3757,7 +3811,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3839,7 +3894,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3921,7 +3977,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -3970,7 +4027,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4052,7 +4110,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4134,7 +4193,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4183,7 +4243,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4230,7 +4291,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4313,7 +4375,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4395,7 +4458,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4477,7 +4541,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4526,7 +4591,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4573,7 +4639,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4656,7 +4723,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4738,7 +4806,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4820,7 +4889,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4869,7 +4939,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -4951,7 +5022,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5033,7 +5105,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5082,7 +5155,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5164,7 +5238,8 @@
         "routingModes": true,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5246,7 +5321,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5295,7 +5371,8 @@
         "routingModes": true,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5374,7 +5451,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5453,7 +5531,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5502,7 +5581,8 @@
         "routingModes": false,
         "kiwix": true,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5581,7 +5661,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": true,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5660,7 +5741,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5709,7 +5791,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": true,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5790,7 +5873,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": true
+        "nativeClientAuth": true,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5871,7 +5955,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5920,7 +6005,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": true
+        "nativeClientAuth": true,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -5967,7 +6053,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6049,7 +6136,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6089,7 +6177,8 @@
           "routingModes": false,
           "kiwix": false,
           "chatgptOAuth": false,
-          "nativeClientAuth": false
+          "nativeClientAuth": false,
+          "steerQueue": false
         }
       },
       "polls": 0,
@@ -6120,7 +6209,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6433,6 +6523,17 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
           }
         ]
       },
@@ -6464,7 +6565,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6511,7 +6613,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6558,7 +6661,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6605,7 +6709,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6652,7 +6757,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6699,7 +6805,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6746,7 +6853,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6793,7 +6901,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6840,7 +6949,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6887,7 +6997,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6934,7 +7045,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -6981,7 +7093,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7028,7 +7141,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7075,7 +7189,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7122,7 +7237,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7169,7 +7285,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7216,7 +7333,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7298,7 +7416,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7344,7 +7463,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7426,7 +7546,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7472,7 +7593,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7518,7 +7640,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7564,7 +7687,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7610,7 +7734,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7656,7 +7781,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7702,7 +7828,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7748,7 +7875,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7794,7 +7922,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7840,7 +7969,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7886,7 +8016,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7932,7 +8063,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -7978,7 +8110,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8024,7 +8157,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8070,7 +8204,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8116,7 +8251,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8162,7 +8298,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8208,7 +8345,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8254,7 +8392,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8300,7 +8439,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8346,7 +8486,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8392,7 +8533,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8438,7 +8580,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8484,7 +8627,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8530,7 +8674,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8576,7 +8721,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8622,7 +8768,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8704,7 +8851,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8786,7 +8934,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8868,7 +9017,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8950,7 +9100,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -8996,7 +9147,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -9078,7 +9230,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -9125,7 +9278,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -9172,7 +9326,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -9219,7 +9374,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -9265,7 +9421,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -9312,7 +9469,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -9359,7 +9517,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -9416,7 +9575,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -9482,7 +9642,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -9798,6 +9959,17 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
           }
         ]
       },
@@ -9843,7 +10015,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": [
         "[features] migrated the stored astraReview setting to plannerReview"
@@ -10161,6 +10334,17 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
           }
         ]
       },
@@ -10197,7 +10381,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": [
         "[features] could not migrate the stored astraReview setting to plannerReview: synthetic write failure"
@@ -10516,6 +10701,17 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
           }
         ]
       },
@@ -10556,7 +10752,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -10873,6 +11070,17 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
           }
         ]
       },
@@ -10913,7 +11121,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -11230,6 +11439,17 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
           }
         ]
       },
@@ -11275,7 +11495,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": [
         "[features] migrated the stored astraReview setting to plannerReview"
@@ -11594,6 +11815,17 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
           }
         ]
       },
@@ -11634,7 +11866,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": [
         "[features] could not migrate the stored astraReview setting to plannerReview: synthetic write failure"
@@ -11954,6 +12187,17 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
           }
         ]
       },
@@ -11990,7 +12234,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -12093,7 +12338,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -12135,7 +12381,8 @@
           "routingModes": false,
           "kiwix": false,
           "chatgptOAuth": false,
-          "nativeClientAuth": false
+          "nativeClientAuth": false,
+          "steerQueue": false
         }
       },
       "polls": 0,
@@ -12171,7 +12418,8 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -12253,7 +12501,8 @@
         "routingModes": false,
         "kiwix": true,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
       },
       "diagnostics": []
     },
@@ -12295,7 +12544,8 @@
           "routingModes": false,
           "kiwix": true,
           "chatgptOAuth": false,
-          "nativeClientAuth": false
+          "nativeClientAuth": false,
+          "steerQueue": false
         }
       },
       "polls": 0,
@@ -12331,7 +12581,218 @@
         "routingModes": false,
         "kiwix": true,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "steerQueue:true",
+      "input": {
+        "id": "steerQueue:true",
+        "method": "PUT",
+        "path": "/api/admin/features/steerQueue",
+        "role": "admin",
+        "raw": "{\"enabled\":true}"
+      },
+      "handled": true,
+      "status": 200,
+      "body": {
+        "id": "steerQueue",
+        "name": "steerQueue",
+        "label": "Steer and queue",
+        "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+        "enabled": true,
+        "source": "admin",
+        "locked": false,
+        "env": "NOEVIA_FEATURE_STEER_QUEUE",
+        "pendingRestart": false
+      },
+      "polls": 1,
+      "writes": [
+        {
+          "key": "feature:steerQueue",
+          "value": "true"
+        }
+      ],
+      "audits": [
+        [
+          "feature.set",
+          "synthetic-admin",
+          {
+            "name": "steerQueue",
+            "enabled": true
+          }
+        ]
+      ],
+      "changes": [
+        [
+          "steerQueue",
+          true,
+          "synthetic-admin"
+        ]
+      ],
+      "rows": [
+        [
+          "feature:steerQueue",
+          "true"
+        ]
+      ],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": true
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "steerQueue:false",
+      "input": {
+        "id": "steerQueue:false",
+        "method": "PUT",
+        "path": "/api/admin/features/steerQueue",
+        "role": "admin",
+        "raw": "{\"enabled\":false}"
+      },
+      "handled": true,
+      "status": 200,
+      "body": {
+        "id": "steerQueue",
+        "name": "steerQueue",
+        "label": "Steer and queue",
+        "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+        "enabled": false,
+        "source": "admin",
+        "locked": false,
+        "env": "NOEVIA_FEATURE_STEER_QUEUE",
+        "pendingRestart": false
+      },
+      "polls": 1,
+      "writes": [
+        {
+          "key": "feature:steerQueue",
+          "value": "false"
+        }
+      ],
+      "audits": [
+        [
+          "feature.set",
+          "synthetic-admin",
+          {
+            "name": "steerQueue",
+            "enabled": false
+          }
+        ]
+      ],
+      "changes": [
+        [
+          "steerQueue",
+          false,
+          "synthetic-admin"
+        ]
+      ],
+      "rows": [
+        [
+          "feature:steerQueue",
+          "false"
+        ]
+      ],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": false
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "steerQueue:env-lock",
+      "input": {
+        "id": "steerQueue:env-lock",
+        "method": "PUT",
+        "path": "/api/admin/features/steerQueue",
+        "role": "admin",
+        "raw": "{\"enabled\":false}",
+        "env": {
+          "NOEVIA_FEATURE_STEER_QUEUE": "true"
+        }
+      },
+      "handled": true,
+      "status": 409,
+      "body": {
+        "error": "Set by the operator (NOEVIA_FEATURE_STEER_QUEUE); change it in the deployment configuration."
+      },
+      "polls": 1,
+      "writes": [],
+      "audits": [],
+      "changes": [],
+      "rows": [],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": true
       },
       "diagnostics": []
     }

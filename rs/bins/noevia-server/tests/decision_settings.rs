@@ -496,7 +496,7 @@ async fn saving_decision_settings_refreshes_feature_context_without_503() {
         })
         .unwrap();
     let facts = BootFacts {
-        env: [None; 23],
+        env: [None; 24],
         restart: [false, false],
         browser: BrowserFact::Available,
         code: false,
