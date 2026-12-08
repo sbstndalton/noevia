@@ -29,7 +29,7 @@ use diary_answer::search::{IndexSearch, Shared};
 use diary_core::assembler::{Assembler, Store, StoreError};
 use diary_core::llm;
 use diary_core::pipeline::{
-    Aux, AuxBudget, Failed, Journal as ExchangeJournal, NativeWriteUnavailable, Pipeline,
+    Aux, AuxBudget, AuxReply, Failed, Journal as ExchangeJournal, NativeWriteUnavailable, Pipeline,
 };
 use diary_core::streaming;
 use diary_corpus_backend::guard::{LegacyWriteGuard, MigrationGate, MOVED_TRANSACTION};
@@ -3545,7 +3545,7 @@ struct LegacyAux<'a> {
 }
 
 impl Aux for LegacyAux<'_> {
-    fn call(&mut self, budget: AuxBudget, system: &str, prompt: &str) -> Result<String, Failed> {
+    fn call(&mut self, budget: AuxBudget, system: &str, prompt: &str) -> Result<AuxReply, Failed> {
         let messages =
             json!([{"role": "system", "content": system}, {"role": "user", "content": prompt}]);
         let maintenance = Budget::new(Some(AUX_STEP_DEADLINE_S), None);
@@ -3562,7 +3562,10 @@ impl Aux for LegacyAux<'_> {
                     .await
             }));
         match reply {
-            Ok(Ok(r)) => Ok(r.content),
+            Ok(Ok(r)) => Ok(AuxReply {
+                text: r.content,
+                truncated: r.truncated,
+            }),
             _ => Err(Failed),
         }
     }
