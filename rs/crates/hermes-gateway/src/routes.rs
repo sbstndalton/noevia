@@ -219,6 +219,39 @@ impl Route {
         )
     }
 
+    /// The HTTP method this route is made with.
+    pub fn method(&self) -> Method {
+        match self {
+            Route::Health
+            | Route::Models
+            | Route::Capabilities
+            | Route::Skills
+            | Route::Toolsets
+            | Route::ListSessions
+            | Route::GetResponse { .. } => Method::Get,
+            Route::CreateSession
+            | Route::ChatCompletions
+            | Route::CreateResponse
+            | Route::CreateRun => Method::Post,
+            Route::DeleteResponse { .. } => Method::Delete,
+            Route::Session { op, .. } => match op {
+                SessionOp::Get | SessionOp::Messages => Method::Get,
+                SessionOp::Patch => Method::Patch,
+                SessionOp::Delete => Method::Delete,
+                SessionOp::Fork | SessionOp::Chat | SessionOp::ChatStream => Method::Post,
+            },
+            Route::Run { op, .. } => match op {
+                RunOp::Get | RunOp::Events => Method::Get,
+                RunOp::Approval | RunOp::Clarify | RunOp::Steer | RunOp::Stop => Method::Post,
+            },
+        }
+    }
+
+    /// A short name for the log line: which kind of request, never a body or a header.
+    pub fn label(&self) -> String {
+        format!("{} {}", self.method().as_str(), self.path())
+    }
+
     /// The canonical unprefixed Hermes path for this route.
     pub fn path(&self) -> String {
         match self {

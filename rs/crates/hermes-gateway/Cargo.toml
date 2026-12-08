@@ -1,7 +1,7 @@
 [package]
 name = "hermes-gateway"
 version = "0.1.0"
-description = "Noevia auth gateway in front of an upstream Hermes Agent API server (Hermes P1 prep scaffold; switch NOEVIA_HERMES_GATEWAY, default off, wired into nothing)"
+description = "Noevia auth gateway in front of per-account upstream Hermes Agent instances (Hermes P1; switch NOEVIA_HERMES_GATEWAY, default off; not deployed)"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,7 +11,20 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+server-auth = { path = "../server-auth" }
+server-store = { path = "../server-store" }
 hmac = "=0.12.1"
 sha2 = "=0.10.9"
 subtle = { version = "=2.6.1", default-features = false }
 zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+rustix = { version = "=1.1.5", features = ["fs", "process"] }
+serde_json = "1"
+bytes = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "client", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"

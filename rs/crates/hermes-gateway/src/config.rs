@@ -1,14 +1,12 @@
-//! The gateway switch and the upstream address.
+//! The gateway switch and configuration.
 //!
 //! The switch defaults OFF. Only the exact value `1` turns it on, so a typo, an empty value or
-//! `true` leaves it off. The upstream host is not configurable: Hermes is reached on IPv4
-//! loopback only, and only the port can change.
+//! `true` leaves it off. Upstream targets are the operator's table only ([`crate::upstreams`]).
 
 /// Environment variable that turns the gateway on (`1`) for a process that mounts it.
 pub const SWITCH_ENV: &str = "NOEVIA_HERMES_GATEWAY";
 
-/// The Phase 0 port Hermes's API server listened on (`API_SERVER_PORT`).
-pub const DEFAULT_UPSTREAM_PORT: u16 = 18742;
+use crate::upstreams::Upstreams;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Switch {
@@ -36,51 +34,11 @@ impl Switch {
     }
 }
 
-/// Where Hermes listens. The host is fixed to loopback.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Upstream {
-    port: u16,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigError {
-    /// Port 0 cannot be dialled.
-    ZeroPort,
-}
-
-impl Upstream {
-    /// The only host the gateway will ever dial.
-    pub const HOST: &'static str = "127.0.0.1";
-
-    pub fn new(port: u16) -> Result<Upstream, ConfigError> {
-        if port == 0 {
-            return Err(ConfigError::ZeroPort);
-        }
-        Ok(Upstream { port })
-    }
-
-    pub fn port(self) -> u16 {
-        self.port
-    }
-
-    /// `127.0.0.1:<port>`, for the HTTP client's authority.
-    pub fn authority(self) -> String {
-        format!("{}:{}", Upstream::HOST, self.port)
-    }
-}
-
-impl Default for Upstream {
-    fn default() -> Upstream {
-        Upstream {
-            port: DEFAULT_UPSTREAM_PORT,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What the decision layer needs: the switch and the operator's upstream table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GatewayConfig {
     pub switch: Switch,
-    pub upstream: Upstream,
+    pub upstreams: Upstreams,
 }
 
 #[cfg(test)]
@@ -108,15 +66,5 @@ mod tests {
         ] {
             assert_eq!(Switch::from_env_value(v), Switch::Off, "{v:?}");
         }
-    }
-
-    #[test]
-    fn upstream_is_loopback_only() {
-        assert_eq!(Upstream::default().authority(), "127.0.0.1:18742");
-        assert_eq!(Upstream::new(0), Err(ConfigError::ZeroPort));
-        assert_eq!(
-            Upstream::new(8642).map(Upstream::authority),
-            Ok("127.0.0.1:8642".to_string())
-        );
     }
 }

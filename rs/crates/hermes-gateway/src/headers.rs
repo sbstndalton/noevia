@@ -17,8 +17,7 @@
 //! server-derived key), exactly one `X-Hermes-Session-Key` (server-derived) and a fixed
 //! `User-Agent`.
 //!
-//! Responses (Hermes → client): [`strip_response_headers`] drops `X-Hermes-Session-Key` (Hermes
-//! echoes it) and `Set-Cookie`, plus hop-by-hop headers.
+//! Responses (Hermes → client): [`filter_response_headers`] keeps an allowlist only.
 
 use crate::egress::WebChoice;
 use crate::identity::SessionKey;
@@ -186,26 +185,19 @@ pub fn inject(
     out
 }
 
-/// Response headers never passed back to the client (lowercase).
-const RESPONSE_DROP: &[&str] = &[
-    "x-hermes-session-key",
-    "set-cookie",
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-    "server",
-];
+/// The only response headers passed back to the client (lowercase). Everything else, including
+/// the `X-Hermes-Session-Key` Hermes echoes and any `Set-Cookie`, stays behind.
+pub const RESPONSE_ALLOWLIST: &[&str] = &["content-type", "x-hermes-session-id", "retry-after"];
 
-/// Drops the response headers in [`RESPONSE_DROP`] (case- and `_`-insensitive).
-pub fn strip_response_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+/// Keeps only the response headers in [`RESPONSE_ALLOWLIST`] (names compared ignoring case).
+pub fn filter_response_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
     headers
         .iter()
-        .filter(|(n, _)| !RESPONSE_DROP.contains(&fold(n).as_str()))
+        .filter(|(n, _)| {
+            RESPONSE_ALLOWLIST
+                .iter()
+                .any(|allowed| n.eq_ignore_ascii_case(allowed))
+        })
         .cloned()
         .collect()
 }
@@ -352,7 +344,7 @@ mod tests {
 
     #[test]
     fn strips_echoed_session_key_and_cookies_from_responses() {
-        let got = strip_response_headers(&h(&[
+        let got = filter_response_headers(&h(&[
             ("Content-Type", "text/event-stream"),
             ("X-Hermes-Session-Key", "nv1.x"),
             ("Set-Cookie", "a=b"),

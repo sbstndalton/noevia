@@ -1758,9 +1758,20 @@ dependencies = [
 name = "hermes-gateway"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "hmac",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustix",
+ "serde_json",
+ "server-auth",
+ "server-store",
  "sha2",
  "subtle",
+ "tempfile",
+ "tokio",
  "zeroize",
 ]
 

@@ -4,12 +4,31 @@
 
 use hermes_gateway::gateway::{AccountPolicy, Prepared};
 use hermes_gateway::headers::HeaderRefusal;
-use hermes_gateway::identity::{AccountId, AuthVia, AuthenticatedUser, Role, ScopeSecret};
+use hermes_gateway::identity::{
+    derive_scope, AccountId, AuthVia, AuthenticatedUser, Role, ScopeSecret,
+};
+use hermes_gateway::upstreams::{parse_allowed, Upstreams};
 use hermes_gateway::{
-    Gateway, GatewayConfig, InboundRequest, OwnershipLedger, Refusal, Switch, UpstreamRequest,
+    Gateway, GatewayConfig, InboundRequest, Kind, Ledger, Refusal, Switch, UpstreamRequest,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn table(accounts: &[&str]) -> Result<Upstreams, String> {
+    let scope = ScopeSecret::new(vec![0x11; 32]).map_err(|e| format!("{e:?}"))?;
+    let mut text = String::new();
+    for (n, id) in accounts.iter().enumerate() {
+        let account = AccountId::new(id).map_err(|e| format!("{e:?}"))?;
+        let profile = derive_scope(&scope, &account).profile;
+        text.push_str(&format!("{} 10.70.0.2:{}\n", profile.as_str(), 18800 + n));
+    }
+    let allowed = parse_allowed("10.70.0.2").map_err(|e| format!("{e:?}"))?;
+    Upstreams::parse(&text, &allowed).map_err(|e| format!("{e:?}"))
+}
+
+fn ledger() -> Result<Ledger, String> {
+    Ledger::in_memory().map_err(|e| e.0)
+}
 
 fn gateway(switch: Switch) -> Result<Gateway, String> {
     let scope = ScopeSecret::new(vec![0x11; 32]).map_err(|e| format!("{e:?}"))?;
@@ -17,7 +36,7 @@ fn gateway(switch: Switch) -> Result<Gateway, String> {
     Ok(Gateway::new(
         GatewayConfig {
             switch,
-            ..GatewayConfig::default()
+            upstreams: table(&["user-a", "user-b"])?,
         },
         scope,
         upstream,
@@ -45,6 +64,7 @@ fn req<'a>(method: &'a str, path: &'a str, headers: &'a [(String, String)]) -> I
         path,
         query: None,
         headers,
+        body: b"",
     }
 }
 
@@ -77,7 +97,7 @@ fn switch_off_refuses_everything_even_signed_in() -> TestResult {
             req(m, p, &none),
             Some(&a),
             AccountPolicy::default(),
-            &OwnershipLedger::default(),
+            &ledger()?,
         );
         assert_eq!(got.err(), Some(Refusal::Disabled), "{m} {p}");
     }
@@ -88,7 +108,7 @@ fn switch_off_refuses_everything_even_signed_in() -> TestResult {
 fn unauthenticated_is_401_and_health_is_local() -> TestResult {
     let gw = gateway(Switch::On)?;
     let none = h(&[]);
-    let ledger = OwnershipLedger::default();
+    let ledger = ledger()?;
     let got = gw.prepare(
         req("GET", "/api/sessions", &none),
         None,
@@ -114,7 +134,7 @@ fn same_path_two_users_two_profiles_two_keys() -> TestResult {
         user("user-b", AuthVia::BrowserSession)?,
     );
     let none = h(&[]);
-    let ledger = OwnershipLedger::default();
+    let ledger = ledger()?;
     let ua = forward(gw.prepare(
         req("GET", "/api/sessions", &none),
         Some(&a),
@@ -149,7 +169,7 @@ fn client_identity_headers_are_refused_not_forwarded() -> TestResult {
             key_id: "abcd1234".into(),
         },
     )?;
-    let ledger = OwnershipLedger::default();
+    let ledger = ledger()?;
     for (name, value) in [
         ("X-Hermes-Session-Key", "nv1.nv-victim.0000"),
         ("x_hermes_session_key", "x"),
@@ -196,10 +216,18 @@ fn another_accounts_session_and_run_are_404() -> TestResult {
         user("user-a", AuthVia::BrowserSession)?,
         user("user-b", AuthVia::BrowserSession)?,
     );
-    let mut ledger = OwnershipLedger::default();
+    let ledger = ledger()?;
     let pb = gw.scope_for(&b.account).profile;
-    ledger.record_session(&pb, "sess_b");
-    ledger.record_run(&pb, "run_b");
+    ledger
+        .record(
+            &pb,
+            &[
+                (Kind::Session, "sess_b".into()),
+                (Kind::Run, "run_b".into()),
+                (Kind::Response, "resp_b".into()),
+            ],
+        )
+        .map_err(|e| e.0)?;
     let none = h(&[]);
     for (m, p) in [
         ("GET", "/api/sessions/sess_b"),
@@ -211,8 +239,22 @@ fn another_accounts_session_and_run_are_404() -> TestResult {
         ("GET", "/v1/runs/run_b/events"),
         ("POST", "/v1/runs/run_b/approval"),
         ("POST", "/v1/runs/run_b/steer"),
+        ("POST", "/v1/runs/run_b/clarify"),
         ("POST", "/v1/runs/run_b/stop"),
+        ("PATCH", "/api/sessions/sess_b"),
+        ("GET", "/v1/responses/resp_b"),
+        ("DELETE", "/v1/responses/resp_b"),
     ] {
+        // Approval needs a well-formed choice before ownership is even looked at.
+        let body: &[u8] = if p.ends_with("/approval") {
+            br#"{"choice":"once"}"#
+        } else {
+            b""
+        };
+        let req = |m, p, h| InboundRequest {
+            body,
+            ..req(m, p, h)
+        };
         let got = gw.prepare(
             req(m, p, &none),
             Some(&a),
@@ -240,6 +282,67 @@ fn another_accounts_session_and_run_are_404() -> TestResult {
         &ledger,
     );
     assert_eq!(got.err(), Some(Refusal::NotFound));
+    // Naming B\x27s ids in a body is refused the same way.
+    for (path, body) in [
+        (
+            "/v1/runs",
+            br#"{"input":"x","session_id":"sess_b"}"#.as_slice(),
+        ),
+        (
+            "/v1/runs",
+            br#"{"input":"x","previous_response_id":"resp_b"}"#,
+        ),
+        (
+            "/v1/responses",
+            br#"{"input":"x","previous_response_id":"resp_b"}"#,
+        ),
+    ] {
+        let r = InboundRequest {
+            body,
+            ..req("POST", path, &none)
+        };
+        let got = gw.prepare(r, Some(&a), AccountPolicy::default(), &ledger);
+        assert_eq!(got.err(), Some(Refusal::NotFound), "{path}");
+        assert!(forward(gw.prepare(r, Some(&b), AccountPolicy::default(), &ledger)).is_ok());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_account_without_an_instance_is_refused() -> TestResult {
+    let gw = gateway(Switch::On)?;
+    let c = user("user-c", AuthVia::BrowserSession)?;
+    let none = h(&[]);
+    let got = gw.prepare(
+        req("GET", "/v1/models", &none),
+        Some(&c),
+        AccountPolicy::default(),
+        &ledger()?,
+    );
+    assert_eq!(got.err(), Some(Refusal::NotProvisioned));
+    Ok(())
+}
+
+#[test]
+fn each_account_is_sent_to_its_own_instance_whatever_it_sends() -> TestResult {
+    let gw = gateway(Switch::On)?;
+    let (a, b) = (
+        user("user-a", AuthVia::BrowserSession)?,
+        user("user-b", AuthVia::BrowserSession)?,
+    );
+    let hs = h(&[
+        ("Host", "10.70.0.2:18801"),
+        ("X-Forwarded-Host", "evil.example"),
+    ]);
+    let r = InboundRequest {
+        query: Some("target=10.70.0.2:18801"),
+        ..req("GET", "/v1/models", &hs)
+    };
+    let ua = forward(gw.prepare(r, Some(&a), AccountPolicy::default(), &ledger()?))?;
+    let ub = forward(gw.prepare(r, Some(&b), AccountPolicy::default(), &ledger()?))?;
+    assert_eq!(ua.target.to_string(), "10.70.0.2:18800");
+    assert_eq!(ub.target.to_string(), "10.70.0.2:18801");
+    assert_eq!(ua.query, None);
     Ok(())
 }
 
@@ -252,7 +355,7 @@ fn profile_prefix_cannot_be_chosen_by_the_client() -> TestResult {
     );
     let pb = gw.scope_for(&b.account).profile;
     let none = h(&[]);
-    let ledger = OwnershipLedger::default();
+    let ledger = ledger()?;
     for path in [
         format!("/p/{}/api/sessions", pb.as_str()),
         "/p/default/api/sessions".to_string(),
@@ -275,7 +378,7 @@ fn web_choice_applies_to_turns_and_defaults_blocked() -> TestResult {
     use hermes_gateway::egress::WebChoice::{Allowed, Blocked};
     let gw = gateway(Switch::On)?;
     let a = user("user-a", AuthVia::BrowserSession)?;
-    let ledger = OwnershipLedger::default();
+    let ledger = ledger()?;
     let on = h(&[("X-Noevia-Web", "on")]);
     let none = h(&[]);
     let u = forward(gw.prepare(
@@ -312,13 +415,9 @@ fn listing_query_cannot_reach_hidden_sessions() -> TestResult {
         path: "/api/sessions",
         query: Some("include_hidden=1&title=Bot%20Chat&limit=5"),
         headers: &none,
+        body: b"",
     };
-    let u = forward(gw.prepare(
-        r,
-        Some(&a),
-        AccountPolicy::default(),
-        &OwnershipLedger::default(),
-    ))?;
+    let u = forward(gw.prepare(r, Some(&a), AccountPolicy::default(), &ledger()?))?;
     assert_eq!(u.query.as_deref(), Some("limit=5"));
     Ok(())
 }
@@ -332,7 +431,7 @@ fn debug_output_never_contains_secrets() -> TestResult {
         req("POST", "/v1/runs", &none),
         Some(&a),
         AccountPolicy::default(),
-        &OwnershipLedger::default(),
+        &ledger()?,
     ))?;
     let dbg = format!("{u:?} {gw:?}");
     for v in header(&u, "authorization")

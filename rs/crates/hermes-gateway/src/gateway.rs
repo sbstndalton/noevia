@@ -1,21 +1,22 @@
-//! The request pipeline: switch → route → authentication → headers → ownership → rewrite.
+//! The decision for one request: switch → route → authentication → headers → body → ownership →
+//! provisioning → rewrite.
 //!
 //! [`Gateway::prepare`] turns one inbound request plus the identity the Noevia auth gate already
-//! established into the exact request to send to Hermes, or a [`Refusal`]. It does no I/O; the
-//! front (not wired in this scaffold) authenticates, calls this, sends the result to
-//! `127.0.0.1:<port>` and streams the response back through
-//! [`crate::headers::strip_response_headers`].
+//! established into the exact request to send to that account's Hermes instance, or a [`Refusal`].
+//! It opens no socket; [`crate::serve`] does the I/O.
 
+use crate::body::{self, BodyRefusal};
 use crate::config::GatewayConfig;
 use crate::egress::{self, WebChoice};
 use crate::headers::{self, HeaderRefusal};
 use crate::identity::{
     derive_scope, derive_session_key, derive_upstream_key, AccountId, AuthVia, AuthenticatedUser,
-    Channel, ProfileName, ScopeSecret, UserScope,
+    Channel, ScopeSecret, UserScope,
 };
-use crate::routes::{self, Denied, Route, RunOp, SessionOp};
-use std::collections::{HashMap, HashSet};
+use crate::ledger::{Kind, OwnershipCheck};
+use crate::routes::{self, Denied, Route};
 use std::fmt;
+use std::net::SocketAddrV4;
 use zeroize::Zeroizing;
 
 /// Why the gateway answered itself instead of forwarding.
@@ -25,11 +26,17 @@ pub enum Refusal {
     Disabled,
     /// No authenticated Noevia user: 401.
     Unauthenticated,
-    /// Not allowlisted, malformed, or another account's session/run: 404 (never 403, so ids do
-    /// not leak whether they exist).
+    /// Not allowlisted, malformed, or another account's session, run or response: 404 (never 403,
+    /// so ids do not leak whether they exist).
     NotFound,
     /// A header rule refused the request: 400.
     BadHeader(HeaderRefusal),
+    /// A body rule refused the request: 400, or 413 when too large.
+    BadBody(BodyRefusal),
+    /// The account has no instance in the operator's table: 403.
+    NotProvisioned,
+    /// The ownership ledger could not answer: 503.
+    Unavailable,
 }
 
 impl Refusal {
@@ -37,63 +44,24 @@ impl Refusal {
         match self {
             Refusal::Disabled | Refusal::NotFound => 404,
             Refusal::Unauthenticated => 401,
-            Refusal::BadHeader(_) => 400,
+            Refusal::BadBody(BodyRefusal::TooLarge) => 413,
+            Refusal::BadHeader(_) | Refusal::BadBody(_) => 400,
+            Refusal::NotProvisioned => 403,
+            Refusal::Unavailable => 503,
         }
     }
 }
 
 /// One inbound request, as the front parsed it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct InboundRequest<'a> {
     pub method: &'a str,
-    /// Path without the query string.
+    /// Path without the mount prefix and without the query string.
     pub path: &'a str,
     /// Raw query string without `?`.
     pub query: Option<&'a str>,
     pub headers: &'a [(String, String)],
-}
-
-/// Which Hermes sessions and runs each profile created through the gateway. Hermes's own
-/// profile isolation already answers 404 for another profile's ids; this is the second,
-/// independent check (spec section c).
-pub trait OwnershipCheck {
-    fn owns_session(&self, profile: &ProfileName, session_id: &str) -> bool;
-    fn owns_run(&self, profile: &ProfileName, run_id: &str) -> bool;
-}
-
-/// In-memory ownership ledger (tests, and the shape of the persistent table in the spec).
-#[derive(Debug, Default)]
-pub struct OwnershipLedger {
-    sessions: HashMap<ProfileName, HashSet<String>>,
-    runs: HashMap<ProfileName, HashSet<String>>,
-}
-
-impl OwnershipLedger {
-    pub fn record_session(&mut self, profile: &ProfileName, session_id: &str) {
-        self.sessions
-            .entry(profile.clone())
-            .or_default()
-            .insert(session_id.to_string());
-    }
-
-    pub fn record_run(&mut self, profile: &ProfileName, run_id: &str) {
-        self.runs
-            .entry(profile.clone())
-            .or_default()
-            .insert(run_id.to_string());
-    }
-}
-
-impl OwnershipCheck for OwnershipLedger {
-    fn owns_session(&self, profile: &ProfileName, session_id: &str) -> bool {
-        self.sessions
-            .get(profile)
-            .is_some_and(|s| s.contains(session_id))
-    }
-
-    fn owns_run(&self, profile: &ProfileName, run_id: &str) -> bool {
-        self.runs.get(profile).is_some_and(|s| s.contains(run_id))
-    }
+    pub body: &'a [u8],
 }
 
 /// What the account is allowed beyond authentication (from Noevia settings).
@@ -114,14 +82,18 @@ impl Default for AccountPolicy {
     }
 }
 
-/// The exact request to send to Hermes on loopback.
+/// The exact request to send to one account's Hermes instance.
 pub struct UpstreamRequest {
     pub route: Route,
+    /// From the operator's table, by the account's derived profile.
+    pub target: SocketAddrV4,
     pub method: &'static str,
     /// `/p/<profile>` + the canonical Hermes path.
     pub path: String,
     pub query: Option<String>,
     pub headers: Vec<(&'static str, Zeroizing<String>)>,
+    /// The checked, re-serialised body.
+    pub body: Option<Vec<u8>>,
     pub scope: UserScope,
     /// The turn's web decision, recorded for the policy plugin when [`Route::starts_turn`].
     pub web: WebChoice,
@@ -132,9 +104,11 @@ impl fmt::Debug for UpstreamRequest {
         let names: Vec<&str> = self.headers.iter().map(|(n, _)| *n).collect();
         f.debug_struct("UpstreamRequest")
             .field("method", &self.method)
+            .field("target", &self.target)
             .field("path", &self.path)
             .field("query", &self.query)
             .field("header_names", &names)
+            .field("body_bytes", &self.body.as_ref().map(Vec::len))
             .field("profile", &self.scope.profile)
             .field("web", &self.web)
             .finish()
@@ -198,22 +172,41 @@ impl Gateway {
             return Ok(Prepared::Local(route));
         }
         let user = user.ok_or(Refusal::Unauthenticated)?;
-        let sanitized = headers::sanitize(req.headers).map_err(Refusal::BadHeader)?;
+        let mut sanitized = headers::sanitize(req.headers).map_err(Refusal::BadHeader)?;
+        let checked = body::check(&route, &user.via, req.body).map_err(Refusal::BadBody)?;
         let scope = derive_scope(&self.scope_secret, &user.account);
 
-        // Ownership: path ids and a continued session id must belong to this account's profile.
-        let path_owned = match &route {
-            Route::Session { id, .. } => owned.owns_session(&scope.profile, id),
-            Route::Run { id, .. } => owned.owns_run(&scope.profile, id),
-            _ => true,
-        };
-        let header_owned = sanitized
-            .session_id
-            .as_deref()
-            .is_none_or(|sid| owned.owns_session(&scope.profile, sid));
-        if !path_owned || !header_owned {
-            return Err(Refusal::NotFound);
+        // Ownership: every id in the path, the continuation header and the body must belong to this
+        // account's profile.
+        let mut named: Vec<(Kind, &str)> = checked
+            .refs
+            .iter()
+            .map(|(kind, id)| (*kind, id.as_str()))
+            .collect();
+        match &route {
+            Route::Session { id, .. } => named.push((Kind::Session, id)),
+            Route::Run { id, .. } => named.push((Kind::Run, id)),
+            Route::GetResponse { id } | Route::DeleteResponse { id } => {
+                named.push((Kind::Response, id));
+            }
+            _ => {}
         }
+        if let Some(sid) = sanitized.session_id.as_deref() {
+            named.push((Kind::Session, sid));
+        }
+        for (kind, id) in named {
+            if !owned
+                .owns(&scope.profile, kind, id)
+                .map_err(|_| Refusal::Unavailable)?
+            {
+                return Err(Refusal::NotFound);
+            }
+        }
+        let target = self
+            .config
+            .upstreams
+            .target(scope.profile.as_str())
+            .ok_or(Refusal::NotProvisioned)?;
 
         let web = if route.starts_turn() {
             egress::effective(policy.web_cap, sanitized.web, policy.channel_web_default)
@@ -226,45 +219,26 @@ impl Gateway {
             &Channel::for_via(&user.via),
         );
         let upstream_key = derive_upstream_key(&self.upstream_secret, &user.account);
+        // The body is re-serialised, so its type is ours to state.
+        sanitized.forwarded.retain(|(n, _)| *n != "content-type");
+        if checked.bytes.is_some() {
+            sanitized
+                .forwarded
+                .push(("content-type", "application/json".to_string()));
+        }
         let headers = headers::inject(&sanitized, &upstream_key, &session_key);
-        let method = method_str(&route);
         let query = route.filter_query(req.query);
         Ok(Prepared::Forward(UpstreamRequest {
             path: format!("/p/{}{}", scope.profile.as_str(), route.path()),
+            method: route.method().as_str(),
             route,
-            method,
+            target,
             query,
             headers,
+            body: checked.bytes,
             scope,
             web,
         }))
-    }
-}
-
-fn method_str(route: &Route) -> &'static str {
-    match route {
-        Route::Health
-        | Route::Models
-        | Route::Capabilities
-        | Route::Skills
-        | Route::Toolsets
-        | Route::ListSessions
-        | Route::GetResponse { .. } => "GET",
-        Route::CreateSession
-        | Route::ChatCompletions
-        | Route::CreateResponse
-        | Route::CreateRun => "POST",
-        Route::DeleteResponse { .. } => "DELETE",
-        Route::Session { op, .. } => match op {
-            SessionOp::Get | SessionOp::Messages => "GET",
-            SessionOp::Patch => "PATCH",
-            SessionOp::Delete => "DELETE",
-            SessionOp::Fork | SessionOp::Chat | SessionOp::ChatStream => "POST",
-        },
-        Route::Run { op, .. } => match op {
-            RunOp::Get | RunOp::Events => "GET",
-            RunOp::Approval | RunOp::Clarify | RunOp::Steer | RunOp::Stop => "POST",
-        },
     }
 }
 
