@@ -586,7 +586,7 @@ impl Runner {
         let Some(sweeps) = self.sweeps() else {
             return Ok(());
         };
-        match loaded_aliases(&self.http, base_url).await {
+        match loaded_aliases(self.http(), base_url).await {
             Ok(loaded) if !loaded.is_empty() => {}
             _ => return Ok(()),
         }
@@ -608,7 +608,7 @@ impl Runner {
                 return Ok(());
             }
             let up = self
-                .http
+                .http()
                 .get(format!("{base_url}/v1/models"))
                 .timeout(Duration::from_secs(3))
                 .send()
