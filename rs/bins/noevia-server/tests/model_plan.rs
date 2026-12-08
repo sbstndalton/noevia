@@ -25,11 +25,46 @@ fn env(loader: u16) -> Vec<(String, String)> {
         ("LLAMACPP_PRESET_PATH", "/synthetic/models.ini".into()),
         ("MODEL_LOADER_URL", format!("http://127.0.0.1:{loader}/")),
         ("MODEL_LOADER_TOKEN", "qa-loader-token".into()),
-        ("INFERENCE_MEMORY_BUDGET_GIB", "24".into()),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
     .collect()
+}
+
+/// An administrator's session without the CSRF header: the status line's code.
+async fn without_csrf(addr: std::net::SocketAddr, body: &[u8]) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "POST {PLAN} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nOrigin: http://{addr}\r\nCookie: {ADMIN}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer.split(' ').nth(1).unwrap().parse().unwrap()
+}
+
+/// The loader's settings plus a scripted Core, which owns the inference budget (12 GiB here).
+async fn env_with_budget(loader: u16) -> Vec<(String, String)> {
+    let (core, _) = engine(Arc::new(|r: &Req| match r.target.as_str() {
+        "/internal/models/facts" => {
+            Answer::Reply(200, json!({"budget": {"budgetGib": 12}}).to_string())
+        }
+        _ => Answer::Reply(404, "{}".into()),
+    }))
+    .await;
+    let mut vars = env(loader);
+    vars.push((
+        "NOEVIA_LEGACY_UPSTREAM".into(),
+        format!("http://127.0.0.1:{core}"),
+    ));
+    vars.push((
+        "NOEVIA_PROJECT_STORE_TOKEN".into(),
+        "qa-bridge-token".into(),
+    ));
+    vars
 }
 
 #[tokio::test]
@@ -45,14 +80,14 @@ async fn an_administrator_reads_the_engine_machine_with_the_budget() {
         _ => Answer::Reply(404, "{}".into()),
     }))
     .await;
-    let (addr, stop) = start(d.path(), &env(port)).await;
+    let (addr, stop) = start(d.path(), &env_with_budget(port).await).await;
     let (s, h, b) = call(addr, "GET", HARDWARE, Some(ADMIN), b"").await;
     assert_eq!(s, 200, "{b}");
     assert!(h.contains("cache-control: no-store"));
     let v = value(&b);
     assert_eq!(v["supported"], true);
     assert_eq!(v["devices"][0]["vramTotalMib"], 16384);
-    assert!(v["budgetGib"].as_f64().is_some_and(|g| g > 0.0), "{b}");
+    assert_eq!(v["budgetGib"].as_f64(), Some(12.0), "{b}");
     assert_eq!(
         seen.lock().unwrap()[0].headers["x-model-loader-token"],
         "qa-loader-token"
@@ -93,7 +128,7 @@ async fn a_plan_is_the_services_with_this_fronts_budget() {
         }
     }))
     .await;
-    let (addr, stop) = start(d.path(), &env(port)).await;
+    let (addr, stop) = start(d.path(), &env_with_budget(port).await).await;
     let body = br#"{"repo":"qa-org/synthetic-9b-GGUF","file":"m-Q4_K_M.gguf","mode":"all-gpus","budgetGib":9999}"#;
     let (s, h, b) = call(addr, "POST", PLAN, Some(ADMIN), body).await;
     assert_eq!(s, 200, "{b}");
@@ -107,7 +142,7 @@ async fn a_plan_is_the_services_with_this_fronts_budget() {
         );
         let sent = value(&seen[0].body);
         assert_eq!(sent["mode"], "all-gpus");
-        assert!(sent["budgetGib"].as_f64().is_some_and(|g| g < 9999.0));
+        assert_eq!(sent["budgetGib"].as_f64(), Some(12.0));
     }
     let (s, _, b) = call(
         addr,
@@ -126,6 +161,7 @@ async fn a_plan_is_the_services_with_this_fronts_budget() {
     assert_eq!(s, 403);
     let (s, _, _) = call(addr, "POST", PLAN, None, body).await;
     assert_eq!(s, 401);
+    assert_eq!(without_csrf(addr, body).await, 403);
     let (s, _, _) = call(addr, "POST", PLAN, Some(ADMIN), b"[]").await;
     assert_eq!(s, 400);
     let (s, _, _) = call(addr, "POST", PLAN, Some(ADMIN), &vec![b' '; 20_000]).await;

@@ -606,6 +606,8 @@ fn expected_ids(policy: &Value) -> (BTreeSet<String>, usize) {
                     | "/api/providers/slots/{slot}"
                     | "/api/providers/slots/status"
                     | "/api/providers/{id}/models/{modelId}"
+                    // Rust-only: tests/model_plan.rs covers its roles, CSRF, limits and refusals.
+                    | "/api/models/plan"
             )
     }) {
         routes += 1;
