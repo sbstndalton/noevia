@@ -64,15 +64,22 @@ async function main(){
    assert.equal(db.prepare("SELECT value FROM settings WHERE key='feature:astraReview'").get().value,'true');note('native startup migration+OFF cleanup+audits precede actual Core ready/listener');
    const epoch=()=>db.prepare("SELECT value FROM settings WHERE key='native:feature-runtime:incarnation'").get().value;
    const firstEpoch=epoch();
-   const flags=await call(front,'GET','/api/features',admin.headers(origin));assert.equal(flags.status,200);assert.equal(Object.keys(flags.json.flags).length,23);assert.equal(flags.json.flags.plannerReview,true);
+   const flags=await call(front,'GET','/api/features',admin.headers(origin));assert.equal(flags.status,200);assert.equal(Object.keys(flags.json.flags).length,24);assert.equal(flags.json.flags.plannerReview,true);
    const member=seedAccount(dir,{username:'pair-member',role:'member',publicOrigin:origin});
    assert.equal((await call(front,'GET','/api/features',member.headers(origin))).status,200);
    assert.equal((await call(front,'GET','/api/admin/features',member.headers(origin))).status,403);
    for(const suffix of ['', '/nativeClientAuth','/%','/a/b'])for(const method of ['GET','PUT','POST','DELETE','HEAD','OPTIONS']) {
     const out=await call(backend,method,`/api/admin/features${suffix}`,{}, {enabled:true});assert.equal(out.status,503);if(method!=='HEAD')assert.equal(out.json.code,'RUST_FEATURES_OWNED');
    }
-   for(const method of ['GET','PUT','POST','DELETE'])assert.equal((await call(backend,method,'/api/features')).json.code,'RUST_FEATURES_OWNED');note('all namespaces direct Node bypass always refuse, real public auth/23 flags succeed');
+   for(const method of ['GET','PUT','POST','DELETE'])assert.equal((await call(backend,method,'/api/features')).json.code,'RUST_FEATURES_OWNED');note('all namespaces direct Node bypass always refuse, real public auth/24 flags succeed');
    const set=async(name,enabled)=>{const out=await call(front,'PUT',`/api/admin/features/${name}`,admin.headers(origin),{enabled});assert.equal(out.status,200);return out.json;};
+   // steerQueue: a client-only switch. Off until an administrator turns it on; a member cannot.
+   const steer=async who=>(await call(front,'GET','/api/features',who.headers(origin))).json.flags.steerQueue;
+   assert.equal(await steer(member),false);
+   assert.equal((await call(front,'PUT','/api/admin/features/steerQueue',member.headers(origin),{enabled:true})).status,403);
+   assert.equal(await steer(admin),false);
+   assert.equal((await set('steerQueue',true)).enabled,true);assert.equal(await steer(member),true);
+   assert.equal((await set('steerQueue',false)).enabled,false);assert.equal(await steer(member),false);note('steerQueue off by default, admin-only toggle, seen by members');
    const changed=await set('kiwix',false);assert.equal(changed.pendingRestart,true);assert.equal((await call(front,'GET','/api/features',admin.headers(origin))).json.flags.kiwix,true);
    await stop(native);native=launch(binary,[],nativeEnv);
    await until(()=>call(front,'GET','/api/features',admin.headers(origin)),r=>r.status===200,20000,'same-Core/new-native incarnation recovery');
