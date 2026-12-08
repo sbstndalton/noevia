@@ -352,7 +352,7 @@ mod tests {
             json!({"op":"register","request":id.to_string(),"start":START,
             "incarnation":controller.runtime().incarnation(),"boot":Uuid::new_v4().to_string(),
             "session":Uuid::new_v4().to_string(),"sequence":0,
-            "facts":{"env":[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],"restart":[false,true],"browser":"playwright","code":false,"trustProxy":true},"snapshot":snapshot(writer)?}),
+            "facts":{"env":[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],"restart":[false,true],"browser":"playwright","code":false,"trustProxy":true},"snapshot":snapshot(writer)?}),
         )
     }
     #[test]
