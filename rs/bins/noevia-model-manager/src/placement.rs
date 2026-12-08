@@ -49,7 +49,11 @@ pub struct Machine {
     pub ram_total_mib: u64,
     pub ram_available_mib: u64,
     /// What models may use of the RAM: the total less other services, within the engine limit.
+    /// When the Docker reads failed those figures are unknown (never "none"), and only what is
+    /// available now counts.
     pub ram_for_models_mib: u64,
+    /// The Docker facts behind `ram_for_models_mib` were read.
+    pub services_known: bool,
 }
 
 fn mib(gib: f64) -> u64 {
@@ -79,15 +83,21 @@ impl Machine {
                 used_mib: used_mib(drm, &g.id),
             })
             .collect();
-        let mut for_models = total.saturating_sub(engine.other_services_gb.map_or(0, mib));
+        let available = mib(current.mem_available_gb);
+        let mut for_models = if engine.docker_read {
+            total.saturating_sub(engine.other_services_gb.map_or(0, mib))
+        } else {
+            available.min(total)
+        };
         if let Some(limit) = engine.engine_mem_limit_gb.map(mib).filter(|n| *n > 0) {
             for_models = for_models.min(limit);
         }
         Some(Self {
             gpus,
             ram_total_mib: total,
-            ram_available_mib: mib(current.mem_available_gb),
+            ram_available_mib: available,
             ram_for_models_mib: for_models,
+            services_known: engine.docker_read,
         })
     }
 
@@ -107,6 +117,7 @@ impl Machine {
                 "totalMib": self.ram_total_mib,
                 "availableMib": self.ram_available_mib,
                 "usableForModelsMib": self.ram_for_models_mib,
+                "otherServicesKnown": self.services_known,
             },
             "modes": [SINGLE_GPU, ALL_GPUS],
         })

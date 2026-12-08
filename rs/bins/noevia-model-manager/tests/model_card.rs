@@ -304,6 +304,10 @@ async fn hub_refusals_and_bad_names_are_named() {
 }
 
 fn machine() -> Machine {
+    machine_with(true)
+}
+
+fn machine_with(docker_read: bool) -> Machine {
     let gpu = |id: &str| GpuFact {
         id: id.to_owned(),
         pci: None,
@@ -323,9 +327,9 @@ fn machine() -> Machine {
         hostname: None,
         engine: Some(EngineFacts {
             gpus: Some(vec![gpu("card0"), gpu("card1")]),
-            docker_read: true,
+            docker_read,
             engine_mem_limit_gb: None,
-            other_services_gb: Some(6.0),
+            other_services_gb: docker_read.then_some(6.0),
             sampled_ago_s: None,
         }),
     };
@@ -452,5 +456,10 @@ fn the_machine_is_unknown_until_the_sampler_knows_it() {
     assert_eq!(view["supported"], true);
     assert_eq!(view["devices"][1]["vramTotalMib"], 16384);
     assert_eq!(view["ram"]["usableForModelsMib"], 90 * 1024);
+    assert_eq!(view["ram"]["otherServicesKnown"], true);
+    // Unreadable Docker facts are not "no other services": only what is available now counts.
+    let blind = machine_with(false).view();
+    assert_eq!(blind["ram"]["usableForModelsMib"], 88 * 1024);
+    assert_eq!(blind["ram"]["otherServicesKnown"], false);
     assert_eq!(view["modes"], json!(["single-gpu", "all-gpus"]));
 }
