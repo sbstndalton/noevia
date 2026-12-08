@@ -37,6 +37,7 @@ import {
   startChatStream,
   startTaskTurn,
   stopChatStream,
+  stopChatStreamForSteer,
   subscribeChatStream,
   uid,
   watchTurnElsewhere,
@@ -327,6 +328,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     }
   }, [chatId]);
 
+  const stopForSteer = useCallback(() => stopChatStreamForSteer(chatId), [chatId]);
+
   /** C27: a Task turn. Starts a code task through /api/chat (the server guards administrator, harness switch and project) and shows it as a
    *  task card in the reply. A refusal is a failed reply with Retry; it is never quietly run as a Chat turn. */
   const sendTask = useCallback(async (text: string, repository: string, projectId: string, base?: Message[]) => {
@@ -443,5 +446,5 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     }, [chatId, setMessages]),
   });
 
-  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
+  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, stopForSteer, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
 }

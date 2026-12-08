@@ -1,9 +1,12 @@
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown, ArrowUpRight, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Server, Square, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Composer } from '../components/Composer';
+import { QueueStrip } from '../components/QueueStrip';
+import { useSteerQueue } from '../data/use-steer-queue';
+import { isChatStreaming } from '../data/chat-streams';
 import { AttachmentChips } from '../components/AttachmentChips';
 import { ContextMeter } from '../components/ContextMeter';
 import { useSkillPinOptions } from '../../shared/skill-pin-options';
@@ -507,6 +510,26 @@ export function ChatSurface() {
   const unfinished = useShowUnfinished();
   const segmentInTopbar = unfinished && layout.modeSwitch === 'topbar' && !isMobile;
   const { messages } = chat;
+  const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
+  const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const focusComposer = useCallback(() => { composerTextareaRef.current?.focus(); }, []);
+  const queueSendRef = useRef<(text: string) => boolean>(() => false);
+  const steerQueueOn = useFeature('steerQueue').on;
+  const lastReply = messages[messages.length - 1];
+  const canAutoDrain = !chat.historyFailed && !chat.tooLong && lastReply?.role === 'assistant' && !lastReply.stopped && !lastReply.error && !lastReply.failure && !lastReply.interrupted && !lastReply.paused;
+  const steerTurnKey = `${chatId}:${messages.length}:${lastReply?.id ?? ''}`;
+  const steerQueue = useSteerQueue({
+    chatId,
+    enabled: steerQueueOn && !empty && !chat.historyFailed && !chat.tooLong,
+    streaming: chat.streaming,
+    loading: chat.loading,
+    canAutoDrain,
+    turnKey: steerTurnKey,
+    onSendPrompt: useCallback((text: string) => queueSendRef.current(text), []),
+    onStopForSteer: chat.stopForSteer,
+  });
+  const steerQueueActive = steerQueue.active;
+
   // The chat's polite announcer: one line when a card arrives on this page's own stream (never on load, never the card's content).
   // The cards already in the chat when it opens are not new, so a remount or a return to the chat says nothing again.
   const [announcement, setAnnouncement] = useState('');
@@ -633,8 +656,13 @@ export function ChatSurface() {
     void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}), ...(decision.notice ? { notice: decision.notice } : {}) });
     setSkillPin('');
   };
+  // The queue's own sends go through send() too, and are told whether a turn actually began (so nothing leaves the queue unsent).
+  queueSendRef.current = (text: string) => {
+    if (isChatStreaming(chatId) || chat.historyFailed || chat.tooLong) return false;
+    send(text);
+    return isChatStreaming(chatId);
+  };
 
-  const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
   // C31: a server with no model installed says why a first reply cannot start, once and plainly (a failed read says nothing).
   const [noModel, setNoModel] = useState(false);
   useEffect(() => {
@@ -742,7 +770,7 @@ export function ChatSurface() {
           <Column width="composer" className="pb-4 print:hidden">
             {/* A chat whose history did not load, or that is too long to save more of, cannot take a message: inert, so nothing typed here is sent and lost. The line above says why. */}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
+              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
             </div>
           </Column>
         </>
