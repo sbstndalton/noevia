@@ -73,6 +73,7 @@ async function expand(p, repo, quant) {
   return came(p.waitForSelector(`[data-hub-result="${repo}"] [data-quant-row="${quant}"] [data-fit]`, { timeout: 10000 }));
 }
 const fitOf = async (p, repo, quant) => [await row(p, repo, quant).locator('[data-fit]').getAttribute('data-fit').catch(() => null), norm(await row(p, repo, quant).locator('[data-fit-why]').innerText().catch(() => ''))];
+const chipOf = async (p, repo, quant) => norm(await row(p, repo, quant).locator('[data-fit-chip]').innerText().catch(() => ''));
 const tuneStarts = (p) => p.evaluate(() => fetch('/api/qa-catalog').then((r) => r.json()).then((v) => v.tuneStarts));
 /** #317: the tray covers nothing on the page. Each Download button is scrolled into view and must be the element under its own centre; the tray's box must
  *  not meet the box of the page's scroll area (the tray is docked below it from the md breakpoint up). */
@@ -123,11 +124,13 @@ async function adminFlow(browser, base) {
   check(await search(p), 'the search finds repositories through the server');
   check(await p.locator('[data-hub-result="synthetic/Huge-GGUF"]').count() === 0, 'a repository too big for MS02 is hidden while "only fits" is on');
   check(await expand(p, 'synthetic/Big-GGUF', 'Q4_K_M'), 'a repository expands into its quants');
-  const q4 = await fitOf(p, 'synthetic/Big-GGUF', 'Q4_K_M');
-  check(q4[0] === 'fits' && q4[1] === 'Fits on 2 cards', `Q4_K_M fits on 2 cards (${q4})`);
+  // This stub has no placement routes: no choice is offered and the estimate counts both cards.
+  check(await p.locator('[data-placement]').count() === 0, 'no placement picker without the server routes');
+  const q4 = [(await fitOf(p, 'synthetic/Big-GGUF', 'Q4_K_M'))[0], await chipOf(p, 'synthetic/Big-GGUF', 'Q4_K_M')];
+  check(q4[0] === 'fits' && q4[1] === 'Fits GPU0 + GPU1', `Q4_K_M fits on 2 cards (${q4})`);
   check(/^20\.0 GB$/.test(norm(await row(p, 'synthetic/Big-GGUF', 'Q4_K_M').locator('[data-quant-size]').innerText())), 'Q4_K_M shows its size and what is left');
-  const q8 = await fitOf(p, 'synthetic/Big-GGUF', 'Q8_0');
-  check(q8[0] === 'tight' && q8[1] === 'Needs RAM spill', `Q8_0 is tight with a RAM spill (${q8})`);
+  const q8 = [(await fitOf(p, 'synthetic/Big-GGUF', 'Q8_0'))[0], await chipOf(p, 'synthetic/Big-GGUF', 'Q8_0')];
+  check(q8[0] === 'tight' && /^GPU0 \+ GPU1 \+ \d+\.\d GB RAM$/.test(q8[1]), `Q8_0 is tight with a RAM spill (${q8})`);
   check(await row(p, 'synthetic/Big-GGUF', 'F16').count() === 0, 'F16 is hidden by the fit switch');
   await p.click('[data-fit-only]');
   const f16Came = await came(p.waitForSelector('[data-hub-result="synthetic/Big-GGUF"] [data-quant-row="F16"] [data-fit="tooBig"]', { timeout: 5000 }));
@@ -143,7 +146,7 @@ async function adminFlow(browser, base) {
   // Approve, then the tray shows progress, then a reload keeps it, then cancel.
   check(await approve(p, 'synthetic/Big-GGUF', 'Q4_K_M'), 'the approve dialog opens');
   const dlg = norm(await p.locator('[data-approve-download]').innerText());
-  check(/Size: 20\.0 GB/.test(dlg) && /Fits on 2 cards/.test(dlg) && /Goes to \/models on MS02/.test(dlg), `the dialog names size, fit and where (${dlg})`);
+  check(/Size: 20\.0 GB/.test(dlg) && /Fits GPU0 \+ GPU1/.test(dlg) && /Goes to \/models on MS02/.test(dlg), `the dialog names size, fit and where (${dlg})`);
   // Wait for the dialog's open animation to finish so the shot shows it fully drawn, not mid fade-in.
   await p.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => fail('the approve dialog finishes opening'));
   await shot(p, 's5-approve-1280-light');

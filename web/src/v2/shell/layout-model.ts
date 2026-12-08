@@ -2,7 +2,7 @@
 // in tests/client/ui-v2-shell.test.cjs can load this file directly. Persisted as `noevia.v2.layout`.
 
 export const RAIL_SECTIONS = [
-  { id: 'quick', label: 'Quick actions', hint: 'New chat, Scheduled, Daily brief' },
+  { id: 'quick', label: 'Quick actions', hint: 'New chat, Scheduled' },
   { id: 'surfaces', label: 'Surfaces', hint: 'The pages you can open' },
   { id: 'projects', label: 'Projects', hint: 'New project and pinned projects' },
   { id: 'recents', label: 'Recents', hint: 'All chats and the active filter' },

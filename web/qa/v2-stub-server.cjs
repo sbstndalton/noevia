@@ -45,6 +45,8 @@
 //   bytes up (a 20 GB file over QA_CATALOG_DL_MS, default 12000 ms; smaller ones faster, at least 3 s), can be cancelled, and when it finishes queues an auto-tune (GET /api/models/autotune/queue) with what the
 //   model card said; it waits for POST /api/models/autotune/queue/{id}/start. GET /api/qa-catalog counts the starts; POST /api/qa-catalog {unknownJob:true}
 //   adds a running download whose size is not known.
+//   QA_MODEL_PLAN=1 (use with QA_CATALOG=1) serves the placement routes: GET /api/models/hardware (two 16 GiB cards, 40 GiB of RAM for models), POST
+//   /api/models/plan (a scripted plan for the repository's file under the asked mode) and GET /api/model-manager/card.
 //   QA_CLI_RUNNER=1 (#334) serves the subscription sign-in routes (/api/cli-providers…) with a fake login; see the block above http.createServer. Use with QA_AI_PANE=1.
 //   QA_SLOTS=1|routing serves "Who answers what" (/api/providers/slots, /slots/{slot}, /slots/status; aiPane + aiProviders on, routing = aiSlots on); POST /api/qa-slots-bump is an edit made elsewhere (the next save answers 409); POST /api/qa-slots-damage makes the stored slots unreadable (500 slots_damaged until Reset all); POST /api/qa-slots-conflict puts two always-loaded slots on one card without a write (both read device_conflict).
 'use strict';
@@ -1585,6 +1587,19 @@ http.createServer(async (req, res) => {
     const repo = url.searchParams.get('repo') || '';
     if (CATALOG && CATALOG_REPOS[repo]) return json({ repo, groups: CATALOG_REPOS[repo], gated: '' });
     return json(repo.toLowerCase() === state.hfRepo.repo.toLowerCase() ? state.hfRepo : { repo, groups: [], error: '404 Client Error' });
+  }
+  if (process.env.QA_MODEL_PLAN === '1' && USER.role === 'admin') {
+    if (p === '/api/models/hardware') return json({ supported: true, devices: [{ index: 0, id: 'gpu0', vramTotalMib: 16384 }, { index: 1, id: 'gpu1', vramTotalMib: 16384 }], ram: { totalMib: 62976, availableMib: 41000, usableForModelsMib: 40960 }, budgetGib: 72, modes: ['single-gpu', 'all-gpus'] });
+    if (p === '/api/models/plan' && req.method === 'POST') {
+      const group = (CATALOG_REPOS[b.repo] || []).find((g) => g.files[0].path === b.file);
+      if (!group || !(group.bytes > 0)) return json({ error: 'That file is not in the repository.' }, 404);
+      const weights = Math.round(group.bytes / 1048576); const kv = 2048; const cards = b.mode === 'all-gpus' ? 2 : 1; const room = cards * 14700; const need = weights + kv;
+      const fits = need <= room + 40960;
+      return json({ repo: b.repo, file: b.file, mode: b.mode, fits, problem: fits ? null : 'The weights are larger than the graphics memory and the RAM kept for models together.',
+        devices: cards === 2 ? [0, 1] : [0], keptFree: cards === 2 ? [] : [1], estimate: { gpuMib: Math.min(need, room), ramMib: Math.max(0, need - room), weightsMib: weights, kvMib: kv },
+        preset: { 'ctx-size': '32768' }, reasons: [{ knob: 'ctx-size', value: '32768', why: 'the model card allows it and it fits' }, { knob: 'split-mode', value: cards === 2 ? 'layer' : 'none', why: cards === 2 ? 'the layers are shared across both cards' : 'one card, so the other stays free' }] });
+    }
+    if (p === '/api/model-manager/card') return json({ sampling: { temperature: 0.7, top_p: 0.95 }, kind: 'chat', chatTemplate: true, contextLength: 32768 });
   }
   if (p === '/api/model-manager/overview' && req.method === 'GET') return json({ modelsDir: { path: '/models', disk: { free: 412e9 } } });
   if (CATALOG && (p === '/api/model-manager/search' || p.startsWith('/api/model-manager/downloads') || p.startsWith('/api/models/autotune/queue')) && USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);

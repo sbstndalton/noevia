@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
-  SlidersHorizontal, Sparkles, SquarePen, Sun, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon,
+  SlidersHorizontal, Sparkles, SquarePen, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
@@ -15,8 +15,6 @@ import {
 } from '../components/ui/alert-dialog';
 import { useActiveTasks } from '../data/active-tasks';
 import { useEngineStats } from '../data/engine-status';
-import { useAreas } from '../data/areas';
-import { createPageSearchSession, type PageHit, type PageSearchSession, type SpaceHit } from '../../shared/space-page-search';
 import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
 import { searchChatText } from '../../shared/api';
@@ -27,7 +25,7 @@ import { hasTag, tagTree, type TagNode } from '../../shared/chat-organise';
 import { parseSidebarQuery } from '../../shared/sidebar-search';
 import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
-import { currentRoute, go, goPath, useSubroute, useSurface, type Surface } from './routes';
+import { currentRoute, go, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { quickActionVisible, surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
@@ -56,7 +54,7 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
   ai: { icon: SlidersHorizontal },
 };
 
-const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'spaces', 'assistants', 'engine'];
+const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'];
 const RAIL_ORDER: Surface[] = [...ORDER.slice(0, -1), 'ai', ORDER[ORDER.length - 1]];
 
 type Nav = (s: Surface, sub?: string) => void;
@@ -91,14 +89,12 @@ function RailRow({
 }
 
 /**
- * Gemini-style compact top actions: start something, see what's scheduled, read today's brief.
- * The brief is the always-on agent's briefing in Agents → Feed; Diary stays a personal journal and
- * nothing here links to it.
+ * Gemini-style compact top actions: start something and see what's scheduled.
+ * Diary stays a personal journal and nothing here links to it.
  */
-const TOP_ACTIONS: { id: QuickActionId; label: 'rail.newChat' | 'rail.scheduled' | 'rail.dailyBrief'; icon: LucideIcon; to: Surface; sub?: string }[] = [
+const TOP_ACTIONS: { id: QuickActionId; label: 'rail.newChat' | 'rail.scheduled'; icon: LucideIcon; to: Surface; sub?: string }[] = [
   { id: 'new', label: 'rail.newChat', icon: SquarePen, to: 'chat' },
   { id: 'scheduled', label: 'rail.scheduled', icon: Clock, to: 'agents', sub: 'tasks' },
-  { id: 'brief', label: 'rail.dailyBrief', icon: Sun, to: 'agents', sub: 'feed' },
 ];
 
 function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
@@ -343,20 +339,8 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const navFacts = useNavFacts();
   const shell = useContext(ShellContext);
   const settingsPages = SETTINGS_PAGE_LIST.filter((n) => navFacts.isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(n));
-  const destinations = !tagQuery && !showArchived ? destinationHits(textQuery, (['chat', 'agents', 'projects', 'diary', 'spaces', 'assistants', 'engine'] as Place[]).filter((id) => placeVisible(id, navFacts)), settingsPages, { place: (id) => surfaceLabel(t, id), settings: (page) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page) => settingsPageLabel(t, page) }) : [];
+  const destinations = !tagQuery && !showArchived ? destinationHits(textQuery, (['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'] as Place[]).filter((id) => placeVisible(id, navFacts)), settingsPages, { place: (id) => surfaceLabel(t, id), settings: (page) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page) => settingsPageLabel(t, page) }) : [];
   const fileMatches = !tagQuery && !showArchived ? fileHits(projects, textQuery) : [];
-  // C22: pages in the person's Spaces, only where the server has Spaces. One Space-list read per open search, then at most a few page reads per pause in typing.
-  const spacesOn = useAreas().spaces;
-  const pageSearch = useRef<PageSearchSession | null>(null);
-  const [pageHits, setPageHits] = useState<PageHit[]>([]);
-  const [spaceHits, setSpaceHits] = useState<SpaceHit[]>([]);
-  const wantPages = spacesOn && !tagQuery && !showArchived && textQuery.length >= 2;
-  useEffect(() => {
-    if (!wantPages) { setPageHits([]); setSpaceHits([]); if (textQuery.length < 2) pageSearch.current?.clear(); return; }
-    const control = new AbortController();
-    const id = window.setTimeout(() => { (pageSearch.current ??= createPageSearchSession()).search(textQuery, control.signal).then((r) => { if (!control.signal.aborted) { setPageHits(r.hits); setSpaceHits(r.spaces); } }).catch(() => undefined); }, 350);
-    return () => { window.clearTimeout(id); control.abort(); };
-  }, [wantPages, textQuery]);
   const openDestination = (d: (typeof destinations)[number]) => { if (d.kind === 'place') go(d.id); else if (shell) shell.openSettings(SETTINGS_PAGES[d.slug]); else window.location.hash = `/settings/${d.slug}`; };
 
   const row = (c: ChatRow) => (
@@ -475,26 +459,6 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           ))}
         </div>
       )}
-      {wantPages && spaceHits.length > 0 && (
-        <div role="group" aria-label={surfaceLabel(t, 'spaces')} data-rail-space-hits className="flex flex-col gap-0.5 pb-1">
-          <span className="px-2 pt-1 text-xs text-fg-subtle">{surfaceLabel(t, 'spaces')}</span>
-          {spaceHits.map((h) => (
-            <button key={h.spaceId} type="button" onClick={() => goPath('spaces', h.spaceId)} className={cn(LIST_ROW, 'text-fg-muted')} title={h.name}>
-              <span className="min-w-0 flex-1 truncate text-left">{h.name}</span>
-            </button>
-          ))}
-        </div>
-      )}
-      {wantPages && pageHits.length > 0 && (
-        <div role="group" aria-label={t('rail.pagesInSpaces')} className="flex flex-col gap-0.5 pb-1">
-          <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.pagesInSpaces')}</span>
-          {pageHits.map((h) => (
-            <button key={`${h.spaceId}:${h.pageId}`} type="button" onClick={() => goPath('spaces', h.spaceId, h.pageId)} className={cn(LIST_ROW, 'text-fg-muted')} title={t('rail.pageInSpace', { title: h.title, space: h.spaceName })}>
-              <span className="min-w-0 flex-1 truncate text-left">{h.title || t('rail.untitledPage')} <span className="text-fg-subtle">· {h.spaceName}</span></span>
-            </button>
-          ))}
-        </div>
-      )}
       {pinned.length > 0 && <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.pinned')}</span>}
       {pinned.map(row)}
       {pinned.length > 0 && rest.length > 0 && <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.recent')}</span>}
@@ -502,7 +466,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
       {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
       {visible.length === 0 && !error && (
-        <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t(destinations.length || fileMatches.length || (wantPages && (pageHits.length || spaceHits.length)) ? 'rail.noMatchSeeAbove' : 'rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
+        <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t(destinations.length || fileMatches.length ? 'rail.noMatchSeeAbove' : 'rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
       )}
       <button type="button" onClick={() => setShowArchived(!showArchived)} className={cn(LIST_ROW, 'text-xs text-fg-subtle')}>
         {showArchived ? <ArrowLeft className="size-3.5" strokeWidth={1.75} /> : <Archive className="size-3.5" strokeWidth={1.75} />}
@@ -550,7 +514,11 @@ export function RailSections({
   );
 }
 
-export function AccountRow({ collapsed, onSettings }: { collapsed: boolean; onSettings: () => void }) {
+/**
+ * The signed-in person and their menu. `gear` adds a Settings button beside the name, only where nothing else in view opens Settings
+ * (the phone's history sheet): the rail and the More sheet already have a Settings row.
+ */
+export function AccountRow({ collapsed, onSettings, gear = false }: { collapsed: boolean; onSettings: () => void; gear?: boolean }) {
   const { user, signOut } = useSession();
   const t = useT();
   const name = user.displayName || user.username;
@@ -570,9 +538,11 @@ export function AccountRow({ collapsed, onSettings }: { collapsed: boolean; onSe
           <DropdownMenuItem onSelect={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}><LogOut /> {t('common.signOut')}</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <Button variant="ghost" size="icon-sm" aria-label={t('common.settings')} onClick={onSettings}>
-        <Settings strokeWidth={1.75} />
-      </Button>
+      {gear && (
+        <Button variant="ghost" size="icon-sm" aria-label={t('common.settings')} onClick={onSettings}>
+          <Settings strokeWidth={1.75} />
+        </Button>
+      )}
     </div>
   );
 }

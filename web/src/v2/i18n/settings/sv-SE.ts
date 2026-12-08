@@ -99,7 +99,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.rail.hint": "Ändra ordning med pilarna eller genom att dra; stäng av en del för att dölja den.",
   "settings.rail.list": "Delar av sidofältet",
   "settings.rail.recents": "Senaste",
-  "settings.rail.hint.quick": "Ny chatt, Planerat, Dagens sammanfattning",
+  "settings.rail.hint.quick": "Ny chatt, Planerat",
   "settings.rail.hint.surfaces": "Sidorna du kan öppna",
   "settings.rail.hint.projects": "Nytt projekt och fästa projekt",
   "settings.rail.hint.recents": "Alla chattar och det aktiva filtret",

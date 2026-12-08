@@ -108,8 +108,6 @@ test('surfaces and quick actions with nothing real behind them are hidden, and a
   assert.equal(resolveSurface('engine', off), 'engine');
   assert.equal(quickActionVisible('new', off), true);
   assert.equal(quickActionVisible('scheduled', off), false, 'nothing can be scheduled yet');
-  assert.equal(quickActionVisible('brief', off), false);
-  assert.equal(quickActionVisible('brief', { ...off, agentsAvailable: true }), true);
   assert.equal(quickActionVisible('scheduled', { ...off, unfinished: true }), true);
 });
 
@@ -256,18 +254,17 @@ test('Projects: the Vault tab, its sample notes and the made-up proposed change 
   assert.match(projects, /actions=\{isMobile \|\| !switcher \? undefined : switcher\}/);
 });
 
-test('Engine, normal view: usage, downloads, auto-tune and machines read the server (no sample numbers); ON keeps the sample tabs', async () => {
+test('Engine: usage, downloads, auto-tune and machines read the server with the switch OFF and ON alike (no sample numbers anywhere)', async () => {
   await withV2(async ({ React, load, render }) => {
     const { Downloads, AutoTune, Machines, Usage } = await load('/src/v2/surfaces/Engine.tsx');
-    const sample = [/owner\/fast-9B-GGUF/, /Cand 2/, /Start auto-tune/, /MS02/, /4,812/, /88%/, /93/];
-    const tabs = [[Downloads, {}, /Reading downloads/, /Search Hugging Face/], [AutoTune, { model: 'm' }, /Reading auto-tune status/, /Start auto-tune/], [Machines, {}, /Reading machines/, /MS02/], [Usage, {}, /Reading your usage/, /4,812|6\.1 M/]];
-    for (const [Tab, props, real, fake] of tabs) {
-      const off = render(React.createElement(Tab, props), false);
-      assert.match(off, real, `OFF reads the server: ${real}`);
-      assert.doesNotMatch(off, fake, `OFF hides ${fake}`);
-      for (const re of sample) assert.doesNotMatch(off, re, `OFF has no sample ${re}`);
-      const on = render(React.createElement(Tab, props), true);
-      assert.match(on, fake, `ON keeps ${fake}`);
+    const sample = [/owner\/fast-9B-GGUF/, /owner\/chat-27B-GGUF/, /Search Hugging Face or paste a GGUF link/, /Cand 2/, /Start auto-tune/, /MS02/, /4,812/, /6\.1 M/, /88%/, /Preview/];
+    const tabs = [[Downloads, {}, /Reading downloads/], [AutoTune, { model: 'm' }, /Reading auto-tune status/], [Machines, {}, /Reading machines/], [Usage, {}, /Reading your usage/]];
+    for (const [Tab, props, real] of tabs) {
+      for (const unfinished of [false, true]) {
+        const html = render(React.createElement(Tab, props), unfinished, { user: { role: 'admin' } });
+        assert.match(html, real, `reads the server: ${real} (switch ${unfinished})`);
+        for (const re of sample) assert.doesNotMatch(html, re, `no sample ${re} (switch ${unfinished})`);
+      }
     }
   });
 });
@@ -281,7 +278,7 @@ test('Engine wiring: the routes the classic Models page already uses', () => {
   assert.match(engine, /fetchUsage\(\)/);
   assert.match(engine, /fetchMachines\(\)/);
   assert.match(engine, /engine\.dl\.none/);
-  assert.match(engine, /preview=\{unfinished && \(tab === 'get' \|\| tab === 'autotune' \|\| tab === 'usage'\)/);
+  assert.doesNotMatch(engine, /preview=|useShowUnfinished|data\/mock/, 'the Models page has no preview note and no sample data');
 });
 
 test('usage heat map: real days in, calendar-aligned levels out, no invented activity', () => {
@@ -338,17 +335,18 @@ test('whole shell, rendered: the rail offers only what is real, and the switch b
     for (const re of [/Scheduled/, /Daily brief/, /Agents/, /Diary/]) assert.doesNotMatch(member, re, `a member sees no ${re}`);
     assert.match(member, />Models</, 'the Engine page is called Models in the navigation (2026-12-01)');
     assert.doesNotMatch(member, />Chat</, 'New chat is the one chat door in the rail');
-    // The same member once the Agents backend answers: Agents and the daily brief appear, Scheduled still has no backend.
+    // The same member once the Agents backend answers: Agents appears, Scheduled still has no backend.
     const withBackend = rail(render(shell(), false, { user: { role: 'member', diaryEnabled: true }, agentsAvailable: true }));
     assert.match(withBackend, /Agents/);
-    assert.match(withBackend, /Daily brief/);
+    assert.doesNotMatch(withBackend, /Daily brief/);
     assert.match(withBackend, /Diary/);
     assert.doesNotMatch(withBackend, /Scheduled/);
     // An administrator keeps Agents (live code tasks) without the backend.
     assert.match(rail(render(shell(), false, { user: { role: 'admin' } })), /Agents/);
     // Switch ON: everything from today is back.
     const on = rail(render(shell(), true, { user: { role: 'admin' } }));
-    for (const re of [/Scheduled/, /Daily brief/, /Agents/, /Diary/]) assert.match(on, re, `ON shows ${re}`);
+    for (const re of [/Scheduled/, /Agents/, /Diary/]) assert.match(on, re, `ON shows ${re}`);
+    assert.doesNotMatch(on, /Daily brief/);
   });
 });
 

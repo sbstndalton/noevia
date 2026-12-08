@@ -97,12 +97,12 @@ async function runViewport(browser, opts) {
     await p.keyboard.press('Escape');
     await p.waitForTimeout(250);
   } else {
-    // Desktop rail: Settings item above AccountRow + AccountRow gear
+    // Desktop rail: one Settings control, the item above AccountRow
     const nav = p.locator('nav[aria-label="Main"]');
     await nav.waitFor({ state: 'visible', timeout: 5000 });
     const railSettings = nav.locator('button', { hasText: 'Settings' }).first();
     const accountGear = nav.locator('button[aria-label="Settings"]');
-    check((await railSettings.isVisible()) && (await accountGear.isVisible()), `${tag}: desktop rail shows Settings item and AccountRow gear`);
+    check((await railSettings.isVisible()) && (await accountGear.count()) === 0, `${tag}: desktop rail shows the Settings item and no second gear`);
     await shot(p, `${tag}-desktop-rail`);
   }
 

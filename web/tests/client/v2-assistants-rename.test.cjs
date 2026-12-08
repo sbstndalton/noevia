@@ -132,8 +132,8 @@ test('persisted state: no saved key or saved layout entry ever named the feature
   assert.ok(RAIL_SECTIONS.every((s) => !/assist|cowork/i.test(s.id)), 'the layout stores rail sections, not surfaces');
   const saved = { rail: [{ id: 'recents', visible: true }, { id: 'surfaces', visible: true }, { id: 'quick', visible: false }, { id: 'projects', visible: true }], density: 'compact' };
   assert.deepEqual(normalizeLayout(saved).rail, saved.rail, 'order and hidden sections are kept');
-  // The rail's surface order is fixed in code: Assistants sits where the old entry did, between Spaces and Engine.
+  // The rail's surface order is fixed in code: Assistants sits where the old entry did, between Diary and Engine.
   const fs = require('node:fs');
   const rail = fs.readFileSync(require('node:path').join(__dirname, '..', '..', 'src/v2/shell/Rail.tsx'), 'utf8');
-  assert.match(rail, /const ORDER: Surface\[\] = \['chat', 'agents', 'projects', 'diary', 'spaces', 'assistants', 'engine'\];/);
+  assert.match(rail, /const ORDER: Surface\[\] = \['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'\];/);
 });

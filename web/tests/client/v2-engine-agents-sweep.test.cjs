@@ -91,7 +91,7 @@ test('auto-tune: only administrators get the Auto-tune link and its content', ()
   assert.match(engine, /const isAdmin = session \? session\.user\.role === 'admin' : false;/);
   assert.match(engine, /MEMBER_ENGINE_TABS = \['models', 'live', 'connections', 'usage'\]/, 'autotune is not a member area');
   assert.match(engine, /\['autotune', t\('engine\.tab\.autotune'\)\][\s\S]*?\.filter\(\(\[id\]\) => allowedTabs\.includes\(id\)\)/);
-  assert.match(engine, /\{tab === 'autotune' && isAdmin && <AutoTunePicker /);
+  assert.match(engine, /\{tab === 'autotune' && isAdmin && \(\s*<div[^>]*>\s*<AutoTunePicker /);
 });
 
 // --- 3. Model list states and the error are translated.

@@ -45,7 +45,9 @@ function fixture({ role = 'admin', catalog = true, devices = true, jobs = [], qu
     if (p === '/api/providers/status') return { providers: [{ id: 'p-engine', status: 'ready', checkedAt: Date.now(), models: [] }] };
     if (p === '/api/models/machines') return member ? json({ error: 'Administrator access is required.' }, 403) : MACHINES;
     if (p === '/api/models/installed') return INSTALLED;
-    if (p === '/api/models/inference-budget') return member ? json({ error: 'no' }, 403) : BUDGET;
+    if (p === '/api/models/inference-budget') return member ? json({ error: 'no' }, 403) : devices ? BUDGET : { ...BUDGET, auto: undefined };
+    // The server's own reading of MS02, which makes the placement choice available.
+    if (p === '/api/models/hardware') return devices && !member ? { supported: true, devices: [{ index: 0, vramTotalMib: 16 * 1024 }, { index: 1, vramTotalMib: 16 * 1024 }], ram: { usableForModelsMib: 40 * 1024 } } : undefined;
     if (p === '/api/engine/devices') return devices ? DEVICES : undefined;
     if (p.startsWith('/api/model-manager/') && member) return json({ error: 'Administrator access is required.' }, 403);
     if (p === '/api/model-manager/search') return { results: Object.entries(REPOS).map(([id, groups]) => ({ id, downloads: 9, options: groups.filter((g) => g.bytes > 0).map((g) => ({ path: g.files[0].path, bytes: g.bytes, quant: g.quant, fits: true })), downloaded: [] })) };
@@ -88,22 +90,24 @@ const row = (d, repo, quant) => d.q(`[data-hub-result="${repo}"] [data-quant-row
 
 test('pure: fit from the engine machine\'s cards and RAM share; unknown without a size or a reading; the fit-only switch never hides an unknown', async () => {
   await withDom(server, { role: 'admin', handler: () => undefined }, async (d) => {
-    const { estimateFit, hardwareOf, shownWhenFitOnly, remainingBytes } = await d.ssr('/src/v2/data/model-fit.ts');
+    const { placeFit, hardwareOf, shownWhenFitOnly, remainingBytes } = await d.ssr('/src/v2/data/model-fit.ts');
     const { parseDevices } = await d.ssr('/src/v2/data/engine-devices-parse.ts');
     const { engineMachine } = await d.ssr('/src/v2/data/engine-health.ts');
     const hw = hardwareOf(engineMachine(parseDevices(DEVICES), null), { gib: 72, vramGib: 32, ramGib: 40 });
     assert.deepEqual(hw.cards, [16 * GIB, 16 * GIB], 'the two MS02 cards, never the web host card');
     assert.equal(hw.ramBytes, 40 * GIB);
-    assert.deepEqual(estimateFit(2.5e9, hw), { verdict: 'fits', reason: 'oneCard' });
-    assert.deepEqual(estimateFit(20e9, hw), { verdict: 'fits', reason: 'cards', cards: 2 });
-    assert.deepEqual(estimateFit(38e9, hw), { verdict: 'tight', reason: 'ramSpill' });
-    assert.equal(estimateFit(75e9, hw).verdict, 'tooBig');
-    assert.equal(estimateFit(75e9, hw).reason, 'needs');
-    assert.deepEqual(estimateFit(0, hw), { verdict: 'unknown', reason: 'noSize' });
-    assert.deepEqual(estimateFit(null, hw), { verdict: 'unknown', reason: 'noSize' });
-    assert.deepEqual(estimateFit(5e9, null), { verdict: 'unknown', reason: 'noReading' });
-    assert.deepEqual(estimateFit(5e9, { cards: [], ramBytes: null }, 'tight'), { verdict: 'tight', reason: 'service' }, 'no reading: the service\'s own check, said as such');
-    assert.equal(estimateFit(38e9, { cards: [16 * GIB, 16 * GIB], ramBytes: null }).verdict, 'tooBig', 'no RAM share known: no spill is assumed');
+    const all = (bytes, h = hw, verdict) => placeFit(bytes, h, 'all-gpus', verdict);
+    assert.deepEqual(all(2.5e9), { verdict: 'fits', reason: 'gpu', gpus: [0] });
+    assert.deepEqual(all(20e9), { verdict: 'fits', reason: 'gpu', gpus: [0, 1] });
+    assert.equal(all(38e9).verdict, 'tight');
+    assert.equal(all(38e9).reason, 'ramSpill');
+    assert.equal(all(75e9).verdict, 'tooBig');
+    assert.equal(all(75e9).reason, 'needs');
+    assert.deepEqual(all(0), { verdict: 'unknown', reason: 'noSize' });
+    assert.deepEqual(all(null), { verdict: 'unknown', reason: 'noSize' });
+    assert.deepEqual(all(5e9, null), { verdict: 'unknown', reason: 'noReading' });
+    assert.deepEqual(all(5e9, { cards: [], ramBytes: null }, 'tight'), { verdict: 'tight', reason: 'service' }, 'no reading: the service\'s own check, said as such');
+    assert.equal(all(38e9, { cards: [16 * GIB, 16 * GIB], ramBytes: null }).verdict, 'tooBig', 'no RAM share known: no spill is assumed');
     assert.equal(shownWhenFitOnly({ verdict: 'unknown', reason: 'noSize' }, true), true);
     assert.equal(shownWhenFitOnly({ verdict: 'tooBig', reason: 'needs' }, true), false);
     assert.equal(shownWhenFitOnly({ verdict: 'tooBig', reason: 'needs' }, false), true);
@@ -136,11 +140,16 @@ test('admin: search through the server, expand a repository: each quant has its 
     assert.equal(d.q('[data-hub-result="synthetic/Huge-GGUF"]') !== null, false, 'too big for MS02: hidden while "only show models that fit" is on');
     await expand(d, 'synthetic/Big-GGUF');
     const fitOf = (q) => row(d, 'synthetic/Big-GGUF', q)?.querySelector('[data-fit]')?.getAttribute('data-fit');
+    const chipOf = (q) => textOf(row(d, 'synthetic/Big-GGUF', q)?.querySelector('[data-fit-chip]'));
+    // One card first (the default): the second card stays free, so 20 GB spills into RAM.
+    assert.equal(fitOf('Q4_K_M'), 'tight');
+    assert.equal(chipOf('Q4_K_M'), 'GPU0 + 6.5 GB RAM');
+    await d.click(d.q('[data-placement] input[value="all-gpus"]'));
     assert.equal(fitOf('Q4_K_M'), 'fits');
-    assert.equal(textOf(row(d, 'synthetic/Big-GGUF', 'Q4_K_M').querySelector('[data-fit-why]')), 'Fits on 2 cards');
+    assert.equal(chipOf('Q4_K_M'), 'Fits GPU0 + GPU1');
     assert.match(textOf(row(d, 'synthetic/Big-GGUF', 'Q4_K_M').querySelector('[data-quant-size]')), /^20\.0 GB$/);
     assert.equal(fitOf('Q8_0'), 'tight');
-    assert.equal(textOf(row(d, 'synthetic/Big-GGUF', 'Q8_0').querySelector('[data-fit-why]')), 'Needs RAM spill');
+    assert.equal(chipOf('Q8_0'), 'GPU0 + GPU1 + 10.9 GB RAM');
     assert.equal(row(d, 'synthetic/Big-GGUF', 'F16') !== null, false, 'the quant that is too big is hidden by the switch');
     await d.click(d.q('[data-fit-only]'));
     await d.waitFor(() => row(d, 'synthetic/Big-GGUF', 'F16') && d.q('[data-hub-result="synthetic/Huge-GGUF"]'), { what: 'too-big rows after the switch' });
@@ -177,14 +186,14 @@ test('approve before download: the dialog names the size, the fit and where it g
     await d.waitFor(() => d.q('[data-approve-where]') && /\/models/.test(textOf(d.q('[data-approve-where]'))), { what: 'approve dialog' });
     const dialog = d.q('[data-approve-download]');
     assert.equal(textOf(dialog.querySelector('[data-approve-size]')), 'Size: 20.0 GB');
-    assert.equal(textOf(dialog.querySelector('[data-fit-why]')), 'Fits on 2 cards');
+    assert.equal(textOf(dialog.querySelector('[data-fit-chip]')), 'GPU0 + 6.5 GB RAM');
     assert.equal(textOf(dialog.querySelector('[data-approve-where]')), 'Goes to /models on MS02');
     assert.equal(posts(d, /^\/api\/model-manager\/downloads$/).length, 0, 'nothing queued before the OK');
     await d.click(d.q('[data-approve-confirm]'));
     await d.waitFor(() => d.q('[data-download-result]'), { what: 'queued notice' });
     const sent = posts(d, /^\/api\/model-manager\/downloads$/);
     assert.equal(sent.length, 1);
-    assert.deepEqual(sent[0].body, { repo: 'synthetic/Big-GGUF', path: 'Big-Q4_K_M.gguf', target: '' });
+    assert.deepEqual(sent[0].body, { repo: 'synthetic/Big-GGUF', path: 'Big-Q4_K_M.gguf', placement: 'single-gpu', target: '' });
   });
 });
 

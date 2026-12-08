@@ -14,10 +14,11 @@ export class EngineAccessError extends Error {
   constructor(readonly status: number) { super(status === 403 || status === 401 ? t('engine.api.adminOnly') : t('engine.api.answered', { status: String(status) })); }
 }
 
-async function readJson(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
+/** `absent`: a status that means "this server has no such route", thrown as an EngineAccessError whatever the body says. */
+async function readJson(path: string, init?: RequestInit, absent?: number): Promise<Record<string, unknown>> {
   const r = await apiFetch(path, init);
   const v = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!r.ok) throw typeof v.error === 'string' && r.status !== 403 && r.status !== 401 ? new Error(v.error) : new EngineAccessError(r.status);
+  if (!r.ok) throw typeof v.error === 'string' && r.status !== 403 && r.status !== 401 && r.status !== absent ? new Error(v.error) : new EngineAccessError(r.status);
   return v;
 }
 
@@ -43,8 +44,10 @@ export async function cancelDownloadJob(id: string): Promise<void> {
 
 export type { TuneStep, TuneStatus } from './autotune-parse';
 
-export async function fetchAutotuneStatus(model: string): Promise<TuneStatus> {
-  return parseAutotune(await readJson(`/api/models/autotune?model=${encodeURIComponent(model)}`));
+/** Null when the server has no auto-tune route (404): the page says it is not available yet. */
+export async function fetchAutotuneStatus(model: string): Promise<TuneStatus | null> {
+  try { return parseAutotune(await readJson(`/api/models/autotune?model=${encodeURIComponent(model)}`, undefined, 404)); }
+  catch (e) { if (e instanceof EngineAccessError && e.status === 404) return null; throw e; }
 }
 
 // ---------- Get a model: a pasted repository, its files, and starting the download ----------

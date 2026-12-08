@@ -99,7 +99,7 @@ export const ES_ES_SETTINGS: Record<SettingsKey, string> = {
   "settings.rail.hint": "Reordena con las flechas o arrastrando; desactiva una sección para ocultarla.",
   "settings.rail.list": "Secciones de la barra lateral",
   "settings.rail.recents": "Recientes",
-  "settings.rail.hint.quick": "Chat nuevo, Programadas, Resumen diario",
+  "settings.rail.hint.quick": "Chat nuevo, Programadas",
   "settings.rail.hint.surfaces": "Las páginas que puedes abrir",
   "settings.rail.hint.projects": "Proyecto nuevo y proyectos fijados",
   "settings.rail.hint.recents": "Todos los chats y el filtro activo",

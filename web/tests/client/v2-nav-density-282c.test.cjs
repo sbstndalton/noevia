@@ -2,9 +2,9 @@
 // #282 slice C: mobile nav, Settings discoverability, reply density, and ModelPicker project default label.
 // One test per item that fails on origin/main and passes after:
 // 1. History button aria-label and visible SheetTitle read "Chats and projects";
-// 2. AccountRow (with Settings gear) is pinned to the history sheet footer;
-// 3. More sheet has visible heading "More" and two groups: Workspace (Projects, Spaces, Assistants) and System (AI, Models, Settings);
-// 4. Desktop rail has a Settings item above AccountRow that calls openSettings, while keeping the AccountRow gear;
+// 2. AccountRow (with Settings gear, the sheet's one Settings control) is pinned to the history sheet footer;
+// 3. More sheet has visible heading "More" and two groups: Workspace (Projects, Assistants) and System (AI, Models, Settings);
+// 4. Desktop rail has one Settings control, a row above AccountRow that calls openSettings (no second gear);
 // 5. Assistant reply action row hides inline stats/sender on max-md behind a tap-accessible Info button (md:hidden) that opens a popover;
 // 6. User turn "Edit and re-run" keeps visible label at @md container width and hides it below @md, keeping aria-label and title;
 // 7. Frame suggestion card (Accept/Dismiss) renders only for the latest user turn;
@@ -104,15 +104,16 @@ test('3. More sheet has visible heading "More" and Workspace / System groups', a
     const workspace = items.slice(at('Workspace') + 1, at('System'));
     const system = items.slice(at('System') + 1);
     assert.ok(workspace.includes('Projects'), `Workspace holds Projects: ${workspace.join('|')}`);
-    assert.ok(workspace.includes('Spaces'), `Workspace holds Spaces: ${workspace.join('|')}`);
+    assert.equal(items.includes('Spaces'), false, `Spaces is not offered: ${items.join('|')}`);
     assert.ok(workspace.includes('Assistants'), `Workspace holds Assistants: ${workspace.join('|')}`);
     assert.ok(system.includes('AI'), `System holds AI: ${system.join('|')}`);
     assert.ok(system.includes('Models'), `System holds Models: ${system.join('|')}`);
     assert.ok(system.includes('Settings'), `System holds Settings: ${system.join('|')}`);
+    assert.equal(dlg.querySelector('button[aria-label="Settings"]'), null, 'no second Settings control beside the name');
   });
 });
 
-test('4. desktop rail has a Settings item above AccountRow that calls openSettings, keeping the gear', async () => {
+test('4. desktop rail has exactly one Settings control, above AccountRow, that calls openSettings', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/workspace' ? WS : undefined) }, async (d) => {
     const { Rail } = await d.ssr('/src/v2/shell/Rail.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
@@ -134,16 +135,12 @@ test('4. desktop rail has a Settings item above AccountRow that calls openSettin
     const nav = d.q('nav[aria-label="Main"]');
     const buttons = [...nav.querySelectorAll('button')];
     const railSettings = buttons.find((b) => b.textContent.trim() === 'Settings');
-    const accountGear = nav.querySelector('button[aria-label="Settings"]');
     const accountRow = nav.querySelector('button[aria-label^="Account:"]');
     assert.ok(railSettings, 'desktop rail has a Settings row with visible text "Settings"');
-    assert.ok(accountGear, 'AccountRow Settings gear is still present');
-    assert.notEqual(railSettings, accountGear, 'rail Settings item and AccountRow gear are distinct controls');
+    assert.equal(nav.querySelector('button[aria-label="Settings"]'), null, 'no AccountRow gear beside the name');
     assert.ok(buttons.indexOf(railSettings) < buttons.indexOf(accountRow), 'rail Settings item sits above AccountRow');
     await d.click(railSettings);
     assert.equal(opened, 1, 'clicking rail Settings calls onSettings/openSettings');
-    await d.click(accountGear);
-    assert.equal(opened, 2, 'AccountRow gear also still calls onSettings/openSettings');
   });
 });
 
