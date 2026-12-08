@@ -728,6 +728,68 @@ impl Drop for DropClose {
     }
 }
 
+/// noevia#2122 (noevia-rs#1039, ported for the monorepo's per-turn machine leases, noevia#3258): the start's
+/// inference gate on THIS machine's engine: the front's own gate, plus the local relay lease the run holds (or
+/// the relay's refusal, which fails the task's job when its run enters the gate). Machine tasks do not use it:
+/// they open one lease per executor turn ([`turn_opener`]). Only built when NOEVIA_RUST_CODE_RELAY_LOCAL=1.
+pub struct RelayGate {
+    pub inner: Arc<dyn code_harness::service::Inference>,
+    opened: Mutex<Option<Result<Opened, Refusal>>>,
+}
+
+impl RelayGate {
+    pub fn new(
+        inner: Arc<dyn code_harness::service::Inference>,
+        opened: Result<Opened, Refusal>,
+    ) -> RelayGate {
+        RelayGate {
+            inner,
+            opened: Mutex::new(Some(opened)),
+        }
+    }
+}
+
+/// The run's lease: the inner gate's lease and the local relay lease, given back together (dropping the
+/// [`Opened`] revokes the relay token).
+struct Held {
+    inner: code_harness::executor::Lease,
+    _opened: Opened,
+}
+
+impl code_harness::executor::Holding for Held {
+    fn on_lost(&mut self, hook: Box<dyn FnOnce() + Send>) {
+        self.inner.on_lost(hook);
+    }
+}
+
+impl code_harness::service::Inference for RelayGate {
+    fn enter(&self) -> Result<code_harness::executor::Lease, code_harness::executor::Fail> {
+        let inner = self.inner.enter()?;
+        let taken = self
+            .opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match taken {
+            Some(Ok(opened)) => Ok(Box::new(Held {
+                inner,
+                _opened: opened,
+            })),
+            Some(Err(r)) => Err(refused(&r)),
+            // One gate, one run: a second entry has no lease (never reached by a direct task).
+            None => Err(refused(&Refusal {
+                code: "machineRelayOff".into(),
+                message:
+                    "The relay lease for this task has already been used. Start the task again."
+                        .into(),
+            })),
+        }
+    }
+    fn paused(&self) -> bool {
+        self.inner.paused()
+    }
+}
+
 /// The relay's refusal as the run's failure (Node: the run throws the relay's error; its message is
 /// public, its code kept).
 pub fn refused(r: &Refusal) -> code_harness::executor::Fail {

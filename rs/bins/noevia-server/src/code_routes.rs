@@ -889,6 +889,7 @@ async fn resolve(
     project: String,
     record: JValue,
     native: Arc<std::sync::atomic::AtomicBool>,
+    named: Option<String>,
 ) -> Result<Resolved, Fail> {
     let down = || fail(503, UNAVAILABLE);
     // The whole native answer (registry, roles file, settings, core's tune state) has one deadline:
@@ -1076,6 +1077,12 @@ async fn start(
     let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
     let native = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = Arc::clone(&native);
+    // The model the task names (code-service.cjs `body.model`): the local relay pins it (noevia#2122).
+    let named = match body.get("model") {
+        JValue::Str(m) if !m.is_empty() => Some(m.clone()),
+        v if v.truthy() => wtf16::stringify(v),
+        _ => None,
+    };
     tokio::task::spawn_blocking(move || {
         let _held = permit;
         let project = Project {
@@ -1089,6 +1096,7 @@ async fn start(
                 project_id.clone(),
                 record.clone(),
                 Arc::clone(&flag),
+                named.clone(),
             ))
         };
         service.start(&dir, Some(&user), &project, &resolve, &body)
