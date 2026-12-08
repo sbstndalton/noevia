@@ -1,12 +1,12 @@
 //! The chunk index as the context assembler's vector search: `diary_retrieval`'s `Retriever`
-//! behind `diary_core::assembler::Search`. A failed search is the assembler's `search_failed`
-//! (the direct-file fallback then runs), as Python's context treats any exception from
-//! `Retriever.search`.
+//! behind `diary_core::assembler::Search`. A search that fails (raised, query not embedded, query
+//! error, or no vector index for entries that exist) is `SearchFailed`: the assembler then builds
+//! no context, so nothing is answered or saved (noevia#2979).
 
 use std::sync::{Arc, Mutex};
 
 use diary_core::assembler::{Hit, Search, SearchFailed, SearchOutcome};
-use diary_retrieval::index::{Embedder, Kind, Retriever};
+use diary_retrieval::index::{Embedder, Kind, Retriever, SearchStatus};
 use diary_retrieval::{Publication, Target};
 
 /// An embedder shared by the index and the migration.
@@ -37,8 +37,14 @@ impl<E: Embedder, P: Publication> Search for IndexSearch<E, P> {
             .retriever
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match r.search(query, top_k, min_score, with_ids) {
-            Ok((hits, status)) => Ok(SearchOutcome {
+        let found = r.search(query, top_k, min_score, with_ids);
+        let failed = match &found {
+            Ok((_, None)) => false,
+            Ok((_, Some(SearchStatus::IndexUnavailable))) => r.holds_entries().unwrap_or(true),
+            Ok((_, Some(_))) | Err(_) => true,
+        };
+        match found {
+            Ok((hits, status)) if !failed => Ok(SearchOutcome {
                 hits: hits
                     .into_iter()
                     .map(|h| Hit {
@@ -51,7 +57,7 @@ impl<E: Embedder, P: Publication> Search for IndexSearch<E, P> {
                     .collect(),
                 status: status.map(|s| s.as_str().to_owned()),
             }),
-            Err(_) => Err(SearchFailed),
+            _ => Err(SearchFailed),
         }
     }
 }

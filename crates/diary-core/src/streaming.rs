@@ -31,6 +31,8 @@ pub const MODEL_TIMEOUT_TEXT: &str =
     "The local model did not answer in time — nothing was saved. You can resend.";
 pub const TEMPORAL_UNAVAILABLE_TEXT: &str =
     "Diary date filtering is unavailable. Nothing was saved; try again later.";
+pub const SEARCH_UNAVAILABLE_TEXT: &str =
+    "Diary search is not working, so there is no answer and nothing was saved. Try again once search is back.";
 pub const FAILURE_TEXT: &str =
     "Diary processing failed. Saving may be incomplete; check the saved entry before sending again.";
 
@@ -39,6 +41,8 @@ pub const FAILURE_TEXT: &str =
 pub enum Failure {
     /// Native temporal focus unavailable: no context was sent to a model.
     TemporalUnavailable,
+    /// Diary search failed: no context was sent to a model (noevia#2979).
+    SearchUnavailable,
     /// The exchange deadline passed; `nothing_saved` when no save had begun.
     Timeout {
         nothing_saved: bool,
@@ -64,6 +68,9 @@ pub fn error_event(failure: Failure) -> Value {
     match failure {
         Failure::TemporalUnavailable => {
             json!({"type": "error", "code": "contextUnavailable", "saved": false, "text": TEMPORAL_UNAVAILABLE_TEXT})
+        }
+        Failure::SearchUnavailable => {
+            json!({"type": "error", "code": "contextUnavailable", "saved": false, "text": SEARCH_UNAVAILABLE_TEXT})
         }
         Failure::Timeout {
             nothing_saved: true,

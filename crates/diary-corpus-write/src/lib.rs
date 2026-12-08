@@ -314,6 +314,83 @@ pub fn exchange_text(text: Option<&str>, xid: &str) -> Option<String> {
     Some(py_strip(&lines.get(start..end)?.join("\n")).to_owned())
 }
 
+/// What a day already holds next to an import (noevia#2978).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DayMatch {
+    /// The xid of an entry saved with exactly the compared text.
+    pub exact: Option<String>,
+    /// The day holds something else too.
+    pub differs: bool,
+    /// The xids of those other entries.
+    pub others: Vec<String>,
+}
+
+/// Anything but blank lines and headings.
+fn written(lines: &[&str]) -> bool {
+    lines.iter().any(|line| {
+        let rest = line.trim_start_matches('#');
+        let heading = (1..=6).contains(&(line.len() - rest.len()))
+            && (rest.is_empty() || rest.starts_with([' ', '\t']));
+        !py_strip(line).is_empty() && !heading
+    })
+}
+
+/// Python `compare_day`: `text` against `me`/`claude` for `day`. `whole` is for a document that
+/// belongs to one day: text above any day header counts too. Only line endings are normalised.
+pub fn compare_day(text: &str, day: NaiveDate, me: &str, claude: &str, whole: bool) -> DayMatch {
+    let unix = |v: &str| v.replace("\r\n", "\n").replace('\r', "\n");
+    let probe = "00000000";
+    let block = exchange_text(
+        Some(&render_exchange(&unix(me), &unix(claude), probe)),
+        probe,
+    );
+    // An edit writes an entry with no reply without the Assistant label.
+    let bare = block
+        .as_deref()
+        .filter(|_| py_strip(claude).is_empty())
+        .and_then(|b| b.rfind("**Assistant:**").and_then(|at| b.get(..at)))
+        .map(|s| py_strip(s).to_owned());
+    let header = canonical_day_header(day);
+    let text = unix(text);
+    let mut found = DayMatch::default();
+    let mut section: Vec<&str> = Vec::new();
+    let mut inside = whole;
+    for line in text.split('\n') {
+        if day_header_line(line) {
+            found.differs |= written(&section);
+            inside = header.as_deref() == Some(line.trim_end());
+            section.clear();
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        section.push(line);
+        let Some(xid) = line
+            .split_once("<!-- xid:")
+            .and_then(|(_, rest)| rest.split_once(" -->"))
+            .map(|(xid, _)| xid)
+        else {
+            continue;
+        };
+        let start = section
+            .iter()
+            .rposition(|l| l.starts_with("**Me:**"))
+            .unwrap_or(0);
+        found.differs |= written(section.get(..start).unwrap_or_default());
+        let saved = exchange_text(Some(&section.join("\n")), xid);
+        if saved.is_some() && (saved == block || saved == bare) {
+            found.exact.get_or_insert_with(|| xid.to_owned());
+        } else {
+            found.differs = true;
+            found.others.push(xid.to_owned());
+        }
+        section.clear();
+    }
+    found.differs |= written(&section);
+    found
+}
+
 pub fn exchange_hash(text: Option<&str>, xid: &str) -> Option<String> {
     let block = exchange_text(text, xid)?;
     Some(format!("{:x}", Sha256::digest(block.as_bytes())))
