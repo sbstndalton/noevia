@@ -14,6 +14,19 @@
 //! baseline. The detect-then-check-then-benchmark shape follows
 //! github.com/bramvanoploo/strata-performance-setup (MIT; ideas only, no code taken).
 //!
+//! # Placement modes
+//!
+//! [`baseline`] picks the GPUs itself ([`Mode::Auto`]). [`baseline_for`] takes the owner's choice:
+//!
+//! - [`Mode::SingleGpuSpill`]: one GPU (the one named, else the one with the most usable memory),
+//!   `--split-mode none` so the others stay free for other models, and whatever does not fit goes
+//!   to RAM.
+//! - [`Mode::AllGpus`]: every usable GPU shares the layers; RAM is used only when they cannot hold
+//!   the model.
+//!
+//! With an inference budget, a placement whose GPU and RAM use together exceed it is marked
+//! `fits: false` with the figures in `fallback`.
+//!
 //! # Rules
 //!
 //! - Usable GPU memory is `min(free, total)` less a headroom of `max(1024 MiB, 6 % of total)`; a
@@ -213,6 +226,18 @@ pub struct CardContextHints {
     pub max_output_tokens: Option<u64>,
 }
 
+/// How the owner wants the model placed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// The rule table picks the GPUs.
+    #[default]
+    Auto,
+    /// One GPU plus RAM; the other GPUs are left alone. `gpu` is the engine's device ordinal.
+    SingleGpuSpill { gpu: Option<u32> },
+    /// Every usable GPU; RAM last.
+    AllGpus,
+}
+
 // ── Output ─────────────────────────────────────────────────────────────────────────────────
 
 /// KV cache element type.
@@ -359,6 +384,66 @@ impl Baseline {
     /// The reason recorded for `knob`.
     pub fn reason(&self, knob: &str) -> Option<&Reason> {
         self.reasons.iter().find(|r| r.knob == knob)
+    }
+
+    /// The same placement as llama.cpp preset (`models.ini`) keys and values. Never sampling.
+    pub fn preset(&self) -> Vec<(&'static str, String)> {
+        let mut out: Vec<(&'static str, String)> = vec![("ctx-size", self.ctx.to_string())];
+        let layers = |n: &u32| match self.fit_target_mib {
+            Some(_) => "auto".to_string(),
+            None => n.to_string(),
+        };
+        match &self.offload {
+            Offload::Cpu => out.push(("n-gpu-layers", "0".into())),
+            Offload::Full { n_gpu_layers } | Offload::Partial { n_gpu_layers } => {
+                out.push(("n-gpu-layers", layers(n_gpu_layers)))
+            }
+            Offload::Experts {
+                n_gpu_layers,
+                n_cpu_moe,
+            } => {
+                out.push(("n-gpu-layers", layers(n_gpu_layers)));
+                out.push(("n-cpu-moe", n_cpu_moe.to_string()));
+            }
+        }
+        if let (Some(target), false) = (self.fit_target_mib, matches!(self.offload, Offload::Cpu)) {
+            out.push(("fit", "on".into()));
+            out.push(("fit-target", target.to_string()));
+        }
+        match &self.split {
+            Split::None => {}
+            Split::Single { main_gpu } => {
+                out.push(("split-mode", "none".into()));
+                out.push(("main-gpu", main_gpu.to_string()));
+            }
+            Split::Layer {
+                main_gpu,
+                tensor_split,
+            } => {
+                out.push(("split-mode", "layer".into()));
+                let ts: Vec<String> = tensor_split.iter().map(u64::to_string).collect();
+                out.push(("tensor-split", ts.join(",")));
+                out.push(("main-gpu", main_gpu.to_string()));
+            }
+        }
+        out.push((
+            "flash-attn",
+            if self.flash_attn { "on" } else { "off" }.into(),
+        ));
+        out.push(("cache-type-k", self.kv_type.as_str().into()));
+        out.push(("cache-type-v", self.kv_type.as_str().into()));
+        out.push(("batch-size", self.batch.to_string()));
+        out.push(("ubatch-size", self.ubatch.to_string()));
+        out.push(("threads", self.threads.to_string()));
+        out.push(("threads-batch", self.threads_batch.to_string()));
+        if let Some(m) = &self.mtp {
+            out.push(("spec-type", "draft-mtp".into()));
+            out.push(("spec-draft-n-max", m.draft_n_max.to_string()));
+        }
+        if !self.kv_on_gpu && !matches!(self.offload, Offload::Cpu) {
+            out.push(("no-kv-offload", "true".into()));
+        }
+        out
     }
 
     /// llama-server flags (fixed argv items, no shell). Never sampling flags.
@@ -695,6 +780,50 @@ pub fn baseline(
     model: &ModelFacts,
     card: Option<&CardContextHints>,
 ) -> Baseline {
+    baseline_for(hw, model, card, Mode::Auto, None)
+}
+
+/// [`baseline`] in the owner's placement `mode`, checked against the inference budget (MiB of GPU
+/// and RAM together the models may use) when one is given. Pure and deterministic.
+pub fn baseline_for(
+    hw: &HardwareFacts,
+    model: &ModelFacts,
+    card: Option<&CardContextHints>,
+    mode: Mode,
+    budget_mib: Option<u64>,
+) -> Baseline {
+    let mut out = place(hw, model, card, mode);
+    let Some(budget) = budget_mib else {
+        return out;
+    };
+    if !out.fits {
+        return out;
+    }
+    let need = out.estimate.gpu_mib + out.estimate.ram_mib;
+    let value = format!("{need:.0} of {budget} MiB");
+    if need > budget as f64 {
+        let why = format!(
+            "the model needs {need:.0} MiB across GPU and RAM, over the inference budget of {budget} MiB"
+        );
+        out.fits = false;
+        out.fallback = Some(why.clone());
+        out.reasons.push(reason("budget", value, why));
+    } else {
+        out.reasons.push(reason(
+            "budget",
+            value,
+            "GPU and RAM use together stay within the inference budget",
+        ));
+    }
+    out
+}
+
+fn place(
+    hw: &HardwareFacts,
+    model: &ModelFacts,
+    card: Option<&CardContextHints>,
+    mode: Mode,
+) -> Baseline {
     if let Err(why) = validate(hw, model, card) {
         return Baseline::cpu_safe(hw, model, &why);
     }
@@ -800,6 +929,29 @@ pub fn baseline(
             .then(b.link.unwrap_or(0.0).total_cmp(&a.link.unwrap_or(0.0)))
             .then(a.index.cmp(&b.index))
     });
+    if let Mode::SingleGpuSpill { gpu } = mode {
+        let pick = match gpu {
+            Some(i) => gpus.iter().find(|g| g.index == i),
+            None => gpus.first(),
+        }
+        .cloned();
+        match (pick, gpu) {
+            (Some(pick), _) => {
+                for other in hw.gpus.iter().filter(|g| g.index != pick.index) {
+                    reasons.push(reason(
+                        "gpu",
+                        format!("GPU{} kept free", other.index),
+                        "single-GPU mode leaves it for other models",
+                    ));
+                }
+                gpus = vec![pick];
+            }
+            (None, Some(i)) => {
+                return Baseline::cpu_safe(hw, model, &format!("GPU{i} is not usable"));
+            }
+            (None, None) => {}
+        }
+    }
     let best_link = gpus.iter().filter_map(|g| g.link).fold(0.0, f64::max);
     let slow = |g: &Gpu| g.link.is_some_and(|l| l < best_link / 2.0);
     let main_of = |set: &[Gpu]| -> u32 {
@@ -835,17 +987,22 @@ pub fn baseline(
     };
     let usable_of = |set: &[Gpu]| set.iter().map(|g| g.usable as f64).sum::<f64>();
 
-    // Tiers: one GPU, the fast-link GPUs, every GPU.
+    // Tiers: one GPU, the fast-link GPUs, every GPU. All-GPUs mode has the last tier only.
     let mut tiers: Vec<Vec<Gpu>> = Vec::new();
-    if let Some(first) = gpus.first() {
-        tiers.push(vec![first.clone()]);
-    }
-    let fast: Vec<Gpu> = gpus.iter().filter(|g| !slow(g)).cloned().collect();
-    if fast.len() >= 2 {
-        tiers.push(fast.clone());
-    }
-    if gpus.len() >= 2 && gpus.len() > fast.len() {
+    let all_gpus = mode == Mode::AllGpus && gpus.len() >= 2;
+    if all_gpus {
         tiers.push(gpus.clone());
+    } else {
+        if let Some(first) = gpus.first() {
+            tiers.push(vec![first.clone()]);
+        }
+        let fast: Vec<Gpu> = gpus.iter().filter(|g| !slow(g)).cloned().collect();
+        if fast.len() >= 2 {
+            tiers.push(fast.clone());
+        }
+        if gpus.len() >= 2 && gpus.len() > fast.len() {
+            tiers.push(gpus.clone());
+        }
     }
 
     let mut chosen = None;
@@ -917,6 +1074,11 @@ pub fn baseline(
                         )
                     }
                 }
+            };
+            let why = if all_gpus {
+                format!("all-GPUs mode: layers split over {} GPUs by usable memory, main GPU{main}; no RAM needed", set.len())
+            } else {
+                why
             };
             let why = if left_slow.is_empty() {
                 why
