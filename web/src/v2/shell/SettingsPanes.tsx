@@ -10,7 +10,6 @@ import { ConnectorsSection } from './ConnectorsSection';
 import { StorageSection } from './StorageSection';
 import { AutoRolesEditor } from './AutoRolesEditor';
 import { useShell } from './shell-context';
-import { go } from './routes';
 import '../i18n/engine';
 import {
   apiFetch, fetchFramingPreferences, fetchInstalledModels, fetchProfile, fetchProviders,
@@ -35,6 +34,7 @@ import { t as tNow, useT, type V2Key } from '../i18n';
 import { formatDateTime } from '../i18n/format';
 import { relativeTime } from '../../shared/spaces-format';
 import { notificationsEnabled, setNotificationsEnabled } from '../../shared/notify';
+import { goFromSettings } from './settings-history';
 
 // Settings pages on the live endpoints. Connections (storage sign-in, Google Drive) are built here in v2 (ConnectorsSection,
 // StorageSection). ChatGPT and AI services live on Models & connections (surfaces/EngineConnections.tsx); Integrations links there.
@@ -273,7 +273,7 @@ function AiServicesMoved() {
   const shell = useShell();
   return (
     <Section title={t('account.prov.title')} hint={t('engine.conn.movedHint')}>
-      <Button variant="secondary" className="self-start" onClick={() => { shell.closeSettings?.(); go('engine', 'connections'); }}>{t('engine.conn.openPage')}</Button>
+      <Button variant="secondary" className="self-start" onClick={() => { shell.closeSettings?.(); goFromSettings('engine', 'connections'); }}>{t('engine.conn.openPage')}</Button>
     </Section>
   );
 }

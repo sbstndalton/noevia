@@ -42,6 +42,7 @@ import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
+import { useSettingsHistory } from './settings-history';
 
 // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More. Projects lives under More.
 const TABS: Surface[] = ['chat', 'agents', 'diary'];
@@ -112,6 +113,7 @@ export function AppShell() {
   const [settingsCategory, setSettingsCategory] = useState<string | undefined>(undefined);
   const layoutState = useLayout();
   const { layout } = layoutState;
+  useSettingsHistory(settingsOpen, () => { setSettingsOpen(false); setSettingsCategory(undefined); });
 
   // Settings → Layout → Right inspector default: Pinned open / Collapsed override the remembered state.
   useEffect(() => {

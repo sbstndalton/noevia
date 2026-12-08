@@ -40,13 +40,16 @@ test('search rules: places and Settings pages that match (a task word says why),
 
 const PROJECT = { id: 'p1', name: 'Kitchen', goal: '', instructions: '', memories: [], files: [{ name: 'dinner-plan.md' }, { name: 'shopping.csv' }], chats: [], createdAt: 1, updatedAt: 1 };
 const CHATS = [{ id: 'c1', title: 'Dinner ideas', updatedAt: 3, createdAt: 1 }, { id: 'c2', title: 'Budget', updatedAt: 2, createdAt: 1 }];
+const opened = [];
 async function rail(d) {
+  const { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx');
+  const shell = { isMobile: false, isTablet: false, openSettings: (page) => opened.push(page) };
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { RailSections } = await d.ssr('/src/v2/shell/Rail.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
   const h = d.React.createElement;
-  await d.mount(h(TooltipProvider, null, h(WorkspaceProvider, null, h(RailSections, { surface: 'chat', collapsed: false, rail: [{ id: 'recents', visible: true }] }))));
+  await d.mount(h(ShellContext.Provider, { value: shell }, h(TooltipProvider, null, h(WorkspaceProvider, null, h(RailSections, { surface: 'chat', collapsed: false, rail: [{ id: 'recents', visible: true }] })))));
   await d.settle(250);
   await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:rail-search')); });
 }
@@ -70,7 +73,8 @@ test('typing in the rail search also lists places, Settings pages and project fi
     assert.match(go.textContent, /Settings · Your data/);
     assert.match(go.textContent, /matches “export”/);
     await d.click(go.querySelector('button'));
-    assert.equal(d.w.location.hash, '#/settings/your-data', 'opens through the shell\'s command');
+    assert.deepEqual(opened, ['Your data'], 'opens Settings on that page');
+    assert.equal(d.w.location.hash, '#/chat', 'over the page the person is on (#365)');
     await d.setValue(d.q('input[aria-label^="Search chats"]'), 'backup');
     await d.settle(60);
     assert.equal(d.q('[role="group"][aria-label="Go to"]'), null, 'Backups is an administrator page: a member never finds it');
