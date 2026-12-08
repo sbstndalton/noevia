@@ -10,7 +10,7 @@ test('the generated mirror is the ordered production registry metadata', () => {
   const catalog = loadCatalog();
   const { REGISTRY } = require('./features.cjs');
   assert.equal(catalog.version, 1);
-  assert.equal(catalog.features.length, 23);
+  assert.equal(catalog.features.length, 24);
   assert.deepEqual(Object.keys(REGISTRY), catalog.features.map(row => row.id));
   for (const row of catalog.features) {
     const spec = REGISTRY[row.id];
@@ -32,7 +32,7 @@ test('a changed mirror refuses before any feature can be enabled', (t) => {
   const lockFile = path.join(dir, 'lock.json');
   fs.copyFileSync(path.join(__dirname, 'feature-catalog.json'), mirror);
   fs.copyFileSync(path.join(__dirname, 'feature-catalog.lock.json'), lockFile);
-  assert.equal(loadCatalog({ mirror, lockFile }).features.length, 23);
+  assert.equal(loadCatalog({ mirror, lockFile }).features.length, 24);
   fs.appendFileSync(mirror, ' ');
   assert.throws(() => loadCatalog({ mirror, lockFile }), /does not match its canonical lock/);
   fs.copyFileSync(path.join(__dirname, 'feature-catalog.json'), mirror);
@@ -40,4 +40,21 @@ test('a changed mirror refuses before any feature can be enabled', (t) => {
   lock.canonicalRef = 'not-a-commit';
   fs.writeFileSync(lockFile, JSON.stringify(lock));
   assert.throws(() => loadCatalog({ mirror, lockFile }), /does not match its canonical lock/);
+});
+
+test('steerQueue is a plain client switch: off by default, on by the saved admin row, pinned by its env var', () => {
+  const { createReadOnlyFeatures, REGISTRY } = require('./features.cjs');
+  const rows = new Map();
+  const db = { prepare: () => ({ get: key => (rows.has(key) ? { value: rows.get(key) } : undefined) }) };
+  const availability = Object.fromEntries(['stepSupervision', 'toolGate', 'systemOneRouting', 'chatFraming', 'framingReasoner']
+    .map(name => [name, () => null]));
+  const open = (env = {}) => createReadOnlyFeatures({ db, runtime: () => ({ read: action => action(db) }), env, availability }).features;
+  assert.equal(REGISTRY.steerQueue.unavailable, undefined);
+  assert.equal(REGISTRY.steerQueue.experimental, undefined);
+  assert.equal(open().flags().steerQueue, false);
+  rows.set('feature:steerQueue', 'true');
+  assert.equal(open().flags().steerQueue, true);
+  assert.equal(open({ NOEVIA_FEATURE_STEER_QUEUE: 'false' }).flags().steerQueue, false);
+  rows.set('feature:steerQueue', 'false');
+  assert.equal(open().flags().steerQueue, false);
 });

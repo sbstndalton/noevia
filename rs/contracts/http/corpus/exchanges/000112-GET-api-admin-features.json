@@ -327,6 +327,17 @@
             "unavailable": "Needs TRUST_PROXY on so sign-in limits can tell clients apart.",
             "unavailableId": "trustProxy",
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
           }
         ]
       }

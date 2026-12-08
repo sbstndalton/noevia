@@ -120,7 +120,7 @@ pub fn flag_live(switch: bool) -> bool {
 /// `true`. Off, the reply is left exactly as it is (the key is absent, which the web reads as off,
 /// as it does from a server that does not know the flag), so the flag is also the rollback.
 ///
-/// The flag is not one of the pinned 23-flag catalog (`server-features`), which mirrors Node's
+/// The flag is not one of the pinned 24-flag catalog (`server-features`), which mirrors Node's
 /// `features.cjs`, so it is added to the reply here and has no admin toggle: the operator sets
 /// `NOEVIA_FEATURE_PER_CHAT_MODEL`.
 pub fn with_flag(
