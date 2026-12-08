@@ -134,7 +134,7 @@ impl ModelReads {
 
 /// One JSON exchange with the model management service: `None` when it is not configured, not
 /// reachable or does not answer JSON. No redirects and no proxy; the answer is capped.
-async fn manager(
+pub(crate) async fn manager(
     app: &App,
     method: Method,
     path: &str,
@@ -312,6 +312,9 @@ pub async fn serve(
     }
     if crate::model_maint::ROUTES.contains(&path.as_str()) {
         return crate::model_maint::serve(app, conn, req, path).await;
+    }
+    if crate::autotune_queue_routes::matches(&path) {
+        return crate::autotune_queue_routes::serve(app, req, path).await;
     }
     if path == PLAN && req.method() == Method::POST {
         return plan(app, req).await;

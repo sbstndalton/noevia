@@ -58,6 +58,12 @@ native-download-plan = ["native-downloads", "native-download-targets", "native-d
 native-routing = ["native-badges", "native-diagnose", "native-host", "native-sections", "native-db-init", "native-token-test", "native-model-list", "native-safe-defaults", "native-download-plan", "native-bench-observe", "native-telemetry", "native-search", "native-model-delete"]
 [lints]
 workspace = true
+[[bin]]
+# `noevia-model add <ref>`: the download and setup pipeline from a shell.
+name = "noevia-model"
+path = "src/bin/noevia-model.rs"
+required-features = ["native-download-plan"]
+
 [dependencies]
 unicode-normalization = { version = "0.1", optional = true }
 bytes = "1"

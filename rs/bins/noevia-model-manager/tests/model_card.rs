@@ -8,15 +8,19 @@
     clippy::indexing_slicing
 )]
 use axum::{
-    http::{header, StatusCode, Uri},
+    http::{header, Method, StatusCode, Uri},
     response::IntoResponse,
     Router,
 };
+#[cfg(all(feature = "native-section-writes", feature = "native-safe-defaults"))]
+use noevia_model_manager::section_writes::{Outcome, SectionWrites};
 use noevia_model_manager::{
-    card::{CardError, Cards, MAX_INFO_BYTES},
+    add,
+    card::{self, CardError, Cards, MAX_INFO_BYTES},
     engine_facts::{EngineFacts, GpuFact},
     host::{HostPoint, HostResponse},
     placement::{self, Machine, Request},
+    setup,
 };
 use serde_json::{json, Value};
 use std::{
@@ -462,4 +466,239 @@ fn the_machine_is_unknown_until_the_sampler_knows_it() {
     assert_eq!(blind["ram"]["usableForModelsMib"], 88 * 1024);
     assert_eq!(blind["ram"]["otherServicesKnown"], false);
     assert_eq!(view["modes"], json!(["single-gpu", "all-gpus"]));
+}
+
+fn record(file: &str, mode: &str) -> setup::Setup {
+    setup::Setup {
+        section: "synthetic-Q4_K_M".into(),
+        repo: QUANT.into(),
+        file: file.into(),
+        mode: mode.into(),
+        created_at: 1,
+        applied: None,
+        card: None,
+    }
+}
+
+#[cfg(all(feature = "native-section-writes", feature = "native-safe-defaults"))]
+#[tokio::test]
+async fn a_download_with_a_placement_is_set_up_with_it_and_the_cards_settings() {
+    let (origin, _) = serve(hub()).await;
+    let data = tempfile::tempdir().unwrap();
+    let cards = Cards::with_origin(data.path(), &origin).unwrap();
+    let models = tempfile::tempdir().unwrap();
+    std::fs::write(models.path().join("synthetic-Q4_K_M.gguf"), b"synthetic").unwrap();
+    let ini = models.path().join("models.ini");
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(models.path());
+    let plan = planned(&cards, &request("synthetic-Q4_K_M.gguf", "all-gpus", None)).await;
+    let asked = setup::Asked {
+        setup: record("synthetic-Q4_K_M.gguf", "all-gpus"),
+        plan: plan.map_err(|(_, m)| m),
+    };
+    let (outcome, laid) = writes.native_defaults_asked("synthetic-Q4_K_M", &asked);
+    let Outcome::Json(200, body) = outcome else {
+        panic!("{outcome:?}")
+    };
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["placement"]["applied"], true, "{body}");
+    assert_eq!(body["placement"]["problem"], Value::Null);
+    let text = std::fs::read_to_string(&ini).unwrap();
+    for line in [
+        "split-mode = layer",
+        "tensor-split = ",
+        "temp = 0.6",
+        "top-p = 0.9",
+        "top-k = 30",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    for key in &laid {
+        assert!(
+            text.contains(&format!("\n{key} = ")),
+            "{key} was not written\n{text}"
+        );
+    }
+    assert!(!text.contains("threads"), "{text}");
+    // One name for the GPU layers, never `ngl` and `n-gpu-layers` side by side.
+    assert!(!text.contains("n-gpu-layers"), "{text}");
+    assert_eq!(text.matches("\nngl = ").count(), 1, "{text}");
+    assert!(!text.contains("ctx-size = 8192"), "{text}");
+    let done = asked.done(&laid);
+    assert_eq!(done.card.unwrap()["kind"], "chat");
+    assert_eq!(done.applied.unwrap()["fits"], true);
+
+    // A plan that does not fit leaves the plain safe defaults and says why.
+    std::fs::remove_file(&ini).unwrap();
+    let plan = planned(
+        &cards,
+        &request("synthetic-BF16-00001-of-00002.gguf", "all-gpus", Some(48)),
+    )
+    .await;
+    let asked = setup::Asked {
+        setup: record("synthetic-BF16-00001-of-00002.gguf", "all-gpus"),
+        plan: plan.map_err(|(_, m)| m),
+    };
+    let (outcome, laid) = writes.native_defaults_asked("synthetic-Q4_K_M", &asked);
+    assert!(matches!(outcome, Outcome::Json(200, _)));
+    assert!(laid.is_empty());
+    let text = std::fs::read_to_string(&ini).unwrap();
+    assert!(text.contains("ctx-size = 8192"), "{text}");
+    assert!(!text.contains("split-mode"), "{text}");
+    assert!(asked.note(&laid)["problem"]
+        .as_str()
+        .unwrap()
+        .contains("inference budget"));
+}
+
+/// With no server budget the measured machine is the limit, not "unlimited".
+#[tokio::test]
+async fn a_plan_without_a_budget_is_still_held_to_the_machine() {
+    let mut routes = hub();
+    routes.insert(
+        format!("/api/models/{QUANT}"),
+        info(REV_Q, &[("synthetic-HUGE.gguf", 200 * GB)], json!({})),
+    );
+    let (origin, _) = serve(routes).await;
+    let data = tempfile::tempdir().unwrap();
+    let cards = Cards::with_origin(data.path(), &origin).unwrap();
+    for mode in ["single-gpu", "all-gpus"] {
+        let plan = planned(&cards, &request("synthetic-HUGE.gguf", mode, None))
+            .await
+            .unwrap();
+        assert_eq!(plan["fits"], false, "{plan}");
+    }
+}
+
+#[test]
+fn the_card_cache_drops_its_oldest_commits_past_the_cap() {
+    let root = tempfile::tempdir().unwrap();
+    let age = |rev: &str, seconds: u64| {
+        let dir = root.path().join("qa-org/synthetic").join(rev);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::create(dir.join("README.md")).unwrap();
+        file.set_len(1000).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+        dir
+    };
+    let (old, mid, new) = (age("old", 10), age("mid", 20), age("new", 30));
+    card::prune(root.path(), 3000);
+    assert!(old.exists() && mid.exists() && new.exists());
+    card::prune(root.path(), 2500);
+    assert!(!old.exists() && mid.exists() && new.exists());
+    card::prune(root.path(), 0);
+    assert!(!root.path().join("qa-org").exists());
+    assert!(root.path().exists());
+}
+
+type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
+
+/// The model service as `noevia-model add` asks it.
+async fn service(existing: bool, fits_under: u64) -> (add::Service, Calls) {
+    let calls = Calls::default();
+    let log = calls.clone();
+    let app = Router::new().fallback(move |method: Method, uri: Uri, body: String| {
+        let log = log.clone();
+        async move {
+            let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let path = uri.path().to_owned();
+            log.lock()
+                .unwrap()
+                .push((method.to_string(), path.clone(), body.clone()));
+            let build = |file: &str, quant: &str, gb: u64| {
+                json!({"files":[{"path":file}],"quant":quant,"bytes":gb * GB,"shardBase":file,"shards":null})
+            };
+            let answer = match path.as_str() {
+                "/api/v1/search/repo" => json!({"groups":[
+                    build("m-Q4_K_M.gguf", "Q4_K_M", 9),
+                    build("m-Q8_0.gguf", "Q8_0", 28),
+                    {"files":[{"path":"mmproj-m.gguf"}],"projector":true,"bytes":GB},
+                ]}),
+                "/api/v1/plan" => {
+                    let fits = body["file"] == "m-Q4_K_M.gguf" && 9 < fits_under
+                        || body["file"] == "m-Q8_0.gguf" && 28 < fits_under;
+                    json!({"file":body["file"],"mode":body["mode"],"fits":fits})
+                }
+                "/api/v1/sections/m-Q4_K_M" => json!({"exists":existing}),
+                "/api/v1/downloads" if method == Method::POST => {
+                    json!({"queued":["m-Q4_K_M.gguf"]})
+                }
+                "/api/v1/downloads" => json!({"jobs":[
+                    {"repo":QUANT,"filename":"m-Q4_K_M/m-Q4_K_M.gguf","status":"done"}]}),
+                "/api/v1/sections/m-Q4_K_M/safe-defaults" => {
+                    json!({"placement":{"applied":true}})
+                }
+                _ => return StatusCode::NOT_FOUND.into_response(),
+            };
+            answer.to_string().into_response()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut service = add::Service::new(&base, "synthetic-token").unwrap();
+    service.poll = std::time::Duration::from_millis(5);
+    (service, calls)
+}
+
+async fn run_add(line: &str, existing: bool, fits_under: u64) -> (i32, Vec<Value>, Vec<String>) {
+    let (service, calls) = service(existing, fits_under).await;
+    // A single file is asked for by path; the shard field is only for split builds.
+    let singles = calls.clone();
+    let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+    let mut said = Vec::new();
+    let code = add::add(&service, &add::parse(&args).unwrap(), |v| said.push(v))
+        .await
+        .unwrap();
+    for (method, path, body) in singles.lock().unwrap().iter() {
+        if method == "POST" && path == "/api/v1/downloads" {
+            assert_eq!(body["path"], "m-Q4_K_M.gguf");
+            assert!(body.get("shardBase").is_none(), "{body}");
+        }
+    }
+    let writes = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, path, _)| method != "GET" && path != "/api/v1/plan")
+        .map(|(_, path, _)| path.clone())
+        .collect();
+    (code, said, writes)
+}
+
+#[tokio::test]
+async fn noevia_model_add_plans_by_default_applies_only_when_told_and_never_promotes() {
+    let add_line = format!("add {QUANT} --mode single-gpu");
+    // The largest build that fits is taken; the dry run writes nothing.
+    let (code, said, writes) = run_add(&add_line, false, 20).await;
+    assert_eq!(code, 0);
+    assert!(writes.is_empty(), "{writes:?}");
+    assert_eq!(said[0]["file"], "m-Q8_0.gguf");
+    assert_eq!(said[1]["file"], "m-Q4_K_M.gguf");
+    assert_eq!(said.last().unwrap()["applied"], false);
+
+    let apply = format!("{add_line} --apply");
+    let (code, said, writes) = run_add(&apply, false, 20).await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        writes,
+        [
+            "/api/v1/downloads",
+            "/api/v1/sections/m-Q4_K_M/safe-defaults"
+        ]
+    );
+    let last = said.last().unwrap();
+    assert_eq!(
+        (&last["applied"], &last["promoted"]),
+        (&json!(true), &json!(false))
+    );
+
+    // Run again: the settings are there, so nothing is written.
+    let (code, _, writes) = run_add(&apply, true, 20).await;
+    assert_eq!((code, writes.len()), (0, 0));
+
+    // Nothing fits: exit 2, nothing written.
+    let (code, _, writes) = run_add(&apply, false, 5).await;
+    assert_eq!((code, writes.len()), (2, 0));
 }

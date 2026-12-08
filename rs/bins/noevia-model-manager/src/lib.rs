@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#[cfg(feature = "native-download-plan")]
+pub mod add;
 #[cfg(feature = "native-backends")]
 pub mod backend_stats;
 #[cfg(feature = "native-backend-control")]
@@ -67,6 +69,8 @@ pub mod service;
 pub mod settings;
 #[cfg(feature = "native-settings-write")]
 pub mod settings_write;
+#[cfg(feature = "native-download-plan")]
+pub mod setup;
 #[cfg(any(
     feature = "native-settings",
     feature = "native-model-updates",
@@ -1608,6 +1612,10 @@ async fn dispatch(state: Arc<StateData>, req: Request) -> Response {
     if matches!(path, "/api/v1/card" | "/api/v1/hardware" | "/api/v1/plan") {
         return native_placement(&state, req).await;
     }
+    #[cfg(feature = "native-download-plan")]
+    if path == "/api/v1/setups" || path.starts_with("/api/v1/setups/") {
+        return native_setups(&state, req).await;
+    }
     if path == "/api/v1/health" {
         return if req.method() == Method::GET {
             Json(json!({"ok":true})).into_response()
@@ -1660,6 +1668,90 @@ async fn dispatch(state: Arc<StateData>, req: Request) -> Response {
         return native_logs(&state, name, req.uri().query().unwrap_or_default()).await;
     }
     forward(state, req).await
+}
+
+/// What downloads asked to be set up as, and one record's card files for the auto-tune.
+#[cfg(feature = "native-download-plan")]
+async fn native_setups(state: &StateData, req: Request) -> Response {
+    if req.method() != Method::GET {
+        return detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
+    }
+    let Some(cards) = state.downloads.as_ref().and_then(|d| d.cards()) else {
+        return detail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Model cards are not available on this service.",
+        );
+    };
+    let path = req.uri().path();
+    if path == "/api/v1/setups" {
+        let items: Vec<_> = cards
+            .setups()
+            .list()
+            .iter()
+            .map(setup::Setup::view)
+            .collect();
+        return Json(json!({ "items": items })).into_response();
+    }
+    let Some(setup) = path
+        .strip_prefix("/api/v1/setups/")
+        .and_then(|p| p.strip_suffix("/card"))
+        .and_then(|name| cards.setups().get(&py_unquote(name)))
+    else {
+        return detail(StatusCode::NOT_FOUND, "Not Found");
+    };
+    match cards.card(&setup.repo, None).await {
+        Ok(card) => Json(card.file_texts()).into_response(),
+        Err(e) => detail(
+            StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_GATEWAY),
+            e.message(),
+        ),
+    }
+}
+
+/// The placement asked for when this model was downloaded, worked out before the models.ini
+/// write. `None`: no placement was asked for.
+#[cfg(all(feature = "native-download-plan", feature = "native-section-writes"))]
+async fn asked_setup(
+    state: &StateData,
+    name: &str,
+    budget_mib: Option<u64>,
+) -> Option<setup::Asked> {
+    let table = state.downloads.as_ref()?;
+    let cards = table.cards()?;
+    let setup = cards.setups().get(name)?;
+    let machine = match state.host.as_ref() {
+        Some(host) => placement::Machine::of(
+            &host.lock().await.response(),
+            std::path::Path::new(placement::DRM_ROOT),
+        ),
+        None => None,
+    };
+    let plan = match machine {
+        None => Err("This machine's GPUs and memory are not known yet."),
+        Some(machine) => {
+            let request = placement::Request {
+                repo: setup.repo.clone(),
+                file: setup.file.clone(),
+                mode: setup.mode.clone(),
+                gpu: None,
+                budget_mib,
+            };
+            let models = std::path::Path::new(table.models_dir());
+            placement::run(&cards, models, &request, &machine)
+                .await
+                .map_err(|(_, message)| message)
+        }
+    };
+    Some(setup::Asked { setup, plan })
+}
+
+/// The server's sizing budget from a safe-defaults body (`budgetGib`); anything else is ignored.
+#[cfg(all(feature = "native-download-plan", feature = "native-section-writes"))]
+async fn budget_of(req: Request) -> Option<u64> {
+    let bytes = to_bytes(req.into_body(), 4096).await.ok()?;
+    let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let gib = body.get("budgetGib")?.as_f64()?;
+    (gib.is_finite() && gib > 0.0).then_some((gib * 1024.0) as u64)
 }
 
 /// The card, the machine and the plan. Reads only: nothing is queued, loaded or written.
@@ -1945,6 +2037,9 @@ async fn native_section_write(
         )
     };
     let query = req.uri().query().unwrap_or_default().to_owned();
+    // The server's sizing budget, sent with a safe-defaults write.
+    #[cfg(feature = "native-download-plan")]
+    let mut budget = None;
     // Python reads the body only where the handler has one.
     let body = match route {
         SectionWrite::ModelsIni => {
@@ -1971,6 +2066,11 @@ async fn native_section_write(
             Ok(body) => Some(body),
             Err(response) => return response,
         },
+        #[cfg(feature = "native-download-plan")]
+        SectionWrite::SafeDefaults(_) => {
+            budget = budget_of(req).await;
+            None
+        }
         _ => None,
     };
     let early = match (&route, &body) {
@@ -1991,6 +2091,13 @@ async fn native_section_write(
     let early = match early {
         Ok(e) => e,
         Err(outcome) => return section_outcome(outcome),
+    };
+    #[cfg(feature = "native-download-plan")]
+    let asked = match &route {
+        SectionWrite::SafeDefaults(name) if writes.has_native_defaults() => {
+            asked_setup(state, name, budget).await
+        }
+        _ => None,
     };
     let guard = writes.lock().await;
     let plan = if let SectionWrite::SafeDefaults(name) = &route {
@@ -2015,6 +2122,8 @@ async fn native_section_write(
     let job = {
         let writes = writes.clone();
         let route = route.clone();
+        #[cfg(feature = "native-download-plan")]
+        let cards_for_record = state.downloads.as_ref().and_then(|d| d.cards());
         move || -> Outcome {
             let _guard = guard;
             let (section, ini, new) = early.unwrap_or((None, None, None));
@@ -2045,6 +2154,16 @@ async fn native_section_write(
                     writes.delete(&name, &base)
                 }
                 SectionWrite::SafeDefaults(name) if writes.has_native_defaults() => {
+                    #[cfg(feature = "native-download-plan")]
+                    if let Some(asked) = &asked {
+                        let (outcome, laid) = writes.native_defaults_asked(&name, asked);
+                        if matches!(outcome, Outcome::Json(200, _)) {
+                            if let Some(cards) = &cards_for_record {
+                                cards.setups().save(&asked.done(&laid));
+                            }
+                        }
+                        return outcome;
+                    }
                     writes.native_defaults(&name)
                 }
                 SectionWrite::SafeDefaults(name) => match plan {
@@ -3232,8 +3351,34 @@ async fn native_downloads(
                     Ok(body) => body,
                     Err(response) => return response,
                 };
+                // `placement`: how the downloaded model is to be set up (not for draft heads).
+                let mode = prompts::py_str(body.get("placement").filter(|v| v.truthy()))
+                    .unwrap_or_else(|_| "?".into());
+                if !mode.is_empty() && placement::mode_of(&mode, None).is_none() {
+                    return detail(
+                        StatusCode::BAD_REQUEST,
+                        "placement must be single-gpu or all-gpus",
+                    );
+                }
+                let keep = (!mode.is_empty() && section.is_none()).then_some(mode);
                 return match planner.plan(section, body).await {
-                    Ok(plan) => download_plan_response(table, plan),
+                    Ok(plan) => {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs());
+                        let records = keep
+                            .map(|mode| setup::records(&plan.jobs, &mode, now))
+                            .unwrap_or_default();
+                        let response = download_plan_response(table, plan);
+                        if response.status() == StatusCode::OK {
+                            if let Some(cards) = table.cards() {
+                                for record in &records {
+                                    cards.setups().save(record);
+                                }
+                            }
+                        }
+                        response
+                    }
                     Err(download_plan::Error::Failed) => internal_error(),
                     Err(download_plan::Error::Refused) => detail(
                         StatusCode::SERVICE_UNAVAILABLE,

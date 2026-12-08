@@ -80,26 +80,67 @@ fn dense_plan_chooses_best_predicted_with_mtp() {
     assert_eq!(get("spec-type"), Some("draft-mtp"));
     assert_eq!(get("spec-draft-n-max"), Some("3"));
     assert_eq!(get("temp"), None, "no card: no sampling");
+    assert_eq!(get("split-mode"), Some("none"));
+    assert_eq!(get("main-gpu"), Some("0"));
+    assert_eq!(get("n-cpu-moe"), Some(""));
     assert!(!not.contains(&Unapplied::CpuExperts));
 }
 
+fn value<'a>(opts: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
+    opts.iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.as_str())
+}
+
 #[test]
-fn a_plan_whose_fit_needs_levers_the_preset_lacks_is_never_applied_in_part() {
-    // Two cards with CPU expert layers, and one card tiered (the production GPU0 bundle sample):
-    // every candidate depends on n_cpu_moe (and the first on a second device).
-    for name in ["moe-tiered.json", "moe-gpu0-tiered.json"] {
-        let plan = Plan::parse(&fixture(name)).unwrap();
-        assert!(!plan.candidates.is_empty(), "{name}");
-        assert_eq!(plan.choose(), None, "{name}");
-        assert!(plan.refusal().contains("cannot set yet"), "{name}");
-        let (_, not) = preset_options(&plan.candidates[0], None, None);
-        assert!(not.contains(&Unapplied::CpuExperts), "{name}: {not:?}");
+fn expert_layers_split_devices_and_threads_reach_the_preset() {
+    // Two cards with CPU expert layers and an uneven split.
+    let plan = Plan::parse(&fixture("moe-tiered.json")).unwrap();
+    let c = plan.choose().unwrap();
+    assert_eq!(c.role, "best-predicted");
+    let (opts, not) = preset_options(c, None, None);
+    assert_eq!(value(&opts, "n-cpu-moe"), Some("28"));
+    assert_eq!(value(&opts, "tensor-split"), Some("73,25"));
+    assert_eq!(value(&opts, "split-mode"), Some("layer"));
+    assert_eq!(value(&opts, "main-gpu"), Some(""), "removed, not left over");
+    assert_eq!(value(&opts, "threads"), Some("16"));
+    assert!(not.is_empty(), "{not:?}");
+    // One card tiered (the production GPU0 bundle sample): the other card stays out.
+    let plan = Plan::parse(&fixture("moe-gpu0-tiered.json")).unwrap();
+    let (opts, not) = preset_options(plan.choose().unwrap(), None, None);
+    assert_eq!(value(&opts, "split-mode"), Some("none"));
+    assert_eq!(value(&opts, "main-gpu"), Some("0"));
+    assert_eq!(value(&opts, "tensor-split"), Some(""));
+    assert_eq!(value(&opts, "n-cpu-moe"), Some("13"));
+    assert_eq!(not, vec![Unapplied::Env]);
+}
+
+#[test]
+fn a_placement_the_preset_cannot_say_is_never_applied_in_part() {
+    for (devices, split) in [
+        ("[1,2]", "null"),
+        ("[0]", "[3,1]"),
+        ("[0,1]", "[0,0]"),
+        ("[0,1]", r#"["a","b"]"#),
+        (r#"["x"]"#, "null"),
+        ("[16]", "null"),
+    ] {
+        let plan = Plan::parse(&format!(
+            r#"{{"candidates":[{{"engine":"llamacpp","role":"reference","devices":{devices},"tensor_split":{split},"predicted":{{"fit":true}}}}]}}"#
+        ))
+        .unwrap();
+        assert_eq!(plan.choose(), None, "{devices} {split}");
+        assert!(plan.refusal().contains("cannot set yet"));
+        let (opts, not) = preset_options(&plan.candidates[0], None, None);
+        assert!(opts.is_empty(), "{devices} {split}: {opts:?}");
+        assert!(not.contains(&Unapplied::Devices), "{not:?}");
     }
-    let gpu0 = Plan::parse(&fixture("moe-gpu0-tiered.json")).unwrap();
-    assert!(preset_options(&gpu0.candidates[0], None, None)
-        .1
-        .contains(&Unapplied::Env));
-    assert!(!Plan::parse(&fixture("moe-tiered.json")).unwrap().candidates[0].applicable());
+    // The KV cache off the device is still not carried.
+    let plan = Plan::parse(
+        r#"{"candidates":[{"engine":"llamacpp","role":"reference","kv_offload":false,"predicted":{"fit":true}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(plan.choose(), None);
 }
 
 #[test]
@@ -129,16 +170,21 @@ fn other_engine_path_is_never_chosen() {
 }
 
 #[test]
-fn a_two_card_best_falls_back_to_the_one_card_reference() {
-    // The planner's best for this dense model splits it over two cards; production has one.
+fn a_two_card_best_is_applied_as_a_split() {
     let plan = Plan::parse(&fixture("dense-mtp.json")).unwrap();
-    let best = plan
-        .candidates
-        .iter()
-        .find(|c| c.role == "best-predicted")
-        .unwrap();
-    assert!(!best.applicable());
-    assert_eq!(plan.choose().unwrap().role, "reference");
+    let c = plan.choose().unwrap();
+    assert_eq!(c.role, "best-predicted");
+    let (opts, _) = preset_options(c, None, None);
+    assert_eq!(value(&opts, "split-mode"), Some("layer"));
+    assert_eq!(value(&opts, "tensor-split"), Some(""));
+}
+
+#[test]
+fn a_one_card_tune_never_takes_a_two_card_plan() {
+    let plan = Plan::parse(&fixture("dense-mtp.json")).unwrap();
+    assert_eq!(plan.choose_within(Some(1)).unwrap().role, "reference");
+    let both = Plan::parse(&fixture("moe-tiered.json")).unwrap();
+    assert_eq!(both.choose_within(Some(1)), None);
 }
 
 #[test]

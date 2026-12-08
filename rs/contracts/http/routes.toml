@@ -756,6 +756,18 @@ methods = ["POST"]
 path = "/api/models/machines"
 owner = "rust"
 
+# The auto-tune queue of downloads that asked for a placement, the front's (bins/noevia-server
+# autotune_queue_routes.rs): administrators only. A start needs confirmPause. Node never had them.
+[[route]]
+path = "/api/models/autotune/queue"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/models/autotune/queue/{id}/start"
+owner = "rust"
+methods = ["POST"]
+
 # The scripted placement plan, the front's (bins/noevia-server model_routes.rs): administrators only,
 # answered by the model management service. Node never had it; other methods stay Node's.
 [[route]]
