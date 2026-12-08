@@ -337,7 +337,7 @@ export function QueueStrip({
                           variant="ghost"
                           size="icon-sm"
                           aria-label={t('chat.queue.edit', { n })}
-                          disabled={busy}
+                          disabled={busy || editingId !== null}
                           onClick={() => startEdit(item)}
                         >
                           <Pencil strokeWidth={1.75} />

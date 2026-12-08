@@ -21,6 +21,8 @@ import {
 } from './steer-queue-api';
 
 const MAX_LOCAL_QUEUE_ITEMS = 32;
+/** The most of one chat's queue (characters of its JSON) that is kept for a reload. */
+const MAX_STORED_QUEUE_CHARS = 200_000;
 
 export interface ChatQueueRecord {
   items: SessionQueueItem[];
@@ -66,8 +68,10 @@ const storeKeyOf = (key: string): string | null => (key.startsWith('chat:') ? QU
 function storeItems(key: string, items: SessionQueueItem[]): void {
   const storeKey = storeKeyOf(key);
   if (!storeKey) return;
-  if (items.length) safeSession.set(storeKey, JSON.stringify(items));
-  else safeSession.remove(storeKey);
+  const raw = items.length ? JSON.stringify(items) : '';
+  // A queue that cannot be stored (too large, or the browser's quota is full) must not leave the older copy behind: a reload
+  // would bring back messages that were already sent or removed.
+  if (!raw || raw.length > MAX_STORED_QUEUE_CHARS || !safeSession.set(storeKey, raw)) safeSession.remove(storeKey);
 }
 
 /** What this tab stored for the chat before it was reloaded. Always paused: nothing sends on its own after a reload. */

@@ -792,34 +792,32 @@ export function stopChatStream(chatId: string): void {
 /** `superseded`: another turn began in this chat while the old one was being stopped, so nothing may be sent for this steer. */
 export type SteerStop = 'stopped' | 'failed' | 'superseded';
 
-/** Gracefully stops any active or kept turn for `chatId` and waits until the chat can accept an immediate steer send. */
-export async function stopChatStreamForSteer(chatId: string, timeoutMs = 5000): Promise<SteerStop> {
+/** web#369: for a kept turn whose Stop was answered: reads the saved chat and ends the wait for it, by `deadline` (use-chat.ts). */
+export type SettleKept = (deadline: number) => Promise<void>;
+
+/** Stops any active or kept turn for `chatId` so that a steer can be sent at once. All of it is bounded: a Stop or a history
+ *  read that never answers gives `failed` after `timeoutMs`, so the composer is never left locked. */
+export async function stopChatStreamForSteer(chatId: string, settleKept?: SettleKept, timeoutMs = 5000): Promise<SteerStop> {
   const turn = turnCountOf(chatId);
   const superseded = () => turnCountOf(chatId) !== turn;
-  const stopped = await stopChatStreamInternal(chatId);
-  if (superseded()) return 'superseded';
-  if (!stopped) return 'failed';
-  if (!isChatStreaming(chatId)) return 'stopped';
-  return new Promise<SteerStop>((resolve) => {
-    let done = false;
-    let unsub: (() => void) | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const finish = (result: SteerStop) => {
-      if (done) return;
-      done = true;
-      if (timer !== null) clearTimeout(timer);
-      unsub?.();
-      resolve(result);
-    };
-    const check = () => {
-      if (superseded()) finish('superseded');
-      else if (!isChatStreaming(chatId)) finish('stopped');
-    };
-    unsub = subscribeChatStream(chatId, check);
-    check();
-    if (done) { unsub(); return; }
-    timer = setTimeout(() => { check(); finish('failed'); }, timeoutMs);
-  });
+  const deadline = Date.now() + timeoutMs;
+  let over = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<SteerStop>((resolve) => { timer = setTimeout(() => { over = true; resolve(superseded() ? 'superseded' : 'failed'); }, timeoutMs); });
+  const work = async (): Promise<SteerStop> => {
+    const stopped = await stopChatStreamInternal(chatId);
+    if (superseded()) return 'superseded';
+    // `over`: the steer was already given up, so a Stop answered this late changes nothing here.
+    if (!stopped || over) return 'failed';
+    if (isKeptTurnPending(chatId)) await settleKept?.(deadline);
+    if (superseded()) return 'superseded';
+    return isChatStreaming(chatId) ? 'failed' : 'stopped';
+  };
+  try {
+    return await Promise.race([work().catch((): SteerStop => 'failed'), late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** C27: a Task turn. Starts a code task through /api/chat (the server guards administrator, harness switch and project) and shows it as a

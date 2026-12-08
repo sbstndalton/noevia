@@ -276,6 +276,7 @@ async function runBlockers(p, { tag, tap, phone, box, countChatPosts, waitForCha
   check(lines.value === 'Fix this:\nfoo()\nbar()' && lines.height >= 56, `${tag}: multi-line editor keeps the lines and grows (${Math.round(lines.height)}px)`);
   await editor.press('Shift+Enter');
   await editor.pressSequentially('baz()');
+  check(await p.locator('button[aria-label="Edit queued message 2"]').isDisabled(), `${tag}: other rows cannot be opened over the editor`);
   await shot(p, `${tag}-multiline-edit`);
 
   await tap(p.locator('button[aria-label="Stop generating"]:visible'));
