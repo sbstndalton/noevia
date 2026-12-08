@@ -342,6 +342,47 @@ pub fn search(ctx: Ctx<'_>, query: &str) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// sbstndalton/noevia#2371: a chat removed by the delete-old-chats sweep takes its attachments
+    /// project with it on the same workspace load; a chat the sweep keeps keeps its own.
+    #[test]
+    fn the_retention_sweep_frees_the_swept_chats_attachments_project(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let user = "11111111-2222-4333-8444-555555555555";
+        let dir = root.path().join("users").join(user);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("projects.json"),
+            r#"{"projects":[{"id":"cowork-chat-context-qa-old","files":[]},{"id":"cowork-chat-context-qa-new","files":[]}]}"#,
+        )?;
+        let now_ms = 100 * 86_400_000_i64;
+        std::fs::write(
+            dir.join("free-chats.json"),
+            format!(r#"[{{"id":"qa-old","updatedAt":1}},{{"id":"qa-new","updatedAt":{now_ms}}}]"#),
+        )?;
+        std::fs::write(
+            dir.join("chat-retention.json"),
+            r#"{"days":30,"lastSweep":0}"#,
+        )?;
+        let ctx = Ctx {
+            data_dir: root.path(),
+            user_id: user,
+            switch: server_store::RustProjects::owned(),
+            now_ms,
+        };
+        assert_eq!(get(ctx).status, 200);
+        let projects = std::fs::read_to_string(dir.join("projects.json"))?;
+        assert!(
+            !projects.contains("cowork-chat-context-qa-old"),
+            "{projects}"
+        );
+        assert!(
+            projects.contains("cowork-chat-context-qa-new"),
+            "{projects}"
+        );
+        assert!(!std::fs::read_to_string(dir.join("free-chats.json"))?.contains("qa-old"));
+        Ok(())
+    }
     #[test]
     fn metadata_hides_text_internal_projects_and_search_obeys_roles_and_tombstones(
     ) -> Result<(), Box<dyn std::error::Error>> {

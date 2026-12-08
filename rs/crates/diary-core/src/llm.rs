@@ -137,6 +137,49 @@ pub fn strip_reasoning(text: &str, final_: bool) -> String {
     text
 }
 
+/// noevia-services#166: the byte offset in a growing reply at which `strip_reasoning(content,
+/// false)`, left-trimmed, starts. The leading reasoning is not scanned again on every delta: once
+/// the answer has begun the offset is fixed, and inside an unclosed block only a closing tag can
+/// change anything.
+#[derive(Debug, Default)]
+struct AnswerStart {
+    at: usize,
+    found: bool,
+    in_block: bool,
+}
+
+impl AnswerStart {
+    fn find(&mut self, content: &str, added: &str) -> Option<usize> {
+        if self.found {
+            return Some(self.at);
+        }
+        if self.in_block {
+            let tail = content.chars().rev().take(added.chars().count() + 10);
+            let closing = tail
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|pair| pair == ['/', '<']);
+            if !(added.contains('>') && closing) {
+                return None;
+            }
+        }
+        let chars: Vec<char> = content.get(self.at..)?.chars().collect();
+        let mut used = 0;
+        while let Some(end) = chars.get(used..).and_then(lead_block) {
+            used += end;
+        }
+        self.in_block = opener(&chars, skip_space(&chars, used)).is_some();
+        self.at += chars.iter().take(used).map(|c| c.len_utf8()).sum::<usize>();
+        let rest = content.get(self.at..)?;
+        if self.in_block || strip_reasoning(rest, false).is_empty() {
+            return None;
+        }
+        self.at = content.len() - rest.trim_start_matches(is_python_space).len();
+        self.found = true;
+        Some(self.at)
+    }
+}
+
 /// Python `_LOG_MARKER_RE.search`: (start char index, "ok" | "skip") of a trailing
 /// `\n?\s*[LOG:\s*(ok|skip)\s*]\s*$` marker.
 fn log_marker(chars: &[char]) -> Option<(usize, &'static str)> {
@@ -526,6 +569,7 @@ pub struct StreamState {
     sent: i64,
     finish: Value,
     completed: bool,
+    answer: AnswerStart,
 }
 
 /// What the caller does after a line.
@@ -557,6 +601,7 @@ impl StreamState {
             sent: 0,
             finish: Value::Null,
             completed: false,
+            answer: AnswerStart::default(),
         }
     }
 
@@ -613,7 +658,10 @@ impl StreamState {
             if !self.emit && self.limit.is_none() {
                 return Ok(Flow::Continue);
             }
-            let shown = strip_reasoning(&self.content, false);
+            let shown = match self.answer.find(&self.content, text) {
+                Some(at) => self.content.get(at..).unwrap_or_default(),
+                None => "",
+            };
             if let Some(limit) = self.limit {
                 if pyconv::len(shown.trim_matches(is_python_space))
                     > limit.saturating_add(MARKER_SLACK_CHARS)
@@ -625,13 +673,13 @@ impl StreamState {
             if !self.emit {
                 return Ok(Flow::Continue);
             }
-            let shown_len = pyconv::len(&shown);
+            let shown_len = pyconv::len(shown);
             let end = self
                 .sent
                 .max((shown_len - HELD_BACK_CHARS).min(self.limit.unwrap_or(shown_len)));
             if end > self.sent {
                 events.push(Event::Delta(pyconv::slice(
-                    &shown,
+                    shown,
                     Some(self.sent),
                     Some(end),
                 )));

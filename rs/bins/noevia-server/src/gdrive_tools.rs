@@ -17,6 +17,9 @@
 //! writes it: as the `\udxxx` escape in JSON, as U+FFFD bytes in a file's content, and it makes an address
 //! or a header impossible (core's `encodeURIComponent` and fetch throw: the generic text).
 //!
+//! Not core's (noevia#3573): where this server has an off-site backup, the folders of its Drive mirror and the
+//! files in them are left out of lists and searches and answer every other tool as a file that is not there.
+//!
 //! Named differences: a read cut that would split a character's two UTF-16 units leaves the character out
 //! (`drive-tools` `shape_read`); a Drive `mimeType` that names an `Object.prototype` member (`toString`,
 //! `__proto__`) is a plain unknown type here (core's lookup would find the prototype's function); a
@@ -111,6 +114,11 @@ pub trait Backend: Send + Sync {
     /// asked right before each body-less request (a read) to Drive. A call without one has nothing to check.
     fn fence_open(&self) -> impl Future<Output = bool> + Send {
         async { true }
+    }
+    /// noevia#3573: `Some` when there is an off-site backup mirror to hide from the tools, holding the Drive
+    /// folder the backup last wrote to when it is known (core hides nothing, so the oracle's is `None`).
+    fn backup_mirror(&self) -> Option<Option<String>> {
+        None
     }
 }
 
@@ -387,7 +395,7 @@ async fn call<B: Backend>(
     .await?;
     if !(200..300).contains(&r.status) {
         return Err(fail(if r.status == 404 {
-            "Google Drive has no such file, or noevia cannot see it.".to_string()
+            NO_SUCH_FILE.to_string()
         } else {
             format!("Google Drive answered {}.", r.status)
         }));
@@ -401,10 +409,74 @@ async fn call<B: Backend>(
     wtf16::parse(&String::from_utf8_lossy(&r.body)).map_err(|_| THROWN)
 }
 
+/// What Drive's 404 says here; a file of the backup mirror answers the same.
+const NO_SUCH_FILE: &str = "Google Drive has no such file, or noevia cannot see it.";
+
+/// noevia#3573: the ids of the folders that hold the off-site backup's mirror, as this account sees them: every
+/// `noevia-offsite[ (n)]` folder (an older store keeps its own) and the one the backup last wrote to. They and
+/// the files in them are not the person's documents, so no tool lists, reads or changes them. A lookup that
+/// fails fails the call.
+async fn backup_folders<B: Backend>(b: &B, user: &User) -> Result<Vec<String>, Fail> {
+    let Some(saved) = b.backup_mirror() else {
+        return Ok(Vec::new());
+    };
+    let q = format!(
+        "name contains '{}' and mimeType='{}'",
+        crate::offsite_mirror::FOLDER,
+        crate::offsite_mirror::FOLDER_MIME
+    );
+    let url = format!(
+        "{}/files?q={}&pageSize=100&fields={}",
+        b.api(),
+        enc(&q)?,
+        enc("files(id,name)")?
+    );
+    let found = call(b, user, "GET", url, None, None).await?;
+    let mut ids: Vec<String> = saved.into_iter().collect();
+    if let JValue::Arr(files) = found.get("files") {
+        ids.extend(files.iter().filter_map(|f| {
+            crate::offsite_mirror::folder_number(f.get("name").as_str()?)?;
+            f.get("id").as_str().map(str::to_owned)
+        }));
+    }
+    ids.retain(|id| word_id(id));
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// Whether `f` is a backup folder or sits in one.
+fn in_backup(f: &JValue, hidden: &[String]) -> bool {
+    let is_hidden = |v: &JValue| v.as_str().is_some_and(|id| hidden.iter().any(|h| h == id));
+    is_hidden(f.get("id")) || matches!(f.get("parents"), JValue::Arr(p) if p.iter().any(is_hidden))
+}
+
+/// [`FIELDS`], with `parents` when there are backup folders to tell apart.
+fn fields_for(hidden: &[String]) -> String {
+    if hidden.is_empty() {
+        FIELDS.to_owned()
+    } else {
+        format!("{FIELDS},parents")
+    }
+}
+
 async fn metadata<B: Backend>(b: &B, user: &User, id: &JValue) -> Result<JValue, Fail> {
     let id = file_id(id)?;
-    let url = format!("{}/files/{}?fields={}", b.api(), enc(&id)?, enc(FIELDS)?);
-    call(b, user, "GET", url, None, None).await
+    let hidden = backup_folders(b, user).await?;
+    if hidden.contains(&id) {
+        return Err(fail(NO_SUCH_FILE));
+    }
+    let url = format!(
+        "{}/files/{}?fields={}",
+        b.api(),
+        enc(&id)?,
+        enc(&fields_for(&hidden))?
+    );
+    let f = call(b, user, "GET", url, None, None).await?;
+    if in_backup(&f, &hidden) {
+        return Err(fail(NO_SUCH_FILE));
+    }
+    Ok(f)
 }
 
 /// core `list(q, { limit })`: the `files` of one page (`r.files || []`).
@@ -413,23 +485,36 @@ async fn list<B: Backend>(b: &B, user: &User, q: &str, limit: &JValue) -> Result
     let n = if n.is_nan() || n == 0.0 { 10.0 } else { n };
     // Not NaN by now: `Math.min(25, Math.max(1, n))`.
     let n = n.clamp(1.0, 25.0);
+    // noevia#3573: left out by the query, so the mirror's many recent chunks do not fill the page.
+    let hidden = backup_folders(b, user).await?;
+    let mut q = q.to_owned();
+    for id in &hidden {
+        q.push_str(&format!(" and not {} in parents", quote(id)));
+    }
     let url = format!(
         "{}/files?q={}&orderBy={}&pageSize={}&fields={}",
         b.api(),
-        enc(q)?,
+        enc(&q)?,
         enc("modifiedTime desc")?,
         js_json::number_to_string(n),
-        enc(&format!("files({FIELDS})"))?
+        enc(&format!("files({})", fields_for(&hidden)))?
     );
     let r = call(b, user, "GET", url, None, None).await?;
     if r.is_nullish() {
         return Err(THROWN);
     }
     let files = r.get("files");
-    Ok(if files.truthy() {
-        files.clone()
-    } else {
-        JValue::Arr(Vec::new())
+    Ok(match files {
+        // The folders themselves (and, whatever the query matched, anything in one) are dropped here.
+        JValue::Arr(items) if !hidden.is_empty() => JValue::Arr(
+            items
+                .iter()
+                .filter(|f| !in_backup(f, &hidden))
+                .cloned()
+                .collect(),
+        ),
+        _ if files.truthy() => files.clone(),
+        _ => JValue::Arr(Vec::new()),
     })
 }
 
@@ -743,6 +828,10 @@ async fn run<B: Backend>(
         }
         Tool::TrashFile => {
             let id = file_id(args.get("fileId"))?;
+            // noevia#3573: with a backup mirror, look first: its files are never trashed from a chat.
+            if b.backup_mirror().is_some() {
+                metadata(b, user, args.get("fileId")).await?;
+            }
             let url = format!("{}/files/{}?fields={}", b.api(), enc(&id)?, enc(FIELDS)?);
             let f = call(
                 b,
@@ -917,6 +1006,9 @@ impl Backend for AppBackend {
     }
     async fn fence_open(&self) -> bool {
         crate::write_fence::open(self.fence.as_ref()).await
+    }
+    fn backup_mirror(&self) -> Option<Option<String>> {
+        self.drive.backup_mirror()
     }
 }
 

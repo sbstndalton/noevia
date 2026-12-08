@@ -527,3 +527,139 @@ async fn cancel_while_starting_is_kept() {
     assert_eq!(runner.snapshot().status, "cancelled");
     assert_eq!(run_rows(dir.path())[0].0, "cancelled");
 }
+
+/// noevia#2122: against a router that wants a key, a benchmark run's calls (the loaded list and the
+/// completion) carry it once set, and carry nothing when it is not.
+#[tokio::test]
+async fn a_run_sends_the_router_key_only_when_one_is_set() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for key in [Some("qa-synthetic-router-key"), None] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+        let record = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 65536];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let line = head.lines().next().unwrap_or("").to_owned();
+                let keyed = head.contains("authorization: bearer qa-synthetic-router-key");
+                record.lock().unwrap().push((line, keyed));
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 401 X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                    )
+                    .await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (runner, held) = held_runner(
+            dir.path(),
+            Arc::new(move |_backend: String| {
+                Box::pin(async move { Ok(format!("http://127.0.0.1:{port}")) })
+            }),
+        );
+        let configured = noevia_model_manager::router_key::RouterKey::from_lookup(|k| {
+            (k == "ROUTER_API_KEY")
+                .then(|| key.map(str::to_owned))
+                .flatten()
+        })
+        .unwrap();
+        runner.set_router_key(&configured).unwrap();
+        assert_eq!(runner.start(suite_request()).await, Ok(Ok(())));
+        loop {
+            let task = held.lock().unwrap().pop();
+            match task {
+                Some(t) => t.await,
+                None => break,
+            }
+        }
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            seen.iter()
+                .any(|(l, _)| l.starts_with("post /v1/chat/completions")),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|(l, _)| l.starts_with("get /v1/models")),
+            "{seen:?}"
+        );
+        assert!(seen.iter().all(|(_, k)| *k == key.is_some()), "{seen:?}");
+    }
+}
+
+/// A synthetic inference gate whose lease count the test sets.
+async fn fake_gate(leases: Arc<AtomicU64>) -> String {
+    let app = axum::Router::new().route(
+        "/gate/v1/status",
+        axum::routing::get(move || {
+            let held = leases.load(Ordering::SeqCst);
+            async move {
+                axum::Json(json!({"scheduler":{"router_up":true,"leases":held,
+                    "session_holds":0,"in_flight":{}}}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    base
+}
+
+/// noevia#2138: a benchmark asked for during a held chat is refused, and one already accepted
+/// waits for the chat before it sends the engine anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_chat_refuses_a_start_and_makes_a_run_wait() {
+    use noevia_model_manager::engine_gate::{EngineGate, BUSY};
+    let dir = tempfile::tempdir().unwrap();
+    let leases = Arc::new(AtomicU64::new(1));
+    let reached = Arc::new(AtomicU64::new(0));
+    let count = reached.clone();
+    let engine = axum::Router::new().fallback(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        async { axum::Json(json!({"data":[]})) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, engine).await.unwrap();
+    });
+    let (runner, held) = held_runner(
+        dir.path(),
+        Arc::new(move |_backend: String| {
+            let address = address.clone();
+            Box::pin(async move { Ok(address) })
+        }),
+    );
+    let mut gate = EngineGate::from_setting(&fake_gate(leases.clone()).await)
+        .unwrap()
+        .unwrap();
+    gate.poll = std::time::Duration::from_millis(10);
+    runner.set_gate(Arc::new(gate));
+
+    assert_eq!(
+        runner.start(suite_request()).await,
+        Ok(Err(BUSY.to_owned()))
+    );
+    assert!(run_rows(dir.path()).is_empty());
+    assert_eq!(runner.snapshot().status, "idle");
+
+    leases.store(0, Ordering::SeqCst);
+    assert_eq!(runner.start(suite_request()).await, Ok(Ok(())));
+    // A chat takes the engine between the start and the first model switch.
+    leases.store(1, Ordering::SeqCst);
+    let task = held.lock().unwrap().pop().unwrap();
+    let run = tokio::spawn(task);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!run.is_finished(), "the run waits for the chat");
+    assert_eq!(reached.load(Ordering::SeqCst), 0);
+    leases.store(0, Ordering::SeqCst);
+    tokio::time::timeout(std::time::Duration::from_secs(30), run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reached.load(Ordering::SeqCst) > 0);
+}

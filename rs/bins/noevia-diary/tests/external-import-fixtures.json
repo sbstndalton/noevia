@@ -1,11 +1,11 @@
 {
  "source": {
-  "agent/app.py": "8f8389f75bd7c0972cdb99880cdf7f0333bc478743106b272af41c30be0d56a4",
+  "agent/app.py": "155a14760072de11fb62090d0121b0452e86c46212fe1d35d0df16bc917d3ee0",
   "agent/external_sources.py": "e1b8e730004e3bed84cee3928552bd64ccec0d39205a66868320e352f9dea1d7",
-  "agent/corpus_store.py": "0ff708bd3e0382e25f64d73cc53dc49e42172ef745d61b910f11a0bc1d008082",
-  "agent/corpus.py": "b95b9fc5e6fd9758cfffa8c88f5f9d5cad042a258f193f20c6edfe4928bff2bb"
+  "agent/corpus_store.py": "32bf809efeebe1396b973ff9af9b84b0e9d8b237cea153fa5f543dd46a006d5a",
+  "agent/corpus.py": "18fa10b5b7d19dfca36f289b0e0c6298ca99627dea04ca3a26a490f5eac7aac0"
  },
- "python": "3.12.15",
+ "python": "3.12.16",
  "uid": "5a0c3e2f-9d1b-4c7a-8e6f-0b1c2d3e4f50",
  "token": "qa-service-token-import",
  "files": {
@@ -30,6 +30,18 @@
   "2026-02-30 not a date.md": {
    "hex": "53796e7468657469632051413a20746865206e616d6527732064617465206973206e6f742061207265616c206461792e0a",
    "size": 49,
+   "fill": null,
+   "mtime": 1767441600
+  },
+  "2026-01-05 garden copy.md": {
+   "hex": "53796e7468657469632051412067617264656e206e6f7465733a206265616e73206279207468652063616e616c2e0d0a",
+   "size": 48,
+   "fill": null,
+   "mtime": 1767441600
+  },
+  "2026-01-05 garden changed.md": {
+   "hex": "53796e7468657469632051412067617264656e206e6f7465733a2070656173206279207468652063616e616c2e0a",
+   "size": 46,
    "fill": null,
    "mtime": 1767441600
   },
@@ -110,11 +122,15 @@
     "imported": true,
     "xid": "XID-3",
     "day": "2026-01-03",
-    "date_source": "mtime"
+    "date_source": "mtime",
+    "differs": true,
+    "differs_from": [
+     "XID-2"
+    ]
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n",
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n",
     "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n"
    }
   },
@@ -129,11 +145,16 @@
     "imported": true,
     "xid": "XID-4",
     "day": "2026-01-03",
-    "date_source": "mtime"
+    "date_source": "mtime",
+    "differs": true,
+    "differs_from": [
+     "XID-2",
+     "XID-3"
+    ]
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
     "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n"
    }
   },
@@ -145,15 +166,59 @@
    },
    "status": 200,
    "json": {
-    "imported": true,
-    "xid": "XID-5",
+    "imported": false,
+    "xid": "XID-1",
     "day": "2026-01-05",
-    "date_source": "filename"
+    "date_source": "filename",
+    "duplicate": true
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
-    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n"
+   }
+  },
+  {
+   "case": "same-text-other-name",
+   "request": {
+    "source_path": "SCRATCH/qa-source",
+    "rel_path": "2026-01-05 garden copy.md"
+   },
+   "status": 200,
+   "json": {
+    "imported": false,
+    "xid": "XID-1",
+    "day": "2026-01-05",
+    "date_source": "filename",
+    "duplicate": true
+   },
+   "corpus": {
+    "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n"
+   }
+  },
+  {
+   "case": "changed-text-same-date",
+   "request": {
+    "source_path": "SCRATCH/qa-source",
+    "rel_path": "2026-01-05 garden changed.md"
+   },
+   "status": 200,
+   "json": {
+    "imported": true,
+    "xid": "XID-5",
+    "day": "2026-01-05",
+    "date_source": "filename",
+    "differs": true,
+    "differs_from": [
+     "XID-1"
+    ]
+   },
+   "corpus": {
+    "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden changed.md (differs from another entry on this date)\n\n**Me:** Synthetic QA garden notes: peas by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
    }
   },
   {
@@ -168,8 +233,8 @@
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
-    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden changed.md (differs from another entry on this date)\n\n**Me:** Synthetic QA garden notes: peas by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
    }
   },
   {
@@ -184,8 +249,8 @@
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
-    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden changed.md (differs from another entry on this date)\n\n**Me:** Synthetic QA garden notes: peas by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
    }
   },
   {
@@ -200,8 +265,8 @@
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
-    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden changed.md (differs from another entry on this date)\n\n**Me:** Synthetic QA garden notes: peas by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
    }
   },
   {
@@ -216,8 +281,8 @@
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
-    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden changed.md (differs from another entry on this date)\n\n**Me:** Synthetic QA garden notes: peas by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
    }
   },
   {
@@ -232,8 +297,8 @@
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
-    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden changed.md (differs from another entry on this date)\n\n**Me:** Synthetic QA garden notes: peas by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
    }
   },
   {
@@ -248,8 +313,8 @@
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
-    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden changed.md (differs from another entry on this date)\n\n**Me:** Synthetic QA garden notes: peas by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
    }
   },
   {
@@ -264,8 +329,8 @@
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
-    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden changed.md (differs from another entry on this date)\n\n**Me:** Synthetic QA garden notes: peas by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
    }
   },
   {
@@ -280,8 +345,8 @@
    },
    "corpus": {
     "Entries/2026/January/January 2, 2026.md": "## Friday, January 2, 2026\n\n### 08:30 — Garden\n\n**Me:** Synthetic QA plan: plant beans.\n",
-    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
-    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
+    "Entries/2026/January/January 3, 2026.md": "## Saturday, January 3, 2026\n\n### 12:00 — Imported: 2026_01_04-kites.txt\n\n**Me:** Flew a synthetic QA kite.\n\n**Assistant:** \n\n<!-- xid:XID-2 -->\n\n### 12:00 — Imported: undated walk.md (differs from another entry on this date)\n\n**Me:** A synthetic QA walk, date from the file time.\n\n**Assistant:** \n\n<!-- xid:XID-3 -->\n\n### 12:00 — Imported: 2026-02-30 not a date.md (differs from another entry on this date)\n\n**Me:** Synthetic QA: the name's date is not a real day.\n\n**Assistant:** \n\n<!-- xid:XID-4 -->\n",
+    "Entries/2026/January/January 5, 2026.md": "## Monday, January 5, 2026\n\n### 12:00 — Imported: 2026-01-05 garden.md\n\n**Me:** Synthetic QA garden notes: beans by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-1 -->\n\n### 12:00 — Imported: 2026-01-05 garden changed.md (differs from another entry on this date)\n\n**Me:** Synthetic QA garden notes: peas by the canal.\n\n**Assistant:** \n\n<!-- xid:XID-5 -->\n"
    }
   }
  ]

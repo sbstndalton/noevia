@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
@@ -297,9 +297,17 @@ impl RateBudget {
     }
 }
 
+/// Where the sharing address is read again for each request: `Some(origin)` is the address now
+/// (one that cannot serve, even an empty one, refuses every request), `None` means it could not be
+/// read and the last one stands.
+pub type OriginSource = Arc<dyn Fn() -> BackendFuture<'static, Option<String>> + Send + Sync>;
+
 pub struct DavService<B: Backend> {
     backend: Arc<B>,
     config: Config,
+    /// `(authority, origin)` served now; `None` while the followed address cannot serve.
+    address: RwLock<Option<(String, String)>>,
+    source: Option<OriginSource>,
     active: Semaphore,
     rate: Mutex<RateBudget>,
 }
@@ -308,10 +316,38 @@ impl<B: Backend> DavService<B> {
     pub fn new(backend: Arc<B>, config: Config) -> Self {
         Self {
             backend,
+            address: RwLock::new(Some((config.host.clone(), config.origin.clone()))),
+            source: None,
             config,
             active: Semaphore::new(4),
             rate: Mutex::new(RateBudget::default()),
         }
+    }
+
+    /// Serves the address `source` names at each request instead of the one given at start
+    /// (sbstndalton/noevia#2143). Scope, proxy token and deadline stay those of the start.
+    pub fn follow_origin(mut self, source: OriginSource) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    async fn refresh_address(&self) {
+        let Some(source) = &self.source else {
+            return;
+        };
+        let Some(origin) = source().await else {
+            return;
+        };
+        let next = Config::new(&origin, self.config.scope, self.config.proxy_token.clone())
+            .ok()
+            .map(|c| (c.host, c.origin));
+        if let Ok(mut address) = self.address.write() {
+            *address = next;
+        }
+    }
+
+    fn address(&self) -> Option<(String, String)> {
+        self.address.read().ok().and_then(|a| a.clone())
     }
 
     /// The caller supplies the actual socket address. Forwarded client-IP headers
@@ -353,11 +389,17 @@ impl<B: Backend> DavService<B> {
     }
 
     async fn handle_inner(&self, req: Request<Body>, peer: IpAddr) -> Response<Body> {
+        self.refresh_address().await;
+        let address = self.address();
         let headers = req.headers();
         if headers
             .get(header::HOST)
             .and_then(|v| v.to_str().ok())
-            .is_none_or(|h| !h.eq_ignore_ascii_case(&self.config.host))
+            .is_none_or(|h| {
+                address
+                    .as_ref()
+                    .is_none_or(|(host, _)| !h.eq_ignore_ascii_case(host))
+            })
         {
             return reply(
                 StatusCode::MISDIRECTED_REQUEST,

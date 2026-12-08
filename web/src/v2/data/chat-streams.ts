@@ -57,7 +57,7 @@ export interface ChatStreamSnapshot {
 /** web#301: one chat turn as the server answered it. `kept` (the stream's 'detach' event) means the server runs the turn to
  *  its end and saves its reply itself, so this page never saves that reply. `stopping` is a kept turn's Stop on its way:
  *  the fetch is aborted only after it. */
-interface Run { kept: boolean; stopping: Promise<void> | null; keptSince: number | null }
+interface Run { kept: boolean; stopping: Promise<void> | null; keptSince: number | null; /** noevia-rs#1034: the turn's name, whether its request has gone out and whether any of its answer has arrived. */ turnId: string; sent: boolean; answered: boolean }
 
 interface ChatStreamEntry {
   chatId: string;
@@ -100,6 +100,10 @@ export interface KeptTurn {
   /** When the turn ended here: the short wait is timed from this, not from `since` (a kept turn can run for minutes). */
   endedAt?: number;
   since: number;
+  /** noevia-rs#1034: the turn's name. */
+  turn?: string;
+  /** noevia-rs#1034: nothing of the answer had arrived: whether the server has the turn at all is asked while waiting. */
+  unanswered?: boolean;
 }
 const KEPT_KEY = 'noevia:kept-turn:';
 const keptTurns = new Map<string, KeptTurn | null>();
@@ -110,7 +114,7 @@ function keptFromStorage(chatId: string): KeptTurn | null {
     if (!raw) return null;
     const v = JSON.parse(raw) as Partial<KeptTurn>;
     if (typeof v?.message !== 'string' || typeof v.since !== 'number') return null;
-    return { message: v.message, partial: typeof v.partial === 'string' ? v.partial : '', finished: v.finished === true, ended: v.ended === true || v.finished === true, ...(typeof v.endedAt === 'number' ? { endedAt: v.endedAt } : {}), since: v.since };
+    return { message: v.message, partial: typeof v.partial === 'string' ? v.partial : '', finished: v.finished === true, ended: v.ended === true || v.finished === true, ...(typeof v.endedAt === 'number' ? { endedAt: v.endedAt } : {}), since: v.since, ...(typeof v.turn === 'string' ? { turn: v.turn } : {}), ...(v.unanswered === true ? { unanswered: true } : {}) };
   } catch { return null; }
 }
 
@@ -149,6 +153,18 @@ export function markKeptTurnEnded(chatId: string, since: number): void {
 /** The server's saved copy of the chat now holds the kept turn's reply (or waiting for it was given up). */
 export function clearKeptTurn(chatId: string): void {
   if (keptTurnOf(chatId)) writeKeptTurn(chatId, null);
+}
+
+/** noevia-rs#1034: the wait stays stored for the next load of this tab and ends for this page. */
+function forgetKeptTurn(chatId: string): void {
+  keptTurns.set(chatId, null);
+  notifyListeners(chatId);
+}
+
+/** noevia-rs#1034: the wait written at Send for turn `turn` ends once this page knows how that turn went. */
+function dropUnanswered(chatId: string, turn: string): void {
+  const kept = keptTurnOf(chatId);
+  if (kept?.unanswered && kept.turn === turn) writeKeptTurn(chatId, null);
 }
 
 function clearAllKeptTurns(): void {
@@ -443,7 +459,7 @@ export async function startChatStream(opts: {
   const replyId = uid();
   const controller = new AbortController();
   const runToken = Symbol('chat-stream');
-  const run: Run = { kept: false, stopping: null, keptSince: null };
+  const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false };
   const initialMessages: Message[] = [...before, userMsg, { id: replyId, role: 'assistant', content: '', reasoning: '', toolCalls: [], ...(turn.notice ? { warning: turn.notice } : {}) }];
   const entry = acquireEntry(chatId, initialMessages, controller, runToken, run, replyId, opts.initialRevision, opts.initialSaveQueue);
   if (!existingEntry && opts.getLatestInitialRevision) {
@@ -460,6 +476,9 @@ export async function startChatStream(opts: {
   // and a refused answer must leave no turn behind.
   let accepted = !turn.uiAnswer;
   if (accepted) persistEntry(entry, [...before, userMsg]);
+  // noevia-rs#1034: the server keeps a turn whose page goes before any answer, so the reloaded page is told at once to wait
+  // for it. Not a card answer: its message is not saved until the server takes it.
+  if (accepted) writeKeptTurn(chatId, { message: text, partial: '', finished: false, ended: false, since: Date.now(), turn: run.turnId, unanswered: true });
   let refused: StreamOutcome['refused'];
   const isCurrentRun = (): boolean => entries.get(chatId) === entry && entry.runToken === runToken;
   const sentAt = Date.now();
@@ -478,11 +497,17 @@ export async function startChatStream(opts: {
     if (entry.controller === controller) entry.controller = null;
     if (entry.streamingReplyId === replyId) entry.streamingReplyId = null;
     markChatStreaming(chatId, false);
+    // noevia-rs#1034: the page going before any answer leaves the stored wait for the reloaded page (a page restored from the
+    // back/forward cache forgets it and shows the cut-off reply). A request that had gone out is the server's to finish and
+    // save, so no copy is saved over it from here.
+    const leftUnanswered = pageUnloading && !run.answered && !turn.uiAnswer;
+    if (leftUnanswered) forgetKeptTurn(chatId);
+    else dropUnanswered(chatId, run.turnId);
     entry.messages = entry.messages.map((m) => (m.id === replyId ? settleReply({ ...m, processingStatus: undefined }) : m.id === userMsg.id && m.uiAnswerPending ? { ...m, uiAnswerPending: undefined } : m));
     emitEntry(entry);
     // web#301: a kept turn's reply is the server's to save, finished or not; this tab saving its own copy could land
     // first and keep the server's from being appended (rs#951). The chat reads the saved copy back (use-chat).
-    if (!run.kept) persistEntry(entry, entry.messages);
+    if (!run.kept && !(leftUnanswered && run.sent)) persistEntry(entry, entry.messages);
     else maybeDropEntry(chatId, entry);
   };
   try {
@@ -501,18 +526,23 @@ export async function startChatStream(opts: {
     if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
     const webChip = chosenWebChip(chatId) ?? webSaved(boxes);
     const turnToolboxes = webChip ? turnBoxesFor(text, boxes, [WEB_BOX]) : [];
+    run.sent = true;
     for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, webChip,
       ...(turnToolboxes.length ? { turnToolboxes } : {}),
       ...loopDepthRequest(loopDepthForTurn(chatId)),
       ...(turn.skill ? { skill: turn.skill } : {}),
       ...requestFields(modelPick),
       ...(turn.resend ? { resend: turn.resend } : {}),
-      ...(turn.uiAnswer ? { uiAnswer: turn.uiAnswer } : {}) }, controller.signal)) {
+      ...(turn.uiAnswer ? { uiAnswer: turn.uiAnswer } : {}) }, controller.signal, run.turnId)) {
       if (!isCurrentRun()) {
         // A kept turn's Stop goes out before its connection closes: leaving the stream closes it. `return`, not `break`: this is
         // not the stream closing on its own, so the after-loop end mark must not run (only an answered Stop ends the turn).
         if (run.stopping) await run.stopping;
         return { started: true };
+      }
+      if (!run.answered) {
+        run.answered = true;
+        if (ev.type !== 'detach') dropUnanswered(chatId, run.turnId);
       }
       if (!accepted) {
         accepted = true;
@@ -522,7 +552,7 @@ export async function startChatStream(opts: {
       }
       if (ev.type === 'detach') {
         run.kept = ev.kept === true;
-        if (run.kept) { run.keptSince = Date.now(); writeKeptTurn(chatId, { message: text, partial: '', finished: false, ended: false, since: run.keptSince }); }
+        if (run.kept) { run.keptSince = Date.now(); writeKeptTurn(chatId, { message: text, partial: '', finished: false, ended: false, since: run.keptSince, turn: run.turnId }); }
         else clearKeptTurn(chatId);
         continue;
       }
@@ -711,7 +741,14 @@ export function stopChatStream(chatId: string): void {
     // Once the server has answered the Stop, the turn has ended: the short wait applies (it may have saved nothing). A Stop that
     // failed (network, an expired CSRF token, a 5xx) has not ended it: the long wait stays, so nothing is sent over a turn still running.
     const since = run.keptSince;
-    run.stopping = stopChatTurn(chatId).then(() => { if (since !== null) markKeptEnded(chatId, since); }, () => undefined).finally(() => { ctrl?.abort(); });
+    run.stopping = stopChatTurn(chatId, run.turnId).then(() => { if (since !== null) markKeptEnded(chatId, since); }, () => undefined).finally(() => { ctrl?.abort(); });
+    return;
+  }
+  if (run && !run.answered) {
+    // noevia-rs#1034: before any answer the server cannot tell an abort from a reload, so Stop is asked for first.
+    dropUnanswered(chatId, run.turnId);
+    persistEntry(entry, entry.messages);
+    run.stopping = stopChatTurn(chatId, run.turnId).then(() => undefined, () => undefined).finally(() => { ctrl?.abort(); });
     return;
   }
   persistEntry(entry, entry.messages);
@@ -776,6 +813,9 @@ export async function startTaskTurn(opts: {
 /** Cancel and remove a single chat's stream/entry (used when a chat is deleted mid-stream). */
 export function cancelChatStream(chatId: string): void {
   tooLong.delete(chatId);
+  // noevia-rs#1034: a deleted chat's turn that has not answered yet is stopped, not left to run.
+  const waiting = keptTurnOf(chatId);
+  if (waiting?.unanswered && waiting.turn) void stopChatTurn(chatId, waiting.turn).catch(() => undefined);
   clearKeptTurn(chatId);
   const entry = entries.get(chatId);
   const hadSnapshot = snapshots.has(chatId);

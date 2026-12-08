@@ -98,7 +98,14 @@ pub trait Host: Sync {
         version: u64,
         control: &'a Control,
     ) -> Task<'a, Result<Option<Batch>, String>>;
-    fn drop_slot(&self, index: &Index, target: &Target) -> Result<(), String>;
+    /// Drops an obsolete slot. Like a publication it needs a fresh ownership proof taken inside
+    /// the write lock (sbstndalton/noevia#2364).
+    fn drop_slot<'a>(
+        &'a self,
+        index: &'a Index,
+        target: &'a Target,
+        control: &'a Control,
+    ) -> Task<'a, Result<(), String>>;
     fn sleep<'a>(&'a self, ms: u64, control: &'a Control) -> Task<'a, ()>;
 }
 /// Kicks coalesce while a pass is running. A single task must own the Worker;
@@ -361,8 +368,15 @@ impl Worker {
             if !next.same_identity(&c.active)
                 && !c.previous.as_ref().is_some_and(|p| next.same_identity(p))
             {
+                let control = self.control.pass();
+                let mut kept = false;
                 for index in host.indexes() {
-                    let _ = host.drop_slot(&index, &next);
+                    kept |= host.drop_slot(&index, &next, &control).await.is_err();
+                }
+                // A table that could not be dropped (ownership unconfirmed) is tried again on a
+                // later check.
+                if kept {
+                    self.written.insert(next.clone());
                 }
             }
         }

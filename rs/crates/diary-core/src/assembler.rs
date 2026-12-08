@@ -113,6 +113,8 @@ pub enum ContextError {
     FocusCapacity,
     /// Today's log or the standing sections could not be read.
     Store,
+    /// Diary search failed: no context, so nothing is answered or saved (noevia#2979).
+    SearchUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -636,7 +638,7 @@ impl Assembler<'_> {
             if let Some(t) = trace.as_mut() {
                 t.set_status("search_failed");
             }
-            return Ok(empty());
+            return Err(ContextError::SearchUnavailable);
         };
         let results = outcome.hits;
         if let Some(t) = trace.as_mut() {

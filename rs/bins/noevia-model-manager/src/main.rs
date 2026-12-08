@@ -248,6 +248,18 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let docker = Arc::new(UnixDocker::from_env()?);
+    // noevia#2122: the router's key, or none (the default). A bad setting stops the start here.
+    #[cfg(feature = "native-backend-control")]
+    let router_key = noevia_model_manager::router_key::RouterKey::from_lookup(|k| {
+        std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
+    })?;
+    // noevia#2138: the inference gate in front of the router, when the deployment has one.
+    #[cfg(feature = "native-backend-control")]
+    let engine_gate = noevia_model_manager::engine_gate::EngineGate::from_setting(&environment(
+        "INFERENCE_GATE_URL",
+        "",
+    )?)?
+    .map(Arc::new);
     #[cfg(feature = "native-benchmark-runner")]
     let bench_runner = match (runner_mode.as_str(), overview_roots.as_ref()) {
         ("rust", Some((data, ini))) => {
@@ -261,6 +273,10 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
                     configured: configured.clone(),
                 },
             )?;
+            runner.set_router_key(&router_key)?;
+            if let Some(gate) = &engine_gate {
+                runner.set_gate(gate.clone());
+            }
             Some(runner)
         }
         _ => None,
@@ -396,9 +412,10 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
     });
     #[cfg(feature = "native-backend-control")]
     let backends = if control_mode == "rust" {
-        Some(Arc::new(noevia_model_manager::backends::Backends::new(
-            default_port,
-        )?))
+        let mut control = noevia_model_manager::backends::Backends::new(default_port)?
+            .with_router_key(&router_key)?;
+        control.gate = engine_gate.clone();
+        Some(Arc::new(control))
     } else {
         None
     };
@@ -577,7 +594,8 @@ async fn service() -> Result<(), Box<dyn std::error::Error>> {
                     ram_reserve_gb,
                 },
                 docker.clone(),
-            )?,
+            )?
+            .with_router_key(&router_key)?,
         )),
         None => None,
     };

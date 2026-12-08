@@ -391,6 +391,79 @@ pub(crate) fn month_filename(l: &Layout, day: NaiveDate) -> String {
         .replace("{month_name}", month_name(day.month()))
 }
 
+/// What `CorpusStore.import_exchange` finds out before it writes (noevia#2978).
+pub(crate) enum Prior {
+    /// Not written again: (xid, still queued). The xid is empty for a whole editor file.
+    Same(String, bool),
+    /// Written as a new entry. `Some`: the day holds other content (the other entries' xids).
+    New(Option<Vec<String>>),
+}
+
+pub(crate) const DIFFERS_NOTE: &str = " (differs from another entry on this date)";
+
+/// `rows` are the pending journal payloads; `read` returns a document, `Err` when unreadable.
+pub(crate) fn prior_import<E>(
+    l: &Layout,
+    day: NaiveDate,
+    text: &str,
+    rows: &[Value],
+    mut read: impl FnMut(&str) -> Result<Option<String>, E>,
+    corrupt: impl Fn() -> E,
+) -> Result<Prior, E> {
+    let header = diary_corpus_write::canonical_day_header(day).ok_or_else(&corrupt)?;
+    let day_iso = day.format("%Y-%m-%d").to_string();
+    let compare = |doc: &str, whole| diary_corpus_write::compare_day(doc, day, text, "", whole);
+    let unix = |v: &str| v.replace("\r\n", "\n").replace('\r', "\n");
+    let (mut differs, mut others) = (false, Vec::<String>::new());
+    let mut note = |found: diary_corpus_write::DayMatch| {
+        differs |= found.differs;
+        for xid in found.others {
+            if !others.contains(&xid) {
+                others.push(xid);
+            }
+        }
+    };
+    for row in rows {
+        if row.get("day").and_then(Value::as_str) != Some(day_iso.as_str()) {
+            continue;
+        }
+        let body = row.get("body").and_then(Value::as_str).unwrap_or_default();
+        let found = compare(&format!("{header}\n{body}"), false);
+        if found.exact.is_some() {
+            let xid = row
+                .get("xid")
+                .and_then(Value::as_str)
+                .ok_or_else(&corrupt)?;
+            return Ok(Prior::Same(xid.to_owned(), true));
+        }
+        note(found);
+    }
+    let [month, daily, editor] = entry_paths(l, day);
+    for (path, whole) in [(&month, false), (&daily, true), (&editor, true)] {
+        let Some(current) = read(path)? else {
+            continue;
+        };
+        if path == &editor && py::strip(&unix(&current)) == py::strip(&unix(text)) {
+            return Ok(Prior::Same(String::new(), false));
+        }
+        let found = compare(&current, whole);
+        if let Some(xid) = found.exact {
+            return Ok(Prior::Same(xid, false));
+        }
+        note(found);
+    }
+    Ok(Prior::New(differs.then_some(others)))
+}
+
+/// Where `day`'s entries can be, in either layout (Python `month_path`, `daily_path`).
+pub(crate) fn entry_paths(l: &Layout, day: NaiveDate) -> [String; 3] {
+    [
+        join(&[&l.monthly_prefix, &month_filename(l, day)]),
+        daily_path(l, day),
+        join(&[&l.entries_prefix, &format!("{}.md", day.format("%Y-%m-%d"))]),
+    ]
+}
+
 pub(crate) fn document_path(l: &Layout, day: NaiveDate) -> String {
     if l.daily {
         daily_path(l, day)

@@ -143,10 +143,15 @@ struct MockEngine {
     presets: Mutex<Vec<String>>,
     /// Which of those presets the router reports as failed to load.
     failed: Mutex<Vec<String>>,
+    /// `/models` answers an error: the engine list cannot be read.
+    list_down: AtomicBool,
     chat_requests: Mutex<Vec<serde_json::Value>>,
     load_requests: Mutex<Vec<String>>,
     /// Looped Depth: the `loop_adapter` object `/props` advertises (none: the engine has no such feature).
     loop_adapter: Mutex<Option<serde_json::Value>>,
+    /// noevia-rs#1034: while set to a path, a request for it waits; `held` counts those that did.
+    hold: tokio::sync::watch::Sender<Option<&'static str>>,
+    held: std::sync::atomic::AtomicUsize,
 }
 
 async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
@@ -160,9 +165,12 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         extra: Mutex::new(Vec::new()),
         presets: Mutex::new(Vec::new()),
         failed: Mutex::new(Vec::new()),
+        list_down: AtomicBool::new(false),
         chat_requests: Mutex::new(Vec::new()),
         load_requests: Mutex::new(Vec::new()),
         loop_adapter: Mutex::new(None),
+        hold: tokio::sync::watch::Sender::new(None),
+        held: std::sync::atomic::AtomicUsize::new(0),
     });
     let e = Arc::clone(&eng);
     tokio::spawn(async move {
@@ -175,6 +183,11 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                         let method = req.method().as_str().to_owned();
                         let path = req.uri().path().to_owned();
                         let raw = req.collect().await.unwrap().to_bytes();
+                        let mut hold = e.hold.subscribe();
+                        if *hold.borrow() == Some(path.as_str()) {
+                            e.held.fetch_add(1, Ordering::SeqCst);
+                            let _ = hold.wait_for(|h| *h != Some(path.as_str())).await;
+                        }
                         if path.starts_with("/gate/") {
                             return Ok::<_, std::io::Error>(json_res(
                                 404,
@@ -182,6 +195,9 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                             ));
                         }
                         if path == "/models" || path == "/v1/models" {
+                            if e.list_down.load(Ordering::SeqCst) {
+                                return Ok(json_res(500, r#"{"error":"down"}"#.to_owned()));
+                            }
                             let state = if e.sleeping.load(Ordering::SeqCst) {
                                 "sleeping"
                             } else if e.loaded.load(Ordering::SeqCst) {
@@ -2727,7 +2743,8 @@ async fn a_routing_modes_deferral_carries_the_chat_choice() {
         r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"hybrid"}}]}"#,
     )
     .unwrap();
-    for fields in [r#"{"routing":"auto"}"#, r#"{"model":"vanished"}"#] {
+    {
+        let fields = r#"{"routing":"auto"}"#;
         let r = deferred_turn(&on, Some("prm"), "{}", fields).await;
         assert_eq!(r.choice_header.as_deref(), Some("1"), "{fields}");
         let sent: serde_json::Value = serde_json::from_str(fields).unwrap();
@@ -2845,11 +2862,9 @@ async fn with_the_switch_off_a_deferred_turn_carries_no_choice_header() {
     assert_eq!(r.body["model"], "alt");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_gone_chat_model_never_bricks_the_chat_when_auto_would_defer() {
-    // Routing modes are on and the project carries a routing mode of its own (hybrid, with the account's cloud
-    // provider): an Auto turn there is Node's (`routing-check`). A chosen model that is gone falls back to Auto,
-    // so this turn defers; it is relayed (no choice honoured, none refused), not a 409 on every message.
+/// noevia#3556: routing modes on, with Auto set up and the account's cloud provider chosen; project `prm`
+/// carries `mode` of its own.
+async fn gone_pick_front(mode: &str) -> TestFront {
     let env: [(&str, &str); 2] = [PER_CHAT_FLAG, ("NOEVIA_FEATURE_ROUTING_MODES", "1")];
     let on = spawn_front(true, true, true, &env).await;
     on.engine.extra.lock().unwrap().push("alt".to_owned());
@@ -2861,25 +2876,255 @@ async fn a_gone_chat_model_never_bricks_the_chat_when_auto_would_defer() {
     cloud_routing(&on.user_dir, "local");
     std::fs::write(
         on.user_dir.join(server_projects::store::PROJECTS_FILE),
-        r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"hybrid"}}]}"#,
+        format!(
+            r#"{{"projects":[{{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{{"mode":"{mode}"}}}}]}}"#
+        ),
     )
     .unwrap();
-    let (st, body) = per_chat_turn(&on, Some("prm"), r#"{"model":"vanished"}"#).await;
-    assert_eq!(st, 503, "relayed to Node, not refused: {body}");
-    assert!(!body.contains("chat_model_deferred"), "{body}");
-    assert!(on
-        .node
-        .hits
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|h| h == "POST /internal/chat/turn"));
-    // A served model in the same project is still answered natively, the choice honoured.
-    on.node.hits.lock().unwrap().clear();
-    let (st, sse) = per_chat_turn(&on, Some("prm"), r#"{"model":"alt"}"#).await;
-    assert_eq!(st, 200, "{sse}");
-    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
-    assert!(on.node.hits.lock().unwrap().is_empty());
+    on
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gone_chat_model_is_answered_here_whatever_the_routing_mode() {
+    // An Auto turn under these modes would be Node's (a cloud route, or the sensitivity check before one).
+    // A chosen model that is gone falls back to Auto on this box only: served here, nothing sent to Node.
+    for mode in ["hybrid", "cloud"] {
+        let on = gone_pick_front(mode).await;
+        let (st, sse) = per_chat_turn(&on, Some("prm"), r#"{"model":"vanished"}"#).await;
+        assert_eq!(st, 200, "{mode}: {sse}");
+        let m = meta_of(&sse);
+        assert_eq!(m["model"], "good", "{mode}: {sse}");
+        assert_eq!(m["fallbacks"][0]["was"], "vanished", "{mode}: {sse}");
+        assert!(m.get("routing").is_none(), "{mode}: {sse}");
+        assert_eq!(streamed_model(&on), "good");
+        assert!(on.node.hits.lock().unwrap().is_empty(), "{mode}");
+        // A served model in the same project is answered natively too, the choice honoured.
+        let (st, sse) = per_chat_turn(&on, Some("prm"), r#"{"model":"alt"}"#).await;
+        assert_eq!(st, 200, "{sse}");
+        assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+        assert!(on.node.hits.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gone_chat_model_is_never_relayed_where_core_could_route_it_to_the_cloud() {
+    // A pinned skill makes the turn Node's, which would fall back to Auto and apply the mode.
+    for mode in ["hybrid", "cloud"] {
+        let on = gone_pick_front(mode).await;
+        on.node.hits.lock().unwrap().clear();
+        let (st, body) =
+            per_chat_turn(&on, Some("prm"), r#"{"model":"vanished","skillId":"s1"}"#).await;
+        assert_eq!(st, 409, "{mode}: {body}");
+        assert!(body.contains("chat_model_unavailable"), "{mode}: {body}");
+        assert!(on.node.hits.lock().unwrap().is_empty(), "{mode}");
+        // Auto picked on the chat, and a model that is served, still go to Node as before.
+        for fields in [
+            r#"{"routing":"auto","skillId":"s1"}"#,
+            r#"{"model":"alt","skillId":"s1"}"#,
+        ] {
+            let (st, body) = per_chat_turn(&on, Some("prm"), fields).await;
+            assert_eq!(st, 503, "{mode} {fields}: {body}");
+        }
+    }
+    // A mode that keeps the turn on this box: relayed, as before.
+    let on = gone_pick_front("local").await;
+    let (st, body) =
+        per_chat_turn(&on, Some("prm"), r#"{"model":"vanished","skillId":"s1"}"#).await;
+    assert_eq!(st, 503, "{body}");
+    // The account's own mode counts for a free chat.
+    cloud_routing(&on.user_dir, "cloud");
+    let (st, body) = per_chat_turn(&on, None, r#"{"model":"vanished","skillId":"s1"}"#).await;
+    assert_eq!(st, 409, "{body}");
+}
+
+/// A turn Node would take (a pinned skill), with these extra fields: its status and body, and whether Node
+/// was reached.
+async fn handed_over(f: &TestFront, project: Option<&str>, fields: &str) -> (u16, String, bool) {
+    let mut v: serde_json::Value = serde_json::from_str(fields).unwrap();
+    v["skillId"] = serde_json::json!("s1");
+    f.node.hits.lock().unwrap().clear();
+    let (st, body) = per_chat_turn(f, project, &v.to_string()).await;
+    let reached = !f.node.hits.lock().unwrap().is_empty();
+    (st, body, reached)
+}
+
+/// Refused here with the plain "could not be checked" error, and nothing sent to Node or the engine.
+fn assert_unverified(at: &str, (st, body, reached): (u16, String, bool)) {
+    assert_eq!(st, 409, "{at}: {body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "chat_model_unavailable", "{at}: {body}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not be checked"),
+        "{at}: {body}"
+    );
+    assert!(!reached, "{at}: the turn reached Node");
+}
+
+/// Relayed to Node as before (the stand-in core answers 503).
+fn assert_relayed(at: &str, (st, body, reached): (u16, String, bool)) {
+    assert_eq!(st, 503, "{at}: {body}");
+    assert!(reached, "{at}: the turn never reached Node");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_model_that_cannot_be_checked_against_the_list_is_never_relayed() {
+    for mode in ["hybrid", "cloud"] {
+        let on = gone_pick_front(mode).await;
+        on.engine.list_down.store(true, Ordering::SeqCst);
+        // Served or not, nobody can tell while the list is unreadable.
+        for fields in [r#"{"model":"alt"}"#, r#"{"model":"vanished"}"#] {
+            assert_unverified(mode, handed_over(&on, Some("prm"), fields).await);
+        }
+        // Without the pinned skill: whichever path answers, Node is not reached.
+        on.node.hits.lock().unwrap().clear();
+        let _ = per_chat_turn(&on, Some("prm"), r#"{"model":"vanished"}"#).await;
+        assert!(on.node.hits.lock().unwrap().is_empty(), "{mode}");
+        // No pick, Auto picked on the chat, and a Diary space go to Node as before.
+        for fields in ["{}", r#"{"routing":"auto"}"#, r#"{"model":null}"#] {
+            assert_relayed(fields, handed_over(&on, Some("prm"), fields).await);
+        }
+        assert_relayed(
+            "diary",
+            handed_over(&on, None, r#"{"model":"alt","spaceId":"diary-x"}"#).await,
+        );
+        // The list back: a served pick is relayed again, a gone one is still refused.
+        on.engine.list_down.store(false, Ordering::SeqCst);
+        assert_relayed(
+            mode,
+            handed_over(&on, Some("prm"), r#"{"model":"alt"}"#).await,
+        );
+        let (st, body, reached) = handed_over(&on, Some("prm"), r#"{"model":"vanished"}"#).await;
+        assert_eq!((st, reached), (409, false), "{body}");
+        assert!(body.contains("is not available"), "{body}");
+    }
+    // A mode that keeps the turn on this box: relayed, list or no list.
+    let on = gone_pick_front("local").await;
+    on.engine.list_down.store(true, Ordering::SeqCst);
+    assert_relayed(
+        "local",
+        handed_over(&on, Some("prm"), r#"{"model":"alt"}"#).await,
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preset_pick_is_never_relayed_before_the_model_folder_is_scanned() {
+    let (loader, _hits) = mock_loader(&["good", "alt", "has-file"], 1500).await;
+    let url = format!("http://{loader}");
+    for mode in ["hybrid", "cloud"] {
+        let on = spawn_front(
+            true,
+            true,
+            true,
+            &[
+                PER_CHAT_FLAG,
+                ("NOEVIA_FEATURE_ROUTING_MODES", "1"),
+                ("MODEL_LOADER_URL", url.as_str()),
+            ],
+        )
+        .await;
+        on.engine.extra.lock().unwrap().push("alt".to_owned());
+        {
+            let mut presets = on.engine.presets.lock().unwrap();
+            presets.push("no-file".to_owned());
+            presets.push("has-file".to_owned());
+        }
+        std::fs::write(
+            on.user_dir.join("auto-roles.json"),
+            r#"{"fast":"good","smart":"good"}"#,
+        )
+        .unwrap();
+        cloud_routing(&on.user_dir, mode);
+        assert!(on.app.model_scan_cache.snapshot().hit.is_none());
+        for fields in [r#"{"model":"no-file"}"#, r#"{"model":"has-file"}"#] {
+            assert_unverified(mode, handed_over(&on, None, fields).await);
+        }
+        // A listed model that is not a preset needs no scan.
+        assert_relayed(mode, handed_over(&on, None, r#"{"model":"alt"}"#).await);
+        for _ in 0..100 {
+            if on.app.model_scan_cache.snapshot().hit.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(
+            on.app.model_scan_cache.snapshot().hit.is_some(),
+            "the cache never filled"
+        );
+        assert_relayed(
+            mode,
+            handed_over(&on, None, r#"{"model":"has-file"}"#).await,
+        );
+        let (st, body, reached) = handed_over(&on, None, r#"{"model":"no-file"}"#).await;
+        assert_eq!((st, reached), (409, false), "{body}");
+        assert!(body.contains("is not available"), "{body}");
+    }
+}
+
+/// With the switch off the body names no pick to anyone, and a project cloud model is no chat pick:
+/// both are relayed as before, list or no list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_hold_leaves_switch_off_turns_and_project_cloud_models_alone() {
+    let off = spawn_front(true, true, true, &[("NOEVIA_FEATURE_ROUTING_MODES", "1")]).await;
+    cloud_routing(&off.user_dir, "cloud");
+    std::fs::write(
+        off.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    off.engine.list_down.store(true, Ordering::SeqCst);
+    assert_relayed(
+        "off",
+        handed_over(&off, None, r#"{"model":"vanished"}"#).await,
+    );
+
+    let on = gone_pick_front("cloud").await;
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"pc","name":"C","routing":"manual","providerId":"qa-cloud","model":"qa-cloud-model","files":[]}]}"#,
+    )
+    .unwrap();
+    on.engine.list_down.store(true, Ordering::SeqCst);
+    assert_relayed("project cloud", handed_over(&on, Some("pc"), "{}").await);
+}
+
+/// Bodies core reads differently from a strict parse, or a `projectId` core treats as none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gone_pick_is_held_however_the_body_is_written() {
+    let on = gone_pick_front("cloud").await;
+    // These are free chats, so the mode of the account itself applies.
+    cloud_routing(&on.user_dir, "cloud");
+    // A character, or a number, that the strict parser cannot hold, elsewhere in the body.
+    for note in ["\"\u{10FFFD}\"", "1e400"] {
+        let raw = format!(
+            r#"{{"chatId":"qa-pcm","message":"hello","history":[],"skillId":"s1","model":"vanished","note":{note}}}"#
+        );
+        on.node.hits.lock().unwrap().clear();
+        let (st, body) = post_chat(on.addr, Some(&on.jar), Some(&on.csrf), &raw).await;
+        assert_eq!(st, 409, "{note}: {body}");
+        assert!(body.contains("chat_model_unavailable"), "{note}: {body}");
+        assert!(on.node.hits.lock().unwrap().is_empty(), "{note}");
+    }
+    // An empty projectId is none to core: the free chat context project, whose mode is cloud, counts.
+    cloud_routing(&on.user_dir, "local");
+    let context = chat_prepare::retrieval::chat_project_id(&js_json::JValue::from("qa-pcm"))
+        .expect("context project id");
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        format!(
+            r#"{{"projects":[{{"id":"{context}","name":"ctx","files":[],"routingMode":{{"mode":"cloud"}}}}]}}"#
+        ),
+    )
+    .unwrap();
+    let (st, body, reached) = handed_over(
+        &on,
+        None,
+        r#"{"model":"vanished","spaceId":"free","projectId":""}"#,
+    )
+    .await;
+    assert_eq!((st, reached), (409, false), "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3638,4 +3883,250 @@ async fn loop_depth_is_dropped_when_the_engine_does_not_advertise_it() {
         assert_eq!(st, 200, "{fields} -> {body}");
         assert_eq!(streamed_request(&f)["loop_depth"], 2, "{fields}");
     }
+}
+
+// noevia-rs#1034: a client that leaves before its answer begins (a reload within a second of Send).
+
+const HELLO: &str = "Hello from native prepare.";
+
+/// The turn§s user message saved, as the page saves it before it sends.
+fn seed_turn(f: &TestFront, chat: &str, message: &str) {
+    let data = f.user_dir.parent().unwrap().parent().unwrap();
+    let user = js_json::JValue::Str(message.into());
+    let entry = chat_turn::js::obj([("role", chat_turn::js::s("user")), ("content", user)]);
+    server_projects::transcript::write(
+        data,
+        &f.user,
+        chat,
+        &[entry],
+        &server_projects::transcript::Base::Any,
+        None,
+    )
+    .unwrap();
+}
+
+/// The saved chat§s entries as (role, content).
+fn saved_turns(f: &TestFront, chat: &str) -> Vec<(String, String)> {
+    let data = f.user_dir.parent().unwrap().parent().unwrap();
+    let now = server_projects::transcript::read(data, &f.user, chat).unwrap();
+    let js_json::JValue::Arr(history) = now.history else {
+        return Vec::new();
+    };
+    history
+        .iter()
+        .map(|m| {
+            let text = |k: &str| m.get(k).as_str().unwrap_or("").to_owned();
+            (text("role"), text("content"))
+        })
+        .collect()
+}
+
+/// `POST /api/chat` as the web client sends a chat turn, the connection returned unread. `turn`: the turn§s name.
+async fn send_turn(f: &TestFront, chat: &str, message: &str, turn: Option<&str>) -> TcpStream {
+    let body = serde_json::json!({ "chatId": chat, "message": message, "history": [] }).to_string();
+    let named = turn.map_or_else(String::new, |t| format!("x-noevia-turn: {t}\r\n"));
+    let req = format!(
+        "POST /api/chat HTTP/1.1\r\nhost: front.test\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncookie: {}\r\nx-csrf-token: {}\r\nx-noevia-detach: 1\r\n{named}content-length: {}\r\n\r\n{body}",
+        f.jar,
+        f.csrf,
+        body.len()
+    );
+    let mut s = TcpStream::connect(f.addr).await.unwrap();
+    s.write_all(req.as_bytes()).await.unwrap();
+    s
+}
+
+/// `POST /api/chat/stop` or `/api/chat/running`: the status and the answer.
+async fn ask_turn(f: &TestFront, path: &str, chat: &str, turn: &str) -> (u16, String) {
+    let body = serde_json::json!({ "chatId": chat, "turn": turn }).to_string();
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncookie: {}\r\nx-csrf-token: {}\r\ncontent-length: {}\r\n\r\n{body}",
+        f.jar,
+        f.csrf,
+        body.len()
+    );
+    let mut s = TcpStream::connect(f.addr).await.unwrap();
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).await.unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let answer = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    (status, answer.to_owned())
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The front§s own preparation is holding on the engine§s model list.
+async fn preparing(f: &TestFront) {
+    until("the preparation asked the engine", || {
+        f.engine.held.load(Ordering::SeqCst) > 0
+    })
+    .await;
+}
+
+/// The client goes, and the front has the time to see it.
+async fn leave(client: TcpStream) {
+    drop(client);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+}
+
+fn streamed_turns(f: &TestFront) -> usize {
+    let asked = f.engine.chat_requests.lock().unwrap();
+    asked
+        .iter()
+        .filter(|r| r["stream"].as_bool() == Some(true))
+        .count()
+}
+
+fn replied(f: &TestFront, chat: &str) -> bool {
+    saved_turns(f, chat)
+        .last()
+        .is_some_and(|(role, content)| role == "assistant" && content == HELLO)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_gone_before_the_answer_headers_still_gets_its_reply_saved() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-1", "QA synthetic: reload");
+    seed_turn(&f, chat, message);
+    f.engine.hold.send_replace(Some("/models"));
+    let client = send_turn(&f, chat, message, Some("qa-turn-1")).await;
+    preparing(&f).await;
+    leave(client).await;
+    let (status, answer) = ask_turn(&f, "/api/chat/running", chat, "qa-turn-1").await;
+    f.engine.hold.send_replace(None);
+    until("the reply was saved", || replied(&f, chat)).await;
+    // While it was being prepared, with its client gone, it was still there.
+    assert_eq!((status, answer.as_str()), (200, r#"{"running":true}"#));
+    assert_eq!(saved_turns(&f, chat).len(), 2);
+    assert!(f.node.hits.lock().unwrap().is_empty());
+    // The turn ends and is gone.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while ask_turn(&f, "/api/chat/running", chat, "qa-turn-1").await.1 != r#"{"running":false}"# {
+        assert!(tokio::time::Instant::now() < deadline, "the turn stays");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_gone_before_the_first_frame_still_gets_its_reply_saved() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-2", "QA synthetic: reload at the headers");
+    seed_turn(&f, chat, message);
+    f.engine.hold.send_replace(Some("/v1/chat/completions"));
+    let mut client = send_turn(&f, chat, message, Some("qa-turn-2")).await;
+    // The status line only: no event of the stream is read.
+    let mut head = [0u8; 12];
+    client.read_exact(&mut head).await.unwrap();
+    assert_eq!(&head, b"HTTP/1.1 200");
+    leave(client).await;
+    f.engine.hold.send_replace(None);
+    until("the reply was saved", || replied(&f, chat)).await;
+}
+
+/// A client that does not name its turn is served as before: leaving before the answer ends the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unnamed_turn_ends_with_a_client_gone_before_the_answer() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-3", "QA synthetic: old client");
+    seed_turn(&f, chat, message);
+    f.engine.hold.send_replace(Some("/models"));
+    let client = send_turn(&f, chat, message, None).await;
+    preparing(&f).await;
+    leave(client).await;
+    f.engine.hold.send_replace(None);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(streamed_turns(&f), 0);
+    assert_eq!(saved_turns(&f, chat).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_the_preparation_ends_the_turn() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-4", "QA synthetic: stop early");
+    seed_turn(&f, chat, message);
+    f.engine.hold.send_replace(Some("/models"));
+    let mut client = send_turn(&f, chat, message, Some("qa-turn-4")).await;
+    preparing(&f).await;
+    // Another turn§s name stops nothing.
+    let (_, answer) = ask_turn(&f, "/api/chat/stop", chat, "qa-turn-other").await;
+    assert_eq!(answer, r#"{"stopped":false}"#);
+    let (status, answer) = ask_turn(&f, "/api/chat/stop", chat, "qa-turn-4").await;
+    assert_eq!((status, answer.as_str()), (200, r#"{"stopped":true}"#));
+    // Answered at once, the engine still holding.
+    let mut head = [0u8; 12];
+    client.read_exact(&mut head).await.unwrap();
+    assert_eq!(&head, b"HTTP/1.1 409");
+    leave(client).await;
+    f.engine.hold.send_replace(None);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(streamed_turns(&f), 0);
+    assert_eq!(saved_turns(&f, chat).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_arrives_before_its_turn_still_stops_it() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-5", "QA synthetic: stop first");
+    seed_turn(&f, chat, message);
+    let (status, answer) = ask_turn(&f, "/api/chat/stop", chat, "qa-turn-5").await;
+    assert_eq!((status, answer.as_str()), (200, r#"{"stopped":false}"#));
+    let mut client = send_turn(&f, chat, message, Some("qa-turn-5")).await;
+    let mut head = [0u8; 12];
+    client.read_exact(&mut head).await.unwrap();
+    assert_eq!(&head, b"HTTP/1.1 409");
+    assert_eq!(streamed_turns(&f), 0);
+    // The next turn of the chat is not touched.
+    let next = send_turn(&f, chat, message, Some("qa-turn-5b")).await;
+    until("the reply was saved", || replied(&f, chat)).await;
+    drop(next);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_deleted_after_its_client_left_is_not_written_again() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let (chat, message) = ("qa-reload-6", "QA synthetic: deleted");
+    seed_turn(&f, chat, message);
+    f.engine.hold.send_replace(Some("/models"));
+    let client = send_turn(&f, chat, message, Some("qa-turn-6")).await;
+    preparing(&f).await;
+    leave(client).await;
+    // The chat's files in the account's folder.
+    let kept = || {
+        std::fs::read_dir(&f.user_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(chat))
+            .collect::<Vec<_>>()
+    };
+    assert!(!kept().is_empty());
+    // Deleted as the store records it: the tombstone, and the transcript gone.
+    std::fs::write(
+        f.user_dir.join(server_projects::chats::TOMBSTONES_FILE),
+        format!(r#"["{chat}"]"#),
+    )
+    .unwrap();
+    for name in kept() {
+        std::fs::remove_file(f.user_dir.join(name)).unwrap();
+    }
+    f.engine.hold.send_replace(None);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while ask_turn(&f, "/api/chat/running", chat, "qa-turn-6").await.1 != r#"{"running":false}"# {
+        assert!(tokio::time::Instant::now() < deadline, "the turn stays");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(kept(), Vec::<String>::new());
 }

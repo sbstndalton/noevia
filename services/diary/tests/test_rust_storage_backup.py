@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 import agent.app as appmod
+from agent import journal as journal_mod
 from agent.config import Config
 from agent.managed_storage import ManagedCorpusBackend
 
@@ -411,7 +412,10 @@ def test_read_timeout_is_inactivity_not_total_response_time(lab, phase):
 
 @pytest.mark.parametrize('reply', ['disconnect', 202, 500])
 def test_nonterminal_mutation_reply_never_retires_intent(lab, reply):
-    _, state, _, call, _ = lab
+    backend, state, _, call, _ = lab
+    # A natively ready tenant for restart_native: its index database, which Python creates when it builds the state
+    # (and refuses to create once a backup intent is pending).
+    journal_mod.ensure_schema_file(backend.root / 'managed-index.db')
     if reply == 'disconnect':
         state['drop_reply'] = True
         state['release'].set()
@@ -427,7 +431,7 @@ def test_nonterminal_mutation_reply_never_retires_intent(lab, reply):
 
 
 def restart_native(lab):
-    _, state, _, call, base = lab
+    _, state, storage, call, base = lab
     proc = subprocess.Popen([BIN], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     proc.stdin.write(json.dumps(state['cfg']).encode() + b'\n')
     proc.stdin.flush()
@@ -443,7 +447,12 @@ def restart_native(lab):
     else:
         raise AssertionError('restarted native server unavailable')
     assert call(True)[0] == 503
+    # The native server checks the backup guard only after it has planned the write as one it would serve and
+    # checked auth (noevia-rs 9b549bed), so the request carries the storage descriptor.
+    descriptor = base64.urlsafe_b64encode(json.dumps(storage).encode()).decode().rstrip('=')
     reply = httpx.put(base + '/api/file', headers={'x-noevia-diary-forward': 'forward',
-                     'x-noevia-diary-writer': '1', 'x-cowork-user-id': UID}, json={'path': 'later.md', 'content': 'synthetic', 'version': None})
+                     'x-noevia-diary-writer': '1', 'x-cowork-user-id': UID, 'x-cowork-storage': descriptor},
+                     json={'path': 'later.md', 'content': 'synthetic', 'version': None})
     assert reply.status_code == 503
+    assert reply.json() == {'detail': 'Diary backup settlement is uncertain. Saving and deletion remain paused.'}
     assert httpx.post(base + '/internal/fence?tenant=' + UID, headers={'x-noevia-diary-control': 'ctl'}).status_code == 503

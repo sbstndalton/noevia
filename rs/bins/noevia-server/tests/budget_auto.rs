@@ -409,8 +409,10 @@ async fn shadow_shows_the_auto_figure_and_enforces_nothing() {
     );
     assert_eq!(got["mode"], "deployment");
     // Exposed: what Auto would be.
-    assert_eq!(got["auto"]["gib"].as_f64(), Some(71.8));
-    assert_eq!(got["auto"]["vramGib"].as_f64(), Some(31.8));
+    assert_eq!(got["auto"]["gib"].as_f64(), Some(69.8));
+    assert_eq!(got["auto"]["vramGib"].as_f64(), Some(29.8));
+    assert_eq!(got["auto"]["vramTotalGib"].as_f64(), Some(31.8));
+    assert_eq!(got["auto"]["gpuReserveGib"].as_f64(), Some(1.0));
     assert_eq!(got["auto"]["engineLimitGib"].as_f64(), Some(40.0));
     assert_eq!(got["auto"]["otherServicesGib"].as_f64(), Some(10.5));
     assert_eq!(got["auto"]["machine"], "local");
@@ -427,7 +429,7 @@ async fn shadow_shows_the_auto_figure_and_enforces_nothing() {
         (body["mode"].as_str(), body["aboveMachine"].as_bool()),
         (Some("admin"), Some(false))
     );
-    assert_eq!(body["auto"]["gib"].as_f64(), Some(71.8));
+    assert_eq!(body["auto"]["gib"].as_f64(), Some(69.8));
     let got = m.get().await;
     assert_eq!(
         (got["budgetGib"].as_f64(), got["source"].as_str()),
@@ -451,12 +453,12 @@ async fn on_enforces_auto_an_admin_number_wins_and_automatic_hands_it_back() {
     assert_eq!(m.host_hits.load(Ordering::SeqCst), 0);
     // No row: Auto is enforced.
     let got = m.get().await;
-    assert_eq!(got["budgetGib"].as_f64(), Some(71.8));
+    assert_eq!(got["budgetGib"].as_f64(), Some(69.8));
     assert_eq!(
         (got["mode"].as_str(), got["source"].as_str()),
         (Some("auto"), Some("deployment"))
     );
-    assert_eq!(got["auto"]["gib"].as_f64(), Some(71.8));
+    assert_eq!(got["auto"]["gib"].as_f64(), Some(69.8));
     // An administrator's number wins, even above the machine.
     let (st, body) = m.put(r#"{"budgetGib":120}"#).await;
     assert_eq!(st, 200, "{body}");
@@ -484,16 +486,16 @@ async fn on_enforces_auto_an_admin_number_wins_and_automatic_hands_it_back() {
             body["mode"].as_str(),
             body["source"].as_str()
         ),
-        (Some(71.8), Some("auto"), Some("deployment"))
+        (Some(69.8), Some("auto"), Some("deployment"))
     );
     assert_eq!(
         m.row().as_deref(),
-        Some(r#"{"mode":"auto","budgetGib":71.8}"#)
+        Some(r#"{"mode":"auto","budgetGib":69.8}"#)
     );
     let got = m.get().await;
     assert_eq!(
         (got["budgetGib"].as_f64(), got["mode"].as_str()),
-        (Some(71.8), Some("auto"))
+        (Some(69.8), Some("auto"))
     );
     // The save is audited as an Automatic save.
     let detail: String = m
@@ -504,7 +506,7 @@ async fn on_enforces_auto_an_admin_number_wins_and_automatic_hands_it_back() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(detail, r#"{"mode":"auto","budgetGib":71.8}"#);
+    assert_eq!(detail, r#"{"mode":"auto","budgetGib":69.8}"#);
     // A number below zero or a mixed request is not Automatic.
     let (st, _) = m.put(r#"{"mode":"auto","budgetGib":0}"#).await;
     assert_eq!(st, 400);
@@ -583,11 +585,11 @@ async fn on_keeps_the_automatic_row_current_without_an_audit_record() {
     };
     let before = audits(&m);
     let got = m.get().await;
-    assert_eq!(got["budgetGib"].as_f64(), Some(71.8));
-    // Core reads the row on every use: it now says 71.8, and nothing was audited.
+    assert_eq!(got["budgetGib"].as_f64(), Some(69.8));
+    // Core reads the row on every use: it now says 69.8, and nothing was audited.
     assert_eq!(
         m.row().as_deref(),
-        Some(r#"{"mode":"auto","budgetGib":71.8}"#)
+        Some(r#"{"mode":"auto","budgetGib":69.8}"#)
     );
     assert_eq!(audits(&m), before);
     m.stop().await;
@@ -606,4 +608,19 @@ async fn on_keeps_the_automatic_row_current_without_an_audit_record() {
         assert_eq!(m.row().as_deref(), Some(row), "{auto}");
         m.stop().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn choosing_automatic_with_the_machine_unreadable_keeps_the_enforced_figure() {
+    // The deployment's figure is 10; an administrator enforces 4 today. Automatic must not raise
+    // the budget to the deployment's figure while the machine cannot be read (noevia#3504).
+    let m = machine(Some("1"), Loader::Down).await;
+    let (st, _) = m.put(r#"{"budgetGib":4}"#).await;
+    assert_eq!(st, 200);
+    let (st, body) = m.put(r#"{"mode":"auto"}"#).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["budgetGib"].as_f64(), Some(4.0));
+    assert_eq!(m.row().as_deref(), Some(r#"{"mode":"auto","budgetGib":4}"#));
+    assert_eq!(m.get().await["budgetGib"].as_f64(), Some(4.0));
+    m.stop().await;
 }

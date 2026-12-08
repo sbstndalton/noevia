@@ -331,12 +331,15 @@ pub struct Runner {
     database: PathBuf,
     clock: Clock,
     http: reqwest::Client,
+    /// noevia#2122: the client carrying the router's key, once one is set.
+    keyed: std::sync::OnceLock<reqwest::Client>,
     spawn: Spawner,
     observe: Observer,
     #[cfg(feature = "native-bench-observe")]
     native_observe: std::sync::OnceLock<crate::bench_observe::Observer>,
     resolve: Resolver,
     sweeps: Option<Sweeps>,
+    gate: std::sync::OnceLock<Arc<crate::engine_gate::EngineGate>>,
 }
 
 /// A Python exception escaping `_run` / `start`: `"{type}: {message}"`.
@@ -378,13 +381,75 @@ impl Runner {
             database: data.join("model_loader.db"),
             clock,
             http,
+            keyed: std::sync::OnceLock::new(),
             spawn,
             observe,
             #[cfg(feature = "native-bench-observe")]
             native_observe: std::sync::OnceLock::new(),
             resolve,
             sweeps,
+            gate: std::sync::OnceLock::new(),
         }))
+    }
+
+    /// noevia#2122: send the router's key on every call to a backend. Set at startup; unset: the
+    /// client built with the runner.
+    pub fn set_router_key(&self, key: &crate::router_key::RouterKey) -> Result<(), &'static str> {
+        if !key.is_set() {
+            return Ok(());
+        }
+        let client = key
+            .apply(reqwest::Client::builder())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .build()
+            .map_err(|_| "benchmark client could not be built")?;
+        self.keyed
+            .set(client)
+            .map_err(|_| "benchmark router key already installed")
+    }
+
+    fn http(&self) -> &reqwest::Client {
+        self.keyed.get().unwrap_or(&self.http)
+    }
+
+    /// Installed at startup: the inference gate asked before the engine is used (noevia#2138).
+    /// The first one stands.
+    pub fn set_gate(&self, gate: Arc<crate::engine_gate::EngineGate>) {
+        let _ = self.gate.set(gate);
+    }
+
+    /// Why a benchmark may not start now.
+    async fn engine_refusal(&self) -> Option<&str> {
+        match self.gate.get() {
+            Some(gate) => gate.refusal().await,
+            None => None,
+        }
+    }
+
+    /// A running benchmark waits for chats before it makes the engine switch or restart. `false`
+    /// means it was cancelled while the engine was still taken (leave the engine alone); an engine
+    /// that stays taken ends the run.
+    async fn wait_for_engine(&self) -> Result<bool, Raised> {
+        let Some(gate) = self.gate.get() else {
+            return Ok(true);
+        };
+        let begun = std::time::Instant::now();
+        let mut said = false;
+        while let Some(reason) = gate.refusal().await {
+            if self.cancelled() {
+                return Ok(false);
+            }
+            if begun.elapsed() >= gate.wait {
+                return Err(raised("RuntimeError", reason));
+            }
+            if !said {
+                said = true;
+                self.with(|s| s.log(format!("waiting: {reason}")));
+            }
+            tokio::time::sleep(gate.poll).await;
+        }
+        Ok(true)
     }
 
     /// Installed at startup, before requests or the child start. No child fallback after installation.
@@ -473,6 +538,9 @@ impl Runner {
             req.max_tokens
         })
         .clamp(16, MAX_TOKENS_CEILING);
+        if let Some(reason) = self.engine_refusal().await {
+            return Ok(Err(reason.to_owned()));
+        }
         let started = (self.clock.time)();
         let claimed = self.with(|s| {
             if s.active() {
@@ -613,6 +681,7 @@ impl Runner {
         status: &mut String,
     ) -> Result<(), Raised> {
         for alias in aliases {
+            self.wait_for_engine().await?;
             if self.cancelled() {
                 *status = "cancelled".into();
                 break;
@@ -620,7 +689,7 @@ impl Runner {
             let database = self.database.clone();
             let a = alias.clone();
             let variant_id = blocking(move || add_variant(&database, run_id, &a)).await?;
-            let was_loaded = loaded_aliases(&self.http, base_url)
+            let was_loaded = loaded_aliases(self.http(), base_url)
                 .await?
                 .iter()
                 .any(|l| l == alias);
@@ -646,7 +715,7 @@ impl Runner {
                     self.with(|s| s.current = current);
                     let t_req = (self.clock.time)();
                     let m = measure(
-                        &self.http,
+                        self.http(),
                         &self.clock,
                         base_url,
                         alias,
