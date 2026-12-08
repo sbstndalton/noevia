@@ -1,9 +1,15 @@
-//! The automatic inference memory budget ("Auto"), owner 2026-12-01: the cap follows the engine
-//! machine instead of a typed number.
+//! The automatic inference memory budget ("Auto"), owner 2026-12-01 and noevia#3504: the cap
+//! follows the engine machine instead of a typed number.
 //!
 //! ```text
-//! auto = VRAM + min(RAM - reserve - other services, engine container limit)
+//! auto = sum over GPUs of max(VRAM - GPU reserve, 0)
+//!      + min(RAM - system reserve - other services, engine container limit)
 //! ```
+//!
+//! The GPU reserve ([`DEFAULT_GPU_RESERVE_GIB`], per card) keeps room on each card for what the
+//! estimate does not count (driver and compute buffers); the system reserve
+//! ([`DEFAULT_RESERVE_GIB`]) keeps the operating system alive. Spare RAM counts because a model
+//! may keep part of itself there (a GPU-only budget would refuse models that run today).
 //!
 //! All of it is measured on the machine that runs the models (the model manager reports it), never
 //! on the web container. Switch [`SWITCH`] (`NOEVIA_RUST_BUDGET_AUTO`): `off` (unset, empty, `0`):
@@ -22,6 +28,8 @@ use js_json::JValue;
 pub const SWITCH: &str = "NOEVIA_RUST_BUDGET_AUTO";
 /// The OS reserve (owner: 8 GiB), overridable by `INFERENCE_SYSTEM_RESERVE_GIB`.
 pub const DEFAULT_RESERVE_GIB: f64 = 8.0;
+/// The safety reserve kept free on EACH GPU, overridable by `INFERENCE_GPU_RESERVE_GIB`.
+pub const DEFAULT_GPU_RESERVE_GIB: f64 = 1.0;
 /// The `mode` an Auto row carries.
 pub const MODE_AUTO: &str = "auto";
 
@@ -65,6 +73,11 @@ pub fn reserve_gib(env: Option<&str>) -> f64 {
     gib_setting(env, DEFAULT_RESERVE_GIB)
 }
 
+/// `INFERENCE_GPU_RESERVE_GIB`: a finite number from 0 (GiB per GPU), else 1.
+pub fn gpu_reserve_gib(env: Option<&str>) -> f64 {
+    gib_setting(env, DEFAULT_GPU_RESERVE_GIB)
+}
+
 /// The memory a load must leave free on the engine machine (`INFERENCE_RAM_FLOOR_GIB`, else 4).
 pub const DEFAULT_RAM_FLOOR_GIB: f64 = 4.0;
 
@@ -103,7 +116,13 @@ pub struct EngineHost {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoFigure {
     pub gib: f64,
+    /// The GPU memory counted in [`AutoFigure::gib`]: after the per-card reserve. `gib - vram_gib`
+    /// is the RAM share (the Engine page shows the two).
     pub vram_gib: f64,
+    /// All the GPUs' memory as measured, before the reserve.
+    pub vram_total_gib: f64,
+    /// The reserve kept free on each GPU.
+    pub gpu_reserve_gib: f64,
     pub ram_total_gib: f64,
     pub reserve_gib: f64,
     pub other_services_gib: Option<f64>,
@@ -118,7 +137,8 @@ fn known(n: Option<f64>) -> Option<f64> {
     n.filter(|n| n.is_finite() && *n >= 0.0)
 }
 
-/// `VRAM + min(RAM - reserve - other services, engine limit)`, one decimal. `None` (unknown, so
+/// `usable VRAM + min(RAM - reserve - other services, engine limit)`, one decimal, where usable
+/// VRAM is each GPU's memory less the GPU reserve, never below zero. `None` (unknown, so
 /// the caller keeps its last good figure, then the saved or deployment budget) when the RAM total,
 /// the GPU list or the Docker facts (the engine limit and the other services' memory) are not
 /// known, or the figure is not above zero. Fail closed: a limit that could not be read is never
@@ -126,13 +146,17 @@ fn known(n: Option<f64>) -> Option<f64> {
 pub fn auto(
     host: &EngineHost,
     reserve_gib: f64,
+    gpu_reserve_gib: f64,
     machine: &str,
     measured_at_ms: f64,
 ) -> Option<AutoFigure> {
     let gpus = host.gpus.as_ref()?;
     let ram_total = known(host.ram_total_gib).filter(|n| *n > 0.0)?;
     let reserve = known(Some(reserve_gib))?;
-    let vram: f64 = gpus.iter().filter_map(|g| known(Some(g.vram_gib))).sum();
+    let gpu_reserve = known(Some(gpu_reserve_gib))?;
+    let sizes = || gpus.iter().filter_map(|g| known(Some(g.vram_gib)));
+    let vram_total: f64 = sizes().sum();
+    let vram: f64 = sizes().map(|v| (v - gpu_reserve).max(0.0)).sum();
     if !host.docker_read {
         return None;
     }
@@ -146,6 +170,8 @@ pub fn auto(
     (gib > 0.0).then(|| AutoFigure {
         gib,
         vram_gib: round1(vram),
+        vram_total_gib: round1(vram_total),
+        gpu_reserve_gib: round1(gpu_reserve),
         ram_total_gib: round1(ram_total),
         reserve_gib: round1(reserve),
         other_services_gib: Some(round1(others)),
@@ -172,6 +198,8 @@ impl AutoFigure {
         JValue::obj([
             ("gib", JValue::Num(self.gib)),
             ("vramGib", JValue::Num(self.vram_gib)),
+            ("vramTotalGib", JValue::Num(self.vram_total_gib)),
+            ("gpuReserveGib", JValue::Num(self.gpu_reserve_gib)),
             ("ramTotalGib", JValue::Num(self.ram_total_gib)),
             ("reserveGib", JValue::Num(self.reserve_gib)),
             ("otherServicesGib", opt(self.other_services_gib)),

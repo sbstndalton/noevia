@@ -1989,3 +1989,160 @@ async fn the_front_refuses_a_model_whose_header_names_an_unsupported_architectur
         }
     }
 }
+
+// ---- noevia#3504: the automatic budget over the real estimator ----
+
+/// A GGUF header of string and u32 values, then a sparse file of `bytes` (only the sizes are read).
+fn sparse_gguf(path: &Path, arch: &str, numbers: &[(&str, u32)], bytes: u64) {
+    fn text(out: &mut Vec<u8>, t: &str) {
+        out.extend((t.len() as u64).to_le_bytes());
+        out.extend(t.as_bytes());
+    }
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend(0u64.to_le_bytes());
+    out.extend((numbers.len() as u64 + 1).to_le_bytes());
+    text(&mut out, "general.architecture");
+    out.extend(8u32.to_le_bytes());
+    text(&mut out, arch);
+    for (key, n) in numbers {
+        text(&mut out, &format!("{arch}.{key}"));
+        out.extend(4u32.to_le_bytes());
+        out.extend(n.to_le_bytes());
+    }
+    std::fs::write(path, out).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(bytes)
+        .unwrap();
+}
+
+/// MS02 as the model manager reports it: two 16 GiB cards, 61.47 GiB RAM, the engine limited to
+/// 40 GiB and `others` GiB used by the other services.
+fn ms02_auto_gib(others: f64) -> f64 {
+    use model_writes::budget_auto::{auto, EngineHost, HostGpu};
+    let card = |id: &str| HostGpu {
+        id: id.into(),
+        vram_gib: 16.0,
+        source: "bar".into(),
+    };
+    let host = EngineHost {
+        gpus: Some(vec![card("card0"), card("card1")]),
+        ram_total_gib: Some(61.47),
+        ram_available_gib: Some(44.0),
+        docker_read: true,
+        engine_limit_gib: Some(40.0),
+        other_services_gib: Some(others),
+    };
+    auto(&host, 8.0, 1.0, "local", T0).unwrap().gib
+}
+
+/// The live chat model's two shard sizes on MS02 (2026-12-07).
+const SHARDS: [u64; 2] = [24_719_106_144, 11_520_258_240];
+
+/// The decision the front makes for a model with the live chat model's header values, projector and
+/// load settings, over weight files of the given sizes (two sizes are written as a split model), and
+/// the estimate it was made on.
+fn live_shaped(sizes: &[u64], budget: f64) -> (Decision, f64) {
+    let d = fence_dir();
+    let dir = d.path().join("chat");
+    std::fs::create_dir(&dir).unwrap();
+    let header = [
+        ("block_count", 41),
+        ("context_length", 1_048_576),
+        ("embedding_length", 2048),
+        ("attention.head_count", 16),
+        ("attention.head_count_kv", 2),
+        ("attention.key_length", 256),
+        ("attention.value_length", 256),
+        ("full_attention_interval", 4),
+        ("expert_count", 256),
+        ("nextn_predict_layers", 1),
+    ];
+    let names: Vec<String> = match sizes.len() {
+        1 => vec!["chat.gguf".to_owned()],
+        n => (1..=n)
+            .map(|i| format!("chat-{i:05}-of-{n:05}.gguf"))
+            .collect(),
+    };
+    for (name, bytes) in names.iter().zip(sizes) {
+        sparse_gguf(&dir.join(name), "qwen4exp", &header, *bytes);
+    }
+    sparse_gguf(&dir.join("mmproj.gguf"), "clip", &[], 899_283_200);
+    let ini = d.path().join("models.ini");
+    std::fs::write(
+        &ini,
+        format!(
+            "[chat]\nmodel = /models/chat/{}\nmmproj = /models/chat/mmproj.gguf\n\
+             ctx-size = 131072\ncache-type-k = f16\ncache-type-v = f16\nbatch-size = 2048\n\
+             ubatch-size = 1024\ncache-ram = 0\n",
+            names[0]
+        ),
+    )
+    .unwrap();
+    let mut facts = FrontFacts::new(
+        sizing(&[
+            ("LLAMACPP_PRESET_PATH", ini.to_str().unwrap()),
+            ("LLAMACPP_MODELS_PATH", d.path().to_str().unwrap()),
+        ]),
+        budget,
+        None,
+        || Read2::Rejected,
+        T0,
+    );
+    let Profiled::Profile(p) = facts.profile("chat") else {
+        panic!()
+    };
+    let read = facts.read_model("chat").expect("the model files are read");
+    let total = facts
+        .estimate(&read, &p.effective(), "chat")
+        .unwrap()
+        .get("totalGib")
+        .as_num()
+        .unwrap();
+    (
+        over_budget(&mut facts, &mut LoadState::default(), "chat"),
+        total,
+    )
+}
+
+#[test]
+fn the_live_chat_model_is_admitted_on_ms02s_automatic_budget() {
+    // 30 GiB of GPU memory (2 x (16 - 1)) + 40 GiB of RAM (the engine's limit).
+    let budget = ms02_auto_gib(10.5);
+    assert_eq!(budget, 70.0);
+    // Other services using 13 GiB leave 40.47 GiB, still above the limit.
+    assert_eq!(ms02_auto_gib(13.0), 70.0);
+    // As the files are today (split: the estimate reads the first file's size), and with all the
+    // weights counted, which is the larger figure.
+    let (split, split_total) = live_shaped(&SHARDS, budget);
+    let (whole, whole_total) = live_shaped(&[SHARDS[0] + SHARDS[1]], budget);
+    println!("live-shaped estimate: split {split_total} GiB, all weights {whole_total} GiB");
+    assert_eq!(split, Decision::Proceed);
+    assert_eq!(whole, Decision::Proceed);
+    assert!(split_total <= whole_total);
+    // More than the two cards hold: a budget of GPU memory alone would refuse it.
+    assert!(whole_total > 36.5 && whole_total < 45.0, "{whole_total}");
+    assert_eq!(
+        code(&live_shaped(&[SHARDS[0] + SHARDS[1]], 30.0).0),
+        "inference_budget"
+    );
+}
+
+#[test]
+fn a_model_too_big_for_the_automatic_budget_is_refused_with_the_figures() {
+    let budget = ms02_auto_gib(10.5);
+    let (decision, total) = live_shaped(&[80_000_000_000], budget);
+    assert!(total > budget, "{total}");
+    assert_eq!(code(&decision), "inference_budget");
+    assert_eq!(refused(&decision).get("budgetGib").as_num(), Some(70.0));
+    let text = error(&decision);
+    println!("refusal: {text}");
+    assert!(
+        text.starts_with(&format!("chat needs about {total} GiB to load (weights "))
+            && text.contains("above the 70 GiB inference memory budget"),
+        "{text}"
+    );
+}
