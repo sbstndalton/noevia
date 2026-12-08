@@ -99,7 +99,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.rail.hint": "Wijzig de volgorde met de pijlen of door te slepen; zet een onderdeel uit om het te verbergen.",
   "settings.rail.list": "Onderdelen van de zijbalk",
   "settings.rail.recents": "Recent",
-  "settings.rail.hint.quick": "Nieuwe chat, Gepland, Dagelijkse samenvatting",
+  "settings.rail.hint.quick": "Nieuwe chat, Gepland",
   "settings.rail.hint.surfaces": "De pagina’s die je kunt openen",
   "settings.rail.hint.projects": "Nieuw project en vastgezette projecten",
   "settings.rail.hint.recents": "Alle chats en het actieve filter",

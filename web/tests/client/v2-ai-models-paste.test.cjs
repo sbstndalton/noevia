@@ -42,6 +42,7 @@ function fixture({ free = 412e9, delays = {}, jobs = [], queue = [], unregistere
     if (p === '/api/models/installed') return [];
     if (p === '/api/models/inference-budget') return { budgetGib: 24, auto: { gib: 24, vramGib: 16 } };
     if (p === '/api/engine/devices') return DEVICES;
+    if (p === '/api/models/hardware') return { supported: true, devices: [{ index: 0, vramTotalMib: 16 * 1024 }], ram: { usableForModelsMib: 8 * 1024 } };
     if (p === '/api/model-manager/search') return { results: [{ id: 'synthetic/Paste-GGUF', downloads: 9, options: [{ path: 'Paste-Q4_K_M.gguf', bytes: 5e9, quant: 'Q4_K_M', fits: true }], downloaded: [] }] };
     if (p === '/api/model-manager/search/repo') {
       const repo = new URL(`http://x${rel}`).searchParams.get('repo');
@@ -117,7 +118,7 @@ test('a file of a pasted repository downloads only through the approve dialog, w
     assert.equal(posts(d, /\/downloads$/).length, 0, 'nothing before the OK');
     await d.click(d.q('[data-approve-confirm]'));
     await d.waitFor(() => d.q('[data-download-result]'), { what: 'queued notice' });
-    assert.deepEqual(posts(d, /\/downloads$/).map((r) => r.body), [{ repo: 'synthetic/Paste-GGUF', path: 'Paste-Q8_0.gguf', target: '' }]);
+    assert.deepEqual(posts(d, /\/downloads$/).map((r) => r.body), [{ repo: 'synthetic/Paste-GGUF', path: 'Paste-Q8_0.gguf', placement: 'single-gpu', target: '' }]);
   });
 });
 
@@ -138,7 +139,7 @@ test('a pasted direct file link opens the approve dialog with its host; Download
     await d.waitFor(() => d.q('[data-approve-confirm]'), { what: 'the dialog again' });
     await d.click(d.q('[data-approve-confirm]'));
     await d.waitFor(() => d.q('[data-download-result]'), { what: 'queued notice' });
-    assert.deepEqual(posts(d, /\/downloads$/).map((r) => r.body), [{ url: 'https://files.example.net/models/tiny-Q4_0.gguf', filename: 'tiny-Q4_0.gguf', target: '' }]);
+    assert.deepEqual(posts(d, /\/downloads$/).map((r) => r.body), [{ url: 'https://files.example.net/models/tiny-Q4_0.gguf', filename: 'tiny-Q4_0.gguf', placement: 'single-gpu', target: '' }]);
     assert.equal(d.q('[data-hub-search]').value, '', 'the field is cleared for the next one');
   });
 });

@@ -99,7 +99,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.rail.hint": "Réorganisez avec les flèches ou en faisant glisser ; désactivez une section pour la masquer.",
   "settings.rail.list": "Sections de la barre latérale",
   "settings.rail.recents": "Récents",
-  "settings.rail.hint.quick": "Nouvelle discussion, Planifiées, Résumé du jour",
+  "settings.rail.hint.quick": "Nouvelle discussion, Planifiées",
   "settings.rail.hint.surfaces": "Les pages que vous pouvez ouvrir",
   "settings.rail.hint.projects": "Nouveau projet et projets épinglés",
   "settings.rail.hint.recents": "Toutes les discussions et le filtre actif",

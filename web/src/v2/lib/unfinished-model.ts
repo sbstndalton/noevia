@@ -49,9 +49,9 @@ export function surfaceVisible(surface: SurfaceId, f: NavFacts): boolean {
   }
 }
 
-const SURFACE_NAMES: [SurfaceId, string][] = [['chat', 'Chat'], ['agents', 'Agents'], ['projects', 'Projects'], ['diary', 'Diary'], ['spaces', 'Spaces'], ['assistants', 'Assistants'], ['ai', 'AI'], ['engine', 'Engine']];
+const SURFACE_NAMES: [SurfaceId, string][] = [['chat', 'Chat'], ['agents', 'Agents'], ['projects', 'Projects'], ['diary', 'Diary'], ['assistants', 'Assistants'], ['ai', 'AI'], ['engine', 'Engine']];
 
-/** The surfaces this person can open, in rail order, as one line ("Chat, Projects, Diary, Engine"): what Settings > Layout lists under Surfaces. */
+/** The surfaces this person's navigation offers, in rail order (Spaces is reached by link only), as one line ("Chat, Projects, Diary, Engine"): what Settings > Layout lists under Surfaces. */
 export function surfaceListHint(f: NavFacts, nameOf: (id: SurfaceId) => string = (id) => SURFACE_NAMES.find(([s]) => s === id)?.[1] ?? id): string {
   return SURFACE_NAMES.filter(([id]) => surfaceVisible(id, f)).map(([id]) => nameOf(id)).join(', ');
 }
@@ -61,11 +61,10 @@ export function resolveSurface(surface: SurfaceId, f: NavFacts): SurfaceId {
   return surfaceVisible(surface, f) ? surface : 'chat';
 }
 
-export type QuickActionId = 'new' | 'scheduled' | 'brief';
+export type QuickActionId = 'new' | 'scheduled';
 
-/** The rail's quick actions: New chat always; the brief only with a backend; Scheduled has no backend at all yet. */
-export function quickActionVisible(id: QuickActionId, f: Pick<NavFacts, 'unfinished' | 'agentsAvailable'>): boolean {
+/** The rail's quick actions: New chat always; Scheduled has no backend at all yet. */
+export function quickActionVisible(id: QuickActionId, f: Pick<NavFacts, 'unfinished'>): boolean {
   if (id === 'new') return true;
-  if (id === 'brief') return f.unfinished || f.agentsAvailable;
   return f.unfinished;
 }

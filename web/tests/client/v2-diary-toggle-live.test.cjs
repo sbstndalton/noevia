@@ -44,7 +44,7 @@ const toAccount = async (d) => {
   const btn = await d.waitFor(() => d.qa('[role="dialog"] button').find((b) => b.textContent.trim() === 'Account') || d.q('[role="dialog"] select'), { what: 'the Account page link' });
   if (btn.tagName === 'SELECT') { await d.act(async () => { Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(btn, 'Account'); btn.dispatchEvent(new d.w.Event('change', { bubbles: true })); }); } else await d.click(btn);
 };
-const openSettings = async (d) => { await d.click(d.qa('button').find((b) => b.getAttribute('aria-label') === 'Settings')); await toAccount(d); await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' }); };
+const openSettings = async (d) => { await d.click(d.qa('button').find((b) => b.getAttribute('aria-label') === 'Settings' || b.textContent.trim() === 'Settings')); await toAccount(d); await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' }); };
 const closeSettings = async (d) => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.settle(150); };
 const flip = async (d) => { await d.click(d.q('[role="switch"][aria-label="Diary"]')); await d.settle(200); };
 const profileReads = (d) => d.requests.filter((r) => r.url === '/api/profile' && r.method === 'GET').length;

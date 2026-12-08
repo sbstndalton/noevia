@@ -98,7 +98,7 @@ export const EN_GB_SETTINGS = {
   "settings.rail.hint": "Reorder with the arrows or by dragging; switch a section off to hide it.",
   "settings.rail.list": "Rail sections",
   "settings.rail.recents": "Recents",
-  "settings.rail.hint.quick": "New chat, Scheduled, Daily brief",
+  "settings.rail.hint.quick": "New chat, Scheduled",
   "settings.rail.hint.surfaces": "The pages you can open",
   "settings.rail.hint.projects": "New project and pinned projects",
   "settings.rail.hint.recents": "All chats and the active filter",

@@ -1,5 +1,5 @@
 'use strict';
-// Parity group "Spaces" (docs/qa/v2-parity-matrix-2026-11-29.md H1): the rail entry exists only where the server has the routes (a 404 sends nothing more),
+// Parity group "Spaces" (docs/qa/v2-parity-matrix-2026-11-29.md H1): the page opens by link only (the sidebar offers no entry; owner, 2026-12-08), only where the server has the routes (a 404 sends nothing more),
 // the library (create, rename, delete with the consequence said), a Space's pages (search, new page), and the page editor (autosave, a refused write that is
 // never overwritten silently, a failed save that keeps the text, delete). Rendered in jsdom through Vite's SSR pipeline against a small in-memory server
 // (tests/client/v2-spaces-world.cjs). jsdom is not a real browser: layout and real focus are checked in real Chrome (scratch-v2-qa/sonnet-g11).
@@ -18,8 +18,10 @@ const railNames = (d) => d.qa('section[aria-label="Surfaces"] button').map((b) =
 const opts = (world, over = {}) => ({ role: 'admin', hash: '#/spaces', handler: world.handler, ...over });
 const labelled = (d, label) => d.q(`[aria-label="${label}"]`);
 const spaceCalls = (world) => world.calls.filter((c) => c.url.startsWith('/api/spaces'));
+// No sidebar entry leads here: arrive as a bookmark or a typed address would.
+const openByLink = async (d) => { await d.act(async () => { d.w.location.hash = '#/spaces'; }); await d.settle(200); };
 
-test('the Spaces entry exists only where the server has the routes; a server without them is asked once and then left alone', async () => {
+test('Spaces opens only where the server has the routes; a server without them is asked once and then left alone', async () => {
   // Absent: 404, a failing server, and a 200 that is not the list (a host that answers every path with the app page).
   for (const [name, mutate] of [['404', (w) => { w.spacesOn = false; w.assistantsOn = false; }], ['500', (w) => { w.handler = (rel, m, b) => (rel === '/api/workspace' ? w.workspace : rel.startsWith('/api/spaces') || rel.startsWith('/api/specialists') ? new Response('boom', { status: 500 }) : undefined); }], ['not a list', (w) => { const h = w.handler; w.handler = (rel, m, b) => (rel === '/api/spaces' || rel === '/api/specialists' ? { hello: 'page' } : h(rel, m, b)); }]]) {
     const world = makeWorld();
@@ -35,16 +37,16 @@ test('the Spaces entry exists only where the server has the routes; a server wit
   }
 });
 
-test('where the routes exist the rail offers Spaces and Assistants (for a member too), outside the unfinished switch, and nothing is read until Spaces opens', async () => {
+test('where the routes exist the rail offers Assistants but not Spaces, a link opens Spaces for a member too, and nothing is read until then', async () => {
   const world = makeWorld();
   await withDom(server, opts(world, { role: 'member', hash: '#/chat' }), async (d) => {
     await mountShell(d);
-    assert.ok(railNames(d).includes('Spaces') && railNames(d).includes('Assistants'), 'both entries, with the unfinished switch off');
+    assert.ok(railNames(d).includes('Assistants'), 'Assistants, with the unfinished switch off');
+    assert.ok(!railNames(d).includes('Spaces'), 'no Spaces entry');
     assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/spaces') && r.url !== '/api/spaces'), [], 'no Space or page was read yet');
     assert.equal(d.requests.filter((r) => r.url === '/api/spaces').length, 1, 'the probe is the only Spaces request');
     assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin')), [], 'a member uses it as a member');
-    await d.click(d.byText('section[aria-label="Surfaces"] button', 'Spaces'));
-    await d.settle(200);
+    await openByLink(d);
     assert.equal(d.w.location.hash, '#/spaces');
     assert.match(d.text(), /Folders of pages that you and your assistants can write in/);
     assert.match(d.text(), /Notes/);
@@ -146,8 +148,7 @@ test('a failed Spaces read leaves the app usable and offers Try again', async ()
     await mountShell(d);
     // The probe is the list route itself, so a server that fails it is "absent" (tested above); here the later read fails after the probe succeeded.
     world.failList = 'spaces';
-    await d.click(d.byText('section[aria-label="Surfaces"] button', 'Spaces'));
-    await d.settle(150);
+    await openByLink(d);
     assert.match(d.q('main [role=alert]').textContent, /Spaces could not be loaded/);
     assert.doesNotMatch(d.text(), /boom|\/api\/|500/);
     assert.ok(railNames(d).includes('Projects') || railNames(d).includes('Models'), 'the rail is still there');
@@ -377,52 +378,19 @@ test('source rules: the new Spaces and Assistants files hold no route, no server
   assert.deepEqual([...classic].filter((m) => !allowed.includes(m)), [], 'only the listed classic modules are imported');
 });
 
-test('web#297 R4-5: rail search also finds a Space by its name, from the Space list it already reads, and choosing it opens the Space', async () => {
+test('the rail search offers no Spaces: no place, no Space names, no pages, and it reads nothing from them', async () => {
   const world = makeWorld();
   await withDom(server, opts(world, { hash: '#/chat' }), async (d) => {
     await mountShell(d);
-    await d.click(d.q('button[aria-label="Search chats"]'));
-    await d.settle(50);
-    await d.setValue(d.q('input[aria-label^="Search chats by title"]'), 'recip');
-    await d.settle(700);
-    const group = d.q('[role=group][aria-label="Spaces"]');
-    assert.ok(group, 'a group of matching Spaces appears');
-    assert.deepEqual([...group.querySelectorAll('button')].map((b) => b.textContent.trim()), ['Recipes']);
-    assert.equal(world.calls.filter((c) => c.method === 'GET' && c.url === '/api/spaces').length - 1, 1, 'no extra list read for the names');
-    await d.click(d.byText('[role=group][aria-label="Spaces"] button', 'Recipes'));
-    assert.equal(d.w.location.hash, '#/spaces/sp2', 'choosing a Space opens it');
-  });
-});
-
-test('rail search (C22) also finds pages in Spaces: one Space-list read per open search, a few page reads per pause, and nothing at all where there are no Spaces', async () => {
-  const world = makeWorld();
-  await withDom(server, opts(world, { hash: '#/chat' }), async (d) => {
-    await mountShell(d);
-    const readsBefore = world.calls.length;
     await d.click(d.q('button[aria-label="Search chats"]'));
     await d.settle(50);
     const box = d.q('input[aria-label^="Search chats by title"]');
-    assert.ok(box, 'the search field opens');
-    assert.equal(world.calls.length, readsBefore, 'opening the search reads nothing from Spaces');
-    for (const t of ['we', 'wee', 'week']) await d.setValue(box, t);
-    await d.settle(700);
-    const group = d.q('[role=group][aria-label="Pages in your Spaces"]');
-    assert.ok(group, 'a group of matching pages appears');
-    assert.match(group.textContent, /Weekly sync/);
-    assert.match(group.textContent, /Notes/, 'with the Space it is in');
-    const listReads = world.calls.filter((c) => c.method === 'GET' && c.url === '/api/spaces').length - 1; // minus the probe
-    assert.equal(listReads, 1, 'one Space-list read');
-    assert.equal(world.calls.filter((c) => c.url.includes('/pages?') && c.url.includes('q=')).length, 2, 'one request per Space (two Spaces) for the final text only: typing three letters did not send three rounds');
-    await d.click(d.byText('[role=group][aria-label="Pages in your Spaces"] button', 'Weekly sync'));
-    assert.equal(d.w.location.hash, '#/spaces/sp1/pg1', 'choosing a page opens it');
-  });
-  const none = makeWorld({ spaces: false });
-  await withDom(server, opts(none, { hash: '#/chat' }), async (d) => {
-    await mountShell(d);
-    await d.click(d.q('button[aria-label="Search chats"]'));
-    await d.setValue(d.q('input[aria-label^="Search chats by title"]'), 'weekly');
-    await d.settle(700);
-    assert.equal(d.q('[aria-label="Pages in your Spaces"]'), null);
-    assert.deepEqual(none.calls.map((c) => c.url), ['/api/spaces', '/api/specialists'], 'only the two probes, even while searching');
+    for (const text of ['spaces', 'recip', 'week']) {
+      await d.setValue(box, text);
+      await d.settle(700);
+      assert.equal(d.q('[role=group][aria-label="Spaces"]'), null, `${text}: no Spaces group`);
+      assert.deepEqual(d.qa('section[aria-label="All chats"] [role=group] button').map((b) => b.textContent.trim()).filter((n) => /Spaces|Recipes|Weekly sync/.test(n)), [], `${text}: no Space or page result`);
+    }
+    assert.deepEqual(world.calls.filter((c) => c.url.startsWith('/api/spaces')).map((c) => c.url), ['/api/spaces'], 'only the probe');
   });
 });

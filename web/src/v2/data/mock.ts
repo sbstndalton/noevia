@@ -116,59 +116,6 @@ export const VAULT_DIFF = {
 };
 
 
-export const ENGINE_MODELS = [
-  { id: 'chat-27b', name: 'Chat 27B', quant: 'Q8_0', size: '28.7 GB', ctx: '262K', roles: ['chat'], status: 'loaded' as const },
-  { id: 'fast-9b', name: 'Fast 9B', quant: 'Q8_0', size: '9.1 GB', ctx: '128K', roles: ['chat', 'decision'], status: 'ready' as const },
-  { id: 'flint', name: 'Flint', quant: 'Q6_K', size: '4.2 GB', ctx: '128K', roles: ['chat'], status: 'ready' as const },
-  { id: 'embed', name: 'Embedding small', quant: 'F16', size: '0.6 GB', ctx: '8K', roles: ['embedding'], status: 'ready' as const },
-];
-
-export const DOWNLOADS = [
-  { id: 'd1', name: 'owner/chat-27B-GGUF · Q6_K', progress: 62, fit: 'Fits GPU0+GPU1' },
-  { id: 'd2', name: 'Flint-2 · Q8_0', progress: 8, fit: 'Fits GPU0' },
-];
-
-export const SEARCH_RESULTS = [
-  { id: 's1', name: 'owner/fast-9B-GGUF · Q8_0', size: '9.1 GB', fit: 'Fits GPU0' },
-  { id: 's2', name: 'owner/chat-27B-GGUF · Q8_0', size: '28.7 GB', fit: 'Fits GPU0+GPU1' },
-  { id: 's3', name: 'owner/large-122B-GGUF · Q4_K_M', size: '71 GB', fit: 'Spills to RAM' },
-];
-
-export const AUTOTUNE_STEPS = [
-  { id: 't1', label: 'Read GGUF header and hardware baseline', state: 'done' as const },
-  { id: 't2', label: 'Plan placements (1× vs 2× B50, KV on GPU then RAM)', state: 'done' as const },
-  { id: 't3', label: 'Benchmark top 3 candidates at a 48K prompt', state: 'running' as const },
-  { id: 't4', label: 'Quality gate (perplexity, smoke tests)', state: 'pending' as const },
-  { id: 't5', label: 'Seal winner into router presets', state: 'pending' as const },
-];
-
-export const MACHINES = [
-  {
-    id: 'ms02', name: 'MS02', detail: '2× Intel Arc Pro B50 · 64 GB RAM',
-    gpus: [
-      { id: 'GPU0', used: 13.1, total: 16 },
-      { id: 'GPU1', used: 11.4, total: 16 },
-    ],
-    parts: { chat: 'Chat 27B', embedding: 'Embedding small', reranker: 'none', decision: 'System one' },
-  },
-];
-
-// 7 rows (days) × 20 weeks of request counts for the usage heatmap.
-export const USAGE_GRID: number[][] = Array.from({ length: 7 }, (_, d) =>
-  Array.from({ length: 20 }, (_, w) => ((d * 7 + w * 13) % 11) % 5),
-);
-
-export const USAGE_STATS = [
-  { label: 'Messages', value: '4,812' },
-  { label: 'Tokens out', value: '6.1 M' },
-  { label: 'Active days', value: '93' },
-  { label: 'Longest streak', value: '21 days' },
-  { label: 'Agent runs', value: '318' },
-  { label: 'Avg tok/s', value: '41.2' },
-  { label: 'Top model', value: 'Chat 27B' },
-  { label: 'Local share', value: '88%' },
-];
-
 // ── Agents hub (2026-11-28): the always-on proactive agent's feed, tasks, outputs and access. ──
 
 /** Life/work areas the always-on agent files its updates under. `all` is the Everything pill. */

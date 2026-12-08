@@ -322,7 +322,7 @@ test('the shell and the chat home are written in the account language, the langu
       // Shell: the rail, the account menu button, search.
       assert.ok(d.byText('button', 'Neuer Chat'), 'rail: Neuer Chat');
       assert.ok(d.byText('button', 'Projekte'), 'rail: Projekte');
-      assert.ok(d.q('[aria-label="Einstellungen"]'), 'rail: the Settings button');
+      assert.ok(d.byText('button', 'Einstellungen'), 'rail: the Settings button');
       assert.ok(d.q('[aria-label="Chats durchsuchen"]'), 'rail: search');
       assert.ok(d.byText('*', 'Noch keine Chats'), 'the empty list says so in German');
       // Chat home: the composer.
@@ -546,8 +546,7 @@ const CONVERTED = [
   // These two files are reached by the always-loaded availability probe, so they do not register the `agents` words themselves (that would put them in the first-paint chunk): the Agents surface does.
   { file: 'surfaces/AgentHarnesses.tsx' },
   { file: 'data/agents-parse.ts', registeredBy: 'surfaces/Agents.tsx' }, { file: 'data/agents-api.ts', registeredBy: 'surfaces/Agents.tsx' },
-  // The Engine sample tabs (downloads, auto-tune, usage with sample numbers) are the same kind of preview.
-  { file: 'surfaces/Engine.tsx', allow: ["Search Hugging Face or paste a GGUF link", "Search Hugging Face", "Start auto-tune", "Start an auto-tune run?", "Host MS02, both B50 GPUs. About 25 minutes. Chat on local models is paused while it runs.", "Start run", "Revert to last config", "Preview only: no run was started. Phase 2 wires this to the auto-tune script.", "Activity · last 20 weeks", "Usage over the last 20 weeks"] },
+  { file: 'surfaces/Engine.tsx' },
   { file: 'surfaces/EngineAdmin.tsx' }, { file: 'surfaces/EngineLive.tsx' }, { file: 'surfaces/EngineDevices.tsx' }, { file: 'surfaces/LayerStrip.tsx' }, { file: 'data/poll.ts' }, { file: 'data/engine-api.ts' }, { file: 'data/engine-admin.ts' },
   // Models & connections (2026-12-01): Get a model (the paste field) and Connections (cloud accounts, services, machines).
   { file: 'surfaces/EngineGet.tsx' }, { file: 'surfaces/EngineConnections.tsx' },

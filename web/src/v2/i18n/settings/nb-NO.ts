@@ -99,7 +99,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.rail.hint": "Endre rekkefølgen med pilene eller ved å dra; slå av en del for å skjule den.",
   "settings.rail.list": "Deler av sidefeltet",
   "settings.rail.recents": "Nylige",
-  "settings.rail.hint.quick": "Ny chat, Planlagt, Dagens oppsummering",
+  "settings.rail.hint.quick": "Ny chat, Planlagt",
   "settings.rail.hint.surfaces": "Sidene du kan åpne",
   "settings.rail.hint.projects": "Nytt prosjekt og festede prosjekter",
   "settings.rail.hint.recents": "Alle chatter og det aktive filteret",

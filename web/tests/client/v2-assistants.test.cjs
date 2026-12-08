@@ -17,11 +17,10 @@ const cwCalls = (world) => world.calls.filter((c) => c.url.startsWith('/api/spec
 const dialogButton = (d, text) => d.byText('[role=dialog] button', text);
 const toggle = (d, label) => d.q(`[role=dialog] [role=switch][aria-label="${label}"]`);
 
-test('Assistants has its own gate: with only Spaces on, the Spaces entry shows and Assistants does not, and Assistants is never read', async () => {
+test('Assistants has its own gate: with only Spaces on, Assistants does not show and Assistants is never read', async () => {
   const world = makeWorld({ assistants: false });
   await withDom(server, opts(world, { hash: '#/assistants/cw1' }), async (d) => {
     await mountShell(d);
-    assert.ok(railNames(d).includes('Spaces'));
     assert.ok(!railNames(d).includes('Assistants'));
     assert.equal(d.w.location.hash, '#/chat');
     assert.match(d.text(), /Assistants are not available on this Noevia/);

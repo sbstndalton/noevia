@@ -145,7 +145,7 @@ async function runViewport(browser, opts) {
     await shot(p, `r4-2-unarchived-${tag}`);
   }
 
-  // ── R4-5: the rail search finds a Space by its name ──
+  // ── R4-5: Spaces left the sidebar (owner, 2026-12-08): no search results for it, and a direct link still opens ──
   {
     // The phone's chat sheet has no search button; Ctrl+K (the shell's shortcut) opens the sheet with its search field, as on a hardware keyboard.
     if (phone) await p.keyboard.press('Control+k');
@@ -153,13 +153,13 @@ async function runViewport(browser, opts) {
     const box = p.locator('input[aria-label^="Search chats by title"]').first();
     await box.waitFor({ state: 'visible', timeout: 10000 });
     await box.fill('meeting');
-    const group = p.locator('[role=group][aria-label="Spaces"]');
-    await group.waitFor({ state: 'visible', timeout: 10000 });
-    check((await group.innerText()).includes('Meeting notes'), `${tag}: R4-5 a Space found by name`);
-    await shot(p, `r4-5-search-spaces-${tag}`);
-    await tap(group.getByRole('button', { name: 'Meeting notes' }));
-    await p.waitForFunction(() => window.location.hash === '#/spaces/sp-notes', null, { timeout: 10000 });
-    pass(`${tag}: R4-5 choosing it opens the Space`);
+    await p.waitForTimeout(900);
+    check(await p.locator('[role=group][aria-label="Spaces"]').count() === 0, `${tag}: R4-5 the rail search offers no Spaces`);
+    await box.press('Escape');
+    if (phone) await p.keyboard.press('Escape');
+    await p.evaluate(() => { window.location.hash = '#/spaces/sp-notes'; });
+    await p.waitForTimeout(600);
+    check(await p.evaluate(() => window.location.hash) === '#/spaces/sp-notes', `${tag}: R4-5 a direct Space link still opens`);
   }
 
   // ── R5-1, R5-3, R5-2: a reply with the thinking-budget notice and web sources; Regenerate shows "Answer 2 of 2" ──

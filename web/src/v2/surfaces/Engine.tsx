@@ -1,17 +1,15 @@
 import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { plainError } from '../lib/errors';
-import { CheckCircle2, ChevronDown, ChevronRight, Circle, Download, Loader2, Pause, TriangleAlert, X } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, Circle, Loader2, TriangleAlert, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { go, useSubroute } from '../shell/routes';
 import { Card, CardHeader, CardTitle } from '../components/ui/card';
-import { Input } from '../components/ui/input';
 import { Progress } from '../components/ui/progress';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { StatusDot } from '../components/StatusDot';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
@@ -25,7 +23,6 @@ import type { AutoRoles } from '../../shared/api';
 import { isResident, isSleeping } from '../../shared/model-residency';
 import { drafterTargetOf, helperKindOf, isChatKindRow, isChatModelRow } from '../../shared/model-kind';
 import { engineHostName, machineDisplayName, machineTitleTipKey, mergeDuplicateMachines, servicesOnMachine } from '../lib/machines-view';
-import { useShowUnfinished } from '../lib/unfinished';
 import { t, useT } from '../i18n';
 import { formatDay, formatFixed, formatSizeGB } from '../i18n/format';
 import '../i18n/engine';
@@ -37,14 +34,12 @@ import { Connections } from './EngineConnections';
 import { SessionContext } from '../data/session';
 import { cancelDownloadJob, fetchAutotuneStatus, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob, type TuneStatus } from '../data/engine-api';
 import { isModelFile, sectionFor } from '../data/hf-paste';
+import { fetchTuneQueue, startQueuedTune } from '../data/model-catalog';
 import { compactCount, usageGrid } from '../data/usage-grid';
 import { useEngineStatsState } from '../data/engine-status';
 import { usePolled } from '../data/poll';
 import { useFeature } from '../data/features';
 import { Later, lazyNamed } from '../shell/lazy';
-import {
-  AUTOTUNE_STEPS, DOWNLOADS, ENGINE_MODELS, MACHINES, SEARCH_RESULTS, USAGE_GRID, USAGE_STATS,
-} from '../data/mock';
 
 /** The Live section is its own chunk (fetched the first time it is opened, and never while the `engineView` switch is off). */
 const EngineLive = lazyNamed(() => import('./EngineLive'), 'EngineLive');
@@ -303,170 +298,9 @@ export function Models({ models, error, roles, admin, onChanged, onNotice }: { m
   );
 }
 
-function SampleDownloads() {
-  return (
-    <div className="flex flex-col gap-6">
-      <Input placeholder="Search Hugging Face or paste a GGUF link" aria-label="Search Hugging Face" />
-      <div className="flex flex-col">
-        {SEARCH_RESULTS.map((r) => (
-          <div key={r.id} className="flex items-center gap-3 border-b border-border py-2 last:border-b-0">
-            <span className="flex-1 truncate text-sm">{r.name}</span>
-            <span className="text-xs text-fg-subtle">{r.size}</span>
-            <Badge variant={r.fit.startsWith('Spills') ? 'warning' : 'success'}>{r.fit}</Badge>
-            <Button size="icon-sm" variant="ghost" aria-label={`Download ${r.name}`} disabled title="Sample: downloads are not wired yet"><Download /></Button>
-          </div>
-        ))}
-      </div>
-      <div className="flex flex-col gap-3">
-        <h2 className="text-sm font-medium">Active</h2>
-        {DOWNLOADS.map((d) => (
-          <div key={d.id} className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-2 text-sm">
-              <span className="flex-1 truncate">{d.name}</span>
-              <span className="text-xs text-fg-subtle">{d.progress}%</span>
-              <Button size="icon-sm" variant="ghost" aria-label="Pause" disabled title="Sample: downloads are not wired yet"><Pause /></Button>
-              <Button size="icon-sm" variant="ghost" aria-label="Cancel" disabled title="Sample: downloads are not wired yet"><X /></Button>
-            </div>
-            <Progress value={d.progress} aria-label={`${d.name} progress`} />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-const AUTOTUNE_CANDIDATES = [
-  { id: 'c1', name: 'Cand 1 · split 52/48', prompt: '48K', pp: '612 t/s', tg: '41.2 t/s', status: 'done' as const },
-  { id: 'c2', name: 'Cand 2 · split 50/50', prompt: '48K', pp: '590 t/s', tg: '43.0 t/s', status: 'leader' as const },
-  { id: 'c3', name: 'Cand 3 · KV RAM spill', prompt: '48K', pp: '—', tg: 'running…', status: 'running' as const },
-];
-
-function SampleAutoTune() {
-  const [requested, setRequested] = useState(false);
-  return (
-    <div className="flex flex-col gap-6">
-      <div className="grid gap-3 md:grid-cols-3">
-        {AUTOTUNE_CANDIDATES.map((c) => (
-          <Card key={c.id} className={cn(c.status === 'leader' && 'ring-2 ring-brand')}>
-            <CardHeader>
-              <CardTitle className="text-xs font-medium">{c.name}</CardTitle>
-              {c.status === 'leader' ? <Badge variant="success">Leader</Badge>
-                : c.status === 'running' ? <Badge variant="outline">Running</Badge>
-                : null}
-            </CardHeader>
-            <div className="flex items-baseline justify-between gap-2 font-mono text-xs tabular-nums">
-              <span className="text-fg-subtle">pp {c.pp}</span>
-              <span className="text-sm font-medium text-fg">{c.tg}</span>
-            </div>
-          </Card>
-        ))}
-      </div>
-      <div className="flex flex-col gap-2">
-        {AUTOTUNE_STEPS.map((s) => (
-          <div key={s.id} className="flex items-center gap-2 text-sm">
-            {s.state === 'done' ? <CheckCircle2 className="size-4 shrink-0 text-success" />
-              : s.state === 'running' ? <Loader2 className="size-4 shrink-0 animate-spin text-brand" />
-              : <Circle className="size-4 shrink-0 text-fg-subtle" />}
-            <span className={cn(s.state === 'pending' && 'text-fg-muted')}>{s.label}</span>
-          </div>
-        ))}
-      </div>
-      <pre className="h-32 overflow-y-auto rounded-md bg-surface p-3 font-mono text-xs text-fg-muted">
-{`[ae-plan] Chat 27B Q8_0 · 2× B50 split 52/48
-[bench] cand 1  prompt 49152  pp 612 t/s  tg 41.2 t/s
-[bench] cand 2  prompt 49152  pp 590 t/s  tg 43.0 t/s
-[bench] cand 3  running…`}
-      </pre>
-      <div className="flex flex-wrap gap-2">
-        <AlertDialog>
-          <AlertDialogTrigger asChild><Button>Start auto-tune</Button></AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Start an auto-tune run?</AlertDialogTitle>
-              <AlertDialogDescription>
-                Host MS02, both B50 GPUs. About 25 minutes. Chat on local models is paused while it runs.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={() => setRequested(true)}>Start run</AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-        <Button variant="ghost" disabled title="Sample: no previous config is stored yet">Revert to last config</Button>
-      </div>
-      {requested && <p className="text-sm text-fg-muted">Preview only: no run was started. Phase 2 wires this to the auto-tune script.</p>}
-    </div>
-  );
-}
-
-function SampleMachines() {
-  return (
-    <div className="grid gap-3 md:grid-cols-2">
-      {MACHINES.map((m) => (
-        <Card key={m.id}>
-          <CardHeader><CardTitle>{m.name}</CardTitle><StatusDot state="running" /></CardHeader>
-          <span className="text-xs text-fg-subtle">{m.detail}</span>
-          {m.gpus.map((g) => (
-            <div key={g.id} className="flex flex-col gap-1">
-              <span className="flex justify-between text-xs text-fg-muted"><span>{g.id}</span><span>{g.used} / {g.total} GB</span></span>
-              <Progress value={(g.used / g.total) * 100} aria-label={`${g.id} memory`} />
-            </div>
-          ))}
-          <div className="flex flex-col gap-1 pt-2">
-            {Object.entries(m.parts).map(([part, model]) => (
-              <div key={part} className="flex items-center justify-between text-sm">
-                <span className="text-fg-muted">{part}</span>
-                <Select defaultValue={model}>
-                  <SelectTrigger aria-label={`${part} model`}><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {['none', ...ENGINE_MODELS.map((e) => e.name)].map((n) => <SelectItem key={n} value={n}>{n}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-            ))}
-          </div>
-        </Card>
-      ))}
-    </div>
-  );
-}
-
 const HEAT = ['bg-selected', 'bg-brand/25', 'bg-brand/50', 'bg-brand/75', 'bg-brand'];
 
-/* ── The real tabs (normal view): the server's own numbers, an honest empty state when there is nothing. ── */
-
-function SampleUsage() {
-  return (
-    <Card>
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        {USAGE_STATS.map((s) => (
-          <div key={s.label}>
-            <div className="text-xs text-fg-subtle">{s.label}</div>
-            <div className="text-lg font-heading tabular-nums">{s.value}</div>
-          </div>
-        ))}
-      </div>
-      <div className="flex flex-col gap-2 border-t border-border pt-4">
-        <div className="flex items-center justify-between gap-2 text-xs text-fg-subtle">
-          <span>Activity · last 20 weeks</span>
-          <span className="flex items-center gap-1">
-            <span>Less</span>
-            {HEAT.map((cls, i) => <span key={i} aria-hidden className={cn('size-2.5 rounded-sm', cls)} />)}
-            <span>More</span>
-          </span>
-        </div>
-        <div className="flex gap-1 overflow-x-auto" role="img" aria-label="Usage over the last 20 weeks">
-          {USAGE_GRID[0].map((_, w) => (
-            <div key={w} className="flex flex-col gap-1">
-              {USAGE_GRID.map((row, d) => <span key={d} className={cn('size-3 rounded-sm', HEAT[row[w]])} />)}
-            </div>
-          ))}
-        </div>
-      </div>
-    </Card>
-  );
-}
+/* ── The tabs: the server's own numbers, an honest empty state when there is nothing. ── */
 
 const jobStatus = (status: string): string => (status === 'queued' ? t('engine.job.queued') : status === 'done' ? t('engine.job.done') : status === 'canceled' || status === 'cancelled' ? t('engine.job.cancelled') : status);
 
@@ -554,9 +388,12 @@ function RealDownloads({ onFinished, refreshKey = 0 }: { onFinished?: () => void
 
 function RealAutoTune({ model }: { model: string }) {
   const t = useT();
-  const { data, error } = usePolled<TuneStatus>(() => fetchAutotuneStatus(model), 3000, (v) => v.job?.status === 'running');
-  if (error && !data) return <p role="alert" className="rounded-lg px-3 py-4 text-sm text-fg-muted bg-surface">{error}</p>;
-  if (!data) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.tune.reading')}</p>;
+  // `{ status: null }`: the server has no auto-tune route (404).
+  const { data: answer, error } = usePolled<{ status: TuneStatus | null }>(async () => ({ status: await fetchAutotuneStatus(model) }), 3000, (v) => v.status?.job?.status === 'running');
+  if (error && !answer) return <p role="alert" className="rounded-lg px-3 py-4 text-sm text-fg-muted bg-surface">{error}</p>;
+  if (!answer) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.tune.reading')}</p>;
+  const data = answer.status;
+  if (!data) return <p data-tune-unavailable className="px-1 py-4 text-sm text-fg-subtle">{t('engine.tune.notAvailable')}</p>;
   const { history } = data;
   // A tune for another model is not this model's: the same ownership rule the classic Models page uses.
   const job = data.job && (!model || data.job.models.some((m) => m.model === model || m.base === model) || (data.job.models.length === 0 && data.job.model === model)) ? data.job : null;
@@ -594,6 +431,48 @@ function RealAutoTune({ model }: { model: string }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** The auto-tunes waiting for the owner's OK. A server without the queue route (404) says so; nothing here starts a run by itself. */
+function TuneQueue() {
+  const t = useT();
+  const { data, error, reload } = usePolled(async () => ({ items: await fetchTuneQueue() }), 5000, (v) => !!v.items?.some((q) => q.state === 'running'));
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failure, setFailure] = useState('');
+  const start = (id: string) => {
+    if (busy) return;
+    setBusy(id); setFailure('');
+    startQueuedTune(id).then(reload).catch((e: unknown) => setFailure(plainError(e, t('ai.tune.startFailed')))).finally(() => setBusy(null));
+  };
+  const items = data?.items ?? null;
+  return (
+    <section data-tune-queue aria-labelledby="v2-tune-queue" className="flex flex-col gap-2">
+      <h2 id="v2-tune-queue" className="text-sm font-medium text-fg">{t('engine.tune.queueTitle')}</h2>
+      {error && !data ? <p role="alert" className="text-sm text-fg-muted">{t('engine.tune.queueFailed')}</p>
+        : !data ? <p className="text-sm text-fg-subtle">{t('engine.tune.reading')}</p>
+          : items === null ? <p data-tune-queue-unavailable className="text-sm text-fg-subtle">{t('engine.tune.queueNotAvailable')}</p>
+            : items.length === 0 ? <p className="text-sm text-fg-subtle">{t('engine.tune.queueNone')}</p>
+              : (
+                <ul className="flex flex-col gap-1.5">
+                  {items.map((q) => (
+                    <li key={q.id} data-queued-tune={q.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-field px-3 py-2">
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate text-sm text-fg" title={q.repo}>{q.model || q.file}</span>
+                        <span className="text-xs text-fg-muted">{t(`ai.tune.${q.state}` as 'ai.tune.waiting')}</span>
+                      </span>
+                      {q.state === 'waiting' && (
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs text-fg-subtle">{t('ai.tune.startNote')}</span>
+                          <Button size="sm" className="min-h-touch" disabled={busy !== null} onClick={() => start(q.id)}>{t('ai.tune.start')}</Button>
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+      {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
+    </section>
   );
 }
 
@@ -685,8 +564,8 @@ function RealUsage() {
   );
 }
 
-export function Downloads({ onFinished, refreshKey }: { onFinished?: () => void; refreshKey?: number } = {}) { return useShowUnfinished() ? <SampleDownloads /> : <RealDownloads onFinished={onFinished} refreshKey={refreshKey} />; }
-export function AutoTune({ model }: { model: string }) { return useShowUnfinished() ? <SampleAutoTune /> : <RealAutoTune key={model} model={model} />; }
+export function Downloads({ onFinished, refreshKey }: { onFinished?: () => void; refreshKey?: number } = {}) { return <RealDownloads onFinished={onFinished} refreshKey={refreshKey} />; }
+export function AutoTune({ model }: { model: string }) { return <RealAutoTune key={model} model={model} />; }
 
 /** The models an auto-tune can be for: chat models with a file here that the engine runs itself (not helper, embedding, reranking or system ones). */
 export const tunableModels = (models: readonly InstalledModel[] | null): InstalledModel[] => (models ?? []).filter((m) => !m.missingFile && !m.servedElsewhere && !m.sidecarProtected && isChatModelRow(m));
@@ -713,8 +592,8 @@ function AutoTunePicker({ models, roles }: { models: InstalledModel[] | null; ro
     </div>
   );
 }
-export function Machines() { return useShowUnfinished() ? <SampleMachines /> : <RealMachines />; }
-export function Usage() { return useShowUnfinished() ? <SampleUsage /> : <RealUsage />; }
+export function Machines() { return <RealMachines />; }
+export function Usage() { return <RealUsage />; }
 
 /** The live engine strip, from GET /api/stats: host name + up or down, tokens per second, GPU load, VRAM and engine process memory. */
 function TelemetryStrip({ engineHost }: { engineHost: string | null }) {
@@ -777,7 +656,6 @@ export function EngineSurface() {
   const [engineHost, setEngineHost] = useState<string | null>(null);
   const raw = useSubroute();
   const sub = ALIASES[raw] ?? raw;
-  const unfinished = useShowUnfinished();
   // No session around the screen counts as a member (the safe side); the real app always has one.
   const session = useContext(SessionContext);
   const isAdmin = session ? session.user.role === 'admin' : false;
@@ -814,18 +692,16 @@ export function EngineSurface() {
   const more = ([['autotune', t('engine.tab.autotune')], ['memory', t('engine.tab.memory')], ['usage', t('engine.tab.usage')]] as const).filter(([id]) => allowedTabs.includes(id));
   const secondary = !(MAIN_TABS as readonly string[]).includes(tab);
   return (
-    <SurfaceLayout
-      title={t('engine.page.title')}
-      preview={unfinished && (tab === 'get' || tab === 'autotune' || tab === 'usage') ? 'Downloads, auto-tune and usage show sample data here; the model list, connections and the strip above are live.' : undefined}
-    >
-      <Column width="page" className="flex flex-col gap-6 py-10">
-        <header className="flex flex-col gap-2">
+    <SurfaceLayout title={t('engine.page.title')}>
+      <Column width="page" className={cn('flex flex-col gap-6 py-10', tab === 'get' && 'max-sm:gap-4 max-sm:py-4')}>
+        {/* On a phone "Get a model" starts at its bar: the top bar already names the page, so the heading and the live strip step aside there. */}
+        <header className={cn('flex flex-col gap-2', tab === 'get' && 'max-sm:sr-only')}>
           <h1 className="font-display text-display">{t('engine.page.title')}</h1>
           <p className="max-w-prose text-sm text-fg-muted">{isAdmin ? t('engine.page.lede') : t('engine.memberNote')}</p>
           {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
         </header>
         {/* The Live section shows the same reading itself (and polls it faster), so the strip steps aside there. */}
-        {tab !== 'live' && <TelemetryStrip engineHost={engineHost} />}
+        <div className={tab === 'get' ? 'max-sm:hidden' : 'contents'}>{tab !== 'live' && <TelemetryStrip engineHost={engineHost} />}</div>
         {/* Page navigation, not tabs: each section is its own address (#/engine/<section>) and only the open one is rendered, so these are
             buttons with aria-current rather than tab roles whose aria-controls would point at panels that do not exist. */}
         <nav aria-label={t('engine.page.navAria')} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -857,13 +733,18 @@ export function EngineSurface() {
         )}
         {tab === 'get' && isAdmin && (
           <div className="flex flex-col gap-8">
-            <GetModel onQueued={() => setQueuedCount((n) => n + 1)} />
+            <GetModel machine={engineHost} onQueued={() => setQueuedCount((n) => n + 1)} />
             <Downloads refreshKey={queuedCount} onFinished={refresh} />
           </div>
         )}
         {tab === 'live' && <Later><EngineLive isAdmin={isAdmin} models={models} /></Later>}
         {tab === 'connections' && <Connections isAdmin={isAdmin} models={models} roles={roles} />}
-        {tab === 'autotune' && isAdmin && <AutoTunePicker models={models} roles={roles} />}
+        {tab === 'autotune' && isAdmin && (
+          <div className="flex flex-col gap-8">
+            <AutoTunePicker models={models} roles={roles} />
+            <TuneQueue />
+          </div>
+        )}
         {tab === 'memory' && isAdmin && <MemoryAndIdle onChanged={refresh} />}
         {tab === 'usage' && <Usage />}
       </Column>

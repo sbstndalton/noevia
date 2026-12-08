@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Cpu, FolderKanban, Library, MoreHorizontal, Search, Settings, SlidersHorizontal, Users } from 'lucide-react';
+import { Cpu, FolderKanban, MoreHorizontal, Search, Settings, SlidersHorizontal, Users } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
@@ -260,7 +260,7 @@ export function AppShell() {
                   {/* Chat, Agents, Diary and More live in the bottom bar, so the sidebar keeps only chats and projects. */}
                   <RailSections surface={surface} collapsed={false} rail={layout.rail.filter((e) => e.id !== 'surfaces')} onNavigate={() => setHistoryOpen(false)} />
                 </ScrollArea>
-                <div className="border-t border-border p-3"><AccountRow collapsed={false} onSettings={() => { setHistoryOpen(false); setSettingsOpen(true); }} /></div>
+                <div className="border-t border-border p-3"><AccountRow collapsed={false} gear onSettings={() => { setHistoryOpen(false); setSettingsOpen(true); }} /></div>
               </SheetContent>
             </Sheet>
             <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
@@ -272,11 +272,6 @@ export function AppShell() {
                   {surfaceVisible('projects', facts) && (
                     <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('projects'); setMoreOpen(false); }}>
                       <FolderKanban className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'projects')}
-                    </button>
-                  )}
-                  {surfaceVisible('spaces', facts) && (
-                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('spaces'); setMoreOpen(false); }}>
-                      <Library className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'spaces')}
                     </button>
                   )}
                   {surfaceVisible('assistants', facts) && (

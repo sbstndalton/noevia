@@ -225,10 +225,13 @@ test('layout modules are wired: rail order, switcher placement, suggestions, pil
 });
 
 // Agents hub + parity pass (2026-11-28).
-test('Daily brief opens Agents → Feed and nothing in the rail links to Diary except the Diary surface', () => {
+test('the rail offers no Daily brief or Spaces entry, one desktop Settings control, and links to Diary only as the Diary surface', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   const actions = rail.slice(rail.indexOf('const TOP_ACTIONS'), rail.indexOf('];', rail.indexOf('const TOP_ACTIONS')));
-  assert.match(actions, /id: 'brief', label: 'rail.dailyBrief', icon: Sun, to: 'agents', sub: 'feed'/);
+  assert.doesNotMatch(actions, /brief/i);
+  assert.match(rail, /const ORDER: Surface\[\] = \['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'\];/);
+  assert.doesNotMatch(rail, /(go|goPath|nav)\('spaces'/, 'nothing in the rail opens Spaces');
+  assert.match(rail, /<AccountRow collapsed=\{collapsed\} onSettings=\{onSettings\} \/>/, 'the desktop rail passes no gear');
   assert.match(actions, /id: 'scheduled', label: 'rail\.scheduled', icon: Clock, to: 'agents', sub: 'tasks'/);
   assert.doesNotMatch(actions, /'diary'/);
   assert.doesNotMatch(rail.replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);
@@ -377,7 +380,9 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(chat, /MarkdownPreview text=\{m\.content\} autolink/);
   assert.match(chat, /function ThinkingPanel[\s\S]*useEffect\(\(\) => \{ if \(!touched\.current\) setOpen\(noAnswer\)/);
   // Pages that still show sample data carry the Preview note; the rail badge counts real code tasks only.
-  for (const f of ['Agents.tsx', 'Engine.tsx', 'Projects.tsx']) assert.match(read('surfaces', f), /preview=/, `${f} must say it is a preview`);
+  for (const f of ['Agents.tsx', 'Projects.tsx']) assert.match(read('surfaces', f), /preview=/, `${f} must say it is a preview`);
+  // The Models page shows no sample data at all (2026-12-08), so it has no preview note either.
+  for (const f of ['Engine.tsx', 'EngineGet.tsx', 'AiModels.tsx']) assert.doesNotMatch(read('surfaces', f), /PreviewNote|data\/mock/, `${f} shows no sample data`);
   const rail = read('shell', 'Rail.tsx');
   assert.doesNotMatch(rail, /NEEDS_YOU_COUNT/);
   assert.match(rail, /useActiveTasks\(\)/);

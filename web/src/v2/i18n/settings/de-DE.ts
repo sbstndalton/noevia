@@ -99,7 +99,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.rail.hint": "Ändere die Reihenfolge mit den Pfeilen oder per Ziehen; schalte einen Bereich aus, um ihn auszublenden.",
   "settings.rail.list": "Bereiche der Seitenleiste",
   "settings.rail.recents": "Zuletzt",
-  "settings.rail.hint.quick": "Neuer Chat, Geplant, Tagesübersicht",
+  "settings.rail.hint.quick": "Neuer Chat, Geplant",
   "settings.rail.hint.surfaces": "Die Seiten, die du öffnen kannst",
   "settings.rail.hint.projects": "Neues Projekt und angeheftete Projekte",
   "settings.rail.hint.recents": "Alle Chats und der aktive Filter",
