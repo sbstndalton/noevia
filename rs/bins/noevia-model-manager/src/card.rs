@@ -82,6 +82,8 @@ pub struct Repo {
     /// `(path, bytes)`, as listed.
     pub files: Vec<(String, u64)>,
     pub base_model: Option<String>,
+    /// The Hub's task label (`text-generation`, `feature-extraction`, ...).
+    pub task: Option<String>,
     /// The Hub's own GGUF header summary, when it has one.
     pub architecture: Option<String>,
     pub context_length: Option<u64>,
@@ -122,6 +124,8 @@ pub struct Card {
     /// From the base model's `config.json` (or the repo's own).
     pub shape: Option<ModelShape>,
     pub chat_template: bool,
+    /// The base model's task label, which a quant repo often leaves out.
+    base_task: Option<String>,
     reads: Vec<Read>,
 }
 
@@ -143,10 +147,23 @@ impl Card {
         }
         json!({
             "sampling": sampling,
-            "kind": self.architecture(),
+            "kind": self.kind(),
+            "architecture": self.architecture(),
             "chatTemplate": self.chat_template,
             "contextLength": self.context_length(),
         })
+    }
+
+    /// What the model is for: `chat`, `embedding` or `reranker`. The Hub's task label decides;
+    /// without one, a model that ships a chat template is a chat model. `None` when unsure.
+    pub fn kind(&self) -> Option<&'static str> {
+        match self.repo.task.as_deref().or(self.base_task.as_deref()) {
+            Some("text-generation" | "image-text-to-text" | "conversational") => Some("chat"),
+            Some("feature-extraction" | "sentence-similarity") => Some("embedding"),
+            Some("text-ranking" | "text-classification") => Some("reranker"),
+            Some(_) => None,
+            None => self.chat_template.then_some("chat"),
+        }
     }
 
     pub fn architecture(&self) -> Option<&str> {
@@ -252,12 +269,18 @@ fn parse_repo(id: &str, body: &[u8]) -> Option<Repo> {
         .and_then(|b| b.as_str().or_else(|| b.get(0).and_then(Value::as_str)))
         .filter(|b| repo_ok(b))
         .map(str::to_owned);
+    let task = value
+        .get("pipeline_tag")
+        .and_then(Value::as_str)
+        .filter(|t| t.len() <= 64)
+        .map(str::to_owned);
     let gguf = value.get("gguf");
     Some(Repo {
         id: id.to_owned(),
         revision,
         files,
         base_model,
+        task,
         architecture: gguf
             .and_then(|g| g.get("architecture"))
             .and_then(Value::as_str)
@@ -503,6 +526,7 @@ impl Cards {
             || source(SourceKind::TokenizerConfig)
                 .and_then(|s| serde_json::from_slice::<Value>(s.bytes).ok())
                 .is_some_and(|v| v.get("chat_template").is_some());
+        let base_task = base.as_ref().and_then(|b| b.task.clone());
         let base = base.map(|b| (b.id.clone(), b.revision.clone()));
         Ok(Card {
             repo: (*repo).clone(),
@@ -510,6 +534,7 @@ impl Cards {
             settings,
             shape,
             chat_template,
+            base_task,
             reads,
         })
     }
