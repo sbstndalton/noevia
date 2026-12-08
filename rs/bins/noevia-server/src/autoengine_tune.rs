@@ -112,7 +112,24 @@ pub fn selected(get: &impl Fn(&str) -> Option<String>) -> bool {
     )
 }
 
+/// The cards a queued tune may use: the placement its download asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// A tune started by hand: the plan's own devices.
+    #[default]
+    Free,
+    /// One card; a plan over more is not chosen.
+    OneCard,
+    /// All cards; a plan made for one card does not narrow the saved layout.
+    AllCards,
+}
+
+/// The preset options that say which cards hold the model.
+const LAYOUT_KEYS: [&str; 4] = ["split-mode", "main-gpu", "tensor-split", "n-cpu-moe"];
+
 struct State {
+    /// The running job's layout (not kept across a restart: a restart ends the job).
+    layout: Layout,
     /// The last job (Node's job record shape), or `Null`.
     job: JValue,
     /// Per model id: newest first.
@@ -226,6 +243,7 @@ pub fn build(
     let state_file = dir.join(format!("autoengine-tune-{}.json", maint.suffix));
     eprintln!("[autotune] auto-tune runs through the autoengine planner");
     let mut st = State {
+        layout: Layout::default(),
         job: JValue::Null,
         history: Vec::new(),
         generation: 0,
@@ -450,6 +468,11 @@ impl Tuner {
 
     /// `POST /api/models/autotune`.
     pub async fn start(self: &Arc<Self>, body: &JValue) -> (u16, JValue) {
+        self.start_within(body, Layout::Free).await
+    }
+
+    /// [`Tuner::start`] within a placement (the auto-tune queue's start).
+    pub async fn start_within(self: &Arc<Self>, body: &JValue, layout: Layout) -> (u16, JValue) {
         let bulk = body.get("untuned") == &JValue::Bool(true);
         let present =
             |k: &str| (!matches!(body.get(k), JValue::Undefined)).then(|| body.get(k).clone());
@@ -558,6 +581,7 @@ impl Tuner {
         {
             let mut st = self.st();
             st.job = job.clone();
+            st.layout = layout;
             st.generation += 1;
             self.persist(&st);
         }
@@ -632,16 +656,110 @@ impl Tuner {
         self.update(|job| apply_model_status(job, model, status, entry.as_ref()));
     }
 
+    /// Keeps a model's card files where [`Tuner::card`] reads them (`{revision, files}` from the
+    /// model management service). Only the card file names, within their caps; each is written
+    /// whole beside its place and renamed over it, so a link is never followed.
+    pub fn store_card(&self, model: &str, card: &serde_json::Value) {
+        let Some(dir) = self.card_dir(model) else {
+            return;
+        };
+        let revision = card.get("revision").and_then(serde_json::Value::as_str);
+        let Some(revision) = revision.filter(|r| r.len() <= 64) else {
+            return;
+        };
+        if std::fs::create_dir_all(&dir).is_err()
+            || !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+        {
+            return;
+        }
+        let write = |name: &str, bytes: Option<&str>| {
+            let path = dir.join(name);
+            let Some(bytes) = bytes else {
+                let _ = std::fs::remove_file(path);
+                return;
+            };
+            let part = dir.join(format!(".{name}.part"));
+            let _ = std::fs::remove_file(&part);
+            let mut file = std::fs::OpenOptions::new();
+            file.write(true).create_new(true);
+            let done = file
+                .open(&part)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, bytes.as_bytes()))
+                .and_then(|()| std::fs::rename(&part, &path));
+            if done.is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
+        };
+        for (name, cap) in CARD_FILES {
+            let bytes = card
+                .get("files")
+                .and_then(|f| f.get(*name))
+                .and_then(serde_json::Value::as_str);
+            write(name, bytes.filter(|b| b.len() <= *cap));
+        }
+        write("revision", Some(revision));
+    }
+
+    /// The model's folder under the cards directory, for a name that is a plain folder name.
+    fn card_dir(&self, model: &str) -> Option<PathBuf> {
+        let base = self.settings.cards_dir.as_ref()?;
+        (llamacpp_presets::model_name_ok(&model.encode_utf16().collect::<Vec<u16>>())
+            && !model.contains('/')
+            && !model.starts_with('.'))
+        .then(|| base.join(model))
+    }
+
+    /// The queue's items for the download records: those whose model the router lists.
+    pub async fn queue(
+        &self,
+        records: &[serde_json::Value],
+    ) -> Result<Vec<serde_json::Value>, &'static str> {
+        let models = self.chat_models().await?;
+        let job = self.st().job.clone();
+        let word = |v: &serde_json::Value, k: &str| {
+            v.get(k)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        Ok(records
+            .iter()
+            .filter_map(|record| {
+                let model = word(record, "section");
+                let (_, path) = models.iter().find(|(id, _)| *id == model)?;
+                let this = job.get("model").as_str() == Some(model.as_str());
+                let status = job.get("status").as_str();
+                let problem = record
+                    .get("applied")
+                    .and_then(|a| a.get("problem"))
+                    .and_then(serde_json::Value::as_str);
+                let (state, reason) = if this && status == Some("running") {
+                    ("running", None)
+                } else if this && status == Some("failed") {
+                    ("failed", job.get("error").as_str().map(str::to_owned))
+                } else if self.tuned_for(&model, path) {
+                    ("done", None)
+                } else {
+                    ("waiting", problem.map(str::to_owned))
+                };
+                Some(serde_json::json!({
+                    "id": model,
+                    "model": model,
+                    "repo": word(record, "repo"),
+                    "file": word(record, "file"),
+                    "mode": word(record, "mode"),
+                    "state": state,
+                    "reason": reason,
+                    "card": record.get("card"),
+                }))
+            })
+            .take(MAX_QUEUE)
+            .collect())
+    }
+
     /// Reads the model's card files, if the download stored them (bounded, no symlinks).
     fn card(&self, model: &str) -> Option<model_card_settings::Recommended> {
-        let base = self.settings.cards_dir.as_ref()?;
-        if !llamacpp_presets::model_name_ok(&model.encode_utf16().collect::<Vec<u16>>())
-            || model.contains('/')
-            || model.starts_with('.')
-        {
-            return None;
-        }
-        let dir = base.join(model);
+        let dir = self.card_dir(model)?;
         if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
             return None;
         }
@@ -710,12 +828,17 @@ impl Tuner {
         .map_err(|_| RunError::Failed(None).message().to_owned())?
         .map_err(|e| e.message().to_owned())?;
         let plan = Plan::parse(&text).map_err(|e| e.message().to_owned())?;
+        let layout = self.st().layout;
+        let max_devices = (layout == Layout::OneCard).then_some(1);
         let chosen = plan
-            .choose()
+            .choose_within(max_devices)
             .ok_or_else(|| plan.refusal().to_owned())?
             .clone();
         let card = self.card(model);
-        let (options, unapplied) = preset_options(&chosen, card.as_ref(), None);
+        let (mut options, unapplied) = preset_options(&chosen, card.as_ref(), None);
+        if layout == Layout::AllCards && chosen.devices.len() <= 1 {
+            options.retain(|(k, _)| !LAYOUT_KEYS.contains(k));
+        }
         if options.is_empty() {
             return Err("The tuning engine's plan has nothing this server can apply.".into());
         }

@@ -59,12 +59,12 @@ fn the_vendored_planner_plans_a_synthetic_model_with_the_production_documents() 
         "candidates: {:?}",
         plan.candidates
             .iter()
-            .map(|c| (&c.label, &c.role, c.devices, c.n_cpu_moe, c.fit))
+            .map(|c| (&c.label, &c.role, &c.devices, c.n_cpu_moe, c.fit))
             .collect::<Vec<_>>()
     );
     match plan.choose() {
         Some(c) => {
-            assert!(c.applicable() && c.fit && c.devices <= 1, "{c:?}");
+            assert!(c.applicable() && c.fit && c.devices.len() <= 1, "{c:?}");
             let (opts, _) = preset_options(c, None, None);
             assert!(opts.iter().any(|(k, _)| *k == "ctx-size"), "{opts:?}");
         }

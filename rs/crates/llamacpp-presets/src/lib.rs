@@ -105,6 +105,8 @@ enum Rule {
     Choice(&'static [&'static str]),
     /// `/^(0(\.\d{1,3})?|1(\.0{1,3})?)$/`.
     Probability,
+    /// 1 to 16 comma-separated integers of at most 100000, not all zero (`tensor-split`).
+    Shares,
 }
 
 /// One allowlisted option: its canonical name, aliases and rule.
@@ -218,6 +220,33 @@ pub const FIELDS: &[Field] = &[
         aliases: &[],
         rule: Rule::Decimal(0, 3),
     },
+    // The placement levers the tuning engine plans with. Core's JS list does not have them: they
+    // are written by this front and the model manager only.
+    Field {
+        name: "n-cpu-moe",
+        aliases: &["ncmoe", "LLAMA_ARG_N_CPU_MOE"],
+        rule: Rule::Integer(0, 999),
+    },
+    Field {
+        name: "tensor-split",
+        aliases: &["ts", "LLAMA_ARG_TENSOR_SPLIT"],
+        rule: Rule::Shares,
+    },
+    Field {
+        name: "main-gpu",
+        aliases: &["mg", "LLAMA_ARG_MAIN_GPU"],
+        rule: Rule::Integer(0, 15),
+    },
+    Field {
+        name: "split-mode",
+        aliases: &["sm", "LLAMA_ARG_SPLIT_MODE"],
+        rule: Rule::Choice(&["none", "layer", "row"]),
+    },
+    Field {
+        name: "threads",
+        aliases: &["t", "LLAMA_ARG_THREADS"],
+        rule: Rule::Integer(1, 512),
+    },
 ];
 
 fn eq(units: &[u16], s: &str) -> bool {
@@ -312,6 +341,13 @@ fn probability_ok(v: &[u16]) -> bool {
         }
 }
 
+fn shares_ok(v: &[u16]) -> bool {
+    let parts = || v.split(|&c| c == 0x2c);
+    parts().count() <= 16
+        && parts().all(|p| integer_ok(p, 0, 100_000))
+        && parts().any(|p| p.iter().any(|&c| c != 0x30))
+}
+
 /// `fields[f].valid(value)`.
 pub fn valid(f: &Field, v: &[u16]) -> bool {
     match f.rule {
@@ -322,6 +358,7 @@ pub fn valid(f: &Field, v: &[u16]) -> bool {
         Rule::Decimal(min, max) => decimal_ok(v, min, max),
         Rule::Choice(words) => words.iter().any(|w| eq(v, w)),
         Rule::Probability => probability_ok(v),
+        Rule::Shares => shares_ok(v),
     }
 }
 
@@ -678,6 +715,40 @@ mod tests {
         all.sort_unstable();
         all.dedup();
         assert_eq!(all.len(), n);
+    }
+
+    #[test]
+    fn placement_levers() {
+        let ok = |k: &str, v: &str| {
+            let units = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+            checked_value(&units(k), &units(v), None).is_some()
+        };
+        for (k, v) in [
+            ("n-cpu-moe", "13"),
+            ("tensor-split", "49,33"),
+            ("tensor-split", "1,0"),
+            ("tensor-split", ""),
+            ("main-gpu", "1"),
+            ("split-mode", "none"),
+            ("threads", "16"),
+        ] {
+            assert!(ok(k, v), "{k}={v}");
+        }
+        for (k, v) in [
+            ("n-cpu-moe", "1000"),
+            ("tensor-split", "0,0"),
+            ("tensor-split", "1,,2"),
+            ("tensor-split", "1, 2"),
+            ("tensor-split", "1;2"),
+            ("tensor-split", "100001"),
+            ("tensor-split", "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1"),
+            ("tensor-split", "1\nmodel = /x"),
+            ("main-gpu", "16"),
+            ("split-mode", "tensor"),
+            ("threads", "0"),
+        ] {
+            assert!(!ok(k, v), "{k}={v:?}");
+        }
     }
 
     #[test]
