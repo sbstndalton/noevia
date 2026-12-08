@@ -1115,3 +1115,84 @@ async fn empty_mime_update_sends_text_plain_content_type() {
         patch.headers
     );
 }
+
+/// noevia#3573: a Drive holding the off-site backup's mirror beside one document. It answers lists as a
+/// Drive that ignored the exclusion in the query would, so the front's own filter is what hides.
+fn google_with_mirror(up: &Upstream) {
+    const CHUNK: &str = r#"{"id":"c1","name":"snapshots/abc","mimeType":"application/octet-stream","parents":["bk1"]}"#;
+    const OLD: &str = r#"{"id":"c2","name":"data/f4/def","mimeType":"application/octet-stream","parents":["bk2"]}"#;
+    const FOLDER: &str =
+        r#"{"id":"bk1","name":"noevia-offsite","mimeType":"application/vnd.google-apps.folder"}"#;
+    up.set(move |r: &Seen| {
+        let path = r.path.split('?').next().unwrap_or("");
+        match (r.method.as_str(), path) {
+            ("POST", "/token") => reply("200 OK", r#"{"access_token":"access-1","expires_in":3600}"#),
+            // The folder lookup.
+            ("GET", "/drive/v3/files") if r.path.contains("noevia-offsite") => reply(
+                "200 OK",
+                r#"{"files":[{"id":"bk1","name":"noevia-offsite"},{"id":"bk2","name":"noevia-offsite (2)"},{"id":"mine","name":"noevia-offsite notes"}]}"#,
+            ),
+            ("GET", "/drive/v3/files") => reply(
+                "200 OK",
+                &format!(r#"{{"files":[{CHUNK},{OLD},{FOLDER},{FILE}]}}"#),
+            ),
+            ("GET", "/drive/v3/files/c1") => reply("200 OK", CHUNK),
+            ("GET", "/drive/v3/files/c2") => reply("200 OK", OLD),
+            ("GET", "/drive/v3/files/f1") => reply("200 OK", FILE),
+            ("PATCH", "/drive/v3/files/f1") => reply("200 OK", FILE),
+            _ => reply("404 Not Found", ""),
+        }
+    });
+}
+
+#[tokio::test]
+async fn the_drive_tools_never_show_or_touch_the_offsite_backup_mirror() {
+    let root = tempfile::tempdir().unwrap();
+    let backups = root.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let (_d, up, f) = connected_front_with(
+        true,
+        &[("OFFSITE_BACKUP_DIR", backups.display().to_string())],
+    )
+    .await;
+    google_with_mirror(&up);
+    let call = |name: &'static str, args: &'static str| {
+        let (addr, body) = (f.store, tool(name, args, "ex-3573"));
+        async move {
+            let (st, v) = store(addr, "gdrive/tool", STORE_TOKEN, &body).await;
+            assert_eq!(st, 200, "{v}");
+            v["text"].as_str().unwrap().to_owned()
+        }
+    };
+    for (name, args) in [
+        ("drive_list_recent", "{}"),
+        ("drive_search_files", r#"{"query":"a"}"#),
+    ] {
+        let text = call(name, args).await;
+        assert!(text.contains("QA f1.txt"), "{name}: {text}");
+        for gone in ["snapshots/", "data/f4", "noevia-offsite", "c1", "c2", "bk1"] {
+            assert!(!text.contains(gone), "{name} {gone}: {text}");
+        }
+    }
+    // The query leaves both folders out too, so chunks do not fill the page.
+    assert!(up
+        .seen()
+        .iter()
+        .any(|s| s.path.contains("bk1") && s.path.contains("bk2") && s.path.contains("parents")));
+    const GONE: &str = "ERROR: Google Drive has no such file, or noevia cannot see it.";
+    for id in ["c1", "c2", "bk1"] {
+        for name in ["drive_get_metadata", "drive_read_file", "drive_trash_file"] {
+            let args: &'static str = Box::leak(format!(r#"{{"fileId":"{id}"}}"#).into_boxed_str());
+            assert_eq!(call(name, args).await, GONE, "{name} {id}");
+        }
+    }
+    assert!(
+        !up.seen().iter().any(|s| s.method == "PATCH"),
+        "nothing was changed"
+    );
+    // An ordinary file is as before.
+    assert_eq!(
+        call("drive_trash_file", r#"{"fileId":"f1"}"#).await,
+        "Moved QA f1.txt to the Drive trash."
+    );
+}
