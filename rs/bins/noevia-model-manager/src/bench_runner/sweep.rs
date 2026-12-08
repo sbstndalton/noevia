@@ -401,6 +401,9 @@ impl Runner {
         if aliases.is_empty() {
             return Ok(Err("no models selected".into()));
         }
+        if let Some(reason) = self.engine_refusal().await {
+            return Ok(Err(reason.to_owned()));
+        }
         let started = (self.clock.time)();
         let claimed = self.with(|s| {
             if s.active() {
@@ -536,7 +539,7 @@ impl Runner {
         status: &mut String,
     ) -> Result<(), Raised> {
         if let Ok(base_url) = (self.resolve)(backend.to_owned()).await {
-            self.free_gpu(backend, &base_url).await;
+            self.free_gpu(backend, &base_url).await?;
         }
         for (alias, model_path, extra) in targets {
             if self.cancelled() {
@@ -579,13 +582,16 @@ impl Runner {
 
     /// `bench._free_gpu`. Unlike Python (noevia#1940) the restart is awaited before the router
     /// is polled, and a refused or failed restart is reported instead of polled past.
-    async fn free_gpu(&self, backend: &str, base_url: &str) {
+    async fn free_gpu(&self, backend: &str, base_url: &str) -> Result<(), Raised> {
         let Some(sweeps) = self.sweeps() else {
-            return;
+            return Ok(());
         };
         match loaded_aliases(&self.http, base_url).await {
             Ok(loaded) if !loaded.is_empty() => {}
-            _ => return,
+            _ => return Ok(()),
+        }
+        if !self.wait_for_engine().await? {
+            return Ok(());
         }
         self.with(|s| {
             s.log(
@@ -595,11 +601,11 @@ impl Runner {
         if let Err(e) = (sweeps.restart)(backend.to_owned()).await {
             let line = format!("could not restart {backend}: {e}");
             self.with(|s| s.log(line));
-            return;
+            return Ok(());
         }
         for _ in 0..60 {
             if self.cancelled() {
-                return;
+                return Ok(());
             }
             let up = self
                 .http
@@ -610,11 +616,12 @@ impl Runner {
                 .is_ok_and(|r| r.status() == reqwest::StatusCode::OK);
             if up {
                 self.with(|s| s.log("backend back up, GPUs clear".into()));
-                return;
+                return Ok(());
             }
             (sweeps.sleep)(Duration::from_secs(1)).await;
         }
         self.with(|s| s.log("backend did not answer within 60s; continuing anyway".into()));
+        Ok(())
     }
 
     /// `bench.run_sweep_once`: `(entries, error)`; a Docker failure while watching raises.

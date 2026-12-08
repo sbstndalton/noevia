@@ -146,7 +146,9 @@ fn exact_node_slots_framing_coverage_and_legacy_compatibility() {
             .unwrap(),
         1
     );
-    store.drop_slot(&index, &target("next")).unwrap();
+    store
+        .drop_slot(&index, &target("next"), &Control::default())
+        .unwrap();
     assert_eq!(store.remaining(&index, &target("next")).unwrap(), 2);
     assert_eq!(store.remaining(&index, &target("active")).unwrap(), 0);
 }
@@ -1137,11 +1139,44 @@ fn coverage_counts_embeddable_chunks_and_current_vectors() {
     assert_eq!(store.coverage(&index, &target("next")), Some((2, 1)));
     // The other slot is not counted, and a dropped slot covers nothing.
     assert_eq!(store.coverage(&index, &target("active")), Some((2, 0)));
-    store.drop_slot(&index, &target("next")).unwrap();
+    store
+        .drop_slot(&index, &target("next"), &Control::default())
+        .unwrap();
     assert_eq!(store.coverage(&index, &target("next")), Some((2, 0)));
     let missing = Index {
         user: Some(USER.into()),
         project: "absent".into(),
     };
     assert_eq!(store.coverage(&missing, &target("next")), None);
+}
+
+/// sbstndalton/noevia#2364: an obsolete model's vectors are dropped only under a fresh ownership
+/// proof taken inside the write lock, as a publication is.
+#[test]
+fn an_unconfirmed_owner_drops_no_vector_table() {
+    let (_tmp, store, index) = setup();
+    let rows = store
+        .missing(&index, &target("next"), 4, &Default::default())
+        .unwrap()
+        .unwrap();
+    store
+        .publish(
+            &index,
+            &target("next"),
+            &rows,
+            &[vec![1.0, 0.0], vec![0.0, 1.0]],
+            0,
+            &Control::default(),
+        )
+        .unwrap();
+    assert_eq!(store.remaining(&index, &target("next")).unwrap(), 0);
+    let lost = Control::default();
+    lost.set_publication_probe(|| Err("synthetic: another owner".into()));
+    assert!(store.drop_slot(&index, &target("next"), &lost).is_err());
+    assert!(lost.suspended());
+    assert_eq!(store.remaining(&index, &target("next")).unwrap(), 0);
+    let held = Control::default();
+    held.set_publication_probe(|| Ok(()));
+    store.drop_slot(&index, &target("next"), &held).unwrap();
+    assert_eq!(store.remaining(&index, &target("next")).unwrap(), 2);
 }

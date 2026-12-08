@@ -211,7 +211,7 @@ impl<B: Backend> DavService<B> {
         }
         let (target, url) = destination(
             header("destination")?.unwrap_or(""),
-            &self.config.origin,
+            &self.address().map(|(_, origin)| origin).unwrap_or_default(),
             username,
         )
         .map_err(|s| bad(s, "Invalid Destination"))?;

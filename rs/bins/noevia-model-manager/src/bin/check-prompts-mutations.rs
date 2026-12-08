@@ -168,6 +168,35 @@ impl Drop for Restore {
         let _ = fs::write(&self.path, &self.bytes);
     }
 }
+const BUILD_DEADLINE: Duration = Duration::from_secs(600);
+const TEST_DEADLINE: Duration = Duration::from_secs(60);
+/// Builds the test binary (`--no-run`) under `build`, then runs `test` under `run`. A mutant that
+/// does not compile is an error here, never a kill.
+fn build_then_run(
+    command: Command,
+    test: &str,
+    build: Duration,
+    run: Duration,
+) -> Result<process::Output, Box<dyn std::error::Error>> {
+    let again = || {
+        let mut next = Command::new(command.get_program());
+        next.args(command.get_args());
+        next
+    };
+    let mut compile = again();
+    compile.arg("--no-run");
+    let compiled = process::bounded(compile, Vec::new(), build)?;
+    if !compiled.status.success() {
+        return Err(format!(
+            "mutant did not compile: {test}\n{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        )
+        .into());
+    }
+    let mut tests = again();
+    tests.arg(test);
+    Ok(process::bounded(tests, Vec::new(), run)?)
+}
 fn mutation(
     file: &str,
     before: &str,
@@ -211,11 +240,12 @@ fn mutation(
         }
         _ => return Err("unknown test target".into()),
     };
-    command.arg(test);
-    let outcome = process::bounded(command, Vec::new(), Duration::from_secs(60));
+    // sbstndalton/noevia#2314: compiling the mutant has its own bound. The deadline below is the
+    // test's alone; with the build inside it a slow runner ran out before the test started.
+    let built = build_then_run(command, test, BUILD_DEADLINE, TEST_DEADLINE);
     fs::write(&restore.path, &restore.bytes)?;
     drop(restore);
-    let outcome = outcome?;
+    let outcome = built?;
     let stdout = String::from_utf8_lossy(&outcome.stdout);
     if !semantic_failure(
         outcome.status.code(),
@@ -579,6 +609,36 @@ mod tests {
             "synthetic_target",
             &wrong
         ));
+    }
+    /// sbstndalton/noevia#2314: a build slower than the test deadline does not spend it.
+    #[test]
+    fn a_slow_build_does_not_spend_the_test_deadline() {
+        let mut slow = Command::new("sh");
+        // `sh -c SCRIPT NAME ARGS...`: the build sleeps, the test answers at once.
+        slow.args([
+            "-c",
+            "if [ \"$1\" = --no-run ]; then sleep 2; else echo \"ran $1\"; fi",
+            "sh",
+        ]);
+        let output = build_then_run(
+            slow,
+            "target",
+            Duration::from_secs(30),
+            Duration::from_millis(1500),
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "ran target\n");
+        let mut broken = Command::new("sh");
+        broken.args(["-c", "exit 101", "sh"]);
+        let error = build_then_run(
+            broken,
+            "target",
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().starts_with("mutant did not compile"));
     }
     #[test]
     fn concrete_mutation_assertion_sources_are_present() {
