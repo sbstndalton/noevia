@@ -25,10 +25,11 @@ pub enum Feature {
     Kiwix,
     ChatgptOAuth,
     NativeClientAuth,
+    SteerQueue,
 }
 
 impl Feature {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::StepSupervision,
         Self::SystemOneRouting,
         Self::ToolGate,
@@ -52,6 +53,7 @@ impl Feature {
         Self::Kiwix,
         Self::ChatgptOAuth,
         Self::NativeClientAuth,
+        Self::SteerQueue,
     ];
 
     pub fn from_name(name: &str) -> Option<Self> {
@@ -79,6 +81,7 @@ impl Feature {
             "kiwix" => Some(Self::Kiwix),
             "chatgptOAuth" => Some(Self::ChatgptOAuth),
             "nativeClientAuth" => Some(Self::NativeClientAuth),
+            "steerQueue" => Some(Self::SteerQueue),
             _ => None,
         }
     }
@@ -368,6 +371,18 @@ pub const fn spec(feature: Feature) -> Spec {
             label: "Native app sign-in",
             description: "Let a native app (such as the macOS client) sign in by showing a short code that you approve in this browser. Each device gets its own token, listed with a Revoke button under Security and login. A device acts as you for chats, projects and the Diary, but never for administration or security settings. Turning this off signs every device out for good: their tokens are deleted and each device must be approved again.",
             availability: AvailabilityKind::TrustProxy,
+        },
+        Feature::SteerQueue => Spec {
+            name: "steerQueue",
+            env: "NOEVIA_FEATURE_STEER_QUEUE",
+            setting: "feature:steerQueue",
+            default: false,
+            experimental: false,
+            restart: false,
+            legacy: None,
+            label: "Steer and queue",
+            description: "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            availability: AvailabilityKind::Static,
         },
     }
 }

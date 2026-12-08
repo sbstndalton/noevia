@@ -134,6 +134,30 @@ pub fn is_sweep(method: &Method, path: &str) -> bool {
             .is_some_and(|p| p == SWEEP)
 }
 
+/// `POST sections/<name>/safe-defaults`, however its path is spelled.
+fn is_safe_defaults(method: &Method, path: &str) -> bool {
+    method == Method::POST
+        && path
+            .strip_prefix(PREFIX)
+            .and_then(model_manager_proxy::manager_path)
+            .is_some_and(|p| {
+                matches!(
+                    p.split('/').collect::<Vec<_>>().as_slice(),
+                    ["sections", name, "safe-defaults"] if !name.is_empty()
+                )
+            })
+}
+
+/// The whole safe-defaults body: the budget, when there is one.
+fn budget_body(budget: Option<f64>) -> Vec<u8> {
+    match budget {
+        Some(gib) => serde_json::json!({ "budgetGib": gib }),
+        None => serde_json::json!({}),
+    }
+    .to_string()
+    .into_bytes()
+}
+
 /// `url.search` as WHATWG `URL` gives it (`""` for no query and for a bare `?`).
 fn whatwg_search(uri: &axum::http::Uri) -> String {
     let target = uri
@@ -200,10 +224,16 @@ pub async fn serve(
     } else {
         Some(axum::body::Bytes::new())
     };
-    let within: Option<Vec<u8>> = bytes
+    let mut within: Option<Vec<u8>> = bytes
         .as_deref()
         .filter(|b| b.len() <= BODY_LIMIT)
         .map(<[u8]>::to_vec);
+    // A safe-defaults write may place the model: it gets this front's budget, never the client's.
+    if within.is_some() && is_safe_defaults(&parts.method, &path) && caps(app).sizing_budget {
+        within = Some(budget_body(
+            crate::model_state_routes::sizing_budget(app).await,
+        ));
+    }
     let search = whatwg_search(&parts.uri);
     let settings = &app.config.model_manager;
     let cfg = Config {

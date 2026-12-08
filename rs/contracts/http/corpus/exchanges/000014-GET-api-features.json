@@ -54,7 +54,8 @@
           "routingModes": false,
           "kiwix": false,
           "chatgptOAuth": false,
-          "nativeClientAuth": false
+          "nativeClientAuth": false,
+          "steerQueue": false
         }
       }
     }

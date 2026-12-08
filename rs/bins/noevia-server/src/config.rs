@@ -111,6 +111,9 @@ pub struct Config {
     pub cli_runner: Option<crate::cli_provider_routes::RunnerPaths>,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
+    /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
+    /// both are set): `GET /api/admin/quota-hub` (quota_hub_routes.rs).
+    pub quota_hub: Option<std::sync::Arc<crate::quota_hub_routes::Hub>>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -141,7 +144,7 @@ pub struct Config {
     pub rust_routing_mode: Option<server_store::RustRoutingMode>,
     pub routing_feature_env: Option<bool>,
     /// Immutable native operator selections, in the canonical full catalog order.
-    pub feature_context_env: [Option<bool>; 23],
+    pub feature_context_env: [Option<bool>; 24],
     /// GET /api/routing-default (M6, #1305).
     pub rust_routing_default: bool,
     /// GET /api/stats (M6, #1650): the engine it reads, configured from the keys core index.cjs
@@ -626,7 +629,7 @@ impl Config {
         } else {
             None
         };
-        let mut feature_context_env = [None; 23];
+        let mut feature_context_env = [None; 24];
         for (feature, slot) in server_features::Feature::ALL
             .into_iter()
             .zip(&mut feature_context_env)
@@ -844,7 +847,12 @@ impl Config {
                 })?
                 .max(15),
         };
+        let quota_hub = crate::quota_hub_routes::Hub::from_env(
+            get(crate::quota_hub_routes::URL_ENV),
+            get(crate::quota_hub_routes::TOKEN_FILE_ENV),
+        );
         Ok(Config {
+            quota_hub,
             system_one_deadline_ms,
             front_only,
             per_chat_model,

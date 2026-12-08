@@ -14,6 +14,7 @@ pub mod auto_roles_routes;
 pub mod autoengine_tune;
 pub mod autotune_cancel_routes;
 pub mod autotune_clear_routes;
+pub mod autotune_queue_routes;
 pub mod autotune_read_routes;
 pub mod autotune_resume_routes;
 pub mod autotune_runner;
@@ -197,6 +198,7 @@ pub mod provider_status;
 pub mod provider_test_routes;
 pub mod prune_missing;
 pub mod public_pages;
+pub mod quota_hub_routes;
 pub mod reasoning_settings_routes;
 pub mod reply;
 pub mod reranker_routes;
@@ -1183,6 +1185,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::RoutingMode
                     | routes::Native::RoutingDefault
                     | routes::Native::Stats
+                    | routes::Native::QuotaHub
                     | routes::Native::Export
                     | routes::Native::ChatgptStatus
                     | routes::Native::Diary
@@ -1324,6 +1327,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::RoutingMode
             | routes::Native::RoutingDefault
             | routes::Native::Stats
+            | routes::Native::QuotaHub
             | routes::Native::Export
             | routes::Native::ChatgptStatus
             | routes::Native::Diary
@@ -1512,6 +1516,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             routing_default_routes::serve(&app, conn, req, p).await
+        }
+        Some(routes::Native::QuotaHub) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            quota_hub_routes::serve(&app, req, p).await
         }
         Some(routes::Native::Stats) => {
             let Some(p) = whatwg else {
