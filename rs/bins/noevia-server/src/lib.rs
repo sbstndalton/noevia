@@ -1290,11 +1290,15 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     }
     // noevia-rs#918: the front answers POST /api/chat/stop (chat_detach.rs, no routes-file row): the
     // explicit Stop of a turn that outlives its client. Only this front runs such turns; Node has no route.
-    if native.is_none()
-        && req.method() == axum::http::Method::POST
-        && whatwg.as_deref().unwrap_or(&path) == chat_detach::STOP_PATH
-    {
-        return chat_detach::serve(&app, req).await;
+    // noevia-rs#1034: and POST /api/chat/running, whether such a turn is still there.
+    if native.is_none() && req.method() == axum::http::Method::POST {
+        let asked = whatwg.as_deref().unwrap_or(&path);
+        if let Some(own) = [chat_detach::STOP_PATH, chat_detach::RUNNING_PATH]
+            .into_iter()
+            .find(|p| *p == asked)
+        {
+            return chat_detach::serve(&app, req, own).await;
+        }
     }
     // Track R12: the front answers POST /api/admin/secrets/rotate (secrets_rotate_routes.rs, no
     // routes-file row); NOEVIA_RUST_SECRETS_ROTATE is retired, Node no longer rotates.

@@ -22,14 +22,23 @@
 //! kept when its client goes (core still preparing), or one core keeps for itself ([`Detach::disown`]), ends with
 //! its client, as before. Shutdown waits for running drains ([`idle`]).
 //!
+//! noevia-rs#1034: all of the above began at the answer, so a client that left before it (a reload within a second
+//! or so of Send, while the turn was still being admitted and prepared) took the whole turn with it: hyper drops
+//! the request's future with the connection. A client that also names its turn ([`TURN_HEADER`]) promises that
+//! every Stop of it is a [`STOP_PATH`] request naming it, also before the answer has begun, so for such a turn a
+//! lost connection never means Stop: chat_turn.rs runs the request on a task of its own ([`keep_running`]), a
+//! Stop ends the preparation ([`unless_stopped`], also one that arrives before the turn is registered), and
+//! [`RUNNING_PATH`] says whether the turn is still there. A client without the header is served as before.
+//!
 //! Follow-ups (not here): only the newest detached turn of a chat can be stopped; a reloaded page has no stream
 //! to reattach to and reads the partial.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
@@ -46,9 +55,18 @@ pub const HEADER: &str = "x-noevia-detach";
 pub const KEPT_HEADER: &str = "x-noevia-detached";
 /// The explicit Stop for a detached turn.
 pub const STOP_PATH: &str = "/api/chat/stop";
+/// The request header naming one turn (noevia-rs#1034, module docs).
+pub const TURN_HEADER: &str = "x-noevia-turn";
+/// `POST {"chatId","turn"?}`: whether that detached turn is still being prepared or run (noevia-rs#1034).
+pub const RUNNING_PATH: &str = "/api/chat/running";
+/// A turn's name is at most this long.
+const TURN_ID_MAX: usize = 64;
+/// Stops that arrived before their turn was registered: how many are remembered, and for how long.
+const EARLY_STOPS: usize = 256;
+const EARLY_STOP_TTL: Duration = Duration::from_secs(120);
 /// Frames held for a client that is still there but slow (the wire's own queue is behind this one).
 const CLIENT_FRAMES: usize = 16;
-/// A Stop request's body: `{"chatId": "..."}`.
+/// A Stop request's body: `{"chatId": "...", "turn": "..."}`.
 const STOP_BODY_LIMIT: usize = 4096;
 
 /// What a detached turn is, as far as its client leaving goes.
@@ -68,6 +86,8 @@ enum State {
 pub struct Detach {
     key: (String, String),
     turn: u64,
+    /// The client's own name for the turn ([`TURN_HEADER`]).
+    id: Option<String>,
     state: watch::Sender<State>,
     /// The client has gone (its side of the drain closed).
     gone: watch::Sender<bool>,
@@ -76,7 +96,12 @@ pub struct Detach {
 }
 
 /// The newest detached turn per (user, chat), while it lives (the turn and its drain hold it).
-type Turns = HashMap<(String, String), (u64, Weak<Detach>)>;
+#[derive(Default)]
+struct Turns {
+    newest: HashMap<(String, String), (u64, Weak<Detach>)>,
+    /// Named Stops that found no turn (yet), oldest first: the turn registered under that name starts stopped.
+    early_stops: VecDeque<((String, String), String, Instant)>,
+}
 static TURNS: LazyLock<Mutex<Turns>> = LazyLock::new(Mutex::default);
 static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
 
@@ -95,6 +120,21 @@ pub fn event(kept: bool) -> Bytes {
     Bytes::from(format!("{{\"type\":\"detach\",\"kept\":{kept}}}\n"))
 }
 
+/// A turn's name: 1 to 64 ASCII letters, digits, `-` or `_`.
+fn valid_turn_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= TURN_ID_MAX
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The turn the client named ([`TURN_HEADER`]).
+pub fn turn_id(headers: &HeaderMap) -> Option<String> {
+    let id = headers.get(TURN_HEADER)?.to_str().ok()?;
+    valid_turn_id(id).then(|| id.to_string())
+}
+
 /// The request's `chatId` when it is a non-empty string.
 fn chat_of(body: &[u8]) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
@@ -108,20 +148,45 @@ impl Detach {
     /// The turn `body` asks for, registered as its chat's newest detached turn; `None` without a `chatId`
     /// (nothing to stop it by, so the turn is not detached).
     pub fn start(user: &str, body: &[u8]) -> Option<Arc<Self>> {
+        Self::start_named(user, body, None)
+    }
+
+    /// [`Detach::start`] for a turn the client named ([`TURN_HEADER`]): it outlives a client that leaves before
+    /// the answer too, and starts stopped when its Stop got here first.
+    pub fn start_named(user: &str, body: &[u8], id: Option<String>) -> Option<Arc<Self>> {
         let chat = chat_of(body)?;
         let key = (user.to_string(), chat);
         let turn = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
+        let mut turns = TURNS.lock().ok();
+        let stopped_already = turns.as_mut().is_some_and(|t| {
+            let Some(id) = &id else { return false };
+            let found = t
+                .early_stops
+                .iter()
+                .position(|(k, i, at)| *k == key && i == id && at.elapsed() < EARLY_STOP_TTL);
+            found.and_then(|n| t.early_stops.remove(n)).is_some()
+        });
         let d = Arc::new(Self {
             key: key.clone(),
             turn,
-            state: watch::Sender::new(State::Pending),
+            id,
+            state: watch::Sender::new(if stopped_already {
+                State::Stopped
+            } else {
+                State::Pending
+            }),
             gone: watch::Sender::new(false),
             completed: OnceLock::new(),
         });
-        if let Ok(mut turns) = TURNS.lock() {
-            turns.insert(key, (turn, Arc::downgrade(&d)));
+        if let Some(turns) = turns.as_mut() {
+            turns.newest.insert(key, (turn, Arc::downgrade(&d)));
         }
         Some(d)
+    }
+
+    /// Whether the client named the turn, so only a [`STOP_PATH`] request ends it, before its answer too.
+    fn named(&self) -> bool {
+        self.id.is_some()
     }
 
     /// The front runs the turn and keeps its reply: true when this settled it (the client is told once).
@@ -183,21 +248,89 @@ impl Detach {
 impl Drop for Detach {
     fn drop(&mut self) {
         if let Ok(mut turns) = TURNS.lock() {
-            if turns.get(&self.key).is_some_and(|(t, _)| *t == self.turn) {
-                turns.remove(&self.key);
+            if turns
+                .newest
+                .get(&self.key)
+                .is_some_and(|(t, _)| *t == self.turn)
+            {
+                turns.newest.remove(&self.key);
             }
         }
     }
 }
 
-/// Stops the newest detached turn of `user`'s `chat`: whether that stopped a running turn.
-fn stop(user: &str, chat: &str) -> bool {
-    let found = TURNS
-        .lock()
-        .ok()
-        .and_then(|turns| turns.get(&(user.to_string(), chat.to_string())).cloned())
-        .and_then(|(_, d)| d.upgrade());
+/// The newest detached turn of a chat, when it is `id` (any turn without one).
+fn newest(turns: &Turns, key: &(String, String), id: Option<&str>) -> Option<Arc<Detach>> {
+    turns
+        .newest
+        .get(key)
+        .and_then(|(_, d)| d.upgrade())
+        .filter(|d| id.is_none() || d.id.as_deref() == id)
+}
+
+/// Stops the newest detached turn of `user`'s `chat`: whether that stopped a running turn. With `id`, only that
+/// turn; when it is not here (yet), the Stop is remembered for it.
+fn stop(user: &str, chat: &str, id: Option<&str>) -> bool {
+    let key = (user.to_string(), chat.to_string());
+    let found = {
+        let Ok(mut turns) = TURNS.lock() else {
+            return false;
+        };
+        let found = newest(&turns, &key, id);
+        if let (None, Some(id)) = (&found, id) {
+            turns
+                .early_stops
+                .retain(|(_, _, at)| at.elapsed() < EARLY_STOP_TTL);
+            while turns.early_stops.len() >= EARLY_STOPS {
+                turns.early_stops.pop_front();
+            }
+            turns
+                .early_stops
+                .push_back((key, id.to_string(), Instant::now()));
+        }
+        found
+    };
+    // Outside the lock: dropping the last `Arc` of a turn takes it.
     found.is_some_and(|d| d.stop())
+}
+
+/// Whether that detached turn is still there (being prepared or run), and not stopped.
+fn running(user: &str, chat: &str, id: Option<&str>) -> bool {
+    let key = (user.to_string(), chat.to_string());
+    let found = TURNS.lock().ok().and_then(|t| newest(&t, &key, id));
+    found.is_some_and(|d| !d.stopped())
+}
+
+/// `work`, ended when a named turn is stopped (`None`): before the answer there is no stream to drop, and its
+/// client leaving says nothing.
+pub async fn unless_stopped<T>(
+    d: Option<&Arc<Detach>>,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let Some(d) = d.filter(|d| d.named()) else {
+        return Some(work.await);
+    };
+    let mut state = d.state.subscribe();
+    tokio::select! {
+        biased;
+        _ = state.wait_for(|s| *s == State::Stopped) => None,
+        out = work => Some(out),
+    }
+}
+
+/// `work` on a task of its own, so that dropping this future (the client left) does not drop it; the shutdown
+/// waits for it as for a drain ([`idle`]). `None` only when the task panicked.
+pub async fn keep_running<T: Send + 'static>(
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    DRAINS.fetch_add(1, Ordering::SeqCst);
+    let counted = Counted;
+    tokio::spawn(async move {
+        let _counted = counted;
+        work.await
+    })
+    .await
+    .ok()
 }
 
 type Item = Result<Frame<Bytes>, axum::Error>;
@@ -262,8 +395,9 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>) {
         if now == State::Stopped && !d.done() {
             break;
         }
-        // Not (or not yet) the front's turn: its client leaving ends it, as before.
-        if client.is_none() && matches!(now, State::Pending | State::Disowned) {
+        // Not (or not yet) the front's turn: its client leaving ends it, as before. A named turn not yet settled
+        // goes on (noevia-rs#1034): it is kept or disowned in a moment.
+        if client.is_none() && (now == State::Disowned || (now == State::Pending && !d.named())) {
             break;
         }
         let frame = tokio::select! {
@@ -343,14 +477,14 @@ pub fn not_kept(res: Response<Body>) -> Response<Body> {
 }
 
 /// `POST /api/chat/stop` (lib.rs routes only POST here): the request gate (as for the turn: signed in, CSRF), then
-/// `{"chatId"}`; answers `{"stopped": true}` when that stopped a detached turn of the person's in that chat.
-pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
+/// `{"chatId", "turn"?}`; answers `{"stopped": true}` when that stopped a detached turn of the person's in that chat.
+/// [`RUNNING_PATH`] goes the same way and answers `{"running": bool}`, changing nothing.
+pub async fn serve(app: &Arc<App>, req: Request<Body>, path: &'static str) -> Response<Body> {
     let (parts, body) = req.into_parts();
     let creds = identity::creds_of(&parts);
     let layer = Arc::clone(&app.identity);
     let now = identity::now_ms();
-    let gated =
-        tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, STOP_PATH, now)).await;
+    let gated = tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, path, now)).await;
     let authn = match gated {
         Ok(Ok(id)) => id,
         Ok(Err(rejection)) => return axum::response::IntoResponse::into_response(rejection),
@@ -358,19 +492,28 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
             return axum::response::IntoResponse::into_response(identity::Rejection::Unavailable)
         }
     };
-    let chat = match crate::account_routes::read_body(body, STOP_BODY_LIMIT).await {
-        Ok(b) if !b.over => chat_of(&b.bytes),
-        _ => None,
+    let body = match crate::account_routes::read_body(body, STOP_BODY_LIMIT).await {
+        Ok(b) if !b.over => b.bytes,
+        _ => Vec::new(),
     };
-    let Some(chat) = chat else {
+    let Some(chat) = chat_of(&body) else {
         return reply::error(StatusCode::BAD_REQUEST, "chatId is required", true);
     };
-    let stopped = stop(&authn.user.id, &chat);
-    reply::json(
-        StatusCode::OK,
-        &serde_json::json!({ "stopped": stopped }),
-        true,
-    )
+    let turn = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("turn").cloned());
+    let turn = match turn {
+        None => None,
+        Some(serde_json::Value::String(id)) if valid_turn_id(&id) => Some(id),
+        Some(_) => return reply::error(StatusCode::BAD_REQUEST, "turn is not valid", true),
+    };
+    let user = &authn.user.id;
+    let answer = if path == RUNNING_PATH {
+        serde_json::json!({ "running": running(user, &chat, turn.as_deref()) })
+    } else {
+        serde_json::json!({ "stopped": stop(user, &chat, turn.as_deref()) })
+    };
+    reply::json(StatusCode::OK, &answer, true)
 }
 
 #[cfg(test)]
@@ -411,16 +554,16 @@ mod tests {
     fn stop_reaches_only_the_newest_turn_of_that_persons_chat() {
         let old = Detach::start("qa-user-stop", br#"{"chatId":"qa-chat-stop"}"#).unwrap();
         let new = Detach::start("qa-user-stop", br#"{"chatId":"qa-chat-stop"}"#).unwrap();
-        assert!(!stop("qa-other-user", "qa-chat-stop"));
-        assert!(stop("qa-user-stop", "qa-chat-stop"));
+        assert!(!stop("qa-other-user", "qa-chat-stop", None));
+        assert!(stop("qa-user-stop", "qa-chat-stop", None));
         assert_eq!(*new.state.borrow(), State::Stopped);
         assert_eq!(*old.state.borrow(), State::Pending);
         // Stopped already: nothing more is stopped.
-        assert!(!stop("qa-user-stop", "qa-chat-stop"));
+        assert!(!stop("qa-user-stop", "qa-chat-stop", None));
         drop(old);
         assert_eq!(*new.state.borrow(), State::Stopped);
         drop(new);
-        assert!(!stop("qa-user-stop", "qa-chat-stop"));
+        assert!(!stop("qa-user-stop", "qa-chat-stop", None));
     }
 
     #[test]
@@ -511,7 +654,7 @@ mod tests {
         assert!(dropped.load(Ordering::SeqCst));
         drop(d);
         assert!(
-            !stop("qa-user-a", "qa-chat-a"),
+            !stop("qa-user-a", "qa-chat-a", None),
             "an ended turn stays registered"
         );
     }
@@ -545,7 +688,7 @@ mod tests {
         drop(res);
         settle().await;
         assert!(!dropped.load(Ordering::SeqCst));
-        assert!(stop("qa-user-b", "qa-chat-b"));
+        assert!(stop("qa-user-b", "qa-chat-b", None));
         settle().await;
         assert!(dropped.load(Ordering::SeqCst));
     }
@@ -559,7 +702,7 @@ mod tests {
         let (res, feed, dropped) = scripted();
         let res = drain(res, Arc::clone(&d), Arc::clone(&completed));
         completed.store(true, Ordering::SeqCst);
-        assert!(!stop("qa-user-done", "qa-chat-done"));
+        assert!(!stop("qa-user-done", "qa-chat-done", None));
         settle().await;
         assert!(!dropped.load(Ordering::SeqCst));
         drop(res);
