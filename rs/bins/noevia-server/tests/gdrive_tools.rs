@@ -1150,14 +1150,26 @@ async fn the_drive_tools_never_show_or_touch_the_offsite_backup_mirror() {
     let root = tempfile::tempdir().unwrap();
     let backups = root.path().join("backups");
     std::fs::create_dir_all(&backups).unwrap();
+    // noevia#3114 (release): a write (drive_trash_file) carries core's lease (answered open here).
+    let core = fence_core().await;
     let (_d, up, f) = connected_front_with(
         true,
-        &[("OFFSITE_BACKUP_DIR", backups.display().to_string())],
+        &[
+            ("OFFSITE_BACKUP_DIR", backups.display().to_string()),
+            ("NOEVIA_LEGACY_UPSTREAM", core.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", "qa-bridge-token".to_string()),
+        ],
     )
     .await;
     google_with_mirror(&up);
     let call = |name: &'static str, args: &'static str| {
-        let (addr, body) = (f.store, tool(name, args, "ex-3573"));
+        let body = tool(name, args, "ex-3573");
+        let body = if name == "drive_trash_file" {
+            fenced(body)
+        } else {
+            body
+        };
+        let addr = f.store;
         async move {
             let (st, v) = store(addr, "gdrive/tool", STORE_TOKEN, &body).await;
             assert_eq!(st, 200, "{v}");
