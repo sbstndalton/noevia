@@ -110,27 +110,68 @@ pub fn records(jobs: &[Planned], mode: &str, now: u64) -> Vec<Setup> {
         .collect()
 }
 
-/// The placement's options for the safe-defaults section. Threads are left to the engine (this
-/// service cannot see which cores the engine may use). When the safe defaults already chose
-/// speculative decoding (a draft head beside the model), the plan's choice does not replace it.
-pub fn overlay(plan: &Value, has_spec: bool) -> Vec<(String, String)> {
-    if plan.get("fits").and_then(Value::as_bool) != Some(true) {
-        return Vec::new();
-    }
-    plan.get("preset")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter(|(k, _)| !matches!(k.as_str(), "threads" | "threads-batch" | "model"))
-        .filter(|(k, _)| !(has_spec && k.starts_with("spec-")))
-        .filter_map(|(k, v)| {
-            let v = v.as_str()?;
-            // One line per option in models.ini: a value never starts another.
-            // The safe defaults call this one `ngl`; llama.cpp takes both names, so only one is written.
-            let k = if k == "n-gpu-layers" { "ngl" } else { k };
-            (!v.is_empty() && !v.contains(['\n', '\r', '\0'])).then(|| (k.to_owned(), v.to_owned()))
+/// The most dropped option names an answer lists, and the longest one.
+const MAX_DROPPED: usize = 32;
+const MAX_DROPPED_LEN: usize = 64;
+
+/// Whether the plan may set this option to this value. A models.ini line becomes a llama-server
+/// argument, so only these knobs are ever written, each with a value its rule accepts: never an
+/// address, a key or a file path, whoever made the plan.
+fn allowed(key: &str, value: &str) -> bool {
+    let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    let number = |text: &str| {
+        text.parse::<f64>().ok().filter(|n| {
+            n.is_finite()
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b"-.".contains(&b))
         })
-        .collect()
+    };
+    match key {
+        "ctx-size" | "n-gpu-layers" | "n-cpu-moe" | "split-mode" | "main-gpu" | "tensor-split"
+        | "flash-attn" | "cache-type-k" | "cache-type-v" | "batch-size" | "ubatch-size"
+        | "spec-type" | "spec-draft-n-max" | "spec-draft-p-min" | "temp" | "top-p" | "top-k"
+        | "min-p" | "repeat-penalty" => {
+            llamacpp_presets::checked_value(&units(key), &units(value), None).is_some()
+        }
+        // The planner's and the card's knobs that list does not carry: exact shapes only.
+        "fit" => value == "on",
+        "fit-target" => value.parse::<u32>().is_ok_and(|n| n <= 1_048_576),
+        "no-kv-offload" => value == "true",
+        "presence-penalty" => number(value).is_some_and(|n| (-2.0..=2.0).contains(&n)),
+        "chat-template-kwargs" => matches!(
+            value,
+            r#"{"enable_thinking":true}"# | r#"{"enable_thinking":false}"#
+        ),
+        _ => false,
+    }
+}
+
+/// The placement's options for the safe-defaults section, and the names of those left out. Threads
+/// are left to the engine (this service cannot see which cores the engine may use). When the safe
+/// defaults already chose speculative decoding (a draft head beside the model), the plan's choice
+/// does not replace it.
+pub fn overlay(plan: &Value, has_spec: bool) -> (Vec<(String, String)>, Vec<String>) {
+    let (mut set, mut left) = (Vec::new(), Vec::new());
+    if plan.get("fits").and_then(Value::as_bool) != Some(true) {
+        return (set, left);
+    }
+    let preset = plan.get("preset").and_then(Value::as_object);
+    for (key, value) in preset.into_iter().flatten() {
+        match value.as_str() {
+            Some(value) if !(has_spec && key.starts_with("spec-")) && allowed(key, value) => {
+                // The safe defaults call this one `ngl`; llama.cpp takes both names, so only one
+                // is written.
+                let key = if key == "n-gpu-layers" { "ngl" } else { key };
+                set.push((key.to_owned(), value.to_owned()));
+            }
+            _ if left.len() < MAX_DROPPED => {
+                left.push(key.chars().take(MAX_DROPPED_LEN).collect());
+            }
+            _ => {}
+        }
+    }
+    (set, left)
 }
 
 /// A record and the plan worked out for it, ready to be laid over the safe defaults.
@@ -155,17 +196,22 @@ impl Asked {
         }
     }
 
-    /// The options to lay over the safe defaults.
-    pub fn options(&self, has_spec: bool) -> Vec<(String, String)> {
+    /// The options to lay over the safe defaults, and the names of those left out.
+    pub fn options(&self, has_spec: bool) -> (Vec<(String, String)>, Vec<String>) {
         match &self.plan {
             Ok(plan) => overlay(plan, has_spec),
-            Err(_) => Vec::new(),
+            Err(_) => (Vec::new(), Vec::new()),
         }
     }
 
     /// What the safe-defaults answer says as `placement`.
-    pub fn note(&self, keys: &[String]) -> Value {
-        json!({"mode": self.setup.mode, "applied": !keys.is_empty(), "problem": self.problem()})
+    pub fn note(&self, keys: &[String], not_applied: &[String]) -> Value {
+        json!({
+            "mode": self.setup.mode,
+            "applied": !keys.is_empty(),
+            "problem": self.problem(),
+            "notApplied": not_applied,
+        })
     }
 
     /// The record after the write.
@@ -312,6 +358,7 @@ mod tests {
             "temp":"0.6","n-gpu-layers":"33","bad":"1\nmodel = /x","empty":""}});
         let keys = |has_spec| {
             let mut keys: Vec<String> = overlay(&plan, has_spec)
+                .0
                 .into_iter()
                 .map(|(k, _)| k)
                 .collect();
@@ -323,6 +370,72 @@ mod tests {
             ["ctx-size", "ngl", "spec-type", "split-mode", "temp"]
         );
         assert_eq!(keys(true), ["ctx-size", "ngl", "split-mode", "temp"]);
-        assert!(overlay(&json!({"fits":false,"preset":{"ctx-size":"1"}}), false).is_empty());
+        assert!(
+            overlay(&json!({"fits":false,"preset":{"ctx-size":"1"}}), false)
+                .0
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_plan_can_only_set_its_own_knobs_to_values_they_accept() {
+        let hostile = [
+            "host",
+            "port",
+            "api-key",
+            "lora",
+            "mmproj",
+            "chat-template-file",
+            "log-file",
+            "slot-save-path",
+            "model",
+            "threads",
+            "a = b",
+            "[x]",
+            "#c",
+            ";c",
+            "temp = 1",
+        ];
+        let mut preset = serde_json::Map::new();
+        for key in hostile {
+            preset.insert(key.into(), json!("1"));
+        }
+        // Good keys with values their rules refuse.
+        for (key, value) in [
+            ("main-gpu", "99"),
+            ("cache-type-k", "/etc/passwd"),
+            ("chat-template-kwargs", r#"{"enable_thinking":true,"x":1}"#),
+            ("fit", "on\nhost = 0.0.0.0"),
+        ] {
+            preset.insert(key.into(), json!(value));
+        }
+        for (key, value) in [
+            ("ctx-size", "4096"),
+            ("fit-target", "1024"),
+            ("no-kv-offload", "true"),
+            ("presence-penalty", "1.5"),
+            ("top-p", "0.9"),
+        ] {
+            preset.insert(key.into(), json!(value));
+        }
+        let (set, left) = overlay(&json!({"fits":true,"preset":preset}), false);
+        let mut set: Vec<String> = set.into_iter().map(|(k, _)| k).collect();
+        set.sort();
+        assert_eq!(
+            set,
+            [
+                "ctx-size",
+                "fit-target",
+                "no-kv-offload",
+                "presence-penalty",
+                "top-p"
+            ]
+        );
+        for key in hostile
+            .into_iter()
+            .chain(["main-gpu", "cache-type-k", "fit"])
+        {
+            assert!(left.iter().any(|k| k == key), "{key} not reported");
+        }
     }
 }

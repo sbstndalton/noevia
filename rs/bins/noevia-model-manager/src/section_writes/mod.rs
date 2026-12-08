@@ -478,7 +478,8 @@ impl SectionWrites {
             name,
             Some(&|values, extras| {
                 let has_spec = values.get("spec-type").is_some();
-                for (key, value) in asked.options(has_spec) {
+                let (options, left) = asked.options(has_spec);
+                for (key, value) in options {
                     // A write keeps only its listed fields: the rest go in as extra lines.
                     if fields().into_iter().any(|(field, _)| field == key.as_str()) {
                         values.set(&key, &value);
@@ -487,7 +488,7 @@ impl SectionWrites {
                     }
                     laid.borrow_mut().push(key);
                 }
-                asked.note(&laid.borrow())
+                asked.note(&laid.borrow(), &left)
             }),
         );
         (outcome, laid.into_inner())

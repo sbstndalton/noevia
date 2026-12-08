@@ -545,10 +545,57 @@ async fn a_download_with_a_placement_is_set_up_with_it_and_the_cards_settings() 
     let text = std::fs::read_to_string(&ini).unwrap();
     assert!(text.contains("ctx-size = 8192"), "{text}");
     assert!(!text.contains("split-mode"), "{text}");
-    assert!(asked.note(&laid)["problem"]
+    assert!(asked.note(&laid, &[])["problem"]
         .as_str()
         .unwrap()
         .contains("inference budget"));
+}
+
+/// models.ini lines are llama-server arguments: a plan cannot add a listener, a key or a file.
+#[cfg(all(feature = "native-section-writes", feature = "native-safe-defaults"))]
+#[test]
+fn a_hostile_plan_writes_none_of_its_options() {
+    let models = tempfile::tempdir().unwrap();
+    std::fs::write(models.path().join("synthetic-Q4_K_M.gguf"), b"synthetic").unwrap();
+    let ini = models.path().join("models.ini");
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(models.path());
+    let asked = setup::Asked {
+        setup: record("synthetic-Q4_K_M.gguf", "all-gpus"),
+        plan: Ok(json!({"fits": true, "preset": {
+            "host": "0.0.0.0", "port": "1", "api-key": "k", "lora": "/x",
+            "chat-template-file": "/x", "log-file": "/x", "a = b": "c", "[x]": "y", "#c": "d",
+            "temp": "0.6", "split-mode": "layer", "n-gpu-layers": "7",
+        }})),
+    };
+    let (outcome, laid) = writes.native_defaults_asked("synthetic-Q4_K_M", &asked);
+    let Outcome::Json(200, body) = outcome else {
+        panic!("{outcome:?}")
+    };
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body["placement"]["notApplied"].as_array().unwrap().len(),
+        9,
+        "{body}"
+    );
+    assert_eq!(laid.len(), 3, "{laid:?}");
+    let text = std::fs::read_to_string(&ini).unwrap();
+    for bad in [
+        "host",
+        "port",
+        "api-key",
+        "lora",
+        "chat-template-file",
+        "log-file",
+        "a = b",
+        "[x]",
+        "#c",
+    ] {
+        assert!(!text.contains(bad), "{bad}\n{text}");
+    }
+    for line in ["temp = 0.6", "split-mode = layer", "ngl = 7"] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
 }
 
 /// With no server budget the measured machine is the limit, not "unlimited".
