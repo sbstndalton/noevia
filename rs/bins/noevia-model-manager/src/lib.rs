@@ -13,6 +13,8 @@ pub mod bench_runner;
 pub mod bench_runs;
 #[cfg(feature = "native-benchmark-overview")]
 pub mod benchmark_overview;
+#[cfg(feature = "native-download-plan")]
+pub mod card;
 #[cfg(feature = "native-check-updates")]
 pub mod check_updates;
 pub mod diagnose;
@@ -44,6 +46,8 @@ pub mod model_detail;
 pub mod model_list;
 #[cfg(feature = "native-model-updates")]
 pub mod model_updates;
+#[cfg(feature = "native-download-plan")]
+pub mod placement;
 #[cfg(feature = "native-prompts")]
 pub mod prompts;
 #[cfg(feature = "native-backend-control")]
@@ -1600,6 +1604,10 @@ async fn dispatch(state: Arc<StateData>, req: Request) -> Response {
                 .await;
         }
     }
+    #[cfg(feature = "native-download-plan")]
+    if matches!(path, "/api/v1/card" | "/api/v1/hardware" | "/api/v1/plan") {
+        return native_placement(&state, req).await;
+    }
     if path == "/api/v1/health" {
         return if req.method() == Method::GET {
             Json(json!({"ok":true})).into_response()
@@ -1652,6 +1660,79 @@ async fn dispatch(state: Arc<StateData>, req: Request) -> Response {
         return native_logs(&state, name, req.uri().query().unwrap_or_default()).await;
     }
     forward(state, req).await
+}
+
+/// The card, the machine and the plan. Reads only: nothing is queued, loaded or written.
+#[cfg(feature = "native-download-plan")]
+async fn native_placement(state: &StateData, req: Request) -> Response {
+    let refused = |status: u16, text: &'static str| {
+        detail(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            text,
+        )
+    };
+    let path = req.uri().path().to_owned();
+    let method = req.method().clone();
+    if method
+        != if path == "/api/v1/plan" {
+            Method::POST
+        } else {
+            Method::GET
+        }
+    {
+        return detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
+    }
+    let machine = async {
+        let response = state.host.as_ref()?.lock().await.response();
+        placement::Machine::of(&response, std::path::Path::new(placement::DRM_ROOT))
+    };
+    if path == "/api/v1/hardware" {
+        return match machine.await {
+            Some(machine) => Json(machine.view()).into_response(),
+            None => Json(json!({"supported":false})).into_response(),
+        };
+    }
+    let Some((cards, models)) = state
+        .downloads
+        .as_ref()
+        .and_then(|d| Some((d.cards()?, d.models_dir().to_owned())))
+    else {
+        return refused(503, "Model cards are not available on this service.");
+    };
+    if path == "/api/v1/card" {
+        let query: std::collections::HashMap<String, String> = reqwest::Url::parse(&format!(
+            "http://localhost/?{}",
+            req.uri().query().unwrap_or_default()
+        ))
+        .map(|u| {
+            u.query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+        let given = |k: &str| query.get(k).map(String::as_str).filter(|v| !v.is_empty());
+        let Some(repo) = given("repo") else {
+            return refused(400, "Choose a Hugging Face repository (owner/name).");
+        };
+        return match cards.card(repo, given("revision")).await {
+            Ok(card) => Json(card.view(given("file"))).into_response(),
+            Err(e) => refused(e.status(), e.message()),
+        };
+    }
+    let Ok(body) = to_bytes(req.into_body(), 16 * 1024).await else {
+        return refused(413, "request body exceeded limit");
+    };
+    let request = match placement::Request::parse(&body) {
+        Ok(r) => r,
+        Err(text) => return refused(400, text),
+    };
+    let Some(machine) = machine.await else {
+        return refused(503, "This machine's GPUs and memory are not known yet.");
+    };
+    match placement::run(&cards, std::path::Path::new(&models), &request, &machine).await {
+        Ok(plan) => Json(plan).into_response(),
+        Err((status, text)) => refused(status, text),
+    }
 }
 
 /// noevia#1318: the file part natively, then the live fields from the child.

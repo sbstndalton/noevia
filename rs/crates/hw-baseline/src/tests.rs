@@ -533,3 +533,166 @@ proptest! {
         prop_assert!(!a.iter().any(|x| SAMPLING_FLAGS.contains(&x.as_str())));
     }
 }
+
+// ── Placement modes (the owner's two choices) ────────────────────────────────────────────────
+
+/// Two 16 GB cards and 96 GB of RAM.
+fn two_by_sixteen() -> HardwareFacts {
+    let gpu = |index| GpuFacts {
+        index,
+        vram_total_mib: 16 * 1024,
+        vram_free_mib: 16 * 1024,
+        pcie_gen: 0,
+        pcie_width: 0,
+    };
+    HardwareFacts {
+        gpus: vec![gpu(0), gpu(1)],
+        ram_total_mib: 96 * 1024,
+        ram_free_mib: 96 * 1024,
+        cpu: CpuFacts {
+            cores: 16,
+            threads: 32,
+            avx2: true,
+            ..CpuFacts::default()
+        },
+        engine: EngineFacts {
+            build: "synthetic".into(),
+            backends: vec![Backend::Vulkan],
+            flash_attn: true,
+            fit: true,
+            mtp: true,
+        },
+    }
+}
+
+fn synthetic_moe(gb: u64, layers: u32) -> ModelFacts {
+    ModelFacts {
+        arch: "synthetic".into(),
+        file_bytes: gb * 1_000_000_000,
+        context_length: 131_072,
+        embedding_length: 4096,
+        block_count: layers,
+        head_count: 32,
+        head_count_kv: 8,
+        expert_count: 64,
+        expert_used_count: 8,
+        ..ModelFacts::default()
+    }
+}
+
+const ONE: Mode = Mode::SingleGpuSpill { gpu: None };
+
+#[test]
+fn a_nine_gigabyte_model_fits_one_card_in_single_mode_and_splits_in_all_mode() {
+    let (hw, model) = (two_by_sixteen(), synthetic_moe(9, 40));
+    let a = baseline_for(&hw, &model, None, ONE, None);
+    assert!(a.fits);
+    assert_eq!(a.split, Split::Single { main_gpu: 0 });
+    assert_eq!(a.offload, Offload::Full { n_gpu_layers: 41 });
+    assert_eq!(
+        a.reason("gpu").map(|r| r.value.as_str()),
+        Some("GPU1 kept free")
+    );
+    let preset = a.preset();
+    assert!(preset.contains(&("split-mode", "none".into())));
+    assert!(preset.contains(&("main-gpu", "0".into())));
+    assert!(!preset.iter().any(|(k, _)| *k == "tensor-split"));
+
+    let b = baseline_for(&hw, &model, None, Mode::AllGpus, None);
+    assert!(b.fits);
+    assert!(
+        matches!(&b.split, Split::Layer { tensor_split, .. } if tensor_split.len() == 2 && tensor_split.iter().all(|n| *n > 0))
+    );
+    assert_eq!(b.offload, Offload::Full { n_gpu_layers: 41 });
+    assert!(b.preset().contains(&("split-mode", "layer".into())));
+}
+
+#[test]
+fn a_twenty_eight_gigabyte_model_spills_from_one_card_and_uses_both_cards_first() {
+    let (hw, model) = (two_by_sixteen(), synthetic_moe(28, 40));
+    let a = baseline_for(&hw, &model, None, ONE, None);
+    assert!(a.fits);
+    assert_eq!(a.split, Split::Single { main_gpu: 0 });
+    assert!(matches!(a.offload, Offload::Experts { n_cpu_moe, .. } if n_cpu_moe > 0));
+    assert!(a.estimate.ram_mib > 10_000.0);
+    assert!(a.preset().iter().any(|(k, _)| *k == "n-cpu-moe"));
+    assert!(a.preset().contains(&("fit", "on".into())));
+
+    // 28 GB plus the KV does not leave the useful context inside 2 x 16 GB: RAM takes the rest,
+    // far less of it than with one card.
+    let b = baseline_for(&hw, &model, None, Mode::AllGpus, None);
+    assert!(b.fits);
+    assert!(matches!(b.split, Split::Layer { .. }));
+    assert!(b.estimate.ram_mib < a.estimate.ram_mib);
+}
+
+#[test]
+fn a_seventy_one_gigabyte_model_needs_ram_in_both_modes() {
+    let (hw, model) = (two_by_sixteen(), synthetic_moe(71, 48));
+    let a = baseline_for(&hw, &model, None, ONE, None);
+    let b = baseline_for(&hw, &model, None, Mode::AllGpus, None);
+    for plan in [&a, &b] {
+        assert!(plan.fits, "{:?}", plan.fallback);
+        assert!(matches!(
+            plan.offload,
+            Offload::Experts { .. } | Offload::Partial { .. }
+        ));
+    }
+    assert!(matches!(a.split, Split::Single { .. }));
+    assert!(matches!(b.split, Split::Layer { .. }));
+    assert!(b.estimate.ram_mib < a.estimate.ram_mib);
+}
+
+#[test]
+fn the_inference_budget_refuses_what_ram_would_hold() {
+    let (hw, model) = (two_by_sixteen(), synthetic_moe(71, 48));
+    for mode in [ONE, Mode::AllGpus] {
+        let plan = baseline_for(&hw, &model, None, mode, Some(48 * 1024));
+        assert!(!plan.fits);
+        assert!(plan
+            .fallback
+            .as_deref()
+            .is_some_and(|w| w.contains("inference budget")));
+        assert!(plan.reason("budget").is_some());
+    }
+    let small = baseline_for(&hw, &synthetic_moe(9, 40), None, ONE, Some(48 * 1024));
+    assert!(small.fits);
+    assert!(small.reason("budget").is_some());
+}
+
+#[test]
+fn a_chosen_card_is_used_and_a_missing_one_fails_closed() {
+    let (mut hw, model) = (two_by_sixteen(), synthetic_moe(9, 40));
+    let second = baseline_for(
+        &hw,
+        &model,
+        None,
+        Mode::SingleGpuSpill { gpu: Some(1) },
+        None,
+    );
+    assert_eq!(second.split, Split::Single { main_gpu: 1 });
+    // The card with the most free memory is picked when none is named.
+    if let Some(g) = hw.gpus.first_mut() {
+        g.vram_free_mib = 8 * 1024;
+    }
+    let freest = baseline_for(&hw, &model, None, ONE, None);
+    assert_eq!(freest.split, Split::Single { main_gpu: 1 });
+    let missing = baseline_for(
+        &hw,
+        &model,
+        None,
+        Mode::SingleGpuSpill { gpu: Some(7) },
+        None,
+    );
+    assert!(!missing.fits);
+    assert_eq!(missing.fallback.as_deref(), Some("GPU7 is not usable"));
+}
+
+#[test]
+fn auto_mode_is_the_old_baseline() {
+    let (hw, model) = (two_by_sixteen(), synthetic_moe(9, 40));
+    assert_eq!(
+        baseline(&hw, &model, None),
+        baseline_for(&hw, &model, None, Mode::Auto, None)
+    );
+}
