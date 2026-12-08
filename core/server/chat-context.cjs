@@ -218,9 +218,48 @@ async function compactContinuation({messages,tools,limit,limitSource,model,summa
  if(meter.used>meter.threshold) throw Error('Tool-loop context is still too full after compaction. Reduce tool results or choose a model with more context. No messages were deleted.');
  return {messages:next,meter,compacted:true,covered:compactable.length,truncated:shrunk.truncated};
 }
-async function prepareUnlocked({dir,id,messages,tools,limit,limitSource,model,force=false,summarize,onStatus=()=>{},assertActive}) {
+// #3491, #3603: a message the model's context can never hold. A fresh chat has nothing older to compact, so such a
+// message used to be refused with advice about attached sources the chat did not have. It is too long when it cannot
+// fit by itself (with the tools), or does not fit with the instructions and is then the largest part. The wording is
+// noevia-rs#1018's (rs/crates/context-fit `still_too_full`), so core and the native executor say the same thing.
+const MESSAGE_TOO_LONG='This message is too long for the loaded model';
+const MESSAGE_TOO_LONG_CODE='message_too_long';
+const over=meter=>meter.used>meter.threshold;
+function neverFits({message,system,tools,limit,limitSource,model}) {
+ if(over(measure([message],tools,limit,limitSource,model))) return true;
+ const alone=measure([...system,message],tools,limit,limitSource,model);
+ return over(alone) && biggestPart(alone.parts).name==='Messages & summary';
+}
+function tooLongError({message,system,tools,limit,limitSource,model}) {
+ const n=value=>Number(value).toLocaleString('en-US');
+ const sources=measure(system,tools,limit,limitSource,model);
+ const also=system.length && over(sources)?` The instructions, attached sources and tools are also over the limit on their own (about ${n(sources.used)} tokens): reduce the attached sources too.`:'';
+ const text=`${MESSAGE_TOO_LONG}: it is about ${n(tokens(message))} tokens, and ${model||'the model'} has a ${n(limit)}-token context, of which about ${n(Math.max(0,sources.threshold))} tokens can hold the conversation (the rest is kept for the reply). Shorten or split the message, or choose a model with more context.${also} No inference call was made.`;
+ return Object.assign(Error(text),{code:MESSAGE_TOO_LONG_CODE});
+}
+// #3603: a refused message stays in the person's transcript, but it is not context: left in, every later turn of the
+// chat failed too. It is told apart without trusting the client: a user message that can never fit AND that no reply
+// answered (the next entry is another user message, or `unansweredNote`, chat.cjs's stand-in for the missing reply).
+// A compact-only request has no new message, so there the last entry counts as unanswered as well.
+function withoutRefusedTurns(original,{system,tools,limit,limitSource,model,unansweredNote,force}) {
+ const kept=[];
+ for(let i=0;i<original.length;i++) {
+  const message=original[i],next=original[i+1];
+  const noted=next?.role==='assistant' && !!unansweredNote && next.content===unansweredNote;
+  const unanswered=next?(next.role==='user'||noted):force;
+  if(message?.role==='user' && unanswered && neverFits({message,system,tools,limit,limitSource,model})) { if(noted) i++; continue; }
+  kept.push(message);
+ }
+ return kept;
+}
+async function prepareUnlocked({dir,id,messages,tools,limit,limitSource,model,force=false,summarize,onStatus=()=>{},assertActive,unansweredNote=null}) {
  assertActive?.();
- const state=read(dir,id), system=messages.filter(m=>m.role==='system'), original=messages.filter(m=>m.role!=='system');
+ const state=read(dir,id), system=messages.filter(m=>m.role==='system');
+ const original=withoutRefusedTurns(messages.filter(m=>m.role!=='system'),{system,tools,limit,limitSource,model,unansweredNote,force});
+ // #3603: the new message is checked first, so a refusal makes no summary or answer call and saves nothing: the
+ // chat's meter keeps its last reading instead of counting a message that was never sent.
+ const newest=force?null:original.findLast(m=>m.role==='user');
+ if(newest && neverFits({message:newest,system,tools,limit,limitSource,model})) throw tooLongError({message:newest,system,tools,limit,limitSource,model});
  let applied=applySummary(original,state), wire=[...system,...applied.messages];
  if(!applied.covered){delete state.summary;delete state.covered;delete state.prefix;delete state.compactedAt;}
  let meter=measure(wire,tools,limit,limitSource,model);
@@ -282,4 +321,4 @@ const busy=new Set();
 async function prepare(options){const key=stateFile(options.dir,options.id);if(busy.has(key))throw Error('This chat is already preparing context. Wait for that request to finish.');busy.add(key);try{return await prepareUnlocked(options);}finally{busy.delete(key);}}
 // R1 measurement, opt-in with CONTEXT_LOG=1; never breaks a chat.
 function logRound({dir,assertActive,...entry}){if(process.env.CONTEXT_LOG!=='1')return;try{const log=require('./context-log.cjs');const record=log.record(entry);assertActive?.();log.append(dir,record);}catch(e){console.warn('[context-log] write failed:',e.message);}}
-module.exports={IMAGE_TOKENS,logRound,tokens,read,save,runtimeLimit,resolveRuntimeLimit,hostedLimit,recordLoad,expectedLoadSeconds,loadingStatus,waitingStatus,HOSTED_DEFAULT_LIMIT,applySummary,measure,prepare,compactContinuation,providerError,CONTEXT_FULL_TEXT,STREAM_FAILED_TEXT,STREAM_FAILED_PARTIAL_TEXT};
+module.exports={IMAGE_TOKENS,MESSAGE_TOO_LONG,MESSAGE_TOO_LONG_CODE,logRound,tokens,read,save,runtimeLimit,resolveRuntimeLimit,hostedLimit,recordLoad,expectedLoadSeconds,loadingStatus,waitingStatus,HOSTED_DEFAULT_LIMIT,applySummary,measure,prepare,compactContinuation,providerError,CONTEXT_FULL_TEXT,STREAM_FAILED_TEXT,STREAM_FAILED_PARTIAL_TEXT};

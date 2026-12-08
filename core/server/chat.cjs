@@ -2123,12 +2123,14 @@ function createChatHandler({
           return choice?.message?.content;
         };
       prepared=await context.prepare({dir:chatWorkspace.dir,id:contextId,messages:wire,tools:activeTools,limit,limitSource,model,force:body.compactOnly===true,
-        onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),summarize:summarizeContext,assertActive:assertWorkspaceActive});
+        onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),summarize:summarizeContext,assertActive:assertWorkspaceActive,
+        unansweredNote:ABANDONED_TURN_NOTE});
       send({type:'context',...prepared.meter});
     } catch(error) {
       // noevia#2115: a gate refusal (queue full or timed out, engine down) says whether trying again may help.
       const gate=error?.name==='GateError';
-      send({type:'error',text:gate?error.publicMessage:error.message,...(gate?{code:error.code,retryable:error.retryable}:{})});res.end();return;
+      // #3603: a message too long for the model carries its code, so the client knows the turn was refused.
+      send({type:'error',text:gate?error.publicMessage:error.message,...(gate?{code:error.code,retryable:error.retryable}:{}),...(error?.code===context.MESSAGE_TOO_LONG_CODE?{code:error.code}:{})});res.end();return;
     }
     if(body.compactOnly){send({type:'done',model});res.end();return;}
     // #1475/#1477: the local engine's thinking cap for this effort, leaving the answer its room (thinking-budget.cjs).

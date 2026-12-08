@@ -1,3 +1,4 @@
+import { withoutRefusedTurns } from '../../shared/applied-writes';
 import { latestMeasurement, newerMeter, unmeasuredTokens } from '../../shared/context-meter';
 import type { ContextMeter, Message } from '../../shared/types';
 import '../i18n/chat';
@@ -23,7 +24,8 @@ export function meterView(messages: readonly Message[], fetched: ContextMeter | 
   if (!meter) return null;
   const last = messages.at(-1);
   const live = streaming && last?.role === 'assistant' ? Math.ceil((last.reasoning?.length || 0) / 3) : 0;
-  const used = (meter.used || 0) + live + unmeasuredTokens(messages, meter.historyCount);
+  // #3603: a message the server refused as too long was never read, so it takes no memory.
+  const used = (meter.used || 0) + live + unmeasuredTokens(withoutRefusedTurns(messages), meter.historyCount);
   const percent = Math.max(0, Math.min(100, Math.round((100 * used) / meter.limit)));
   return { meter, used, percent, level: levelFor(percent), live: live > 0 };
 }

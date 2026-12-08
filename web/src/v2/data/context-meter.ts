@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchContextWindow, streamChat } from '../../shared/api';
+import { withoutRefusedTurns } from '../../shared/applied-writes';
 import type { ContextMeter, Message } from '../../shared/types';
 import { meterView, COMPACTABLE_MESSAGES, type MeterView } from '../lib/context-model';
 import '../i18n/chat';
@@ -43,7 +44,7 @@ export function useContextMeter(chatId: string, projectId: string | null, messag
     setBusy(true); setFailed(false); setStatus(t('chat.memory.statusCompacting'));
     try {
       for await (const ev of streamChat({ spaceId: projectId ? 'project' : 'free', chatId, projectId, message: '', compactOnly: true,
-        history: history.filter((m) => !m.error && m.content).map((m) => ({ role: m.role, content: m.content })) }, controller.current.signal)) {
+        history: withoutRefusedTurns(history).filter((m) => !m.error && m.content).map((m) => ({ role: m.role, content: m.content })) }, controller.current.signal)) {
         if (ev.type === 'error') throw new Error('compact failed');
         if (ev.type === 'status' && ev.text) setStatus(t('chat.memory.statusCompacting'));
       }

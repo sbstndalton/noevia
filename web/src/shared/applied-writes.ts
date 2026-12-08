@@ -34,6 +34,7 @@ export function finishedReads(m: Pick<Message, 'toolCalls'>): ToolCallView[] {
  *  the same change again on the next turn or on a Retry. */
 export function modelHistory(messages: Message[]): ModelHistoryEntry[] {
   const out: ModelHistoryEntry[] = [];
+  const sent = new Set(withoutRefusedTurns(messages));
   // #1517: a switcher can show a stored answer or version again while the record of its writes (kept when it was
   // replaced) is still in the transcript. The record then says nothing the shown reply does not: its entries are
   // dropped when the same write is told by a later reply, so the model hears each change once.
@@ -50,7 +51,7 @@ export function modelHistory(messages: Message[]): ModelHistoryEntry[] {
     });
   }
   for (const [i, m] of messages.entries()) {
-    if (!m.error) out.push({ role: m.role, content: m.content });
+    if (!m.error && sent.has(m)) out.push({ role: m.role, content: m.content });
     if (m.role !== 'assistant') continue;
     // A card the reply showed: the model reads it back as its plain-text form, never the spec. The server words it under
     // its own note (B7), as it does the #1692 reads.
@@ -157,4 +158,17 @@ export function declinedNames(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const names = value.filter((n): n is string => typeof n === 'string' && /^[\w.-]{1,80}$/.test(n));
   return Array.from(new Set(names)).slice(0, 8);
+}
+
+/** #3603: how core words its refusal of a message the model's context can never hold (noevia-rs#1018's wording). */
+export const MESSAGE_TOO_LONG = 'This message is too long for the loaded model';
+
+/** #3603: the messages that count as this chat's context. A user turn the server refused as too long stays on screen
+ *  with its refusal, but no model read it, so it is not sent again and does not count in the chat's memory. It is told
+ *  by the failed reply after it, which is saved with the transcript, so a reload reads it the same way. */
+export function withoutRefusedTurns(messages: readonly Message[]): Message[] {
+  return messages.filter((m, i) => {
+    const reply = messages[i + 1];
+    return !(m.role === 'user' && reply?.role === 'assistant' && reply.error === true && reply.failure?.startsWith(MESSAGE_TOO_LONG));
+  });
 }

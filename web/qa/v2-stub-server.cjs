@@ -30,6 +30,7 @@
 //   QA_PER_CHAT_MODEL=1 (#223) turns the perChatModel feature on: a free or project chat's saved record keeps `routing` ('auto'|'manual') and `model` (null clears), POST /api/chat takes the same two fields, answers with that model and says what it received in its reply text ('[routing=manual model=...]'). The QA project 'QA HomeLab' then runs on a manual model (Synthetic-27B), so a chat's own Auto (true Auto) can be told from the project's setting; a project chat keeps the two fields as a free chat does. Without it the server behaves as one that predates the feature: both fields are dropped from a saved chat and ignored in a request, and the project is on Auto.
 //   Settings > Automatic roles: QA_ROLE_GONE=code,vision starts those roles on a model that is gone; QA_ROLE_MACHINE=smart starts them on a model another machine serves (a save naming it is refused 400); QA_FAILED_LOAD=1 adds an installed model whose last load failed (offered, saveable); QA_ROLE_SYSTEM=creative starts those roles on the system model (flagged `system`: installed, but not a chat model, so the row says so and a save clears it or blocks); POST /api/qa-roles {moveToMachine:{model,roles:['smart']}} moves a model to another machine while the page is open.
 //   Chat and gone roles (#3505): QA_ROLE_FALLBACK=1 makes every reply say Smart's gone model was replaced (meta `fallbacks` and `routingDecision.fallbacks`; =bare sends only the meta list); QA_ROLES_STALE=1 makes every chat send answer the 409 `auto_roles_stale` with `missing` (=old: the English sentence only, no code).
+//   QA_REFUSE_LONG=<chars> (#3603) refuses a chat message longer than that as the server does: an `error` event with code `message_too_long` and no reply text.
 //   QA_ENGINE=http://127.0.0.1:18000/v1 QA_ENGINE_MODEL=<model> routes chat to a live llama.cpp engine (via ssh -L); QA_DIST=<dir> serves another build. Sign in as qa-v2 / qa-v2-password.
 //   QA_HARNESSES=1 (UI PR4, plan 2026-12-03-9slot-autorouter §3) turns codeHarness on and serves GET /api/code/harnesses (neutral labels, one unavailable with `cannot_pin`,
 //   one signed out with a CLI login) and GET/PUT /api/code/policy (the §3.3 profile; Always for a write answers 400). A chat message containing 'cloud-answer' streams
@@ -1217,6 +1218,12 @@ http.createServer(async (req, res) => {
     }
     if (ENGINE) return streamEngine(res, b);
     const msg = String(b.message || '');
+    if (Number(process.env.QA_REFUSE_LONG) && msg.length > Number(process.env.QA_REFUSE_LONG)) {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+      res.write(`data: ${JSON.stringify({ type: 'meta', model: 'Synthetic-27B' })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'error', code: 'message_too_long', text: 'This message is too long for the loaded model: it is about 200,000 tokens, and Synthetic-27B has a 10,000-token context. Shorten or split the message, or choose a model with more context. No inference call was made.' })}\n\n`);
+      return res.end();
+    }
     // web#301: a turn that asks to be kept, answered as QA_DETACH says.
     const asked = req.headers['x-noevia-detach'] === '1' && typeof b.chatId === 'string' && b.chatId && detach.mode !== 'off';
     const kept = asked ? { kept: detach.mode === 'kept', chatId: b.chatId, message: msg } : null;
