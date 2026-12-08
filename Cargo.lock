@@ -2555,6 +2555,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "indexmap",
+ "llamacpp-presets",
  "model-autoconfig",
  "model-card-settings",
  "model-files",

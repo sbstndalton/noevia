@@ -81,6 +81,8 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/card"),
     ("GET", "/api/v1/hardware"),
     ("POST", "/api/v1/plan"),
+    ("GET", "/api/v1/setups"),
+    ("GET", "/api/v1/setups/{section}/card"),
 ];
 fn matches(pattern: &str, path: &str) -> Option<String> {
     // Python regex '$' also matches before one final newline. A final dynamic

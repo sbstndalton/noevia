@@ -84,12 +84,27 @@ fn value() -> impl Strategy<Value = String> {
     ]
 }
 
+/// The placement levers Core's list does not have, so the JS has no rule for them (lib.rs tests
+/// their ranges). Core asks the JS first and this crate only to refuse more, so Core still refuses
+/// them.
+const RUST_ONLY: [&str; 5] = [
+    "n-cpu-moe",
+    "tensor-split",
+    "main-gpu",
+    "split-mode",
+    "threads",
+];
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 4000, ..ProptestConfig::default() })]
 
     #[test]
-    fn never_accepts_what_the_js_refuses(i in 0..FIELDS.len(), v in value()) {
-        let f = &FIELDS[i];
+    fn never_accepts_what_the_js_refuses(
+        f in prop::sample::select(
+            FIELDS.iter().filter(|f| !RUST_ONLY.contains(&f.name)).collect::<Vec<_>>()
+        ),
+        v in value(),
+    ) {
         prop_assert_eq!(valid(f, &units(&v)), js_valid(f.name, &v), "{} = {:?}", f.name, v);
     }
 
@@ -98,7 +113,7 @@ proptest! {
         if let Some(out) = checked_value(&units(&k), &units(&v), hard) {
             let f = field(&units(&k)).expect("only field names are accepted");
             let out = String::from_utf16(&out).unwrap();
-            prop_assert!(out.is_empty() || js_valid(f.name, &out));
+            prop_assert!(out.is_empty() || RUST_ONLY.contains(&f.name) || js_valid(f.name, &out));
             if f.name != "cache-ram" {
                 prop_assert_eq!(out, v);
             }

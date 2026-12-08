@@ -137,6 +137,20 @@ impl Card {
             .filter_map(|r| Some((r.kind, r.repo.as_str(), r.bytes.as_deref()?)))
     }
 
+    /// The model's own card files as text, with the commit they were read at (what the auto-tune
+    /// keeps beside a model). The first read of each kind wins; unreadable text is left out.
+    pub fn file_texts(&self) -> Value {
+        let mut files = serde_json::Map::new();
+        for (kind, _, bytes) in self.files() {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                files
+                    .entry(kind.file_name())
+                    .or_insert_with(|| Value::String(text.to_owned()));
+            }
+        }
+        json!({"revision": self.repo.revision, "files": files})
+    }
+
     /// The card in the shape the web's model card line reads.
     pub fn facts(&self) -> Value {
         let mut sampling = serde_json::Map::new();
@@ -225,6 +239,7 @@ pub struct Cards {
     client: reqwest::Client,
     database: PathBuf,
     cache: PathBuf,
+    setups: crate::setup::Setups,
     permits: tokio::sync::Semaphore,
     infos: std::sync::Mutex<Vec<(String, Instant, Arc<Repo>)>>,
 }
@@ -314,9 +329,15 @@ impl Cards {
             client,
             database: data.join("model_loader.db"),
             cache: data.join("card-cache"),
+            setups: crate::setup::Setups::new(data),
             permits: tokio::sync::Semaphore::new(2),
             infos: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    /// The download setup records beside this cache.
+    pub fn setups(&self) -> &crate::setup::Setups {
+        &self.setups
     }
 
     /// One GET of `path` on the origin: `None` for a 404.
@@ -442,7 +463,12 @@ impl Cards {
         match self.get(&url, cap).await {
             Ok(Some(bytes)) => {
                 let stored = bytes.clone();
-                let _ = tokio::task::spawn_blocking(move || store(&cached, &stored)).await;
+                let root = self.cache.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    store(&cached, &stored);
+                    prune(&root, MAX_CACHE_BYTES);
+                })
+                .await;
                 read("read", Some(bytes))
             }
             Ok(None) => read("absent", None),
@@ -537,6 +563,51 @@ impl Cards {
             base_task,
             reads,
         })
+    }
+}
+
+/// The most the card cache holds.
+pub const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Removes the oldest `<owner>/<name>/<commit>` folders until the cache is within `cap`. Links are
+/// never followed.
+pub fn prune(root: &Path, cap: u64) {
+    fn folders(dir: &Path) -> impl Iterator<Item = std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+    }
+    let mut revisions: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = folders(root)
+        .flat_map(|owner| folders(&owner).collect::<Vec<_>>())
+        .flat_map(|name| folders(&name).collect::<Vec<_>>())
+        .map(|rev| {
+            let mut newest = std::time::UNIX_EPOCH;
+            let mut bytes = 0u64;
+            for entry in std::fs::read_dir(&rev).into_iter().flatten().flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    bytes = bytes.saturating_add(meta.len());
+                    newest = newest.max(meta.modified().unwrap_or(std::time::UNIX_EPOCH));
+                }
+            }
+            (newest, bytes, rev)
+        })
+        .collect();
+    let mut total: u64 = revisions.iter().map(|r| r.1).sum();
+    revisions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    for (_, bytes, rev) in revisions {
+        if total <= cap {
+            break;
+        }
+        if std::fs::remove_dir_all(&rev).is_ok() {
+            total = total.saturating_sub(bytes);
+            // The repository and owner folders go when they are empty.
+            for parent in rev.ancestors().skip(1).take(2) {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
     }
 }
 
