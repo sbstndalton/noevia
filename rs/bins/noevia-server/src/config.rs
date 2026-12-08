@@ -111,6 +111,9 @@ pub struct Config {
     pub cli_runner: Option<crate::cli_provider_routes::RunnerPaths>,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
+    /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
+    /// both are set): `GET /api/admin/quota-hub` (quota_hub_routes.rs).
+    pub quota_hub: Option<std::sync::Arc<crate::quota_hub_routes::Hub>>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -844,7 +847,12 @@ impl Config {
                 })?
                 .max(15),
         };
+        let quota_hub = crate::quota_hub_routes::Hub::from_env(
+            get(crate::quota_hub_routes::URL_ENV),
+            get(crate::quota_hub_routes::TOKEN_FILE_ENV),
+        );
         Ok(Config {
+            quota_hub,
             system_one_deadline_ms,
             front_only,
             per_chat_model,
