@@ -131,7 +131,7 @@ fn semantic(code: Option<i32>, out: &str, err: &str, test: &str, line: usize) ->
     let [compiling, finished, running, footer, ""] = lines.as_slice() else {
         return false;
     };
-    if *compiling != "   Compiling noevia-model-manager v0.1.0 (/Users/sebastiandalton/noevia-work/s1-backend-diagnose-rs/bins/noevia-model-manager)"
+    if *compiling != "   Compiling noevia-model-manager v0.1.0 (/Users/user/noevia-work/s1-backend-diagnose-rs/bins/noevia-model-manager)"
         || *footer != "error: test failed, to rerun pass `-p noevia-model-manager --test diagnose`" {
         return false;
     }
@@ -148,7 +148,7 @@ fn semantic(code: Option<i32>, out: &str, err: &str, test: &str, line: usize) ->
 }
 fn replay() -> Result<(), String> {
     if std::env::current_dir().map_err(|e| e.to_string())?
-        != Path::new("/Users/sebastiandalton/noevia-work/s1-backend-diagnose-rs")
+        != Path::new("/Users/user/noevia-work/s1-backend-diagnose-rs")
     {
         return Err("replay checkout identity mismatch".into());
     }
@@ -227,7 +227,7 @@ fn run() -> Result<(), String> {
         return Err("explicit --run-once required in the private assigned worktree".into());
     }
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
-    if here != Path::new("/Users/sebastiandalton/noevia-work/s1-backend-diagnose-rs") {
+    if here != Path::new("/Users/user/noevia-work/s1-backend-diagnose-rs") {
         return Err("mutation checkout identity mismatch".into());
     }
     // An existing certificate prevents accidental reruns of already passing mutants.
@@ -297,9 +297,9 @@ fn run() -> Result<(), String> {
         };
         fs::write(SOURCE, &mutant).map_err(|e| e.to_string())?;
         let mut c = Command::new(
-            "/Users/sebastiandalton/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo",
+            "/Users/user/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo",
         );
-        c.env_clear().env("PATH","/Users/sebastiandalton/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin:/usr/bin:/bin").env("HOME","/Users/sebastiandalton").env("CARGO_HOME","/Users/sebastiandalton/.cargo").env("CARGO_TARGET_DIR","/tmp/s1-backend-diagnose-target").args(["test","--offline","--locked","-p","noevia-model-manager","--test","diagnose",test,"--","--exact"]);
+        c.env_clear().env("PATH","/Users/user/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin:/usr/bin:/bin").env("HOME","/Users/user").env("CARGO_HOME","/Users/user/.cargo").env("CARGO_TARGET_DIR","/tmp/s1-backend-diagnose-target").args(["test","--offline","--locked","-p","noevia-model-manager","--test","diagnose",test,"--","--exact"]);
         let outcome = process::bounded(c, Vec::new(), Duration::from_secs(60));
         fs::write(SOURCE, &restore.bytes).map_err(|e| e.to_string())?;
         drop(restore);
@@ -350,7 +350,7 @@ mod tests {
     use super::*;
     fn capture() -> (String, String) {
         ("\nrunning 1 test\ntest priority_semantics ... FAILED\n\nfailures:\n\n---- priority_semantics stdout ----\n\nthread 'priority_semantics' (8027594) panicked at bins/noevia-model-manager/tests/diagnose.rs:105:5:\nassertion `left == right` failed\n  left: String(\"gpu-memory\")\n right: String(\"kv-cache\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    priority_semantics\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.04s\n\n".to_owned(),
-         "   Compiling noevia-model-manager v0.1.0 (/Users/sebastiandalton/noevia-work/s1-backend-diagnose-rs/bins/noevia-model-manager)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.17s\n     Running tests/diagnose.rs (/tmp/s1-backend-diagnose-target/debug/deps/diagnose-8012b0f2c159e38d)\nerror: test failed, to rerun pass `-p noevia-model-manager --test diagnose`\n".to_owned())
+         "   Compiling noevia-model-manager v0.1.0 (/Users/user/noevia-work/s1-backend-diagnose-rs/bins/noevia-model-manager)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.17s\n     Running tests/diagnose.rs (/tmp/s1-backend-diagnose-target/debug/deps/diagnose-8012b0f2c159e38d)\nerror: test failed, to rerun pass `-p noevia-model-manager --test diagnose`\n".to_owned())
     }
     #[test]
     fn classifier_complete_transcript() {
