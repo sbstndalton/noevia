@@ -48,11 +48,17 @@ function send(res, status, headers, body) {
 
 function repairAnswer(answer) {
   for (const { message } of answer.choices) {
-    if (!message) return 'missing assistant message';
     if (message.tool_calls === undefined) continue;
     if (!Array.isArray(message.tool_calls)) return 'tool calls must be an array';
     for (const tool of message.tool_calls) {
-      const parsed = repairToolArguments(tool?.function?.arguments);
+      const text = tool?.function?.arguments;
+      if (typeof text === 'string' && text.trimStart().startsWith('{')) {
+        try {
+          JSON.parse(text);
+          continue;
+        } catch { /* only invalid JSON is eligible for repair */ }
+      }
+      const parsed = repairToolArguments(text);
       if (!parsed.ok) return parsed.error;
       tool.function.arguments = JSON.stringify(parsed.value);
     }
@@ -124,7 +130,11 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
         } catch {
           return fail(502, 'upstream completion was cut or invalid');
         }
-        if (!Array.isArray(answer?.choices) || !answer.choices.length || answer.choices.some(choice => !choice)) {
+        if (typeof answer?.id !== 'string' || !answer.id || typeof answer.model !== 'string' || !answer.model ||
+            !Number.isSafeInteger(answer.created) || answer.created < 0 ||
+            !Array.isArray(answer.choices) || !answer.choices.length || answer.choices.some(choice =>
+              !choice?.message || typeof choice.message !== 'object' || Array.isArray(choice.message) ||
+              typeof choice.finish_reason !== 'string' || !choice.finish_reason)) {
           return fail(502, 'upstream completion was incomplete');
         }
         usage = answer.usage;

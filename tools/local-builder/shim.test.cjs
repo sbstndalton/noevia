@@ -7,11 +7,14 @@ const { resolve } = require('node:path');
 const { once } = require('node:events');
 const { test } = require('node:test');
 const { repairToolArguments } = require('./lib/repair.cjs');
-const { denied } = require('./lib/guard.cjs');
+const { denied, guardDiff } = require('./lib/guard.cjs');
 const { buildPack } = require('./lib/pack.cjs');
 const { createShim } = require('./shim.cjs');
 
 const samples = [
+  ['{"a":9007199254740992,}', null], ['{"a":-9007199254740993,}', null],
+  ['{"nested":{"a":1,"\\u0061":2,}}', null],
+  ['{"a":1,"nested":{"a":2,}}', { a: 1, nested: { a: 2 } }],
   ['{"a":1,}', { a: 1 }], ['{"a":[1,2,]}', { a: [1, 2] }],
   ["{'a':'b'}", { a: 'b' }], ["{'a':'it\\'s'}", { a: "it's" }],
   ["{'a':'\"x\"'}", { a: '"x"' }], ["{'a':\"it's\"}", { a: "it's" }],
@@ -84,7 +87,7 @@ test('shim clamps and filters requests, corrects invalid calls, and replays SSE'
     const tool = { id: 'call_fixture', type: 'function', function: {
       name: 'sample', arguments: count === 1 ? '{"a":' : "{'a':1,}",
     } };
-    res.end(JSON.stringify({ id: 'fixture', choices: [{ index: 0, message: {
+    res.end(JSON.stringify({ id: 'fixture', model: 'fixture-' + 7, created: 123, choices: [{ index: 0, message: {
       role: 'assistant', tool_calls: [tool],
     }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 7, completion_tokens: 4 } }));
   });
@@ -99,6 +102,12 @@ test('shim clamps and filters requests, corrects invalid calls, and replays SSE'
   assert.equal(frames.pop(), '[DONE]');
   assert.equal(JSON.parse(frames[0]).choices[0].delta.tool_calls[0].function.arguments, '{"a":1}');
   assert.equal(JSON.parse(frames[1]).choices[0].finish_reason, 'tool_calls');
+  for (const frame of frames.map(JSON.parse)) {
+    assert.equal(frame.id, 'fixture');
+    assert.equal(frame.model, 'fixture-' + 7);
+    assert.equal(frame.created, 123);
+    assert.equal(frame.object, 'chat.completion.chunk');
+  }
   assert.equal(JSON.parse(frames[2]).usage.prompt_tokens, 7);
   const request = seen[0][2];
   assert.deepEqual(Object.keys(request).sort(),
@@ -153,9 +162,10 @@ test('Unix gate refusals pass through and invalid calls get only two corrections
       res.writeHead(calls === 1 ? 409 : 429, { 'Retry-After': '9' });
       return res.end('refused');
     }
-    res.end(JSON.stringify({ choices: [{ message: { tool_calls: [
-      { function: { arguments: '{"unfinished":' } },
-    ] } }] }));
+    res.end(JSON.stringify({ id: 'fixture', model: 'fixture-' + 7, created: 123,
+      choices: [{ index: 0, finish_reason: 'tool_calls', message: { tool_calls: [
+        { function: { arguments: '{"unfinished":' } },
+      ] } }] }));
   });
   gate.listen(socket);
   await once(gate, 'listening');
@@ -170,4 +180,50 @@ test('Unix gate refusals pass through and invalid calls get only two corrections
   }
   assert.equal((await chat()).status, 422);
   assert.equal(calls, 5);
+});
+
+test('protects named files, direct symlinks, and both sides of a diff rename', () => {
+  const protectedFiles = ['SECURITY.md', 'docs/CODEOWNERS', '.github/config', 'src/AGENTS.md', 'CLAUDE.md'];
+  assert.deepEqual(denied([...protectedFiles, 'Cargo.lock', 'package-lock.json']), protectedFiles);
+  assert.deepEqual(denied(['src/link'], { symlinks: ['src/link'] }), ['src/link']);
+  const z = (...parts) => parts.join('\0') + '\0';
+  const raw = ':100644 100644 abcd abcd R100';
+  for (const [from, to] of [['src/note', 'SECURITY.md'], ['SECURITY.md', 'src/note']]) {
+    assert.deepEqual(guardDiff(z('R100', from, to), z(raw, from, to)), ['SECURITY.md']);
+  }
+  assert.deepEqual(guardDiff(z('A', 'src/link'), z(':000000 120000 0000 abcd A', 'src/link')), ['src/link']);
+  assert.deepEqual(guardDiff(z('T', 'src/link'), z(':120000 100644 abcd efab T', 'src/link')), ['src/link']);
+  assert.throws(() => guardDiff(z('A', 'src/link'), ''), /diff/);
+});
+
+test('preserves valid arguments byte for byte, including large integers and duplicate keys', async t => {
+  const text = '{ "a": 9007199254740993, "a": 2 } ';
+  const gate = http.createServer((req, res) => res.end(JSON.stringify({
+    id: 'fixture', model: 'fixture-' + 7, created: 123, choices: [{ index: 0, finish_reason: 'tool_calls',
+      message: { tool_calls: [{ function: { arguments: text } }] } }],
+  })));
+  const base = await start(createShim({ upstream: await start(gate, t), log() {} }), t);
+  const reply = await fetch(base + '/v1/chat/completions', { method: 'POST', body: '{"messages":[]}' });
+  assert.equal((await reply.json()).choices[0].message.tool_calls[0].function.arguments, text);
+});
+
+test('incomplete completions produce a fixed 502 without retries or DONE', async t => {
+  const complete = { id: 'fixture', model: 'fixture-' + 7, created: 123 };
+  const choice = { index: 0, message: { content: 'sample' }, finish_reason: 'stop' };
+  const replies = [
+    { ...complete, id: undefined, choices: [choice] },
+    { ...complete, model: undefined, choices: [choice] },
+    { ...complete, created: undefined, choices: [choice] },
+    { ...complete, choices: [{ ...choice, message: undefined }] },
+    { ...complete, choices: [{ ...choice, finish_reason: undefined }] },
+  ];
+  let calls = 0;
+  const gate = http.createServer((req, res) => res.end(JSON.stringify(replies[calls++])));
+  const base = await start(createShim({ upstream: await start(gate, t), log() {} }), t);
+  for (const _ of replies) {
+    const reply = await fetch(base + '/v1/chat/completions', { method: 'POST', body: '{"messages":[],"stream":true}' });
+    assert.equal(reply.status, 502);
+    assert.equal(await reply.text(), '{"error":{"message":"upstream completion was incomplete"}}');
+  }
+  assert.equal(calls, replies.length);
 });
