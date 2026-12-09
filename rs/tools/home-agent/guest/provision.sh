@@ -10,7 +10,7 @@ GATE=${HA_GATE_URL:-http://10.0.2.100:8000}
 API_BIND=${HA_API_BIND:-0.0.0.0}
 API_PORT=${HA_API_PORT:-8642}
 GATE_HOST=${GATE#*://}; GATE_HOST=${GATE_HOST%%[:/]*}
-HERMES_COMMIT=a6d60eda2aa6d0bf59189a79647ca8e35600a141   # v0.23.6, the commit measured on this host
+HERMES_COMMIT=2e0157dd930767521e3f9ed1a7f61a7b59a0576d   # v1.0.0 (stable tag)
 UV_VERSION=0.13.1
 HERE=$(cd "$(dirname "$0")" && pwd)
 read -r API_KEY
