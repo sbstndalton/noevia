@@ -3,7 +3,8 @@
 const assert = require('node:assert/strict');
 const { mkdtemp, rm } = require('node:fs/promises');
 const { createServer } = require('node:http');
-const { resolve } = require('node:path');
+const { tmpdir } = require('node:os');
+const { resolve, join } = require('node:path');
 const { once } = require('node:events');
 const { test } = require('node:test');
 const { runBuilder } = require('./loop.cjs');
@@ -24,17 +25,18 @@ function fixture(overrides = {}) {
     route.push(path);
     if (path === '/v1/models') return Response.json({ object: 'list',
       data: (overrides.models ?? ['home', modelId]).map(id => ({ id, object: 'model', owned_by: 'home',
-        context_length: 8192, meta: { n_ctx: 8192 }, status: { value: 'loaded' } })) });
+        context_length: 8192, meta: { n_ctx: 8192 }, status: { value: overrides.status?.(now) ?? 'loaded' } })) });
     assert.equal(path, '/activity');
     return Response.json({ window_s: 900, ...(overrides.activity?.(now) ??
       { others_active: false, seconds_since: 901 }) });
   });
   const config = { role: 'builder', roles: { builder: modelId }, baseUrl: 'http://127.0.0.1:1/v1',
-    minIdleSeconds: overrides.minIdleSeconds, modelAlias: overrides.modelAlias };
+    minIdleSeconds: overrides.minIdleSeconds, modelAlias: overrides.modelAlias, maxCompletions: overrides.maxCompletions };
   const deps = {
     gate,
     clock: { now: () => now, wait: async ms => { now += ms; }, timeout: () => new AbortController().signal },
     pi: {
+      kill: async () => {},
       configure: async spec => assert.equal(spec.modelId, modelId),
       prompt: async (prompt, options) => {
         prompts.push(prompt);
@@ -45,9 +47,11 @@ function fixture(overrides = {}) {
       read: async name => files.get(name),
       write: async (name, content) => files.set(name, content),
       diff: async () => diff,
+      lstat: async () => ({ isSymbolicLink: () => false }),
     },
     runTest: async () => { tests++; return overrides.test ?? { code: 0 }; },
   };
+  deps.stateFiles = { read: deps.fs.read, write: deps.fs.write };
   return { run: input => runBuilder(config, input ?? task, deps), deps, route, prompts, files,
     now: () => now, tests: () => tests, setNow: value => { now = value; }, setDiff: value => { diff = value; } };
 }
@@ -169,11 +173,13 @@ test('a timed-out prompt joins cancellation cleanup before retrying', async () =
 test('every operation sees the deadline and a late read cannot start a scratchpad write', async () => {
   const f = fixture();
   const seen = [];
+  f.deps.stateFiles.read = async (_name, options) => { seen.push(options); };
   f.deps.fs.read = async (name, options) => {
     seen.push(options);
     if (name === 'PLAN.md') f.setNow(2_400_001);
   };
-  f.deps.fs.write = async (name, content, options) => {
+  f.deps.fs.write = async () => assert.fail('late worktree write');
+  f.deps.stateFiles.write = async (name, content, options) => {
     seen.push(options);
     assert.equal(name, 'STATE.json');
     f.files.set(name, content);
@@ -201,7 +207,7 @@ test('null seconds_since requires continuous quiet polls and resets on owner act
 });
 
 test('direct Unix gate transport only calls the two read endpoints', async () => {
-  const temp = await mkdtemp('.loop-fixture-');
+  const temp = await mkdtemp(join(tmpdir(), 'loop-'));
   const socket = resolve(temp, 'gate');
   const calls = [];
   const server = createServer((req, res) => {
@@ -237,9 +243,41 @@ test('an unjoined adapter consumes only the bounded cleanup window', async () =>
       const cleanup = timeout;
       queueMicrotask(() => cleanup.abort());
     }
+    if (ms === 5000) queueMicrotask(() => timeout.abort());
     return timeout.signal;
   };
-  assert.equal(await f.run(), 2);
+  let kills = 0;
+  for (const [name, operation] of Object.entries(f.deps.fs)) {
+    f.deps.fs[name] = (...args) => { assert.equal(kills, 0, name); return operation(...args); };
+  }
+  f.deps.pi.kill = async ({ signal }) => {
+    assert.ok(signal instanceof AbortSignal);
+    kills++;
+    return new Promise(() => {});
+  };
+  assert.equal(await f.run(), 5);
+  assert.equal(kills, 1);
   assert.equal(f.prompts.length, 1);
-  assert.ok(limits.includes(2000));
+  assert.ok(limits.includes(2000) && limits.includes(5000));
+});
+
+test('unsampled or failed gate polls reset the quiet clock', async () => {
+  for (const condition of ['sleeping', 'restart']) {
+    const f = fixture({ activity(now) {
+      if (condition === 'restart' && now === 300_001) throw new Error('connection reset');
+      return { others_active: false, seconds_since: null };
+    }, status: now => condition === 'sleeping' && now === 300_001 ? 'sleeping' : 'loaded' });
+    assert.equal(await f.run(), 0);
+    assert.equal(f.now(), 1_230_001);
+  }
+});
+
+test('completion receipts reach the separate handback before another step starts', async () => {
+  const state = new Map();
+  const f = fixture({ maxCompletions: 2, prompt: () => ({ edited: false, completions: 2, retries: 0 }) });
+  f.deps.stateFiles = { read: async key => state.get(key), write: async (key, data) => state.set(key, data) };
+  assert.equal(await f.run(), 3);
+  assert.equal(f.prompts.length, 1);
+  assert.match(state.get('HANDBACK.md'), /completion limit/i);
+  assert.equal(f.files.has('HANDBACK.md') || f.files.has('STATE.json'), false);
 });

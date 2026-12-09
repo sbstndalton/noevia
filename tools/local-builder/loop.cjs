@@ -26,16 +26,18 @@ function listsModel(reply, modelId, alias) {
   return ids.includes(modelId) && ids.every(id => id === modelId || id === alias);
 }
 
-async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
+async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFiles }) {
   const modelId = config.roles?.[config.role];
   const alias = config.modelAlias ?? 'home';
+  const maxCompletions = config.maxCompletions ?? 60;
+  if (!Number.isSafeInteger(maxCompletions) || maxCompletions < 1) return 1;
   const minIdle = config.minIdleSeconds ?? 900;
   if (typeof modelId !== 'string' || !modelId || typeof alias !== 'string' || !alias || modelId === alias || !Number.isSafeInteger(minIdle) ||
       (minIdle !== 0 && minIdle < 900)) return 1;
   if (!Array.isArray(task.paths) || !Array.isArray(task.files) || typeof task.text !== 'string' ||
       !['test', 'pin', 'lint', 'docs-with-code', 'fix'].includes(task.kind)) return 1;
   const paths = [...task.paths, ...task.files.map(file => file.path)];
-  if (denied(paths, { symlinks: task.symlinks }).length) return 4;
+  if (denied(paths).length) return 4;
   if (!paths.length || task.files.length > 3 || !task.text?.trim()) return 1;
 
   const key = createHash('sha256').update(JSON.stringify([modelId, task])).digest('hex');
@@ -57,19 +59,25 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
       if (!signal.aborted) throw error;
       const cleanup = pending.then(() => true, () => true);
       const joined = await raceSignal(cleanup, clock.timeout(CLEANUP_MS)).catch(() => false);
-      if (!joined || checkpoint || remaining() <= 0) throw capped();
+      if (!joined) {
+        const signal = clock.timeout(5000);
+        const exit = Promise.resolve().then(() => pi.kill({ signal, deadline, timeoutMs: 5000 }));
+        const stopped = await raceSignal(Promise.all([cleanup, exit]), signal).catch(() => false);
+        if (!stopped) throw Object.assign(Error('adapter did not stop'), { code: 'UNJOINED' });
+      }
+      if (checkpoint || remaining() <= 0) throw capped();
       throw Object.assign(Error('operation timed out'), { code: 'TRANSIENT' });
     }
   }
   const read = name => invoke(options => fs.read(name, options));
-  const write = (name, data, checkpoint = false) =>
-    invoke(options => fs.write(name, data, options), checkpoint ? CLEANUP_MS : REQUEST_MS, checkpoint);
-  const save = () => write('STATE.json', JSON.stringify(state) + '\n', true);
+  const write = (name, data) => invoke(options => fs.write(name, data, options));
+  const checkpoint = (name, data) => invoke(options => stateFiles.write(name, data, options), CLEANUP_MS, true);
+  const save = () => checkpoint('STATE.json', JSON.stringify(state) + '\n');
   const wait = ms => invoke(({ signal, ...limit }) => clock.wait(Math.min(ms, limit.timeoutMs),
     { signal, ...limit }));
   const diff = () => invoke(options => fs.diff(options));
-  const pack = () => buildPack({ ...task, task: task.text, failingTest: state.testTail ?? task.failingTest },
-    { maxTokens: config.maxTokens }).text;
+  const pack = async () => (await buildPack({ ...task, task: task.text, failingTest: state.testTail ?? task.failingTest },
+    { maxTokens: config.maxTokens, lstat: path => invoke(options => fs.lstat(path, options)) })).text;
   const diffDenied = ({ nameStatus, rawMode, lines }) => {
     if (typeof nameStatus !== 'string' || typeof rawMode !== 'string') return true;
     try {
@@ -84,18 +92,25 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
   async function idle() {
     let blockedSince = clock.now();
     for (;;) {
-      let activity;
+      let activity, loaded = false;
+      const maxPoll = blockedSince === undefined ? POLL_MS :
+        Math.min(POLL_MS, Math.max(1, blockedSince + IDLE_WAIT_MS - clock.now()));
       try {
-        activity = await invoke(options => gate.activity(options), blockedSince === undefined ?
-          POLL_MS : Math.min(POLL_MS, Math.max(1, blockedSince + IDLE_WAIT_MS - clock.now())));
+        activity = await invoke(options => gate.activity(options), maxPoll);
+        if (minIdle && activity?.others_active === false && activity.seconds_since === null) {
+          const listing = await invoke(options => gate.models(options), maxPoll);
+          loaded = Array.isArray(listing?.data) && listing.data.some(entry =>
+            entry.id === modelId && entry.status?.value === 'loaded');
+        }
       } catch (error) {
         if (!retryable(error)) throw error;
+        activity = undefined;
       }
       const now = clock.now(), seconds = activity?.seconds_since;
       if (activity?.others_active === false && (minIdle === 0 || (Number.isFinite(seconds) && seconds >= minIdle))) {
         return true;
       }
-      if (activity?.others_active === false && seconds === null) {
+      if (loaded) {
         quietSince ??= now;
         blockedSince = undefined;
         if (now - quietSince >= minIdle * 1000) return true;
@@ -109,21 +124,30 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
   }
 
   try {
-    const saved = await read('STATE.json');
+    const saved = await invoke(options => stateFiles.read('STATE.json', options));
     if (saved) {
       const prior = JSON.parse(saved);
-      if (prior.key !== key) return 1;
+      if (prior.key !== key || !Number.isFinite(prior.started) || prior.started > started) return 1;
       state = prior;
       deadline = Math.min(deadline, state.started + WALL_MS);
     } else state = { key, started, steps: 0, rounds: 0, roundMs: 0 };
+    state.completions ??= 0;
     if (state.finished !== undefined) return diffDenied(await diff()) ? 4 : state.finished;
     if (!listsModel(await invoke(options => gate.models(options)), modelId, alias)) return 1;
     await invoke(options => pi.configure({ modelId, baseUrl: config.baseUrl, contextWindow: config.contextWindow, ...options }));
     if (await read('PLAN.md') == null) await write('PLAN.md', task.text + '\n');
     if (await read('NOTES.md') == null) await write('NOTES.md', '');
+    const handback = async (reason, changes) => {
+      const plan = await read('PLAN.md'), context = await pack();
+      await checkpoint('HANDBACK.md', [task.text, reason, '## Context\n' + context, '## Plan\n' + plan,
+        '## Last test output\n' + (state.testTail ?? ''), '## Diff\n' + changes.text].join('\n\n') + '\n');
+      state.finished = 3;
+      return 3;
+    };
     while (remaining() > 0) {
       const before = await diff();
       if (diffDenied(before)) return 4;
+      if (state.completions >= maxCompletions) return await handback('Completion limit reached.', before);
       if (state.pendingTest) {
         const result = await invoke(runTest);
         if (result?.code === 75) {
@@ -141,25 +165,26 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
         }
         state.testTail = String(result.output ?? '').slice(-8000);
         state.roundMs = 0;
-        if (++state.rounds === 3) {
-          const plan = await read('PLAN.md');
-          await write('HANDBACK.md', [task.text, '## Context\n' + pack(), '## Plan\n' + plan,
-            '## Last test output\n' + state.testTail, '## Diff\n' + changes.text].join('\n\n') + '\n', true);
-          state.finished = 3;
-          return 3;
-        }
+        if (++state.rounds === 3) return await handback('Three edit rounds failed the targeted test.', changes);
         await save();
       }
       if (state.steps >= STEPS || state.roundMs >= ROUND_MS || !await idle()) return 2;
-      const prompt = [pack(), '## PLAN.md\n' + String(await read('PLAN.md') ?? '').slice(-2000),
+      const prompt = [await pack(), '## PLAN.md\n' + String(await read('PLAN.md') ?? '').slice(-2000),
         '## NOTES.md\n' + String(await read('NOTES.md') ?? '').slice(-2000),
         'Make one small T0 edit step. Record progress in PLAN.md and NOTES.md. The loop runs the targeted test.'].join('\n\n');
       const start = clock.now();
-      let reserved = 0, reported = 0, resumeLater = false, promptSignal;
+      let reserved = 0, completions = 0, tally, resumeLater = false, promptSignal;
       const reserveCorrection = async () => {
         if (state.steps >= STEPS || remaining() <= 0 || promptSignal?.aborted) return false;
         state.steps++;
         reserved++;
+        await save();
+        return true;
+      };
+      const reserveCompletion = async () => {
+        if (state.completions >= maxCompletions || remaining() <= 0 || promptSignal?.aborted) return false;
+        state.completions++;
+        completions++;
         await save();
         return true;
       };
@@ -168,17 +193,20 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
         await save();
         const result = await invoke(options => {
           promptSignal = options.signal;
-          return pi.prompt(prompt, { ...options, reserveCorrection });
+          return pi.prompt(prompt, { ...options, reserveCorrection, reserveCompletion });
         }, ROUND_MS - state.roundMs);
-        reported = result.retries;
+        tally = result;
         state.pendingTest = result.edited;
       } catch (error) {
-        reported = error.retries;
+        tally = error;
         if (!retryable(error)) throw error;
         if (diffDenied(await diff())) return 4;
         resumeLater = true;
       } finally {
-        if (Number.isSafeInteger(reported)) state.steps += Math.max(0, reported - reserved);
+        if (Number.isSafeInteger(tally?.retries)) state.steps += Math.max(0, tally.retries - reserved);
+        if (Number.isSafeInteger(tally?.completions)) {
+          state.completions = Math.min(maxCompletions, state.completions + Math.max(0, tally.completions - completions));
+        }
         state.roundMs += Math.min(REQUEST_MS, clock.now() - start);
         await save();
       }
@@ -186,17 +214,24 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
     }
     return 2;
   } catch (error) {
+    if (error.code === 'UNJOINED') { await save().catch(() => {}); state = undefined; return 5; }
     if (error.code === 'LIMIT' || retryable(error)) return 2;
+    if (error.code === 'DENIED') return 4;
     if (error.status === 409) return 1;
     throw error;
   } finally {
-    if (state) await save();
+    if (state) {
+      try { await save(); } catch (error) {
+        if (error.code === 'UNJOINED') return 5;
+        throw error;
+      }
+    }
   }
 }
 
 async function main() {
-  const { readFile } = require('node:fs/promises');
-  const { resolve } = require('node:path');
+  const { readFile, writeFile, rename } = require('node:fs/promises');
+  const { isAbsolute, join, resolve } = require('node:path');
   const { setTimeout: wait } = require('node:timers/promises');
   const { parseArgs } = require('node:util');
   const { createGateClient } = require('./lib/clients.cjs');
@@ -207,14 +242,27 @@ async function main() {
   } });
   const config = JSON.parse(await readFile(values.config, 'utf8'));
   const task = JSON.parse(await readFile(values.task, 'utf8'));
+  if (!config.stateDir || !isAbsolute(config.stateDir)) return 1;
+  const stateFiles = {
+    read: (name, { signal }) => readFile(join(config.stateDir, name), { encoding: 'utf8', signal }).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    }),
+    async write(name, data, { signal }) {
+      const target = join(config.stateDir, name), temp = target + '.' + process.pid;
+      await writeFile(temp, data, { mode: 0o600, signal });
+      signal.throwIfAborted();
+      await rename(temp, target);
+    },
+  };
   if (values['min-idle-seconds'] !== undefined) config.minIdleSeconds = Number(values['min-idle-seconds']);
   // The operator supplies the sandbox transport, trusted changed-path inspection and test runner.
   const driver = await require(resolve(values.driver))(config);
   return runBuilder(config, task, {
     ...driver,
+    stateFiles,
     pi: driver.pi ?? createPiClient(driver),
     gate: driver.gate ?? createGateClient(config.gateSocket ?? config.baseUrl),
-    clock: driver.clock ?? { now: Date.now, wait: (ms, { signal }) => wait(ms, undefined, { signal }),
+    clock: driver.clock ?? { now: () => Number(process.hrtime.bigint() / 1_000_000n), wait: (ms, { signal }) => wait(ms, undefined, { signal }),
       timeout: AbortSignal.timeout },
   });
 }
