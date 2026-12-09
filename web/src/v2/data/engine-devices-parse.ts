@@ -38,7 +38,8 @@ export interface DeviceMachine {
   devices: DeviceReading[];
 }
 /** What a model is doing at the moment of the reading, as the server says it (never inferred here from speeds or counts). */
-export type ActivityState = 'idle' | 'prompt' | 'generating';
+/** `unknown`: the server could not tell what the model is doing (or said something this build does not know). */
+export type ActivityState = 'idle' | 'busy' | 'unknown';
 export interface ModelActivity { model: string; machineId: string | null; state: ActivityState; tokensPerSecond: number | null }
 export interface DevicesReading {
   measuredAt: string | null;
@@ -92,8 +93,8 @@ function parseActivity(raw: unknown): ModelActivity | null {
   if (!raw || typeof raw !== 'object') return null;
   const a = raw as Record<string, unknown>;
   const model = text(a.model);
-  const state = a.state === 'idle' || a.state === 'prompt' || a.state === 'generating' ? a.state : null;
-  return model && state ? { model, machineId: text(a.machineId), state, tokensPerSecond: nonNegative(a.tokensPerSecond) } : null;
+  const state: ActivityState = a.state === 'idle' || a.state === 'busy' ? a.state : 'unknown';
+  return model ? { model, machineId: text(a.machineId), state, tokensPerSecond: nonNegative(a.tokensPerSecond) } : null;
 }
 
 /** Null when the answer is not the devices shape at all (no `machines` list). Anything extra the server adds is ignored. */
@@ -190,4 +191,6 @@ export function heldByDevice(placed: readonly PlacedModel[], activity: readonly 
   }
   return out;
 }
-export const isWorking = (state: ActivityState | null): boolean => state === 'prompt' || state === 'generating';
+export const isWorking = (state: ActivityState | null): boolean => state === 'busy';
+/** The ids the engine's machine goes by besides its card's own: this server's built-in entry, or `engine` when the host is configured. */
+export const ENGINE_IDS = ['local', 'engine'] as const;

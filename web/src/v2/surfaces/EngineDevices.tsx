@@ -5,7 +5,7 @@ import {
   hasMemoryLine, isWorking, machineState, memoryFigure, READOUT_ORDER,
   type DeviceKind, type DeviceMachine, type DeviceReading, type Held, type ReadoutId,
 } from '../data/engine-devices-parse';
-import { Flow } from './EngineNow';
+import { Flow, Unknown } from './EngineNow';
 import { activeLocale, useT } from '../i18n';
 import { formatCount, formatPct } from '../i18n/format';
 import '../i18n/engine';
@@ -88,7 +88,8 @@ function DeviceView({ d, stale, held, live }: { d: DeviceReading; stale: boolean
   const byKind = NAMED_BY_KIND.includes(d.kind);
   const title = byKind ? kind : d.name ?? kind;
   // Only the gauges the server named are drawn: a member's reduced answer names none.
-  const named = READOUT_ORDER.filter((id) => id in d.readouts);
+  // RAM has no load, temperature, power or clock of its own: the server's empty fields there are not four missing readings.
+  const named = READOUT_ORDER.filter((id) => id in d.readouts && !(d.kind === 'ram' && d.readouts[id] == null));
   // A device with nothing to show (a member's processor: no memory, no gauges) is left out rather than drawn as a bare heading.
   if (!hasMemoryLine(d) && named.length === 0 && held.length === 0) return null;
   const working = live && held.some((h) => isWorking(h.state));
@@ -101,8 +102,9 @@ function DeviceView({ d, stale, held, live }: { d: DeviceReading; stale: boolean
       {held.length > 0 && (
         <ul aria-label={t('engine.now.onDevice', { device: title })} className="flex flex-col gap-0.5 text-xs text-fg-muted">
           {held.map((h) => (
-            <li key={h.model} data-held={h.model} className="flex min-w-0 justify-between gap-2">
+            <li key={h.model} data-held={h.model} className="flex min-w-0 flex-wrap justify-between gap-x-2">
               <span className={cn('truncate', live && isWorking(h.state) && 'font-medium text-fg')} title={h.model}>{h.model}</span>
+              {h.state === 'unknown' && <span data-held-unknown className="mr-auto shrink-0"><Unknown /> {t('engine.now.activityUnknown')}</span>}
               <span className="shrink-0 tabular-nums">{h.bytes != null ? formatBinaryBytes(h.bytes, activeLocale()) : <NotMeasured />}</span>
             </li>
           ))}
@@ -144,7 +146,9 @@ export function DeviceSection({ machine, name, stale = false, held, live = false
         ? <ul className="flex flex-col gap-4">{machine.devices.map((d) => <DeviceView key={d.id} d={d} stale={stale} held={held?.get(d.id) ?? []} live={live} />)}</ul>
         : state === 'noReadings'
           ? <div className="flex flex-col gap-0.5"><p data-no-readings className="text-sm text-fg-muted">{t('engine.dev.none')}</p><p className="text-xs text-fg-muted">{t('engine.dev.noneWhy')}</p></div>
-          : <p className="text-sm text-fg-muted">{t('engine.dev.empty')}</p>}
+          : machine.reason !== 'unsupportedDriver' && <p className="text-sm text-fg-muted">{t('engine.dev.empty')}</p>}
+      {/* The reader left a graphics card out because it cannot read that card's driver: said, so the list does not pass for the whole machine. */}
+      {machine.reason === 'unsupportedDriver' && <p data-unsupported-driver className="text-xs text-fg-muted">{t('engine.dev.unsupportedDriver')}</p>}
     </section>
   );
 }

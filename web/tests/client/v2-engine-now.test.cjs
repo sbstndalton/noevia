@@ -50,7 +50,7 @@ const moving = (d) => d.qa('[data-engine-flow="moving"]').length;
 
 test('two machines share a device id and the server names no machine: the model and its work show on the engine card only', async () => {
   const gpu = { id: 'gpu0', kind: 'gpu', name: 'Synthetic GPU', memTotalBytes: 16 * GIB, memUsedBytes: 8 * GIB, sharesMemoryWith: null, utilPct: 50 };
-  const two = () => ({ measuredAt: new Date().toISOString(), activity: [{ model: 'synth-chat-big', state: 'generating', tokensPerSecond: 5 }], machines: [
+  const two = () => ({ measuredAt: new Date().toISOString(), activity: [{ model: 'synth-chat-big', state: 'busy', tokensPerSecond: null }], machines: [
     { machineId: 'local', name: 'Local engine', kind: 'engine', source: 'local', reason: null, devices: [gpu] },
     { machineId: 'm2', name: 'Garage box', kind: 'engine', source: 'agent', reason: null, devices: [gpu] },
   ] });
@@ -74,26 +74,57 @@ test('two machines share a device id and the server names no machine: the model 
   });
 });
 
-test('writing a reply: the model says so with its real speed, its device lists it and is marked working, and the flow runs in both places', async () => {
-  await run(() => reading(busy('generating', 42.25)), async (d) => {
-    const row = now(d).querySelector('[data-activity="generating"]');
+test('busy: the model says so, its speed shows only once a reply finishes, its device lists it and is marked working, and the flow runs in both places', async () => {
+  await run(() => reading(busy('busy')), async (d) => {
+    const row = now(d).querySelector('[data-activity="busy"]');
     assert.match(row.textContent, /synth-chat-big/);
-    assert.match(row.textContent, /Writing a reply · 42\.[23] tok\/s/);
+    assert.match(row.textContent, /Busy · speed shows when a reply finishes/);
+    assert.doesNotMatch(row.textContent, /tok\/s/);
     const gpu = d.q('[data-device="gpu0"]');
     assert.equal(gpu.getAttribute('data-working'), 'true');
     assert.match(gpu.querySelector('[data-held="synth-chat-big"]').textContent, /synth-chat-big6\sGiB/);
     assert.equal(gpu.querySelector('[data-busy-bar] [role="meter"]').getAttribute('aria-valuenow'), '73');
-    assert.equal(d.q('[data-device="cpu"]').getAttribute('data-working'), null, 'a device holding nothing is not marked working');
+    assert.ok(!d.q('[data-device="cpu"]').getAttribute('data-working'), 'a device holding nothing is not marked working');
     assert.equal(moving(d), 2);
-    assert.equal(note(d, 'old'), null);
+    assert.ok(!note(d, 'old'));
   });
 });
 
-test('a null field reads "not measured": a speed the server did not give, a size it did not give, and no placement at all', async () => {
-  await run(() => reading(busy('generating', null)), async (d) => {
-    assert.match(now(d).textContent, /Writing a reply · speed not measured/);
-    assert.doesNotMatch(now(d).textContent, /tok\/s/);
-    assert.equal(note(d, 'no-placement'), null, 'placement answered');
+test('idle stays still; a speed that arrives with it is said as the last reply', async () => {
+  await run(() => reading(busy('idle', 42.25)), async (d) => {
+    assert.match(now(d).textContent, /Idle · just finished at 42\.[23] tok\/s/);
+    assert.equal(d.qa('[data-engine-flow]').length, 0);
+    assert.ok(!d.q('[data-working]'));
+    assert.ok(!d.q('[data-unknown]'));
+  });
+});
+
+test('unknown: a muted "?" with "Not measured", on the model and on its device, and nothing moves', async () => {
+  await run(() => reading(busy('unknown')), async (d) => {
+    const row = now(d).querySelector('[data-activity="unknown"]');
+    assert.equal(row.querySelector('[data-unknown]').textContent, '?');
+    assert.match(row.textContent, /\? Not measured/);
+    assert.ok(d.q('[data-device="gpu0"] [data-held-unknown] [data-unknown]'));
+    assert.match(d.q('[data-device="gpu0"] [data-held-unknown]').textContent, /^\? Activity not measured$/);
+    assert.ok(!d.q('[data-held-unknown] .sr-only'), 'the words are on screen, not only for a screen reader');
+    assert.equal(d.qa('[data-engine-flow]').length, 0);
+  });
+});
+
+test('the server\'s own shape: machine "engine" fills the engine card, and a graphics card with an unreadable driver is said', async () => {
+  const gpuless = () => ({ measuredAt: new Date().toISOString(), activity: [{ model: 'synth-chat-big', machineId: 'engine', state: 'busy', tokensPerSecond: null }], machines: [
+    { machineId: 'engine', name: 'engine', kind: 'engine', source: 'agent', reason: 'unsupportedDriver', windowMs: 2000, devices: [{ id: 'cpu', kind: 'cpu', name: null, utilPct: 12, memUsedBytes: null, memTotalBytes: null }, { id: 'ram', kind: 'ram', name: null, utilPct: null, tempC: null, powerW: null, clockMhz: null, memUsedBytes: GIB, memTotalBytes: 4 * GIB }] },
+  ] });
+  await run(gpuless, async (d) => {
+    const card = d.q('[data-machine="local"]');
+    assert.ok(card.querySelector('[data-device="cpu"]'), 'the engine card has the readings');
+    assert.match(card.querySelector('[data-unsupported-driver]').textContent, /driver that cannot be read yet/);
+    assert.ok(!card.querySelector('[data-device="ram"] [data-readout]'), 'RAM lists no empty gauges');
+  });
+  const empty = () => ({ ...gpuless(), machines: [{ ...gpuless().machines[0], devices: [] }] });
+  await run(empty, async (d) => {
+    assert.ok(d.q('[data-machine="local"] [data-unsupported-driver]'));
+    assert.doesNotMatch(d.q('[data-machine="local"]').textContent, /lists no devices/);
   });
 });
 
@@ -102,20 +133,62 @@ test('no placement route: it says which device holds a model is not measured', a
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: (rel) => (rel.split('?')[0] === '/api/engine/placement' ? json({ error: 'not_found' }, 404) : base(rel)) }, async (d) => {
     await mount(d);
     assert.match(note(d, 'no-placement').textContent, /holds each model is not measured/);
-    assert.equal(d.q('[data-held]'), null);
+    assert.ok(!d.q('[data-held]'));
   });
 });
 
-test('reading the prompt shows no speed; idle shows the word and nothing moves', async () => {
-  await run(() => reading(busy('prompt', 99)), async (d) => {
-    assert.match(now(d).textContent, /Reading the prompt/);
-    assert.doesNotMatch(now(d).textContent, /tok\/s/);
-    assert.equal(moving(d), 2);
+test('member: the server names the engine after a merged machine the page has no list of; the card still takes its readings', async () => {
+  const merged = () => ({ measuredAt: new Date().toISOString(), activity: [], machines: [
+    { machineId: 'workstation-7', name: 'workstation-7', kind: 'engine', source: 'agent', reason: 'unsupportedDriver', devices: [{ id: 'cpu', kind: 'cpu', name: null, memUsedBytes: null, memTotalBytes: GIB }] },
+  ] });
+  await withDom(server, { role: 'member', hash: '#/engine/live', handler: handler(merged) }, async (d) => {
+    const { clearRequestCache } = await d.ssr('/src/shared/request-cache.ts');
+    clearRequestCache();
+    const { EngineLive } = await d.ssr('/src/v2/surfaces/EngineLive.tsx');
+    await d.mount(d.React.createElement(EngineLive, { isAdmin: false, models: MODELS(), intervals: { stats: LONG, machines: LONG, slow: LONG, devices: LONG, placement: LONG, age: LONG } }));
+    await d.settle(250);
+    const card = d.q('[data-machine="local"]');
+    assert.ok(card.querySelector('[data-device="cpu"]'));
+    assert.ok(card.querySelector('[data-unsupported-driver]'));
   });
-  await run(() => reading(busy('idle')), async (d) => {
-    assert.match(now(d).textContent, /Idle/);
-    assert.equal(d.qa('[data-engine-flow]').length, 0);
-    assert.equal(d.q('[data-working]'), null);
+});
+
+test('administrator: an engine id that the machines list does not confirm is not put on another machine\'s card', async () => {
+  const other = () => ({ measuredAt: new Date().toISOString(), activity: [], machines: [
+    { machineId: 'box-b', name: 'box-b', kind: 'engine', source: 'agent', reason: null, devices: [{ id: 'cpu', kind: 'cpu', name: null, utilPct: 50 }] },
+  ] });
+  await run(other, async (d) => {
+    assert.ok(d.q('[data-machine="local"]'));
+    assert.ok(!d.q('[data-machine="local"] [data-device]'));
+  });
+});
+
+test('two engine cards: a reading sent as "local" goes to the card "local" was merged into, and to no other', async () => {
+  const one = () => ({ measuredAt: new Date().toISOString(), activity: [], machines: [
+    { machineId: 'local', name: 'Local engine', kind: 'engine', source: 'agent', reason: null, devices: [{ id: 'cpu', kind: 'cpu', name: null, utilPct: 50 }] },
+  ] });
+  const base = handler(one);
+  const h = (rel) => (rel.split('?')[0] === '/api/models/machines'
+    ? { machines: [{ id: 'local', builtIn: true, name: null, address: '10.0.0.5', services: [] }, { id: 'box-a', name: 'box-a', address: '10.0.0.5', services: [] }, { id: 'box-b', name: 'box-b', address: '10.0.0.6', engineHost: true, roles: ['engine'], services: [] }], services: [], health: { services: {}, machines: {} } }
+    : base(rel));
+  await withDom(server, { role: 'admin', hash: '#/engine/live', handler: h }, async (d) => {
+    await mount(d);
+    assert.ok(d.q('[data-machine="box-a"] [data-device="cpu"]'));
+    assert.ok(d.q('[data-machine="box-b"]'), 'the second engine host has its card');
+    assert.ok(!d.q('[data-machine="box-b"] [data-device]'));
+  });
+});
+
+test('member: with two engine cards, one unclaimed engine reading goes to neither', async () => {
+  const unclaimed = [{ id: 'workstation-7' }];
+  await withDom(server, { role: 'member', hash: '#/engine/live', handler: handler(() => ({ measuredAt: new Date().toISOString(), activity: [], machines: [] })) }, async (d) => {
+    const { engineAliasFor } = await d.ssr('/src/v2/surfaces/EngineLive.tsx');
+    assert.equal(engineAliasFor({ isAdmin: false, engines: unclaimed, engineCardCount: 2, cardId: 'a' }), undefined);
+    assert.equal(engineAliasFor({ isAdmin: false, engines: unclaimed, engineCardCount: 2, cardId: 'b' }), undefined);
+    assert.equal(engineAliasFor({ isAdmin: false, engines: unclaimed, engineCardCount: 1, cardId: 'a' }), unclaimed[0], 'one card and one reading still pair');
+    assert.equal(engineAliasFor({ isAdmin: false, engines: [...unclaimed, { id: 'other' }], engineCardCount: 1, cardId: 'a' }), undefined, 'two unclaimed readings are not guessed');
+    assert.equal(engineAliasFor({ isAdmin: true, engines: unclaimed, engineCardCount: 2, cardId: 'a', idMap: { 'workstation-7': 'b' } }), undefined, 'an administrator only gets what the list confirms');
+    assert.equal(engineAliasFor({ isAdmin: true, engines: unclaimed, engineCardCount: 2, cardId: 'b', idMap: { 'workstation-7': 'b' } }), unclaimed[0]);
   });
 });
 
@@ -125,7 +198,7 @@ test('missing data is said plainly and nothing moves: no list, an empty list, no
     assert.equal(d.qa('[data-engine-flow]').length, 0);
   });
   await run(() => reading([]), async (d) => {
-    assert.ok(note(d, 'nothing'));
+    assert.match(note(d, 'nothing').textContent, /^No model activity is reported\.$/);
   });
   await run(() => null, async (d) => {
     assert.match(note(d, 'unavailable').textContent, /does not report live graphics card or processor readings yet/);
@@ -135,16 +208,19 @@ test('missing data is said plainly and nothing moves: no list, an empty list, no
 });
 
 test('an old reading is still shown but nothing moves, and it says why', async () => {
-  await run(() => reading(busy('generating', 42), 120), async (d) => {
+  await run(() => reading(busy('idle', 42), 120), async (d) => {
+    assert.doesNotMatch(now(d).textContent, /tok\/s|just finished/, 'an old speed is not said to be just now');
+  });
+  await run(() => reading(busy('busy'), 120), async (d) => {
     assert.ok(note(d, 'old'));
-    assert.match(now(d).textContent, /Writing a reply/);
+    assert.match(now(d).textContent, /Busy/);
     assert.equal(d.qa('[data-engine-flow]').length, 0);
     assert.equal(d.q('[data-working]'), null);
   });
 });
 
 test('a server whose reading time stops moving loses the motion after a few polls', async () => {
-  const frozen = reading(busy('generating', 42));
+  const frozen = reading(busy('busy'));
   await run(() => frozen, async (d) => {
     // 30 ms polls: the window is 3 polls plus 2 s of slack.
     await d.settle(2400);
@@ -154,12 +230,12 @@ test('a server whose reading time stops moving loses the motion after a few poll
 });
 
 test('reduced motion: a still bar and the same words, nothing animates', async () => {
-  await withDom(server, { role: 'admin', hash: '#/engine/live', handler: handler(() => reading(busy('generating', 42))) }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine/live', handler: handler(() => reading(busy('busy'))) }, async (d) => {
     d.w.matchMedia = (q) => ({ matches: /prefers-reduced-motion/.test(q), addEventListener() {}, removeEventListener() {} });
     await mount(d);
     assert.equal(d.qa('[data-engine-flow="still"]').length, 2);
     assert.equal(moving(d), 0);
     assert.equal(d.qa('.animate-engine-flow').length, 0);
-    assert.match(now(d).textContent, /Writing a reply/);
+    assert.match(now(d).textContent, /Busy/);
   });
 });

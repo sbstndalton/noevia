@@ -106,7 +106,8 @@ const keepModelChoice = (incoming, stored) => {
   return { ...rest, ...(routing === 'auto' || manual ? { routing } : {}), ...(manual ? { model } : {}) };
 };
 // QA_ENGINE_PLACEMENT (see the /api/engine/placement route): measured (the default), estimated, wide, nolayers or off.
-// QA_ENGINE_ACTIVITY (the devices route's activity list): generating (the default), prompt, idle, or none (the server does not say).
+// QA_ENGINE_ACTIVITY (the devices route's activity list): busy (the default), idle, unknown, or none (the server does not say).
+// QA_ENGINE_BACKEND=1: the devices route answers the server's real shape (noevia#3618): one machine `engine`, unnamed devices, no GPU memory, windowMs, reason unsupportedDriver.
 const PLACEMENT = process.env.QA_ENGINE_PLACEMENT || 'measured';
 const PLACEMENT_NAMED = ENGINE_VIEW && ['measured', 'estimated', 'wide'].includes(process.env.QA_ENGINE_PLACEMENT || '');
 const STUB_STARTED = Date.now();
@@ -1680,10 +1681,23 @@ http.createServer(async (req, res) => {
     const admin = USER.role === 'admin';
     // measuredAt moves on with every read, unless QA_ENGINE_DEVICES_STALE=1 freezes it a minute before the stub started (the figures themselves keep moving, so only the time says they are old).
     const measuredAt = process.env.QA_ENGINE_DEVICES_STALE === '1' ? new Date(STUB_STARTED - 60_000).toISOString() : new Date().toISOString();
-    const doing = process.env.QA_ENGINE_ACTIVITY || 'generating';
+    const doing = process.env.QA_ENGINE_ACTIVITY || 'busy';
+    if (process.env.QA_ENGINE_BACKEND === '1') {
+      const none = { name: null, memUsedBytes: null, memTotalBytes: null, inference: null };
+      const real = [
+        { ...none, id: 'gpu0', kind: 'gpu', utilPct: doing === 'busy' ? Math.round(81 + 6 * wave) : 0, tempC: 61, powerW: 92.4, clockMhz: 2400 },
+        { ...none, id: 'cpu', kind: 'cpu', utilPct: Math.round(12 + 4 * wave), tempC: 48, powerW: null, clockMhz: null },
+        { ...none, id: 'ram', kind: 'ram', utilPct: null, memUsedBytes: 23622320128, memTotalBytes: 102005473280, tempC: null, powerW: null, clockMhz: null },
+      ];
+      return json({ measuredAt, activity: [
+        { model: 'Synthetic-27B', machineId: 'engine', state: doing, tokensPerSecond: null },
+        { model: 'Synthetic-Embed', machineId: 'engine', state: 'idle', tokensPerSecond: Math.round((42 + 6 * wave) * 10) / 10 },
+        { model: 'Synthetic-Rerank', machineId: 'engine', state: 'unknown', tokensPerSecond: null },
+      ], machines: [{ machineId: 'engine', name: 'engine', kind: 'engine', source: 'agent', reason: 'unsupportedDriver', windowMs: 2000, devices: admin ? real : real.map(reduced) }] });
+    }
     const activity = [
-      { model: 'Synthetic-27B', machineId: 'local', state: doing, tokensPerSecond: doing === 'generating' ? Math.round((42 + 6 * wave) * 10) / 10 : null },
-      { model: 'Synthetic-Embed', machineId: 'local', state: 'idle', tokensPerSecond: null },
+      { model: 'Synthetic-27B', machineId: 'local', state: doing, tokensPerSecond: null },
+      { model: 'Synthetic-Embed', machineId: 'local', state: 'idle', tokensPerSecond: Math.round((42 + 6 * wave) * 10) / 10 },
     ];
     return json({ measuredAt, ...(doing === 'none' ? {} : { activity }), machines: [
       { machineId: 'server', name: 'This server', kind: 'server', source: 'local', reason: null, devices: admin ? devices : devices.map(reduced) },
