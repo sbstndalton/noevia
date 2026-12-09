@@ -32,6 +32,14 @@ def header_of(text):
     raise ValueError("the section file is empty")
 
 
+def headers(text):
+    return [
+        line.strip()[1:-1]
+        for line in text.splitlines()
+        if line.strip().startswith("[") and line.strip().endswith("]")
+    ]
+
+
 def section_bounds(lines, name):
     """(start, end) line indexes of [name] in lines: start is the header, end the next header or the end of the
     file, minus the comment and blank lines that sit directly above the next header (they belong to it)."""
@@ -55,6 +63,10 @@ def section_bounds(lines, name):
 
 def replaced(live_text, section_text):
     name = header_of(section_text)
+    if len(headers(section_text)) != 1:
+        raise ValueError("the section file must hold exactly one section")
+    if headers(live_text).count(name) > 1:
+        raise ValueError(f"the live file has [{name}] more than once; fix that by hand first")
     lines = live_text.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
@@ -81,10 +93,15 @@ def main(argv=None):
     mode.add_argument("--apply", action="store_true")
     args = ap.parse_args(argv)
     try:
-        live = pathlib.Path(args.ini).read_text(encoding="utf-8")
+        ini = os.path.realpath(args.ini)  # a symlinked live file is edited where it points
+        raw = pathlib.Path(ini).read_bytes()
+        live = raw.decode("utf-8")
         section = pathlib.Path(args.section).read_text(encoding="utf-8")
-        want = replaced(live, section)
-    except (OSError, ValueError, KeyError) as e:
+        crlf = "\r\n" in live
+        want = replaced(live.replace("\r\n", "\n"), section)
+        if crlf:
+            want = want.replace("\n", "\r\n")
+    except (OSError, ValueError, KeyError, UnicodeDecodeError) as e:
         print(f"models-ini-apply: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
     if want == live:
@@ -97,15 +114,27 @@ def main(argv=None):
             )
         )
         return 1
-    backup = f"{args.ini}.bak-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-section"
-    with open(backup, "w", encoding="utf-8") as f:
-        f.write(live)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(args.ini)), prefix=".models.ini.")
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    n = 0
+    while True:  # never overwrite an earlier backup, even within the same second
+        backup = f"{ini}.bak-{stamp}-section" + (f"-{n}" if n else "")
+        try:
+            with open(backup, "xb") as f:
+                f.write(raw)
+            break
+        except FileExistsError:
+            n += 1
+    st = os.stat(ini)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ini), prefix=".models.ini.")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(want)
-        os.chmod(tmp, os.stat(args.ini).st_mode & 0o777)
-        os.replace(tmp, args.ini)
+        with os.fdopen(fd, "wb") as f:
+            f.write(want.encode("utf-8"))
+        os.chmod(tmp, st.st_mode & 0o777)
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except OSError:
+            pass  # not allowed to give it away: the mode is kept, the owner is whoever ran this
+        os.replace(tmp, ini)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

@@ -7,7 +7,7 @@ setting that reaches production is a reviewed commit on the default branch.
   (`rope-scaling = yarn`, `rope-scale = 2`, `yarn-orig-ctx = 262144`: the fork's `common/arg.cpp` names, env
   `LLAMA_ARG_ROPE_SCALING_TYPE` / `LLAMA_ARG_ROPE_SCALE` / `LLAMA_ARG_YARN_ORIG_CTX`), KV f16, and
   `moe-cache-mib = 5000` (was 10600) so the 12 GiB of KV at 524k fits both cards (feasibility note: ~21.6 GiB
-  before the cache, 32 GiB total; the per-card split 3200,1800 sums to the total).
+  with the 12 GiB KV already in it, so about 26.6 GiB with the 5 GiB cache, of ~30 GiB usable on two 16 GiB cards; the per-card split 3200,1800 sums to the total).
 - `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.131k.ini`: the rollback, the section as it was (ctx 131072).
 
 ```

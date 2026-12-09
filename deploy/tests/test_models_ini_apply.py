@@ -112,6 +112,51 @@ class Apply(unittest.TestCase):
         self.assertEqual(p.read_text(), before)
         self.assertEqual([f for f in os.listdir(p.parent) if ".bak-" in f], [])
 
+    def test_two_applies_in_one_second_keep_both_backups(self):
+        p = self.live(OLD.read_text())
+        original = p.read_text()
+        run("--ini", str(p), "--section", str(NEW), "--apply")
+        run("--ini", str(p), "--section", str(OLD), "--apply")
+        backups = sorted(f for f in os.listdir(p.parent) if ".bak-" in f)
+        self.assertEqual(len(backups), 2, backups)
+        contents = {(p.parent / f).read_text() for f in backups}
+        self.assertIn(original, contents, "the first backup (the original file) survives")
+
+    def test_a_crlf_file_keeps_its_line_endings_and_the_backup_is_byte_identical(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        p = d / "models.ini"
+        raw = (LIVE_HEAD + OLD.read_text() + OTHER).replace("\n", "\r\n").encode()
+        p.write_bytes(raw)
+        rc, _ = run("--ini", str(p), "--section", str(NEW), "--apply")
+        self.assertEqual(rc, 0)
+        out = p.read_bytes()
+        self.assertEqual(out.count(b"\n"), out.count(b"\r\n"), "no bare LF written")
+        self.assertIn(b"ctx-size = 524288\r\n", out)
+        backup = next(d / f for f in os.listdir(d) if ".bak-" in f)
+        self.assertEqual(backup.read_bytes(), raw)
+
+    def test_a_duplicate_live_section_or_a_two_section_file_is_refused(self):
+        p = self.live(OLD.read_text() + "\n" + OLD.read_text())
+        before = p.read_text()
+        self.assertEqual(run("--ini", str(p), "--section", str(NEW), "--apply")[0], 2)
+        self.assertEqual(p.read_text(), before)
+        d = pathlib.Path(tempfile.mkdtemp())
+        two = d / "two.ini"
+        two.write_text(NEW.read_text() + "\n[other-model]\nctx-size = 1\n")
+        q = self.live(OLD.read_text())
+        before = q.read_text()
+        self.assertEqual(run("--ini", str(q), "--section", str(two), "--apply")[0], 2)
+        self.assertEqual(q.read_text(), before)
+
+    def test_a_symlinked_live_file_is_edited_where_it_points(self):
+        real = self.live(OLD.read_text())
+        link = real.parent / "link.ini"
+        link.symlink_to(real)
+        rc, _ = run("--ini", str(link), "--section", str(NEW), "--apply")
+        self.assertEqual(rc, 0)
+        self.assertTrue(link.is_symlink())
+        self.assertIn("ctx-size = 524288", real.read_text())
+
     def test_the_last_section_of_a_file_without_a_trailing_newline(self):
         d = pathlib.Path(tempfile.mkdtemp())
         p = d / "models.ini"
