@@ -624,7 +624,7 @@ mod embedded_tests {
         if let Some(s) = site {
             h.push(("sec-fetch-site", s.as_bytes()));
         }
-        Creds::from_headers("GET", h.into_iter())
+        Creds::from_headers("GET", h)
     }
 
     #[test]
