@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """host-hygiene: keep private network details out of public repositories.
 
-Standard library only. Blocks, in the lines a change ADDS:
+Standard library only. Blocks, in the lines a change ADDS (and in new paths, ref names
+and commit messages):
 
-  private-ipv4     RFC1918 addresses
+  private-ipv4     RFC1918 addresses (also zero-padded and IPv4-mapped IPv6 forms)
   cgnat-tailnet    the carrier-grade NAT / tailnet range
-  link-local-ula   IPv4 link-local and IPv6 link-local / unique-local literals
+  link-local-ula   IPv4 link-local and IPv6 link-local / unique-local addresses
   local-hostname   names ending in .local .lan .home .internal .home.arpa .ts.net
   home-path        home directories of a real user (unix, mac, windows)
   denylist         every name in a PRIVATE denylist file kept outside the repo
 
-Modes: --staged (pre-commit), --push (pre-push, reads ref lines on stdin),
---diff A..B (CI), --tree (every tracked file), --history (all added lines ever).
-
-Exit codes: 0 clean, 1 findings, 2 usage or configuration error.
-Output never shows a full match: matches are masked unless --reveal (local only).
+Modes: --staged (pre-commit), --push [REMOTE] (pre-push, ref lines on stdin),
+--diff A..B (every commit in the range, for CI), --tree, --history (report only).
+Exit codes: 0 clean, 1 findings, 2 usage / configuration / cannot-inspect error.
+Output never shows a full match: matches and locations are masked unless --reveal (local only).
+Single-number address forms (decimal, hex or octal integers) are out of scope.
 """
 import argparse
 import fnmatch
@@ -23,7 +24,7 @@ import os
 import re
 import subprocess
 import sys
-import time
+import threading
 
 RULES = (
     "private-ipv4",
@@ -40,54 +41,60 @@ ALLOWABLE = [r for r in RULES if r not in NOT_ALLOWABLE]
 
 DEFAULT_DENYLIST = "~/.config/noevia/private-hosts.txt"
 ALLOWLIST_PATH = "tools/host-hygiene/allowlist.txt"
-MAX_FILE_BYTES = 1_000_000
-MAX_LINE_CHARS = 20_000
+CHUNK = 20_000
+OVERLAP = 512
+MAX_TREE_FILE = 256 * 1024 * 1024
+GIT_TIMEOUT = 300
 
-SKIP_GLOBS = (
-    "*.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.lock",
-    "*.min.js", "*.min.css", "*.map",
-    "*.png", "*.jpg", "*.jpeg", "*.gif", "*.ico", "*.webp", "*.pdf", "*.zip",
-    "*.gz", "*.tgz", "*.woff", "*.woff2", "*.ttf", "*.wasm", "*.onnx", "*.gguf",
-    "*.bin", "*.safetensors", "*.mp3", "*.mp4", "*.wav", "*.parquet", "*.sqlite",
+# History is a report, not a gate: huge media would only cost time there.
+HISTORY_SKIP_GLOBS = (
+    "*.png", "*.jpg", "*.jpeg", "*.gif", "*.ico", "*.webp", "*.pdf", "*.zip", "*.gz",
+    "*.tgz", "*.woff", "*.woff2", "*.ttf", "*.wasm", "*.onnx", "*.gguf", "*.bin",
+    "*.safetensors", "*.mp3", "*.mp4", "*.wav", "*.parquet", "*.sqlite",
 )
 
-IPV4 = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?!\w|\.\d)")
+IPV4 = re.compile(r"(?<![0-9])(?<![0-9]\.)(\d{1,3}(?:\.\d{1,3}){3})(?![0-9])(?!\.[0-9])")
 IPV6 = re.compile(
-    r"(?<![\w:])((?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f])(?::[0-9a-f]{0,4}){2,7})(?![\w:])",
-    re.I,
+    r"(?<![\w:.])((?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:\.\d{1,3}){0,3})(?![\w:])"
 )
 HOST = re.compile(
     r"(?<![\w.-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+"
     r"(?:local|lan|home|internal|home\.arpa|ts\.net))(?![\w-])(?!\.\w)",
     re.I,
 )
-# attribute chains such as self.local or threading.local are code, not hosts
-CODE_HEADS = {
-    "self", "this", "cls", "threading", "window", "globalthis", "process",
-    "ctx", "req", "res", "opts", "options", "config", "state", "props", "args",
-    "ns", "env", "std", "os", "sys",
-}
+_USER = r"([A-Za-z0-9_][^/\\\s\"'`<>${}:;,)\]*]*)"
+_END = r"(?=[/\\\s\"'`,;:)\]}]|$)"
 HOMEP = re.compile(
-    r"(?<![\w.-])/home/([A-Za-z0-9_][^/\s\"'`<>${}:;,)\]*]*)(?=[/\s\"'`,;)\]}]|$)"
-    r"|(?<![\w.-])/Users/([A-Za-z0-9_][^/\s\"'`<>${}:;,)\]*]*)(?=[/\s\"'`,;)\]}]|$)"
-    r"|(?<![\w])[A-Za-z]:[\\/]+Users[\\/]+([A-Za-z0-9_][^\\/\s\"'`<>${}:;,)\]*]*)(?=[\\/\s\"'`,;)\]}]|$)"
+    r"(?<![\w.-])/home/" + _USER + _END
+    + r"|(?<![\w.-])/Users/" + _USER + _END
+    + r"|(?<![\w])[A-Za-z]:[\\/]+[Uu][Ss][Ee][Rr][Ss][\\/]+" + _USER + _END
 )
+# generic stand-ins only; any real account name needs an explicit, reasoned waiver
 PLACEHOLDER_USERS = {
-    "user", "users", "username", "you", "yourname", "your-user", "your_user",
-    "runner", "ubuntu", "root", "example", "node", "app", "appuser", "nonroot",
-    "circleci", "vagrant", "builder", "me", "name", "someone", "shared",
-    "public", "default", "home", "deploy", "ci", "dev", "www-data", "foo", "bar",
+    "user", "username", "you", "yourname", "your-user", "your_user",
+    "runner", "ubuntu", "root", "example", "www-data", "shared",
 }
 
-MARKER = re.compile(r"host-hygiene:\s*(allow-next-line|allow)\b(.*)$")
+MARKER = re.compile(
+    r"(?:^|[\s(])(?:#|//|/\*|<!--|--|;|%|\{#)\s*host-hygiene:\s*(allow-next-line|allow)\b(.*)$"
+)
 MARKER_BODY = re.compile(
     r"^\s+([a-z][a-z0-9-]*(?:\s*,\s*[a-z][a-z0-9-]*)*)\s+--\s+(\S.{2,}?)"
     r"\s*(?:-->|\*/|#\}|\}\})?\s*$"
 )
 
+_PRIV4 = ("private-ipv4", ((10, 0, 8), (172, 16, 12), (192, 168, 16)))
+_CGNAT = ("cgnat-tailnet", ((100, 64, 10),))
+_LL4 = ("link-local-ula", ((169, 254, 16),))
+
 
 def ci_env():
     return bool(os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"))
+
+
+def die(msg):
+    sys.stderr.write("host-hygiene: ERROR %s\n" % msg)
+    sys.exit(2)
 
 
 def mask(rule, tok):
@@ -108,124 +115,189 @@ def mask(rule, tok):
     return "***"
 
 
-def classify_ipv4(text):
+def _classify_octets(octs):
     try:
-        ip = ipaddress.IPv4Address(text)
+        ip = ipaddress.IPv4Address(".".join(str(o) for o in octs))
     except ValueError:
         return None
-    # (first octet, second octet, prefix length); built at run time so this file carries no literal
-    for rule, nets in (
-        ("private-ipv4", ((10, 0, 8), (172, 16, 12), (192, 168, 16))),
-        ("cgnat-tailnet", ((100, 64, 10),)),
-        ("link-local-ula", ((169, 254, 16),)),
-    ):
+    for rule, nets in (_PRIV4, _CGNAT, _LL4):
         for a, b, plen in nets:
             if ip in ipaddress.IPv4Network("%d.%d.0.0/%d" % (a, b, plen)):
                 return rule
     return None
 
 
-def load_denylist(path_hint, require):
-    """Return (compiled regex or None, source string or None)."""
-    lines = None
-    src = None
+def classify_ipv4(text):
+    parts = text.split(".")
+    if len(parts) != 4:
+        return None
+    try:
+        dec = [int(p, 10) for p in parts]
+    except ValueError:
+        return None
+    found = _classify_octets(dec) if all(o <= 255 for o in dec) else None
+    if found:
+        return found
+    if any(len(p) > 1 and p.startswith("0") for p in parts):
+        try:
+            octal = [int(p, 8) for p in parts]
+        except ValueError:
+            return None
+        if all(o <= 255 for o in octal):
+            return _classify_octets(octal)
+    return None
+
+
+def classify_ipv6(tok):
+    try:
+        v6 = ipaddress.IPv6Address(tok)
+    except ValueError:
+        return None
+    if v6.ipv4_mapped is not None:
+        return classify_ipv4(str(v6.ipv4_mapped))
+    for head, plen in ((0xfc00, 7), (0xfe80, 10)):  # built at run time: no literal in this file
+        if v6 in ipaddress.IPv6Network("%x::/%d" % (head, plen)):
+            return "link-local-ula"
+    return None
+
+
+def load_denylist(explicit, require):
+    """Return a compiled regex or None. Explicitly configured sources fail closed."""
+    names = None
     cands = []
-    if path_hint:
-        cands.append(path_hint)
+    if explicit:
+        cands.append((explicit, True))
     if os.environ.get("HOST_DENYLIST_FILE"):
-        cands.append(os.environ["HOST_DENYLIST_FILE"])
-    cands.append(DEFAULT_DENYLIST)
-    for c in cands:
-        p = os.path.expanduser(c)
+        cands.append((os.environ["HOST_DENYLIST_FILE"], True))
+    cands.append((DEFAULT_DENYLIST, False))
+    for path, must in cands:
+        p = os.path.expanduser(path)
         if os.path.isfile(p):
-            with open(p, encoding="utf-8", errors="replace") as fh:
-                lines = fh.read().splitlines()
-            src = "file"
+            try:
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    lines = fh.read().splitlines()
+            except OSError:
+                die("cannot read the private denylist file")
+            names = [s.strip() for s in lines if s.strip() and not s.strip().startswith("#")]
+            if not names:
+                die("the private denylist file has no usable entries")
             break
-    if lines is None and os.environ.get("HOST_DENYLIST", "").strip():
-        lines = os.environ["HOST_DENYLIST"].splitlines()
-        src = "env"
-    if lines is None:
+        if must:
+            die("the configured private denylist file does not exist")
+    if names is None and os.environ.get("HOST_DENYLIST", "").strip():
+        names = [s.strip() for s in os.environ["HOST_DENYLIST"].splitlines()
+                 if s.strip() and not s.strip().startswith("#")]
+        if not names:
+            die("the private denylist secret has no usable entries")
+    if names is None:
         if require:
-            sys.stderr.write(
-                "host-hygiene: ERROR private denylist is required but not available "
-                "(set the HOST_DENYLIST secret)\n"
-            )
-            sys.exit(2)
-        sys.stderr.write(
-            "host-hygiene: WARNING no private denylist found; generic rules only\n"
-        )
-        return None, None
-    names = []
-    for ln in lines:
-        s = ln.strip()
-        if s and not s.startswith("#"):
-            names.append(s)
-    if not names:
-        if require:
-            sys.stderr.write("host-hygiene: ERROR private denylist is empty\n")
-            sys.exit(2)
-        return None, src
+            die("a private denylist is required but not available (set the HOST_DENYLIST secret)")
+        sys.stderr.write("host-hygiene: WARNING no private denylist found; generic rules only\n")
+        return None
     names.sort(key=len, reverse=True)
-    rx = re.compile(
+    return re.compile(
         r"(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_])" % "|".join(re.escape(n) for n in names),
         re.I,
     )
-    return rx, src
 
 
-def load_allowlist(root):
+def parse_allowlist(text):
     entries = []
-    p = os.path.join(root, ALLOWLIST_PATH)
-    if not os.path.isfile(p):
-        return entries
-    with open(p, encoding="utf-8") as fh:
-        for n, raw in enumerate(fh, 1):
-            s = raw.strip()
-            if not s or s.startswith("#"):
-                continue
-            parts = s.split(None, 2)
-            if len(parts) < 3 or not parts[2].strip():
-                sys.stderr.write(
-                    "host-hygiene: ERROR %s:%d allowlist entry needs 'path-glob rule-id reason'\n"
-                    % (ALLOWLIST_PATH, n)
-                )
-                sys.exit(2)
-            glob, rule = parts[0], parts[1]
-            if rule not in ALLOWABLE:
-                sys.stderr.write(
-                    "host-hygiene: ERROR %s:%d rule '%s' cannot be allowlisted\n"
-                    % (ALLOWLIST_PATH, n, rule)
-                )
-                sys.exit(2)
-            entries.append((glob, rule))
+    for n, raw in enumerate(text.splitlines(), 1):
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split(None, 2)
+        if len(parts) < 3 or not parts[2].strip():
+            die("allowlist line %d needs 'path-glob rule-id reason'" % n)
+        glob, rule = parts[0], parts[1]
+        if rule not in ALLOWABLE:
+            die("allowlist line %d: this rule cannot be allowlisted" % n)
+        m = re.search(r"[*?\[]", glob)
+        prefix = glob[: m.start()] if m else glob
+        if m and (len(prefix) < 4 or "/" not in prefix):
+            die("allowlist line %d: a wildcard glob must start with a directory prefix" % n)
+        entries.append((glob, rule))
     return entries
 
 
+class Git:
+    def __init__(self, root):
+        self.root = root
+
+    def run(self, *args, timeout=GIT_TIMEOUT, check=True):
+        try:
+            r = subprocess.run(
+                ["git", "-C", self.root, "-c", "core.quotePath=false", *args],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            die("git timed out")
+        if check and r.returncode != 0:
+            die("git command failed")
+        return r
+
+    def text(self, *args, **kw):
+        return self.run(*args, **kw).stdout.decode("utf-8", errors="replace")
+
+    def show(self, spec):
+        r = self.run("show", spec, check=False)
+        return r.stdout.decode("utf-8", errors="replace") if r.returncode == 0 else None
+
+    def stream(self, args, timeout=GIT_TIMEOUT):
+        proc = subprocess.Popen(
+            ["git", "-C", self.root, "-c", "core.quotePath=false", *args],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        state = {"timed_out": False}
+
+        def _kill():
+            state["timed_out"] = True
+            proc.kill()
+
+        timer = threading.Timer(timeout, _kill)
+        timer.start()
+        try:
+            for raw in proc.stdout:
+                yield raw
+            proc.wait()
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+        if state["timed_out"]:
+            die("git timed out")
+        if proc.returncode != 0:
+            die("git command failed")
+
+
 class Scanner:
-    def __init__(self, denylist_rx, allow_entries):
-        self.deny = denylist_rx
+    def __init__(self, deny_rx, allow_entries):
+        self.deny = deny_rx
         self.allow = allow_entries
-        self.skipped_long = 0
 
     def file_allowed(self, path, rule):
         return any(r == rule and fnmatch.fnmatch(path, g) for g, r in self.allow)
 
     def hits(self, line):
         out = []
+        covered = []
+        for m in IPV6.finditer(line):
+            rule = classify_ipv6(m.group(1))
+            covered.append(m.span(1))
+            if rule:
+                out.append((rule, m.group(1)))
         for m in IPV4.finditer(line):
+            s, e = m.span(1)
+            if any(a <= s and e <= b for a, b in covered):
+                continue
             rule = classify_ipv4(m.group(1))
             if rule:
                 out.append((rule, m.group(1)))
-        for m in IPV6.finditer(line):
-            out.append(("link-local-ula", m.group(1)))
         for m in HOST.finditer(line):
             tok = m.group(1)
-            head = tok.split(".")[0].lower()
-            tail_is_strong = tok.lower().endswith((".ts.net", ".home.arpa"))
-            if not tail_is_strong:
-                nxt = line[m.end():m.end() + 2]
-                if head in CODE_HEADS or nxt[:1] in ("(", "["):
+            if not tok.lower().endswith((".ts.net", ".home.arpa")):
+                if line[m.end():m.end() + 1] in ("(", "["):
                     continue
             out.append(("local-hostname", tok))
         for m in HOMEP.finditer(line):
@@ -238,23 +310,29 @@ class Scanner:
                 out.append(("denylist", m.group(0)))
         return out
 
-    def scan_line(self, path, lineno, line, prev_marker):
-        """Return (findings, marker_for_next_line). A finding is (rule, token)."""
-        if len(line) > MAX_LINE_CHARS:
-            self.skipped_long += 1
-            return [], None
-        found = self.hits(line)
+    def redact(self, text):
+        """Mask every match inside free text (paths, ref names) for safe printing."""
+        found = sorted(self.hits(text), key=lambda h: -len(h[1]))
+        for rule, tok in found:
+            text = text.replace(tok, mask(rule, tok))
+        return text
+
+    def scan_line(self, path, text, prev_marker, check=True):
+        """Return (findings, marker_for_next_line). A finding is (rule, token).
+        With check=False (a context line) only the marker state is updated."""
+        chunks = [text]
+        if len(text) > CHUNK:
+            chunks = [text[i:i + CHUNK + OVERLAP] for i in range(0, len(text), CHUNK)]
         allowed = set()
         next_marker = None
         bad = False
-        m = MARKER.search(line)
+        m = MARKER.search(text)
         if m:
             body = MARKER_BODY.match(m.group(2))
             rules = []
             if body:
                 rules = [r.strip() for r in body.group(1).split(",")]
-                if any(r not in ALLOWABLE for r in rules):
-                    bad = True
+                bad = any(r not in ALLOWABLE for r in rules)
             else:
                 bad = True
             if not bad:
@@ -262,86 +340,130 @@ class Scanner:
                     allowed |= set(rules)
                 else:
                     next_marker = set(rules)
+        if not check:
+            return [], next_marker
         if prev_marker:
             allowed |= prev_marker
         res = []
-        for rule, tok in found:
-            if rule in allowed or self.file_allowed(path, rule):
-                continue
-            res.append((rule, tok))
+        seen = set()
+        for chunk in chunks:
+            for rule, tok in self.hits(chunk):
+                if (rule, tok) in seen:
+                    continue
+                seen.add((rule, tok))
+                if rule in allowed or self.file_allowed(path, rule):
+                    continue
+                res.append((rule, tok))
         if bad:
             res.append(("bad-allow-marker", "marker"))
         return res, next_marker
 
 
-def git(root, *args, timeout=120):
-    return subprocess.run(
-        ["git", "-C", root, *args],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
-    )
-
-
 def repo_root(start):
-    r = subprocess.run(
-        ["git", "-C", start, "rev-parse", "--show-toplevel"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
+    try:
+        r = subprocess.run(
+            ["git", "-C", start, "rev-parse", "--show-toplevel"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+    except OSError:
+        die("git is not available")
     if r.returncode != 0:
-        sys.stderr.write("host-hygiene: ERROR not inside a git repository\n")
-        sys.exit(2)
+        die("not inside a git repository")
     return r.stdout.strip()
 
 
-def skip_path(path):
-    base = os.path.basename(path)
-    return any(fnmatch.fnmatch(base, g) or fnmatch.fnmatch(path, g) for g in SKIP_GLOBS)
+_UNQ = re.compile(r'\\(?:([0-7]{3})|(.))')
+_ESC = {"n": b"\n", "t": b"\t", '"': b'"', "\\": b"\\", "a": b"\a", "b": b"\b",
+        "f": b"\f", "r": b"\r", "v": b"\v"}
 
 
-def iter_diff_lines(stream):
-    """Yield (commit, path, lineno, text) for every added line of a unified=0 diff stream."""
-    commit = None
+def unquote_path(p):
+    p = p.rstrip("\t")
+    if len(p) >= 2 and p.startswith('"') and p.endswith('"'):
+        body = p[1:-1]
+        buf = bytearray()
+        i = 0
+        while i < len(body):
+            ch = body[i]
+            if ch == "\\":
+                m = _UNQ.match(body, i)
+                if m:
+                    buf += bytes([int(m.group(1), 8)]) if m.group(1) else _ESC.get(m.group(2), m.group(2).encode())
+                    i = m.end()
+                    continue
+            buf += ch.encode("utf-8")
+            i += 1
+        return buf.decode("utf-8", errors="replace")
+    return p
+
+
+def strip_prefix(p):
+    return p[2:] if p.startswith(("a/", "b/")) else p
+
+
+def iter_diff(stream):
+    """Yield events from a unified/combined diff stream (git diff or git log -p).
+
+    ("commit", sha)                   commit header from --format=commit:%h
+    ("path", path)                    a new or changed path
+    ("line", path, lineno, text, is_added)   result-side line (context or added)
+    A combined (merge) diff counts a line as added only if it is new relative to ALL parents.
+    """
     path = None
     lineno = 0
+    nparents = 1
     in_header = False
     for raw in stream:
         line = raw.decode("utf-8", errors="replace").rstrip("\n").rstrip("\r")
-        if not in_header and line.startswith("commit:"):
-            commit = line[7:]
+        if line.startswith("commit:"):
             path = None
+            yield ("commit", line[7:])
             continue
-        if line.startswith("diff --git "):
+        if line.startswith("diff --git ") or line.startswith("diff --cc ") or line.startswith("diff --combined "):
             path = None
             in_header = True
             continue
         if in_header:
-            if line.startswith("+++ "):
+            if line.startswith("rename to "):
+                yield ("path", unquote_path(line[10:]))  # rename targets carry no b/ prefix
+            elif line.startswith("+++ "):
                 p = line[4:]
-                path = None if p == "/dev/null" else (p[2:] if p.startswith("b/") else p)
+                path = None if p.strip() == "/dev/null" else strip_prefix(unquote_path(p))
+                if path is not None:
+                    yield ("path", path)
             elif line.startswith("@@"):
                 in_header = False
             else:
                 continue
         if line.startswith("@@"):
-            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", line)
+            nparents = len(line) - len(line.lstrip("@")) - 1
+            m = re.match(r"@+ (?:-\d+(?:,\d+)? )+\+(\d+)", line)
             lineno = int(m.group(1)) if m else 0
             continue
-        if path is None or in_header:
+        if path is None or in_header or len(line) < nparents:
             continue
-        if line.startswith("+"):
-            yield commit, path, lineno, line[1:]
-            lineno += 1
+        prefix, text = line[:nparents], line[nparents:]
+        if "-" in prefix or prefix.startswith("\\"):
+            continue
+        yield ("line", path, lineno, text, set(prefix) == {"+"})
+        lineno += 1
 
 
 class Report:
-    def __init__(self, reveal):
+    def __init__(self, reveal, scanner):
         self.reveal = reveal
+        self.scanner = scanner
         self.counts = {}
         self.items = []
 
     def add(self, where, rule, tok, commit=None):
         self.counts[rule] = self.counts.get(rule, 0) + 1
-        shown = tok if (self.reveal and rule != "denylist") else mask(rule, tok)
-        self.items.append((where, rule, shown, commit))
+        shown = mask(rule, tok)
+        if self.reveal and rule != "denylist":
+            deny = self.scanner.deny
+            if deny is None or not deny.search(tok):
+                shown = tok
+        self.items.append((self.scanner.redact(where), rule, shown, commit))
 
     def total(self):
         return sum(self.counts.values())
@@ -355,16 +477,37 @@ class Report:
             sys.stderr.write("host-hygiene: %d finding(s): %s\n" % (self.total(), summary))
 
 
-def scan_diff_stream(scanner, stream, report, first_seen=None):
-    prev = {}
-    for commit, path, lineno, text in iter_diff_lines(stream):
-        if skip_path(path):
+def consume(scanner, events, report, skip_globs=(), first_seen=None):
+    commit = None
+    marks = {}
+    seen_paths = set()
+    for ev in events:
+        kind = ev[0]
+        if kind == "commit":
+            commit = ev[1]
+            seen_paths = set()
+            marks = {}
             continue
-        key = (commit, path)
-        pm = prev.get(key)
+        if kind == "path":
+            path = ev[1]
+            if (commit, path) in seen_paths:
+                continue
+            seen_paths.add((commit, path))
+            for rule, tok in scanner.hits(path):
+                if scanner.file_allowed(path, rule):
+                    continue
+                if first_seen is not None:
+                    first_seen[(rule, path, 0, tok)] = commit
+                else:
+                    report.add("%s:path" % path, rule, tok, commit)
+            continue
+        _, path, lineno, text, added = ev
+        if skip_globs and any(fnmatch.fnmatch(os.path.basename(path), g) for g in skip_globs):
+            continue
+        pm = marks.get(path)
         pm = pm[1] if pm and pm[0] == lineno - 1 else None
-        found, nm = scanner.scan_line(path, lineno, text, pm)
-        prev[key] = (lineno, nm)
+        found, nm = scanner.scan_line(path, text, pm, check=added)
+        marks[path] = (lineno, nm)
         for rule, tok in found:
             if first_seen is not None:
                 first_seen[(rule, path, lineno, tok)] = commit
@@ -372,105 +515,58 @@ def scan_diff_stream(scanner, stream, report, first_seen=None):
                 report.add("%s:%d" % (path, lineno), rule, tok, commit)
 
 
-def run_git_diff(root, args, scanner, report, first_seen=None, timeout=300):
-    cmd = ["git", "-C", root, *args]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    start = time.time()
-    try:
-        scan_diff_stream(scanner, proc.stdout, report, first_seen)
-        while proc.poll() is None:
-            if time.time() - start > timeout:
-                proc.kill()
-                sys.stderr.write("host-hygiene: ERROR git timed out\n")
-                sys.exit(2)
-            time.sleep(0.05)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-    err = proc.stderr.read().decode("utf-8", errors="replace")
-    if proc.returncode not in (0, None):
-        sys.stderr.write("host-hygiene: ERROR git failed: %s\n" % err.strip()[:300])
-        sys.exit(2)
-
-
-def mode_staged(root, scanner, report):
-    run_git_diff(
-        root,
-        ["diff", "--cached", "--unified=0", "--no-color", "--no-ext-diff",
-         "--diff-filter=ACMR"],
-        scanner, report,
-    )
-
-
-def mode_diff(root, spec, scanner, report):
-    run_git_diff(
-        root,
-        ["diff", "--unified=0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR", spec],
-        scanner, report,
-    )
-
-
-ZERO = "0" * 40
-
-
-def mode_push(root, remote, scanner, report):
-    n = 0
-    for raw in sys.stdin:
-        parts = raw.split()
-        if len(parts) < 4:
+def scan_messages(git, scanner, report, log_args):
+    out = git.run("log", "-z", "--format=%h%n%B", *log_args).stdout.decode("utf-8", errors="replace")
+    for entry in out.split("\0"):
+        entry = entry.strip("\n")
+        if not entry:
             continue
-        _lref, lsha, _rref, rsha = parts[:4]
-        if lsha == ZERO:
-            continue
-        n += 1
-        if rsha == ZERO:
-            rng = [lsha, "--not", "--remotes=%s" % remote] if remote else [lsha, "--not", "--remotes"]
-        else:
-            rng = ["%s..%s" % (rsha, lsha)]
-        run_git_diff(
-            root,
-            ["log", "-p", "--unified=0", "--no-color", "--no-ext-diff",
-             "--format=commit:%h", "--no-merges", *rng],
-            scanner, report,
-        )
-    return n
-
-
-def mode_tree(root, scanner, report):
-    r = git(root, "ls-files", "-z")
-    for rel in r.stdout.decode("utf-8", errors="replace").split("\0"):
-        if not rel or skip_path(rel):
-            continue
-        full = os.path.join(root, rel)
-        try:
-            if os.path.islink(full) or not os.path.isfile(full):
-                continue
-            if os.path.getsize(full) > MAX_FILE_BYTES:
-                continue
-            with open(full, "rb") as fh:
-                data = fh.read()
-        except OSError:
-            continue
-        if b"\0" in data[:8000]:
-            continue
-        pm = None
-        for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
-            found, pm = scanner.scan_line(rel, i, line, pm)
+        sha, _, body = entry.partition("\n")
+        for i, line in enumerate(body.splitlines(), 1):
+            found, _ = scanner.scan_line("commit-message", line, None)
             for rule, tok in found:
-                report.add("%s:%d" % (rel, i), rule, tok)
+                report.add("commit %s message:%d" % (sha, i), rule, tok)
 
 
-def mode_history(root, scanner, report, timeout):
-    first_seen = {}
-    run_git_diff(
-        root,
-        ["log", "-p", "--unified=0", "--no-color", "--no-ext-diff",
-         "--format=commit:%h", "--branches", "--remotes", "--tags"],
-        scanner, report, first_seen, timeout,
-    )
-    # git log runs newest first, so the last write per key is the oldest commit
-    for (rule, path, lineno, tok), commit in sorted(first_seen.items(), key=lambda kv: kv[0][1:3]):
-        report.add("%s:%d" % (path, lineno), rule, tok, commit)
+DIFF_FLAGS = ["--unified=1", "--no-color", "--no-ext-diff", "--no-textconv", "--text"]
+
+
+def load_policy(git, rev):
+    """Reviewed exception policy comes from the snapshot being scanned."""
+    if rev == "INDEX":
+        text = git.show(":" + ALLOWLIST_PATH)
+    elif rev == "WORKTREE":
+        p = os.path.join(git.root, ALLOWLIST_PATH)
+        text = None
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as fh:
+                text = fh.read()
+    else:
+        text = git.show("%s:%s" % (rev, ALLOWLIST_PATH))
+    return parse_allowlist(text) if text else []
+
+
+def range_scan(git, deny, rng, head, report_reveal, include_messages=True, extra=()):
+    scanner = Scanner(deny, load_policy(git, head))
+    report = Report(report_reveal, scanner)
+    consume(scanner, iter_diff(git.stream(
+        ["log", "-p", "--cc", "--format=commit:%h", *DIFF_FLAGS, *rng])), report)
+    if include_messages:
+        scan_messages(git, scanner, report, rng)
+    return report, scanner
+
+
+def valid_sha(s):
+    return bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", s))
+
+
+def merge_reports(reports):
+    first = reports[0]
+    for r in reports[1:]:
+        for k, v in r.counts.items():
+            first.counts[k] = first.counts.get(k, 0) + v
+        first.items.extend(r.items)
+    return first
 
 
 def main(argv=None):
@@ -478,9 +574,9 @@ def main(argv=None):
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--staged", action="store_true", help="added lines of the index (pre-commit)")
     g.add_argument("--push", nargs="?", const="", metavar="REMOTE", help="pre-push: ref lines on stdin")
-    g.add_argument("--diff", metavar="A..B", help="added lines between two revisions (CI)")
-    g.add_argument("--tree", action="store_true", help="every tracked text file")
-    g.add_argument("--history", action="store_true", help="every line ever added, all refs")
+    g.add_argument("--diff", metavar="A..B", help="every commit in the range (CI)")
+    g.add_argument("--tree", action="store_true", help="every tracked file")
+    g.add_argument("--history", action="store_true", help="report: every line ever added, all refs")
     ap.add_argument("-C", dest="start", default=".", help="repository path")
     ap.add_argument("--denylist-file", help="private denylist file (default %s)" % DEFAULT_DENYLIST)
     ap.add_argument("--require-denylist", action="store_true", help="fail if no private denylist")
@@ -489,35 +585,116 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     if a.reveal and ci_env():
-        sys.stderr.write("host-hygiene: ERROR --reveal is refused in CI (logs are public)\n")
-        return 2
+        die("--reveal is refused in CI (logs are public)")
+    require = a.require_denylist or os.environ.get("HOST_HYGIENE_REQUIRE") == "1"
     root = repo_root(a.start)
-    rx, _src = load_denylist(a.denylist_file, a.require_denylist)
-    scanner = Scanner(rx, load_allowlist(root))
-    report = Report(a.reveal)
+    git = Git(root)
+    deny = load_denylist(a.denylist_file, require)
+    report = None
+    scanner = None
 
     if a.staged:
-        mode_staged(root, scanner, report)
-    elif a.push is not None:
-        mode_push(root, a.push, scanner, report)
+        scanner = Scanner(deny, load_policy(git, "INDEX"))
+        report = Report(a.reveal, scanner)
+        consume(scanner, iter_diff(git.stream(["diff", "--cached", *DIFF_FLAGS, "--diff-filter=ACMRT"])), report)
     elif a.diff:
-        mode_diff(root, a.diff, scanner, report)
+        if "..." in a.diff or ".." not in a.diff:
+            die("--diff needs A..B")
+        head = a.diff.split("..", 1)[1] or "HEAD"
+        report, scanner = range_scan(git, deny, [a.diff], head, a.reveal)
+    elif a.push is not None:
+        reports = []
+        n = 0
+        for raw in sys.stdin:
+            parts = raw.split()
+            if not parts:
+                continue
+            if len(parts) != 4 or not valid_sha(parts[1]) or not valid_sha(parts[3]):
+                die("malformed pre-push input")
+            lref, lsha, rref, rsha = parts
+            zero = "0" * len(lsha)
+            if lsha == zero:
+                continue
+            n += 1
+            kind = git.text("cat-file", "-t", lsha).strip()
+            tag_message = None
+            if kind == "tag":
+                tag_message = git.text("cat-file", "tag", lsha)
+                peeled = git.text("rev-parse", lsha + "^{}").strip()
+                kind = git.text("cat-file", "-t", peeled).strip()
+                lsha = peeled
+            if kind != "commit":
+                die("cannot inspect a pushed %s object" % kind)
+            if rsha == zero:
+                remote = a.push
+                rng = [lsha, "--not", "--remotes=%s" % remote] if remote else [lsha, "--not", "--remotes"]
+            else:
+                rng = ["%s..%s" % (rsha, lsha)]
+            rep, scn = range_scan(git, deny, rng, lsha, a.reveal)
+            for rule, tok in scn.hits(rref):
+                rep.add("ref", rule, tok)
+            if tag_message:
+                for i, line in enumerate(tag_message.splitlines(), 1):
+                    for rule, tok in scn.scan_line("tag-message", line, None)[0]:
+                        rep.add("tag message:%d" % i, rule, tok)
+            reports.append(rep)
+            scanner = scn
+        if not reports:
+            return 0
+        report = merge_reports(reports)
     elif a.tree:
-        mode_tree(root, scanner, report)
+        scanner = Scanner(deny, load_policy(git, "WORKTREE"))
+        report = Report(a.reveal, scanner)
+        listing = git.run("ls-files", "-z").stdout.decode("utf-8", errors="replace")
+        for rel in listing.split("\0"):
+            if not rel:
+                continue
+            for rule, tok in scanner.hits(rel):
+                report.add("%s:path" % rel, rule, tok)
+            full = os.path.join(root, rel)
+            try:
+                if os.path.islink(full):
+                    data = os.readlink(full).encode("utf-8", errors="replace")
+                elif os.path.isfile(full):
+                    if os.path.getsize(full) > MAX_TREE_FILE:
+                        die("a tracked file is too large to inspect")
+                    with open(full, "rb") as fh:
+                        data = fh.read()
+                else:
+                    continue
+            except OSError:
+                die("cannot read a tracked file")
+            pm = None
+            for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+                found, pm = scanner.scan_line(rel, line, pm)
+                for rule, tok in found:
+                    report.add("%s:%d" % (rel, i), rule, tok)
     else:
-        mode_history(root, scanner, report, a.timeout)
+        scanner = Scanner(deny, load_policy(git, "WORKTREE"))
+        report = Report(a.reveal, scanner)
+        first_seen = {}
+        consume(scanner, iter_diff(git.stream(
+            ["log", "-p", "--unified=1", "--no-color", "--no-ext-diff", "--no-textconv",
+             "--format=commit:%h", "--branches", "--remotes", "--tags"], timeout=a.timeout)),
+            report, HISTORY_SKIP_GLOBS, first_seen)
+        for (rule, path, lineno, tok), commit in sorted(first_seen.items(), key=lambda kv: (kv[0][1], kv[0][2])):
+            report.add("%s:%s" % (path, lineno if lineno else "path"), rule, tok, commit)
 
     report.print(with_commit=a.history)
-    if scanner.skipped_long:
-        sys.stderr.write("host-hygiene: note %d very long line(s) skipped\n" % scanner.skipped_long)
     if report.total():
         sys.stderr.write(
             "host-hygiene: blocked. Remove the detail, or (documented fixtures only) add an inline "
-            "marker with a reason: " + "host-" + "hygiene: allow <rule-id> -- <reason>\n"
+            "comment marker with a reason: " + "host-" + "hygiene: allow <rule-id> -- <reason>\n"
         )
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except BaseException as exc:  # never echo input or a traceback
+        sys.stderr.write("host-hygiene: ERROR internal error (%s)\n" % type(exc).__name__)
+        sys.exit(2)

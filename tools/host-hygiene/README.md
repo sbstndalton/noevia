@@ -2,32 +2,43 @@
 
 Keeps private network details out of this public repository. One dependency-free Python script
 (`scan.py`, Python 3 standard library only) runs in three places: the `pre-commit` hook, the
-`pre-push` hook and CI. It only looks at lines a change **adds**, so removing a bad line is
-always allowed.
+`pre-push` hook and CI. It looks at the lines a change **adds**, at new file names, at pushed
+ref names and tag messages, and at commit messages. Removing a bad line is always allowed, but
+a commit that added and later removed it is still blocked, because history is public.
 
 ## What it blocks
 
 | rule id | blocks |
 | --- | --- |
-| `private-ipv4` | RFC1918 private IPv4 addresses |
+| `private-ipv4` | RFC1918 private IPv4 addresses, also zero-padded and IPv4-mapped IPv6 forms |
 | `cgnat-tailnet` | the carrier-grade NAT / tailnet IPv4 range (the 100.64 block, /10) |
-| `link-local-ula` | IPv4 link-local, IPv6 link-local and IPv6 unique-local literals |
+| `link-local-ula` | IPv4 link-local, IPv6 link-local and IPv6 unique-local addresses |
 | `local-hostname` | names ending in `.local`, `.lan`, `.home`, `.internal`, `.home.arpa`, `.ts.net` |
 | `home-path` | home directories of a real user (`/home/<name>/`, `/Users/<name>/`, `C:\Users\<name>\`) |
 | `denylist` | any name in the **private denylist** (below) |
 | `bad-allow-marker` | an allow marker with no reason, an unknown rule id, or one that tries to allow `denylist` |
 
-Placeholder users (`<user>`, `$USER`, `runner`, `root`, `example` and similar) and documentation
-or loopback addresses pass. Findings are **masked** in the output (`file:line: rule: ***.lan`),
-because CI logs of a public repository are public. `--reveal` shows full matches but only
-locally; it is refused when `CI` or `GITHUB_ACTIONS` is set.
+Only generic stand-ins pass as a user name (`<user>`, `$USER`, `user`, `username`, `you`,
+`runner`, `root`, `example`, `ubuntu`, `www-data`, `shared`). Documentation ranges and loopback
+pass. Every file type is scanned, including lock files, source maps and binary content; very long
+lines are scanned in chunks; a file that cannot be inspected is an error, never a pass.
+Single-number address forms (a whole address written as one decimal, hex or octal integer) are out
+of scope.
+
+Findings and locations are **masked** (`file:line: rule: ***.lan`, and a file name that contains a
+match is masked too), because CI logs of a public repository are public. `--reveal` shows full
+matches but only locally, never for a denylist match, and is refused when `CI` or
+`GITHUB_ACTIONS` is set. Errors never echo input or a traceback.
 
 ## Install the hooks (once per clone)
 
     sh tools/host-hygiene/install-hook.sh
 
-It is idempotent and extends an existing hook instead of replacing it. Do not use
-`git commit --no-verify`: the pre-push hook and CI scan the same lines again.
+It copies the scanner next to the hooks (so an older branch cannot make the hook pass), puts its
+block at the **top** of an existing hook (a later `exit 0` cannot skip it), saves and replays the
+ref lines for pre-push, and is idempotent. A missing scanner fails the hook. Re-run the script to
+update the scanner copy. Do not use `git commit --no-verify`: the pre-push hook and CI scan the
+same lines again. Commit messages are checked at pre-push and in CI (not at pre-commit).
 
 ## The private denylist
 
@@ -35,32 +46,48 @@ The specific machine names of the owner's own network live in a file **outside e
 `~/.config/noevia/private-hosts.txt` (one name per line, `#` comments, matched case-insensitively
 as whole words). Nothing in this repo contains those names, not even tests.
 Lookup order: `--denylist-file`, `$HOST_DENYLIST_FILE`, the default path above, then the
-`HOST_DENYLIST` environment variable (newline separated; CI fills it from the repository secret
-of the same name). A local run without any denylist prints a warning and still applies the
-generic rules. CI uses `--require-denylist` and fails closed when the secret is empty; pull
-requests from forks cannot read secrets, so they run the generic rules only.
-To rotate: edit the file on each machine and update the secret. The `denylist` rule can never be
-allow-listed.
+`HOST_DENYLIST` environment variable (newline separated). An explicitly configured file that is
+missing, or any file or variable with no usable entries, is an error. A local run with no
+denylist at all prints a warning and applies the generic rules; set `HOST_HYGIENE_REQUIRE=1` in
+your shell (or pass `--require-denylist`) to make that an error too. CI always requires it.
+To rotate: edit the file on each machine and update the repository secret `HOST_DENYLIST`.
+The `denylist` rule can never be allow-listed.
+
+## CI (pull requests and pushes)
+
+The workflow triggers on `pull_request` and `push` only, never `pull_request_target`. For a pull
+request the scanner (and its exception policy handling) is taken from the **base** revision, so
+the change under review cannot swap out the code that receives the denylist; the change itself is
+only read as data. The first pull request that introduces the scanner has no base copy: it runs
+its own copy with generic rules only and says so in a warning. The secret is written to a mode-600
+temp file, every name in it is masked in log output, nothing is echoed, and the file is removed
+at the end. **No secret means the check fails** with a clear message. That includes pull requests
+from forks, which cannot read secrets: a maintainer pushes the branch to this repository (after
+reviewing it) so the check can run with the secret. Unit tests run in a separate job that never
+sees the secret.
 
 ## Allowing a documented fixture
 
-Prefer an inline marker on the same line, with a rule id and a reason (both required):
+Prefer an inline comment marker on the same line, with a rule id and a reason (both required):
 
     ip = "192.168.1.10"  # host-hygiene: allow private-ipv4 -- fixture for the parser test
 
-`allow-next-line` marks the line after it. HTML and block comments work too (`-->` or `*/`
-closes the marker). A marker for one rule never allows another. For files that cannot carry
-comments (json, lock files) add `path-glob rule-id reason` to `tools/host-hygiene/allowlist.txt`;
-a line without a reason makes the scanner exit with an error. Every marker and allowlist line is
-visible in the diff, so a reviewer decides each exception.
+`allow-next-line` covers the next line. Comment leaders `#`, `//`, `/*`, `<!--`, `--`, `;`, `%` and
+`{#` work; the same text inside a string is **not** a waiver. A marker for one rule never allows
+another. For files that cannot carry comments (json, lock files) add
+`path-glob rule-id reason` to `tools/host-hygiene/allowlist.txt`; the glob must start with a
+directory prefix (`fixtures/*.json`, not `*.json`), and a line without a reason makes the scanner
+exit with an error. The policy is read from the snapshot being scanned (the index for the
+pre-commit hook), and every marker and allowlist line is visible in the diff, so a reviewer
+decides each exception.
 
 ## Modes
 
     python3 tools/host-hygiene/scan.py --staged            # what the pre-commit hook runs
     python3 tools/host-hygiene/scan.py --push <remote>     # pre-push: reads ref lines on stdin
-    python3 tools/host-hygiene/scan.py --diff A..B         # CI on a pull request or push
-    python3 tools/host-hygiene/scan.py --tree              # every tracked text file
-    python3 tools/host-hygiene/scan.py --history           # every line ever added, with first-seen commit
+    python3 tools/host-hygiene/scan.py --diff A..B         # every commit and message in a range
+    python3 tools/host-hygiene/scan.py --tree              # every tracked file and path
+    python3 tools/host-hygiene/scan.py --history           # report: every line ever added
 
-Exit codes: 0 clean, 1 findings, 2 configuration error. Run the tests with
+Exit codes: 0 clean, 1 findings, 2 configuration or cannot-inspect error. Run the tests with
 `python3 tools/host-hygiene/test_scan.py`.

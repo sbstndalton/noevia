@@ -1,7 +1,6 @@
 name: host-hygiene
 
-# Triggers are pull_request and push only. Never pull_request_target: that would run with
-# secrets against code from a fork.
+# Triggers are pull_request and push only. Never pull_request_target.
 on:
   pull_request:
   push:
@@ -12,22 +11,57 @@ permissions:
   contents: read
 
 jobs:
-  scan:
+  # Runs the unit tests of the code under review. This job never sees the secret.
+  tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+      - run: python3 tools/host-hygiene/test_scan.py
+
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The change under review is data. The scanner that receives the private denylist comes
+      # from the BASE revision of a pull request, so a pull request cannot swap it out.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: unit tests
-        run: python3 tools/host-hygiene/test_scan.py
+      - name: trusted scanner (pull request)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+
+      - name: select scanner
+        id: sel
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ] && [ -f trusted/tools/host-hygiene/scan.py ]; then
+            echo "scanner=$GITHUB_WORKSPACE/trusted/tools/host-hygiene/scan.py" >> "$GITHUB_OUTPUT"
+            echo "bootstrap=false" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = pull_request ]; then
+            echo "::warning::BOOTSTRAP: the base revision has no scanner yet, so this one pull request runs its own copy WITHOUT the private denylist (generic rules only)."
+            echo "scanner=$GITHUB_WORKSPACE/tools/host-hygiene/scan.py" >> "$GITHUB_OUTPUT"
+            echo "bootstrap=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "scanner=$GITHUB_WORKSPACE/tools/host-hygiene/scan.py" >> "$GITHUB_OUTPUT"
+            echo "bootstrap=false" >> "$GITHUB_OUTPUT"
+          fi
 
       # The private denylist lives in a repository secret. It goes into a mode-600 temp file,
       # every name in it is masked in later log output, and it is never echoed (no set -x).
       # No secret (for example a pull request from a fork) means FAIL, never a quiet pass.
       - name: load private denylist (never printed)
+        if: steps.sel.outputs.bootstrap != 'true'
         env:
           HOST_DENYLIST: ${{ secrets.HOST_DENYLIST }}
         run: |
@@ -45,30 +79,38 @@ jobs:
           done < "$f"
           echo "HOST_DENYLIST_FILE=$f" >> "$GITHUB_ENV"
 
-      - name: scan added lines (pull request)
+      - name: scan every commit and message (pull request)
         if: github.event_name == 'pull_request'
         env:
+          SCANNER: ${{ steps.sel.outputs.scanner }}
+          BOOTSTRAP: ${{ steps.sel.outputs.bootstrap }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 tools/host-hygiene/scan.py --require-denylist --diff "$BASE_SHA..$HEAD_SHA"
+        run: |
+          REQ=--require-denylist
+          [ "$BOOTSTRAP" = true ] && REQ=
+          python3 "$SCANNER" $REQ --diff "$BASE_SHA..$HEAD_SHA"
 
-      - name: scan added lines (push)
+      - name: scan every pushed commit and message (push)
         if: github.event_name == 'push'
         env:
+          SCANNER: ${{ steps.sel.outputs.scanner }}
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.sha }}
         run: |
           if [ -z "${BEFORE_SHA//0/}" ] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
-            python3 tools/host-hygiene/scan.py --require-denylist --tree
+            python3 "$SCANNER" --require-denylist --tree
           else
-            python3 tools/host-hygiene/scan.py --require-denylist --diff "$BEFORE_SHA..$AFTER_SHA"
+            python3 "$SCANNER" --require-denylist --diff "$BEFORE_SHA..$AFTER_SHA"
           fi
 
       - name: scan whole tree and history (manual run)
         if: github.event_name == 'workflow_dispatch'
+        env:
+          SCANNER: ${{ steps.sel.outputs.scanner }}
         run: |
-          python3 tools/host-hygiene/scan.py --require-denylist --tree
-          python3 tools/host-hygiene/scan.py --require-denylist --history
+          python3 "$SCANNER" --require-denylist --tree
+          python3 "$SCANNER" --require-denylist --history
 
       - name: remove private denylist
         if: always()
