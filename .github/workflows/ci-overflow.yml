@@ -1,0 +1,57 @@
+name: ci-overflow
+
+# Manual overflow CI on GitHub-hosted runners (dispatched by a small scheduled script, 1-2 runs an hour).
+#
+# - No repository secrets are used anywhere in this file, only the read-only GITHUB_TOKEN, so it can be
+#   dispatched on any branch of this repository without exposing anything. The private host denylist is
+#   NOT available here: the hygiene job runs the generic public-pattern rules only; the full scan stays
+#   in host-hygiene.yml.
+# - Runner: the `runner` input `ubuntu-latest` forces a GitHub-hosted runner; `repo-default` uses the
+#   CI_RUNS_ON repository variable (a JSON array of labels, e.g. ["ubuntu-latest"]) or the fallback below.
+# - Never GPU, staging, production or Diary-data work.
+# - concurrency: one run per ref and job; a newer dispatch cancels the superseded one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Which job to run
+        type: choice
+        required: true
+        options:
+          - host-hygiene-public
+      runner:
+        description: Runner (ubuntu-latest = GitHub-hosted overflow)
+        type: choice
+        required: true
+        default: ubuntu-latest
+        options:
+          - ubuntu-latest
+          - repo-default
+  # Proves this file on its own pull request (hygiene job only, nothing else is triggered).
+  pull_request:
+    paths:
+      - .github/workflows/ci-overflow.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-overflow-${{ github.ref }}-${{ inputs.job || 'self-test' }}
+  cancel-in-progress: true
+
+jobs:
+  host-hygiene-public:
+    name: Host hygiene (public rules only, no private denylist)
+    if: ${{ github.event_name == 'pull_request' || inputs.job == 'host-hygiene-public' }}
+    runs-on: ${{ fromJSON(inputs.runner != 'repo-default' && '["ubuntu-latest"]' || vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: scanner unit tests
+        run: python3 tools/host-hygiene/test_scan.py
+      - name: scan the whole tree (generic rules, output masked)
+        run: python3 tools/host-hygiene/scan.py --tree
