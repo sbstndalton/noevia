@@ -504,9 +504,15 @@ pub(crate) fn classify(method: &str, path: &str) -> Option<Kind> {
         "/api/models/delete",
         "/api/models/load",
         "/api/models/unload",
+        crate::model_routes::PLAN,
     ]
     .contains(&path)
         && method != "POST"
+    {
+        return Some(Kind::Missing);
+    }
+    if (path == crate::autotune_queue_routes::PATH && method != "GET")
+        || (method != "POST" && crate::autotune_queue_routes::start_id(path).is_some())
     {
         return Some(Kind::Missing);
     }
