@@ -54,9 +54,16 @@ pub fn is_workflow_page(path: &str) -> bool {
     };
     // n8n's routes match case-insensitively, so /Webhook/x is a workflow page too.
     let rest = rest.to_ascii_lowercase();
-    ["/webhook", "/webhook-test", "/webhook-waiting", "/form", "/form-test", "/form-waiting"]
-        .iter()
-        .any(|p| rest == *p || rest.strip_prefix(*p).is_some_and(|t| t.starts_with('/')))
+    [
+        "/webhook",
+        "/webhook-test",
+        "/webhook-waiting",
+        "/form",
+        "/form-test",
+        "/form-waiting",
+    ]
+    .iter()
+    .any(|p| rest == *p || rest.strip_prefix(*p).is_some_and(|t| t.starts_with('/')))
 }
 
 const WORKSPACE_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; \
@@ -120,7 +127,9 @@ impl Target {
             .ok_or_else(|| bad("must start with http:// (the upstream is private)"))?;
         let rest = rest.strip_suffix('/').unwrap_or(rest);
         if rest.is_empty() || rest.contains(['/', '?', '#', '@', '\\', ' ']) {
-            return Err(bad("must be http://<name>:<port> with no path, query or credentials"));
+            return Err(bad(
+                "must be http://<name>:<port> with no path, query or credentials",
+            ));
         }
         let (host, port) = rest.rsplit_once(':').ok_or_else(|| bad("needs a port"))?;
         let port: u16 = port
@@ -130,7 +139,9 @@ impl Target {
             .ok_or_else(|| bad("port must be 1-65535"))?;
         if let Ok(ip) = host.parse::<IpAddr>() {
             if !ip.is_loopback() {
-                return Err(bad("an IP address must be loopback; use a private network service name"));
+                return Err(bad(
+                    "an IP address must be loopback; use a private network service name",
+                ));
             }
         } else if !is_label(host) {
             return Err(bad(
@@ -154,6 +165,25 @@ fn is_label(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// n8n serves its health probes at its own root, not under `N8N_PATH`: `/app/n8n/healthz` (and
+/// `/healthz/readiness`) is asked of the upstream as `/healthz` (and `/healthz/readiness`), query kept. Only
+/// those two exact paths; everything else is sent as it came.
+fn upstream_target(path_and_query: &str) -> String {
+    let (path, query) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path_and_query, None),
+    };
+    let mapped = match path {
+        "/app/n8n/healthz" => "/healthz",
+        "/app/n8n/healthz/readiness" => "/healthz/readiness",
+        _ => return path_and_query.to_string(),
+    };
+    match query {
+        Some(q) => format!("{mapped}?{q}"),
+        None => mapped.to_string(),
+    }
+}
+
 /// This front answers `/app/n8n` and everything under it.
 pub fn owns(path: &str) -> bool {
     path == N8N_PREFIX
@@ -172,7 +202,9 @@ pub fn path_is_plain(path: &str) -> bool {
         return false;
     }
     let lower = path.to_ascii_lowercase();
-    !["%2e", "%2f", "%5c", "%00", "%25"].iter().any(|e| lower.contains(e))
+    !["%2e", "%2f", "%5c", "%00", "%25"]
+        .iter()
+        .any(|e| lower.contains(e))
 }
 
 /// The upstream `Cookie` header without any Noevia cookie, or `None` when nothing is left.
@@ -181,7 +213,12 @@ pub fn workspace_cookies(raw: &str) -> Option<String> {
         .split(';')
         .map(str::trim)
         .filter(|pair| {
-            let name = pair.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
+            let name = pair
+                .split('=')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             !pair.is_empty() && !name.starts_with("cowork_")
         })
         .collect();
@@ -202,7 +239,12 @@ pub fn pin_set_cookie(line: &str, prefix: &str) -> Option<String> {
     let mut secure = false;
     for attr in parts {
         let attr = attr.trim();
-        let key = attr.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
+        let key = attr
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         match key.as_str() {
             "domain" | "path" | "samesite" | "httponly" => {}
             "secure" => secure = true,
@@ -261,9 +303,10 @@ fn deny(status: StatusCode, message: &str) -> Response<Body> {
 
 fn wants_upgrade(h: &HeaderMap) -> bool {
     h.contains_key(header::UPGRADE)
-        || h.get_all(header::CONNECTION)
-            .iter()
-            .any(|v| v.to_str().is_ok_and(|s| s.to_ascii_lowercase().contains("upgrade")))
+        || h.get_all(header::CONNECTION).iter().any(|v| {
+            v.to_str()
+                .is_ok_and(|s| s.to_ascii_lowercase().contains("upgrade"))
+        })
 }
 
 /// The request to the workspace: Noevia credentials out, forwarding headers rebuilt.
@@ -344,14 +387,24 @@ fn pin_response(
     }
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(if workflow_page { WORKFLOW_PAGE_SANDBOX } else { WORKSPACE_CSP }),
+        HeaderValue::from_static(if workflow_page {
+            WORKFLOW_PAGE_SANDBOX
+        } else {
+            WORKSPACE_CSP
+        }),
     );
-    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    h.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static("SAMEORIGIN"),
+    );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     h.insert(
         HeaderName::from_static("cross-origin-opener-policy"),
         HeaderValue::from_static("same-origin"),
@@ -421,7 +474,7 @@ pub async fn serve(
     let target_uri = up_parts
         .uri
         .path_and_query()
-        .map(|pq| pq.as_str().to_string())
+        .map(|pq| upstream_target(pq.as_str()))
         .unwrap_or_else(|| "/".into());
     let Ok(uri) = target_uri.parse() else {
         return deny(StatusCode::BAD_REQUEST, "bad path");
@@ -480,7 +533,10 @@ mod tests {
     fn the_upstream_is_one_private_label_or_loopback() {
         assert_eq!(
             Target::parse("http://n8n:5678").unwrap(),
-            Target { host: "n8n".into(), port: 5678 }
+            Target {
+                host: "n8n".into(),
+                port: 5678
+            }
         );
         assert!(Target::parse("http://127.0.0.1:5678/").is_ok());
         for bad in [
@@ -499,6 +555,26 @@ mod tests {
             "",
         ] {
             assert!(Target::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_health_probes_are_asked_at_the_upstream_root() {
+        assert_eq!(upstream_target("/app/n8n/healthz"), "/healthz");
+        assert_eq!(upstream_target("/app/n8n/healthz?x=1"), "/healthz?x=1");
+        assert_eq!(
+            upstream_target("/app/n8n/healthz/readiness"),
+            "/healthz/readiness"
+        );
+        // Nothing else moves: not a longer path, not another case, not the editor.
+        for p in [
+            "/app/n8n/healthz/other",
+            "/app/n8n/healthzx",
+            "/app/n8n/Healthz",
+            "/app/n8n/",
+            "/app/n8n/rest/healthz",
+        ] {
+            assert_eq!(upstream_target(p), p);
         }
     }
 
@@ -532,7 +608,8 @@ mod tests {
     #[test]
     fn a_noevia_cookie_never_reaches_the_workspace() {
         assert_eq!(
-            workspace_cookies("cowork_session=s; n8n-auth=a; COWORK_csrf=c; n8n-browserId=b").as_deref(),
+            workspace_cookies("cowork_session=s; n8n-auth=a; COWORK_csrf=c; n8n-browserId=b")
+                .as_deref(),
             Some("n8n-auth=a; n8n-browserId=b")
         );
         assert_eq!(workspace_cookies("cowork_session=s; cowork_csrf=c"), None);
@@ -558,10 +635,27 @@ mod tests {
 
     #[test]
     fn workflow_pages_are_told_apart_from_the_editor() {
-        for p in ["/app/n8n/webhook/x", "/app/n8n/webhook-test/x/y", "/app/n8n/webhook-waiting/1", "/app/n8n/form/a", "/app/n8n/form-test/a", "/app/n8n/form-waiting/9", "/app/n8n/form", "/app/n8n/Webhook/x", "/app/n8n/FORM/a"] {
+        for p in [
+            "/app/n8n/webhook/x",
+            "/app/n8n/webhook-test/x/y",
+            "/app/n8n/webhook-waiting/1",
+            "/app/n8n/form/a",
+            "/app/n8n/form-test/a",
+            "/app/n8n/form-waiting/9",
+            "/app/n8n/form",
+            "/app/n8n/Webhook/x",
+            "/app/n8n/FORM/a",
+        ] {
             assert!(is_workflow_page(p), "{p}");
         }
-        for p in ["/app/n8n/", "/app/n8n/home/workflows", "/app/n8n/formula", "/app/n8n/webhooks", "/app/n8n/rest/form/x", "/webhook/x"] {
+        for p in [
+            "/app/n8n/",
+            "/app/n8n/home/workflows",
+            "/app/n8n/formula",
+            "/app/n8n/webhooks",
+            "/app/n8n/rest/form/x",
+            "/webhook/x",
+        ] {
             assert!(!is_workflow_page(p), "{p}");
         }
     }
@@ -574,7 +668,10 @@ mod tests {
         assert_eq!(pin_location("/app/n8n/%2e%2e/api/x", p, None), "/app/n8n/");
         assert_eq!(pin_location("/app/n8n/../x?y=1", p, None), "/app/n8n/");
         assert_eq!(pin_location("//evil.test/x", p, None), "/app/n8n/");
-        assert_eq!(pin_location("https://evil.test/x", p, Some("noevia.test")), "/app/n8n/");
+        assert_eq!(
+            pin_location("https://evil.test/x", p, Some("noevia.test")),
+            "/app/n8n/"
+        );
         assert_eq!(
             pin_location("https://noevia.test/app/n8n/home", p, Some("noevia.test")),
             "/app/n8n/home"
