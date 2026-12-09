@@ -87,7 +87,7 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
       let activity;
       try {
         activity = await invoke(options => gate.activity(options), blockedSince === undefined ?
-          REQUEST_MS : Math.max(1, blockedSince + IDLE_WAIT_MS - clock.now()));
+          POLL_MS : Math.min(POLL_MS, Math.max(1, blockedSince + IDLE_WAIT_MS - clock.now())));
       } catch (error) {
         if (!retryable(error)) throw error;
       }
@@ -104,7 +104,7 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
         blockedSince ??= now;
         if (now - blockedSince >= IDLE_WAIT_MS) return false;
       }
-      await wait(POLL_MS);
+      await wait(blockedSince === undefined ? POLL_MS : Math.min(POLL_MS, blockedSince + IDLE_WAIT_MS - now));
     }
   }
 
