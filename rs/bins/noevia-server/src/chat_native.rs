@@ -919,13 +919,16 @@ async fn drive_prepared(
             let list = p.title.list_id.clone().or_else(|| p.project_id.clone());
             let ok = p.record
                 && !chat.is_empty()
+                && p.diary_journal.is_none()
                 && chat_graph::eligible(p.space_id.as_deref(), list.as_deref());
             ok.then_some((chat, list))
         })
         .flatten();
     if let Some((chat, list)) = &graph {
-        chat_graph::add_context(
+        chat_graph::add_context_guarded(
             true,
+            &data_dir,
+            &user,
             &user_dir,
             Some(chat),
             list.as_deref(),
@@ -934,6 +937,7 @@ async fn drive_prepared(
         )
         .await;
     }
+    let space_after = p.space_id.clone();
     let graph_after = graph.map(|(chat, list)| (data_dir.clone(), user.clone(), chat, list));
     // #2936: where this turn's user message sits in the transcript when the turn starts; a card answered
     // after the client left runs only while the transcript still ends there (same length, same entry).
@@ -1079,6 +1083,7 @@ async fn drive_prepared(
             user,
             chat,
             list,
+            space_after,
             chat_graph::Timing::default(),
         );
     }
