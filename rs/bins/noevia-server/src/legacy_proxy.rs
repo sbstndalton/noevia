@@ -48,7 +48,7 @@ const HOP_BY_HOP: &[&str] = &[
     "upgrade",
 ];
 
-fn strip_hop_by_hop(h: &mut HeaderMap) {
+pub(crate) fn strip_hop_by_hop(h: &mut HeaderMap) {
     let listed: Vec<HeaderName> = h
         .get_all(header::CONNECTION)
         .iter()
@@ -99,7 +99,13 @@ pub fn client_address(trust_proxy: bool, peer: IpAddr, headers: &HeaderMap) -> S
 }
 
 /// Aborts the connection task (closing Node's socket) when dropped.
-struct AbortOnDrop(tokio::task::AbortHandle);
+pub(crate) struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl AbortOnDrop {
+    pub(crate) fn new(handle: tokio::task::AbortHandle) -> Self {
+        AbortOnDrop(handle)
+    }
+}
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -150,9 +156,15 @@ impl HttpBody for CappedBody {
 }
 
 /// Node's response body; holds the connection task alive exactly as long as the client reads.
-struct UpstreamBody {
+pub(crate) struct UpstreamBody {
     inner: hyper::body::Incoming,
     _conn: AbortOnDrop,
+}
+
+impl UpstreamBody {
+    pub(crate) fn new(inner: hyper::body::Incoming, conn: AbortOnDrop) -> Self {
+        UpstreamBody { inner, _conn: conn }
+    }
 }
 
 impl HttpBody for UpstreamBody {

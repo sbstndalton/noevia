@@ -576,6 +576,66 @@ impl Authenticator {
         }
         Ok(Ok(authn))
     }
+
+    /// The gate of an embedded same-origin workspace (`/app/n8n/`, noevia-rs `workspace_proxy.rs`): a
+    /// signed-in cookie session only (a device or bearer credential is `BrowserOnly`). The embedded app
+    /// cannot send Noevia's CSRF token, so that check is replaced by two: a request that says it is
+    /// cross-site (`Sec-Fetch-Site` anything but `same-origin` or `none`) is refused whatever its method,
+    /// and a write (not GET/HEAD/OPTIONS) needs a valid `Origin`, or else `Sec-Fetch-Site: same-origin`.
+    pub fn gate_embedded_in(
+        &self,
+        r: &Reader<'_>,
+        creds: &Creds,
+        now_ms: i64,
+    ) -> Result<Result<Identity, Refusal>, StoreError> {
+        let Some(authn) = self.authenticate_in(r, creds, now_ms)? else {
+            return Ok(Err(Refusal::Unauthorized));
+        };
+        if !matches!(authn.credential, Credential::Session { .. }) {
+            return Ok(Err(Refusal::BrowserOnly));
+        }
+        if !embedded_site_ok(creds) {
+            return Ok(Err(Refusal::Csrf));
+        }
+        if !matches!(creds.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+            && (!self.origin_valid(r, creds)? || !says_where_from(creds))
+        {
+            return Ok(Err(Refusal::Csrf));
+        }
+        Ok(Ok(authn))
+    }
+}
+
+/// `Sec-Fetch-Site` of an embedded-workspace request: absent (not a browser), `same-origin`, or `none`
+/// (an address typed or bookmarked). `same-site` and `cross-site` are refused.
+fn embedded_site_ok(creds: &Creds) -> bool {
+    matches!(
+        creds.sec_fetch_site.as_deref(),
+        None | Some("same-origin") | Some("none")
+    )
+}
+
+#[cfg(test)]
+mod embedded_tests {
+    use super::*;
+
+    fn creds(site: Option<&str>) -> Creds {
+        let mut h: Vec<(&str, &[u8])> = Vec::new();
+        if let Some(s) = site {
+            h.push(("sec-fetch-site", s.as_bytes()));
+        }
+        Creds::from_headers("GET", h.into_iter())
+    }
+
+    #[test]
+    fn only_a_same_origin_or_typed_request_enters_an_embedded_workspace() {
+        assert!(embedded_site_ok(&creds(None)));
+        assert!(embedded_site_ok(&creds(Some("same-origin"))));
+        assert!(embedded_site_ok(&creds(Some("none"))));
+        assert!(!embedded_site_ok(&creds(Some("same-site"))));
+        assert!(!embedded_site_ok(&creds(Some("cross-site"))));
+        assert!(!embedded_site_ok(&creds(Some(""))));
+    }
 }
 
 #[cfg(test)]

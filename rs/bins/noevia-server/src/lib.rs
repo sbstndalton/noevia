@@ -96,6 +96,7 @@ pub mod inference_machines;
 pub mod js_pow;
 pub mod kiwix_tools;
 pub mod legacy_proxy;
+pub mod workspace_proxy;
 #[cfg(feature = "rust-storage-reads")]
 pub mod legacy_webdav;
 pub mod load_model;
@@ -1141,6 +1142,13 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
         };
         if refused {
             return app.code_net.deny();
+        }
+    }
+    // Embedded workspaces (`/app/n8n/`, owner only): answered whole by workspace_proxy.rs when the
+    // operator set `NOEVIA_WORKSPACE_N8N_UPSTREAM`; unset, the subpath is an ordinary path.
+    if let Some(target) = app.config.workspace_n8n.as_ref() {
+        if workspace_proxy::owns(req.uri().path()) {
+            return workspace_proxy::serve(&app, target, req, conn.peer).await;
         }
     }
     let path = req.uri().path().to_string();
