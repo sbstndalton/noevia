@@ -19,6 +19,7 @@ pub mod benchmark_overview;
 pub mod card;
 #[cfg(feature = "native-check-updates")]
 pub mod check_updates;
+pub mod devices;
 pub mod diagnose;
 #[cfg(feature = "native-diagnose")]
 pub mod diagnose_docker;
@@ -1629,6 +1630,19 @@ async fn dispatch(state: Arc<StateData>, req: Request) -> Response {
                 Json(host.lock().await.response()).into_response()
             } else {
                 detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
+            };
+        }
+    }
+    // Engine Live: read-only live readings, when this service installed the reader.
+    if path == "/api/v1/devices" {
+        if let Some(devices) = req.extensions().get::<Arc<devices::Devices>>().cloned() {
+            return if req.method() != Method::GET {
+                detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
+            } else {
+                match devices.get().await {
+                    Some(answer) => Json(answer).into_response(),
+                    None => internal_error(),
+                }
             };
         }
     }
