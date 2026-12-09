@@ -83,6 +83,8 @@ pub enum Native {
     ChatgptStatus,
     /// The QuotaLB hub read (quota_hub_routes.rs).
     QuotaHub,
+    /// The Brain (Logseq graph) status line and activity (brain_routes.rs).
+    Brain,
     /// Engine Live's device readings and activity (engine_devices_routes.rs).
     EngineDevices,
     /// The Diary routes the web client names (sbstndalton/noevia#2185, #2206, and the local
@@ -527,6 +529,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         EXPORT if auth => return Some(Native::Export),
         p if auth && DIARY_ROUTES.contains(&p) => return Some(Native::Diary),
         p if auth && p == crate::quota_hub_routes::PATH => return Some(Native::QuotaHub),
+        p if auth && crate::brain_routes::PATHS.contains(&p) => return Some(Native::Brain),
         p if auth && p == crate::engine_devices_routes::PATH => return Some(Native::EngineDevices),
         p if auth && p == crate::reranker_routes::PATH => return Some(Native::Models),
         p if auth && p == crate::model_manager_scan::PATH => return Some(Native::Models),
@@ -956,6 +959,7 @@ mod tests {
                 Some(Native::ToolboxPicker) if r.path == "/api/toolboxes" => {}
                 Some(Native::ToolboxesPermitted) if r.path == TOOLBOXES_PERMITTED => {}
                 Some(Native::QuotaHub) if r.path == crate::quota_hub_routes::PATH => {}
+                Some(Native::Brain) if crate::brain_routes::PATHS.contains(&r.path) => {}
                 Some(Native::EngineDevices) if r.path == crate::engine_devices_routes::PATH => {}
                 Some(_) => assert!(!is_account_path(r.path), "{} is an account path", r.path),
                 other @ None => assert!(
@@ -2108,6 +2112,8 @@ mod tests {
             ("GET", "/api/routing-default", Native::RoutingDefault),
             ("GET", "/api/stats", Native::Stats),
             ("GET", "/api/admin/quota-hub", Native::QuotaHub),
+            ("GET", "/api/brain/status", Native::Brain),
+            ("GET", "/api/brain/activity", Native::Brain),
             ("GET", "/api/engine/devices", Native::EngineDevices),
             ("GET", "/api/providers/chatgpt", Native::ChatgptStatus),
             ("GET", "/api/integrations/storage", Native::StorageMetadata),

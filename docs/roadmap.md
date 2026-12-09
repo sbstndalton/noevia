@@ -22,7 +22,7 @@ web-only.
   - Tags, `[[chat]]` links, backlinks and a one-hop graph.
   - Opt-in one-way **vault mirror** into the Diary (it trashes only tombstoned chats, and an
     empty list brakes it).
-  - Per-chat **brain notes** ([spec-chat-brain.md](spec-chat-brain.md)).
+  - Per-chat **brain notes** ([spec-chat-brain.md](spec-chat-brain.md); removed in #3488, replaced by the Logseq chat graph).
 - **Review fixes:**
   - #755–#760: move dedupe, brain cleanup on delete, mirror foreign-note safety, mirror
     backoff, move frame validation, suggest rate limit and abort.
