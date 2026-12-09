@@ -3924,7 +3924,11 @@ async fn chat_graph_whole_turn_inner() {
     let s2 = Arc::clone(&script);
     let engine = listen(move |r| engine_service(Arc::clone(&s2), r)).await;
     let engine_url = format!("http://{engine}/v1/chat/completions");
-    let f = front(core).await;
+    let f = if on {
+        front_with(core, &[("NOEVIA_FEATURE_BRAIN_CONTEXT", "true".to_owned())]).await
+    } else {
+        front(core).await
+    };
     graph_seed_project(&f);
     let root = server_projects::store::user_dir(&f.data, &f.user)
         .unwrap()
