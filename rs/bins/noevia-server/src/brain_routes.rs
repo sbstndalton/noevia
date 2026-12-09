@@ -232,7 +232,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 

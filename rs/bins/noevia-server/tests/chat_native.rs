@@ -3844,7 +3844,17 @@ async fn graph_turn(
     };
     let leaving = Arc::clone(&script.lock().unwrap().leaving);
     let body = case.get("input").get("body").clone();
-    let (status, sse, _) = chat(f, &js::stringify(&body), &leaving, None).await;
+    let (status, sse, _) = chat(
+        f,
+        &js::stringify(&body),
+        &leaving,
+        None,
+        false,
+        None,
+        false,
+        false,
+    )
+    .await;
     let pairs = |v: &serde_json::Value| -> Vec<(String, String)> {
         v.as_array()
             .map(|a| {
