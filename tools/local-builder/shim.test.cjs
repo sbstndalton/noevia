@@ -92,7 +92,7 @@ test('shim clamps and filters requests, corrects invalid calls, and replays SSE'
     }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 7, completion_tokens: 4 } }));
   });
   const upstream = await start(gate, t);
-  const base = await start(createShim({ upstream, cap: 20, log: line => logs.push(line) }), t);
+  const base = await start(createShim({ upstream, cap: 20, reserveCorrection: () => true, log: line => logs.push(line) }), t);
   const chat = fields => fetch(base + '/v1/chat/completions', { method: 'POST', body: JSON.stringify({
     model: 'fixture-' + 7, messages: [{ role: 'user', content: 'synthetic prompt' }], ...fields,
   }) });
@@ -100,6 +100,7 @@ test('shim clamps and filters requests, corrects invalid calls, and replays SSE'
     unknown: true, chat_template_kwargs: { fixture: true } });
   const frames = (await reply.text()).trim().split('\n\n').map(frame => frame.slice(6));
   assert.equal(frames.pop(), '[DONE]');
+  assert.equal(reply.headers.get('x-local-builder-retries'), '1');
   assert.equal(JSON.parse(frames[0]).choices[0].delta.tool_calls[0].function.arguments, '{"a":1}');
   assert.equal(JSON.parse(frames[1]).choices[0].finish_reason, 'tool_calls');
   for (const frame of frames.map(JSON.parse)) {
@@ -170,7 +171,7 @@ test('Unix gate refusals pass through and invalid calls get only two corrections
   gate.listen(socket);
   await once(gate, 'listening');
   t.after(() => gate.close(() => rmSync(dir, { recursive: true, force: true })));
-  const base = await start(createShim({ upstream: socket, log() {} }), t);
+  const base = await start(createShim({ upstream: socket, reserveCorrection: () => true, log() {} }), t);
   const chat = () => fetch(base + '/v1/chat/completions', { method: 'POST', body: '{"messages":[]}' });
   for (const status of [409, 429]) {
     const reply = await chat();
@@ -226,4 +227,19 @@ test('incomplete completions produce a fixed 502 without retries or DONE', async
     assert.equal(await reply.text(), '{"error":{"message":"upstream completion was incomplete"}}');
   }
   assert.equal(calls, replies.length);
+});
+
+test('a standalone shim cannot make an unbudgeted correction', async t => {
+  let calls = 0;
+  const gate = http.createServer((req, res) => {
+    calls++;
+    res.end(JSON.stringify({ id: 'fixture', model: 'fixture-' + 7, created: 123,
+      choices: [{ index: 0, finish_reason: 'tool_calls',
+        message: { tool_calls: [{ function: { arguments: '{"a":' } }] } }] }));
+  });
+  const base = await start(createShim({ upstream: await start(gate, t), log() {} }), t);
+  const reply = await fetch(base + '/v1/chat/completions', { method: 'POST', body: '{"messages":[]}' });
+  assert.equal(reply.status, 429);
+  assert.equal(reply.headers.get('x-local-builder-retries'), '0');
+  assert.equal(calls, 1);
 });

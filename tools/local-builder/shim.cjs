@@ -80,7 +80,7 @@ function replay(answer) {
     (usage ? frame({ choices: [], usage }) : '') + 'data: [DONE]\n\n';
 }
 
-function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection = () => true } = {}) {
+function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection = () => false, onChatResponse } = {}) {
   if (!Number.isInteger(cap) || cap < 1 || cap > 2048) throw new Error('cap must be between 1 and 2048');
   const url = upstream?.startsWith('/') ? null : new URL(upstream);
   if (url && (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash)) {
@@ -93,7 +93,15 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
     const controller = new AbortController();
     const deadline = setTimeout(() => controller.abort(), 420_000);
     res.once('close', () => controller.abort());
-    const fail = (status, message) => send(res, status, { 'content-type': 'application/json' },
+    const reply = (status, headers, body) => {
+      if (req.method === 'POST' && req.url === CHAT) {
+        const receipt = { 'x-local-builder-retries': String(retries) };
+        onChatResponse?.(receipt);
+        headers = { ...headers, ...receipt };
+      }
+      send(res, status, headers, body);
+    };
+    const fail = (status, message) => reply(status, { 'content-type': 'application/json' },
       JSON.stringify({ error: { message } }));
     try {
       const host = server.address()?.port;
@@ -101,7 +109,7 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
       const path = req.url.split('?')[0];
       if (req.method === 'GET' && ['/v1/models', '/activity'].includes(path)) {
         const result = await upstreamRequest(target, 'GET', req.url, undefined, controller.signal);
-        return send(res, result.status, result.headers, result.body);
+        return reply(result.status, result.headers, result.body);
       }
       if (req.method !== 'POST' || req.url !== CHAT) return fail(404, 'unknown route');
       if (chatting) return fail(429, 'one chat request at a time');
@@ -123,7 +131,7 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
       body.chat_template_kwargs = { enable_thinking: false, ...body.chat_template_kwargs };
       for (;;) {
         const result = await upstreamRequest(target, 'POST', CHAT, JSON.stringify(body), controller.signal);
-        if (result.status !== 200) return send(res, result.status, result.headers, result.body);
+        if (result.status !== 200) return reply(result.status, result.headers, result.body);
         let answer;
         try {
           answer = JSON.parse(result.body);
@@ -141,9 +149,8 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
         const error = repairAnswer(answer);
         if (!error) {
           const streaming = input.stream === true;
-          return send(res, 200, {
+          return reply(200, {
             'content-type': streaming ? 'text/event-stream' : 'application/json',
-            'x-local-builder-retries': retries,
           }, streaming ? replay(answer) : JSON.stringify(answer));
         }
         if (retries === 2) return fail(422, 'invalid tool arguments after correction');
