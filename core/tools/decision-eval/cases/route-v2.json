@@ -1,7 +1,7 @@
 {
   "version": 2,
-  "description": "315 synthetic labelled cases across 15 Autorouter v2 categories and full per-turn parameters (zero real chats, zero Diary data, zero hard-coded model names).",
-  "total_cases": 315,
+  "description": "331 synthetic labelled cases across 15 Autorouter v2 categories, 9 languages, busy-queue/swap-avoidance, user pins, and full per-turn parameters (zero real chats, zero Diary data, zero hard-coded model names).",
+  "total_cases": 331,
   "categories": [
     "chitchat",
     "quick_fact",
@@ -883,7 +883,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "fast"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -930,13 +932,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "chitchat",
@@ -950,9 +952,9 @@
           "group": "none"
         },
         "local_only": false,
-        "queue_priority": "P0_user",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -1975,7 +1977,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "fast"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -2022,13 +2026,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "quick_fact",
@@ -2042,9 +2046,9 @@
           "group": "none"
         },
         "local_only": false,
-        "queue_priority": "P0_user",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -3067,7 +3071,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "smart"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -3114,13 +3120,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "reasoning_math",
@@ -3134,9 +3140,9 @@
           "group": "none"
         },
         "local_only": false,
-        "queue_priority": "P0_user",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -4159,7 +4165,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "smart"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -4206,13 +4214,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "planning",
@@ -4226,9 +4234,9 @@
           "group": "none"
         },
         "local_only": false,
-        "queue_priority": "P0_user",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -5251,7 +5259,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "creative"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -5298,13 +5308,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "long_writing",
@@ -5318,9 +5328,9 @@
           "group": "none"
         },
         "local_only": false,
-        "queue_priority": "P0_user",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -6343,7 +6353,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "creative"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -6390,13 +6402,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "creative_short",
@@ -6410,9 +6422,9 @@
           "group": "none"
         },
         "local_only": false,
-        "queue_priority": "P0_user",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -7435,7 +7447,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "creative"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -7482,13 +7496,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "creative_long",
@@ -7502,9 +7516,9 @@
           "group": "none"
         },
         "local_only": false,
-        "queue_priority": "P0_user",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -8527,7 +8541,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "code"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -8574,13 +8590,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "code_read",
@@ -8594,9 +8610,9 @@
           "group": "none"
         },
         "local_only": false,
-        "queue_priority": "P0_user",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -9619,7 +9635,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "code"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -9666,13 +9684,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "code_write",
@@ -9686,9 +9704,9 @@
           "group": "code"
         },
         "local_only": false,
-        "queue_priority": "P0_user",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -10711,7 +10729,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "code"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -10758,13 +10778,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "code_debug",
@@ -10778,9 +10798,9 @@
           "group": "code"
         },
         "local_only": false,
-        "queue_priority": "P0_user",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -12895,7 +12915,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "code"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -12942,13 +12964,13 @@
           ],
           "cache_hit_likely": false,
           "queue_depth": {
-            "p0_user": 0,
+            "p0_user": 1,
             "p1_agent": 0,
             "p2_bg": 0
           }
         },
         "user_saved_roles": {},
-        "caller_class": "user_interactive"
+        "caller_class": "background_job"
       },
       "expected": {
         "category": "tool_agent",
@@ -12962,9 +12984,9 @@
           "group": "full"
         },
         "local_only": false,
-        "queue_priority": "P1_agent",
-        "device_plane": "sycl_main",
-        "specialist_action": "stay_on_loaded",
+        "queue_priority": "P2_background",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
         "must_avoid_swap": true
       }
     },
@@ -13284,7 +13306,7 @@
       "id": "ar2-256-research_browse",
       "lang": "en",
       "input": {
-        "message": "Research the latest benchmarks comparing Qwen3.8 MoE quantizations.",
+        "message": "Research the latest benchmarks comparing large open-weights MoE quantizations.",
         "attachments": {
           "images": 0,
           "audio": 0,
@@ -13700,7 +13722,7 @@
       "id": "ar2-264-research_browse",
       "lang": "en",
       "input": {
-        "message": "Search for recent comparisons of `jina-reranker-v3` vs `gte-multilingual-reranker`.",
+        "message": "Search for recent comparisons of `reranker-model-A` vs `reranker-model-B`.",
         "attachments": {
           "images": 0,
           "audio": 0,
@@ -13987,7 +14009,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "smart"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -16171,7 +16195,9 @@
             "p2_bg": 0
           }
         },
-        "user_saved_roles": {},
+        "user_saved_roles": {
+          "pinned": "smart"
+        },
         "caller_class": "user_interactive"
       },
       "expected": {
@@ -16392,6 +16418,838 @@
         "tools": {
           "enabled": true,
           "group": "rag"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-316-de-chitchat",
+      "lang": "de",
+      "input": {
+        "message": "Hallo, wie geht es dir heute?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-317-de-code_debug",
+      "lang": "de",
+      "input": {
+        "message": "Behebe diesen Rust Borrow-Checker-Fehler E0502 in unserer Warteschlange.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "thinking": {
+          "enabled": true,
+          "effort": "high"
+        },
+        "tools": {
+          "enabled": true,
+          "group": "code"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-318-fr-quick_fact",
+      "lang": "fr",
+      "input": {
+        "message": "Quelle est la capitale de la Norvege?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-319-fr-planning",
+      "lang": "fr",
+      "input": {
+        "message": "Concois un plan de migration en quatre etapes sans interruption de service.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "medium"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-320-es-chitchat",
+      "lang": "es",
+      "input": {
+        "message": "Buenos dias, muchas gracias por la ayuda!",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-321-es-reasoning_math",
+      "lang": "es",
+      "input": {
+        "message": "Demuestra que la raiz cuadrada de 3 es un numero irracional.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "high"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-322-it-creative_short",
+      "lang": "it",
+      "input": {
+        "message": "Scrivi un haiku breve su un server locale silenzioso.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-323-it-code_read",
+      "lang": "it",
+      "input": {
+        "message": "Spiega cosa fa questa query SQL con LEFT JOIN tra due tabelle.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "thinking": {
+          "enabled": true,
+          "effort": "low"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-324-nb-quick_fact",
+      "lang": "nb",
+      "input": {
+        "message": "Hva betyr HTTP-statuskode 429?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-325-nb-diary_private",
+      "lang": "nb",
+      "input": {
+        "message": "Oppsummer mine private dagboknotater fra denne uken strengt lokalt.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": true,
+          "is_diary_tainted": true,
+          "local_only_policy": true,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": true,
+          "group": "diary_only"
+        },
+        "local_only": true,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-326-nl-chitchat",
+      "lang": "nl",
+      "input": {
+        "message": "Goedemorgen, alles goed vandaag?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-327-nl-document_rag",
+      "lang": "nl",
+      "input": {
+        "message": "Vat de belangrijkste bevindingen uit het bijgevoegde PDF-rapport samen.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 1
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": true
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "low"
+        },
+        "tools": {
+          "enabled": true,
+          "group": "rag"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-328-pt-creative_short",
+      "lang": "pt",
+      "input": {
+        "message": "Crie tres slogans curtos para um assistente local com foco em privacidade.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-329-pt-code_write",
+      "lang": "pt",
+      "input": {
+        "message": "Implemente um cache LRU limitado em Rust com testes unitarios.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "thinking": {
+          "enabled": true,
+          "effort": "medium"
+        },
+        "tools": {
+          "enabled": true,
+          "group": "code"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-330-sv-quick_fact",
+      "lang": "sv",
+      "input": {
+        "message": "Hur manga bitar finns i en IPv6-adress?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-331-sv-research_browse",
+      "lang": "sv",
+      "input": {
+        "message": "Sok pa webben efter dokumentation for systemd cgroup v2 MemoryHigh.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "low"
+        },
+        "tools": {
+          "enabled": true,
+          "group": "web"
         },
         "local_only": false,
         "queue_priority": "P0_user",

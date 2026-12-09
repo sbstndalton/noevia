@@ -185,9 +185,17 @@ async function main() {
   process.stdout.write(json);
 }
 
+function classifyErrorCode(err) {
+  if (!err) return 'unknown_error';
+  if (err.code === 'ENOENT') return 'file_not_found';
+  if (err.name === 'SyntaxError') return 'invalid_json';
+  return 'eval_failed';
+}
+
 if (require.main === module) {
   main().catch((err) => {
-    process.stderr.write(`${err.stack || err}\n`);
+    // Counts/codes only: never print raw error messages or stacks that might contain turn text.
+    process.stderr.write(`autorouter_eval_error:${classifyErrorCode(err)}\n`);
     process.exit(1);
   });
 }
