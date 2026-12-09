@@ -60,7 +60,7 @@ function repairAnswer(answer) {
       }
       const parsed = repairToolArguments(text);
       if (!parsed.ok) return parsed.error;
-      tool.function.arguments = JSON.stringify(parsed.value);
+      tool.function.arguments = parsed.text;
     }
   }
   return null;
@@ -93,7 +93,14 @@ function createShim({ upstream, cap = 2048, log = console.log } = {}) {
     const controller = new AbortController();
     const deadline = setTimeout(() => controller.abort(), 420_000);
     res.once('close', () => controller.abort());
-    const fail = (status, message) => send(res, status, { 'content-type': 'application/json' },
+    const reply = (status, headers, body) => {
+      if (req.method === 'POST' && req.url === CHAT) {
+        const receipt = { 'x-local-builder-retries': String(retries), 'x-local-builder-completions': '1' };
+        headers = { ...headers, ...receipt };
+      }
+      send(res, status, headers, body);
+    };
+    const fail = (status, message) => reply(status, { 'content-type': 'application/json' },
       JSON.stringify({ error: { message } }));
     try {
       const host = server.address()?.port;
@@ -101,7 +108,7 @@ function createShim({ upstream, cap = 2048, log = console.log } = {}) {
       const path = req.url.split('?')[0];
       if (req.method === 'GET' && ['/v1/models', '/activity'].includes(path)) {
         const result = await upstreamRequest(target, 'GET', req.url, undefined, controller.signal);
-        return send(res, result.status, result.headers, result.body);
+        return reply(result.status, result.headers, result.body);
       }
       if (req.method !== 'POST' || req.url !== CHAT) return fail(404, 'unknown route');
       if (chatting) return fail(429, 'one chat request at a time');
@@ -123,7 +130,7 @@ function createShim({ upstream, cap = 2048, log = console.log } = {}) {
       body.chat_template_kwargs = { enable_thinking: false, ...body.chat_template_kwargs };
       for (;;) {
         const result = await upstreamRequest(target, 'POST', CHAT, JSON.stringify(body), controller.signal);
-        if (result.status !== 200) return send(res, result.status, result.headers, result.body);
+        if (result.status !== 200) return reply(result.status, result.headers, result.body);
         let answer;
         try {
           answer = JSON.parse(result.body);
@@ -134,19 +141,29 @@ function createShim({ upstream, cap = 2048, log = console.log } = {}) {
             !Number.isSafeInteger(answer.created) || answer.created < 0 ||
             !Array.isArray(answer.choices) || !answer.choices.length || answer.choices.some(choice =>
               !choice?.message || typeof choice.message !== 'object' || Array.isArray(choice.message) ||
-              typeof choice.finish_reason !== 'string' || !choice.finish_reason)) {
+              !Number.isSafeInteger(choice.index) || choice.index < 0 ||
+              typeof choice.finish_reason !== 'string' || !choice.finish_reason ||
+              (Array.isArray(choice.message.tool_calls) && choice.message.tool_calls.some(call =>
+                typeof call?.id !== 'string' || !call.id.trim())))) {
           return fail(502, 'upstream completion was incomplete');
         }
         usage = answer.usage;
         const error = repairAnswer(answer);
         if (!error) {
           const streaming = input.stream === true;
-          return send(res, 200, {
+          return reply(200, {
             'content-type': streaming ? 'text/event-stream' : 'application/json',
-            'x-local-builder-retries': retries,
           }, streaming ? replay(answer) : JSON.stringify(answer));
         }
         if (retries === 2) return fail(422, 'invalid tool arguments after correction');
+        try {
+          const activity = await upstreamRequest(target, 'GET', '/activity', undefined, controller.signal);
+          if (activity.status !== 200 || JSON.parse(activity.body)?.others_active !== false) {
+            return fail(503, 'upstream activity prevents correction');
+          }
+        } catch {
+          return fail(503, 'upstream activity prevents correction');
+        }
         retries++;
         body.messages = [...input.messages, { role: 'user',
           content: 'Tool arguments had a JSON parse error: "' + error + '". Return one valid JSON object per tool call.' }];

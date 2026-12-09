@@ -69,9 +69,9 @@ function repairToolArguments(text) {
   if (closes.length) json = stripComma(json) + closes.pop();
 
   try {
-    const value = JSON.parse(json);
+    JSON.parse(json);
     const error = repairHazard(json);
-    return error ? refused(error) : { ok: true, value };
+    return error ? refused(error) : { ok: true, text: json };
   } catch (error) {
     const position = error.message.match(/\bat position (\d+)/)?.[1];
     return refused(position ? 'invalid JSON at position ' + position : 'invalid JSON object');

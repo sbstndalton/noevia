@@ -3,7 +3,8 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { mkdtempSync, rmSync } = require('node:fs');
-const { resolve } = require('node:path');
+const { tmpdir } = require('node:os');
+const { resolve, join } = require('node:path');
 const { once } = require('node:events');
 const { test } = require('node:test');
 const { repairToolArguments } = require('./lib/repair.cjs');
@@ -39,7 +40,7 @@ test('repairs only the supported damage to tool arguments', () => {
   for (const [input, expected] of samples) {
     const result = repairToolArguments(input);
     if (expected === null) assert.equal(result.ok, false, input);
-    else assert.deepEqual(result, { ok: true, value: expected }, input);
+    else assert.deepEqual(JSON.parse(result.text), expected, input);
   }
 });
 
@@ -51,17 +52,18 @@ test('denies protected paths and ambiguous or escaping paths', () => {
   assert.deepEqual(denied([...protectedPaths, 'src/author.ts', 'docs/notes.md']), protectedPaths);
 });
 
-test('pack keeps the task and drops lower-priority context within the ceiling', () => {
+test('pack keeps the task and drops lower-priority context within the ceiling', async () => {
   const input = { task: 'fix the fixture', files: [{ path: 'src/a.js', content: 'a'.repeat(800) }],
     failingTest: 'failure output', tree: 't'.repeat(700) };
-  const pack = buildPack(input, { maxTokens: 100 });
+  const lstat = async () => ({ isSymbolicLink: () => false });
+  const pack = await buildPack(input, { maxTokens: 100, lstat });
   assert.match(pack.text, /fix the fixture/);
   assert.match(pack.text, /failure output/);
   assert.match(pack.text, /Dropped.*tree.*src\/a.js/is);
   assert.equal(pack.estimatedTokens, Math.ceil(pack.text.length / 2.5));
   assert.ok(pack.estimatedTokens <= 100);
-  assert.match(buildPack(input, {}).text, /src\/a.js/);
-  assert.equal(buildPack(input, { maxTokens: 0 }).text, '');
+  assert.match((await buildPack(input, { lstat })).text, /src\/a.js/);
+  assert.equal((await buildPack(input, { maxTokens: 0, lstat })).text, '');
 });
 
 async function start(server, t) {
@@ -78,7 +80,9 @@ test('shim clamps and filters requests, corrects invalid calls, and replays SSE'
     for await (const chunk of req) body += chunk;
     seen.push([req.method, req.url, body && JSON.parse(body)]);
     res.setHeader('Content-Type', 'application/json');
-    if (req.method === 'GET') return res.end('{"synthetic":true}');
+    if (req.method === 'GET') {
+      return res.end(req.url === '/activity' ? '{"others_active":false}' : '{"synthetic":true}');
+    }
     const count = seen.filter(([method]) => method === 'POST').length;
     if (count === 3) {
       res.writeHead(503, { 'Retry-After': '12' });
@@ -116,22 +120,24 @@ test('shim clamps and filters requests, corrects invalid calls, and replays SSE'
   assert.equal(request.max_completion_tokens, 20);
   assert.equal(request.stream, false);
   assert.deepEqual(request.chat_template_kwargs, { fixture: true, enable_thinking: false });
-  assert.equal(seen[1][2].messages.length, 2);
-  assert.match(seen[1][2].messages[1].content, /parse error/i);
+  assert.equal(seen[2][2].messages.length, 2);
+  assert.match(seen[2][2].messages[1].content, /parse error/i);
   const paused = await chat({ chat_template_kwargs: { enable_thinking: true } });
   assert.equal(paused.status, 503);
   assert.equal(paused.headers.get('retry-after'), '12');
   assert.equal(await paused.text(), '{"error":"paused"}');
-  assert.equal(seen[2][2].chat_template_kwargs.enable_thinking, true);
+  assert.equal(seen[3][2].chat_template_kwargs.enable_thinking, true);
   for (const path of ['/v1/models', '/activity']) {
-    assert.equal(await (await fetch(base + path)).text(), '{"synthetic":true}');
+    assert.equal(await (await fetch(base + path)).text(),
+      path === '/activity' ? '{"others_active":false}' : '{"synthetic":true}');
   }
   for (const path of ['/slots', '/llama/load', '/props', '/v1/chat/completions']) {
     assert.equal((await fetch(base + path)).status, 404);
   }
   assert.equal((await fetch(base + '/activity', { method: 'POST' })).status, 404);
   assert.deepEqual(seen.map(([method, path]) => method + ' ' + path),
-    [...Array(3).fill('POST /v1/chat/completions'), 'GET /v1/models', 'GET /activity']);
+    ['POST /v1/chat/completions', 'GET /activity', 'POST /v1/chat/completions',
+      'POST /v1/chat/completions', 'GET /v1/models', 'GET /activity']);
   assert.doesNotMatch(JSON.stringify(logs), /synthetic prompt|call_fixture|ignored/);
 });
 
@@ -152,10 +158,11 @@ test('shim surfaces a cut response without replaying or retrying it', async t =>
 });
 
 test('Unix gate refusals pass through and invalid calls get only two corrections', async t => {
-  const dir = mkdtempSync('.shim-fixture-');
+  const dir = mkdtempSync(join(tmpdir(), 'shim-'));
   const socket = resolve(dir, 'gate');
   let calls = 0;
   const gate = http.createServer(async (req, res) => {
+    if (req.method === 'GET') return res.end('{"others_active":false}');
     calls++;
     for await (const _chunk of req) { /* drain the fake request */ }
     if (calls <= 2) {
@@ -164,7 +171,7 @@ test('Unix gate refusals pass through and invalid calls get only two corrections
     }
     res.end(JSON.stringify({ id: 'fixture', model: 'fixture-' + 7, created: 123,
       choices: [{ index: 0, finish_reason: 'tool_calls', message: { tool_calls: [
-        { function: { arguments: '{"unfinished":' } },
+        { id: 'fixture-call', function: { arguments: '{"unfinished":' } },
       ] } }] }));
   });
   gate.listen(socket);
@@ -200,7 +207,7 @@ test('preserves valid arguments byte for byte, including large integers and dupl
   const text = '{ "a": 9007199254740993, "a": 2 } ';
   const gate = http.createServer((req, res) => res.end(JSON.stringify({
     id: 'fixture', model: 'fixture-' + 7, created: 123, choices: [{ index: 0, finish_reason: 'tool_calls',
-      message: { tool_calls: [{ function: { arguments: text } }] } }],
+      message: { tool_calls: [{ id: 'fixture-call', function: { arguments: text } }] } }],
   })));
   const base = await start(createShim({ upstream: await start(gate, t), log() {} }), t);
   const reply = await fetch(base + '/v1/chat/completions', { method: 'POST', body: '{"messages":[]}' });
@@ -216,6 +223,8 @@ test('incomplete completions produce a fixed 502 without retries or DONE', async
     { ...complete, created: undefined, choices: [choice] },
     { ...complete, choices: [{ ...choice, message: undefined }] },
     { ...complete, choices: [{ ...choice, finish_reason: undefined }] },
+    { ...complete, choices: [{ ...choice, index: undefined }] },
+    { ...complete, choices: [{ ...choice, message: { tool_calls: [{ function: { arguments: '{}' } }] } }] },
   ];
   let calls = 0;
   const gate = http.createServer((req, res) => res.end(JSON.stringify(replies[calls++])));
@@ -226,4 +235,39 @@ test('incomplete completions produce a fixed 502 without retries or DONE', async
     assert.equal(await reply.text(), '{"error":{"message":"upstream completion was incomplete"}}');
   }
   assert.equal(calls, replies.length);
+});
+
+test('pack checks ancestors with lstat and refuses watchdog paths and gitlinks', async () => {
+  const paths = ['src/linked/item'];
+  await assert.rejects(async () => buildPack({ task: 'fixture', paths, files: [{ path: paths[0], content: 'fixture' }] },
+    { lstat: async path => ({ isSymbolicLink: () => path === 'src/linked' }) }), { code: 'DENIED' });
+  assert.deepEqual(denied(['tools/home-agent/watch.py']), ['tools/home-agent/watch.py']);
+  assert.deepEqual(guardDiff('A\0vendor/dependency\0', ':000000 160000 0000 abcd A\0vendor/dependency\0'),
+    ['vendor/dependency']);
+});
+
+test('malformed JSON repair preserves numeric lexemes', () => {
+  const text = '{"a":1e-400,"b":-0,"c":1.0,"d":1E5}';
+  assert.deepEqual(repairToolArguments("notes " + text.slice(0, -1) + ',}'), { ok: true, text });
+});
+
+test('corrective calls yield to owner activity and activity failures', async t => {
+  for (const available of [true, false]) {
+    const calls = [];
+    const gate = http.createServer((req, res) => {
+      calls.push(req.url);
+      if (req.method === 'GET') {
+        res.statusCode = available ? 200 : 503;
+        return res.end('{"others_active":true}');
+      }
+      res.end(JSON.stringify({ id: 'fixture', model: 'fixture-' + 7, created: 123,
+        choices: [{ index: 0, finish_reason: 'tool_calls',
+          message: { tool_calls: [{ id: 'call', function: { arguments: '{"a":' } }] } }] }));
+    });
+    const base = await start(createShim({ upstream: await start(gate, t), log() {}, reserveCorrection: () => true }), t);
+    const reply = await fetch(base + '/v1/chat/completions', { method: 'POST', body: '{"messages":[]}' });
+    assert.equal(reply.status, 503);
+    assert.equal(reply.headers.get('x-local-builder-completions'), '1');
+    assert.deepEqual(calls, ['/v1/chat/completions', '/activity']);
+  }
 });
