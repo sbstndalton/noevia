@@ -504,6 +504,7 @@ pub(crate) fn classify(method: &str, path: &str) -> Option<Kind> {
         "/api/models/delete",
         "/api/models/load",
         "/api/models/unload",
+        crate::model_routes::PLAN,
     ]
     .contains(&path)
         && method != "POST"

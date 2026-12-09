@@ -185,3 +185,55 @@ async fn a_plan_without_the_service_is_refused() {
     );
     let _ = stop.send(());
 }
+
+#[tokio::test]
+async fn unsupported_plan_methods_match_the_model_load_refusal() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed_database(d.path());
+    let (core, forwarded) = engine(Arc::new(|_: &Req| {
+        Answer::Reply(
+            503,
+            json!({"error": "Residual route responses are owned by the Rust front.", "code": "RUST_RESIDUAL_FALLBACKS_OWNED"}).to_string(),
+        )
+    }))
+    .await;
+    let vars = [(
+        "NOEVIA_LEGACY_UPSTREAM".into(),
+        format!("http://127.0.0.1:{core}"),
+    )];
+    let (addr, stop) = start(d.path(), &vars).await;
+
+    for method in ["GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"] {
+        let member_status = if matches!(method, "GET" | "HEAD") {
+            404
+        } else {
+            403
+        };
+        for (cookie, status) in [
+            (Some(ADMIN), 404),
+            (Some(MEMBER), member_status),
+            (None, 401),
+        ] {
+            let (expected, _, expected_body) =
+                call(addr, method, "/api/models/load", cookie, b"").await;
+            assert_eq!(
+                expected, status,
+                "{method} /api/models/load: {expected_body}"
+            );
+
+            let (s, headers, body) = call(addr, method, PLAN, cookie, b"").await;
+            assert_eq!((s, &body), (status, &expected_body), "{method} {PLAN}");
+            if status == 404 {
+                assert!(headers.contains("cache-control: no-store"));
+                if method == "HEAD" {
+                    assert!(body.is_empty());
+                } else {
+                    assert_eq!(value(&body), json!({"error": "not found"}));
+                }
+            }
+        }
+    }
+
+    assert!(forwarded.lock().unwrap().is_empty());
+    let _ = stop.send(());
+}
