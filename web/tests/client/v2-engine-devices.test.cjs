@@ -373,6 +373,10 @@ test('Live devices are translated: the German catalogue carries the card, number
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler, language: 'de-DE' }, async (d) => {
     await page(d);
+    // The German catalogue is a lazy chunk; on a busy host it can arrive after the first render, so wait for it (bounded) instead of guessing a delay.
+    const { whenReady } = await d.ssr('/src/v2/i18n/registry.ts');
+    await whenReady('de', 30000);
+    await d.waitFor(() => /^Dieser Server$/.test(server_(d)?.querySelector('[data-slot="card-title"]')?.textContent || ''), { timeout: 30000, what: 'the German card title' });
     const card = server_(d);
     assert.match(card.querySelector('[data-slot="card-title"]').textContent, /^Dieser Server$/);
     const text = card.textContent;
@@ -581,4 +585,23 @@ test('R4: once the slow machines list arrives the note goes and the machine card
     assert.ok(d.q('[data-machine="local"]') && d.q('[data-machine="m2"]'), 'the machine cards are in');
     assert.equal(d.qa('[data-device-card="server"]').length, 1, 'one server card, not two');
   });
+});
+
+test('test harness guards: a memory cap and a body deadline exist and are below the runner timeout', () => {
+  const { RSS_CAP_MB, BODY_DEADLINE_MS } = require('./v2-dom-harness.cjs');
+  assert.ok(RSS_CAP_MB > 0 && RSS_CAP_MB <= 4096, 'resident memory is capped');
+  assert.ok(BODY_DEADLINE_MS > 0 && BODY_DEADLINE_MS < 120000, 'a body gives up before the runner does');
+});
+
+test('a 404 from the devices endpoint is asked once and memory stays bounded while the section keeps polling', async () => {
+  const st = world();
+  const before = process.memoryUsage().heapUsed;
+  await withDom(server, { role: 'admin', hash: '#/engine/live', handler: (rel, m, b, r) => (rel.split('?')[0] === '/api/engine/devices' ? undefined : st.handler(rel, m, b, r)) }, async (d) => {
+    await live(d, st, { devices: 20 });
+    await d.settle(600);
+    assert.equal(count(d), 1, 'a 404 is not asked again');
+    assert.ok(d.requests.length < 200, `requests stay bounded (${d.requests.length})`);
+  });
+  const grown = (process.memoryUsage().heapUsed - before) / 1048576;
+  assert.ok(grown < 400, `heap grew ${Math.round(grown)} MB`);
 });
