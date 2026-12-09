@@ -511,6 +511,11 @@ pub(crate) fn classify(method: &str, path: &str) -> Option<Kind> {
     {
         return Some(Kind::Missing);
     }
+    if (path == crate::autotune_queue_routes::PATH && method != "GET")
+        || (method != "POST" && crate::autotune_queue_routes::start_id(path).is_some())
+    {
+        return Some(Kind::Missing);
+    }
     // The single-segment model wildcard also covers two substantive Node handlers.
     // All other paths and methods that land on it reach the static fallback.
     if routes::route_for(path).is_some_and(|r| r.path == "/api/models/{*}")

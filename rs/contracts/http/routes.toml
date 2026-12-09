@@ -770,7 +770,8 @@ path = "/api/models/machines"
 owner = "rust"
 
 # The auto-tune queue of downloads that asked for a placement, the front's (bins/noevia-server
-# autotune_queue_routes.rs): administrators only. A start needs confirmPause. Node never had them.
+# autotune_queue_routes.rs): administrators only. A start needs confirmPause. The front handles
+# unsupported methods as residuals. HEAD on the queue follows GET.
 [[route]]
 path = "/api/models/autotune/queue"
 owner = "rust"

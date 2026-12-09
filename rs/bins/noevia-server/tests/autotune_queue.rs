@@ -58,7 +58,7 @@ struct Rig {
     dir: tempfile::TempDir,
     front: Front,
     loader: Upstream,
-    _core: Upstream,
+    core: Upstream,
     _engine: Arc<cal::Engine>,
 }
 
@@ -97,7 +97,7 @@ async fn rig(mode: &'static str) -> Rig {
         dir,
         front,
         loader: loader_up,
-        _core: core_up,
+        core: core_up,
         _engine: engine,
     }
 }
@@ -200,4 +200,84 @@ async fn a_safe_defaults_write_carries_this_fronts_budget() {
         .unwrap();
     let got: Value = serde_json::from_str(&got.body).unwrap();
     assert_eq!(got, json!({"budgetGib": 64.0}));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsupported_queue_methods_match_the_model_load_refusal() {
+    let rig = rig("all-gpus").await;
+    let addr = rig.front.addr;
+    let start_path = format!("{QUEUE}/{}/start", cal::MODEL);
+    let csrf = format!("Origin: http://{addr}\r\nX-CSRF-Token: csrf\r\n");
+    let legacy = json!({
+        "error": "Residual route responses are owned by the Rust front.",
+        "code": "RUST_RESIDUAL_FALLBACKS_OWNED"
+    })
+    .to_string();
+    rig.core
+        .set(move |_| reply("503 Service Unavailable", &legacy));
+
+    let mut mismatches = Vec::new();
+    for (path, supported) in [
+        (QUEUE, &["GET", "HEAD"][..]),
+        (start_path.as_str(), &["POST"][..]),
+    ] {
+        for method in [
+            "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE",
+        ] {
+            if supported.contains(&method) {
+                continue;
+            }
+            let member_status = if matches!(method, "GET" | "HEAD") {
+                404
+            } else {
+                403
+            };
+            // POST is the load operation. Compare the queue's unsupported POST with
+            // a refused write on the load path, which has the same sign-in and role checks.
+            let refusal_method = if method == "POST" { "PUT" } else { method };
+            for (cookie, status) in [(ADMIN, 404), (MEMBER, member_status), ("", 401)] {
+                let (expected, _, expected_body) =
+                    raw_text(addr, refusal_method, "/api/models/load", cookie, &csrf, b"").await;
+                assert_eq!(
+                    expected, status,
+                    "{refusal_method} /api/models/load: {expected_body}"
+                );
+                let (s, headers, body) = raw_text(addr, method, path, cookie, &csrf, b"").await;
+                if (s, &body) != (status, &expected_body) {
+                    mismatches.push(format!(
+                        "{method} {path}: expected {status} {expected_body}, got {s} {body}"
+                    ));
+                } else if status == 404 {
+                    assert!(headers.contains("cache-control: no-store"));
+                    if method == "HEAD" {
+                        assert!(body.is_empty());
+                    } else {
+                        assert_eq!(j(&body), json!({"error": "not found"}));
+                    }
+                }
+            }
+        }
+    }
+
+    assert_eq!(queue(&rig).await[0]["id"], cal::MODEL);
+    let (s, _, b) = raw_text(addr, "HEAD", QUEUE, ADMIN, &csrf, b"").await;
+    assert_eq!((s, b.as_str()), (200, ""));
+    assert_eq!(start(&rig, cal::MODEL, ADMIN, "{}").await.0, 400);
+
+    for (path, status) in [
+        (format!("{QUEUE}/"), 404),
+        (format!("{start_path}/"), 503),
+        (format!("{QUEUE}/{}/extra/start", cal::MODEL), 404),
+        (format!("{start_path}/extra"), 404),
+    ] {
+        let (s, _, body) = raw_text(addr, "GET", &path, ADMIN, &csrf, b"").await;
+        assert_eq!(s, status, "GET {path}: {body}");
+        if status == 503 {
+            assert_eq!(j(&body)["code"], "RUST_RESIDUAL_FALLBACKS_OWNED");
+        }
+    }
+
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    let forwarded: Vec<_> = rig.core.seen().into_iter().map(|r| r.path).collect();
+    assert_eq!(forwarded, [format!("{start_path}/")]);
 }
