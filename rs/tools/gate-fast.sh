@@ -24,6 +24,11 @@ if [ "$have" != "$want" ]; then
   exit 2
 fi
 
+# Match CI oracle strictness so committed recordings never silently skip.
+export IMAGE_ANSWER_ORACLE_REQUIRED="${IMAGE_ANSWER_ORACLE_REQUIRED:-1}"
+export VERSION_CUT_ORACLE_REQUIRED="${VERSION_CUT_ORACLE_REQUIRED:-1}"
+export INAPP_SEARCH_ORACLE_REQUIRED="${INAPP_SEARCH_ORACLE_REQUIRED:-1}"
+
 mode=${1:-run}
 case "$mode" in
   run)
@@ -31,6 +36,17 @@ case "$mode" in
     cargo nextest run --locked --workspace --no-fail-fast --status-level fail --final-status-level fail || rc=$?
     # nextest does not run doc-tests; run them as cargo test does.
     cargo test --locked --workspace --doc --no-fail-fast || rc=$?
+    exit $rc
+    ;;
+  full)
+    rc=0
+    cargo fmt --all --check || rc=$?
+    cargo clippy --locked --workspace --all-targets -- -D warnings || rc=$?
+    cargo clippy --locked -p noevia-server --no-default-features --lib --bins -- -D warnings || rc=$?
+    cargo clippy --locked -p noevia-server --no-default-features --lib --profile test -- -D warnings || rc=$?
+    cargo nextest run --locked --workspace --no-fail-fast --status-level fail --final-status-level fail || rc=$?
+    cargo test --locked --workspace --doc --no-fail-fast || rc=$?
+    cargo test --locked --release -p code-actions --test deep_find --test properties -- --test-threads=1 || rc=$?
     exit $rc
     ;;
   names)
@@ -43,7 +59,7 @@ case "$mode" in
     cargo test --locked --workspace --no-fail-fast -- --list --format terse 2>/dev/null | sed -n 's/: test$//p' | LC_ALL=C sort
     ;;
   *)
-    echo "usage: $0 [run|names|cargo-names]" >&2
+    echo "usage: $0 [run|full|names|cargo-names]" >&2
     exit 2
     ;;
 esac
