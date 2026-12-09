@@ -21,7 +21,18 @@ touches the engine.
 
 ## Default model
 
-`default-roles.flash-next.json` is the body for the administrators' server-wide default chat roles
-(`PUT /api/admin/default-roles`; every role points at the section above, so a chat with no model of its own
-picks Flash-Next). Rollback: `DELETE /api/admin/default-roles` (an account's own roles always win, nothing is
-written into an account). The model name is config, not code: the test checks it equals the section header.
+`default-roles.flash-next.json` holds the roles Flash-Next can serve (fast, smart, code, creative). It has no
+`vision`: the section has no `mmproj`, so image chats keep whatever vision model is set now.
+`PUT /api/admin/default-roles` REPLACES the whole object (a role left out is cleared), so the new body is the
+saved current one with those four roles overlaid. As an administrator:
+
+```
+curl -s -b <session> .../api/admin/default-roles > default-roles.$(date -u +%Y%m%d).saved.json   # keep it beside the models.ini backup
+jq -s '.[0] * .[1]' default-roles.<date>.saved.json deploy/models.d/default-roles.flash-next.json > new.json   # vision etc. stay
+curl -s -b <session> -X PUT -H 'content-type: application/json' --data @new.json .../api/admin/default-roles
+```
+
+Rollback: `PUT` the saved body back. `DELETE` only if the saved GET was empty or 404 (DELETE wipes whatever
+server-wide defaults exist). An account's own roles (`GET /api/auto-roles`) always win over this default, so
+check an account before expecting a change; nothing here edits an account. The model name is config, not code:
+the test checks it equals the section header.

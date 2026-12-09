@@ -167,7 +167,9 @@ class Apply(unittest.TestCase):
 
     def test_the_default_roles_name_the_section_of_this_directory(self):
         roles = json.loads((D / "default-roles.flash-next.json").read_text())
-        self.assertEqual(set(roles), {"fast", "smart", "vision", "code", "creative"})
+        # No "vision": this section has no mmproj, so image chats must keep whatever vision model is set now.
+        self.assertNotIn("mmproj", NEW.read_text())
+        self.assertEqual(set(roles), {"fast", "smart", "code", "creative"})
         self.assertEqual(set(roles.values()), {apply.header_of(NEW.read_text())})
         self.assertEqual(apply.header_of(OLD.read_text()), apply.header_of(NEW.read_text()))
 
