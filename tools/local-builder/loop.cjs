@@ -200,6 +200,7 @@ async function main() {
   const { setTimeout: wait } = require('node:timers/promises');
   const { parseArgs } = require('node:util');
   const { createGateClient } = require('./lib/clients.cjs');
+  const { createPiClient } = require('./lib/pi-client.cjs');
   const { values } = parseArgs({ options: {
     config: { type: 'string' }, task: { type: 'string' }, driver: { type: 'string' },
     'min-idle-seconds': { type: 'string' },
@@ -211,6 +212,7 @@ async function main() {
   const driver = await require(resolve(values.driver))(config);
   return runBuilder(config, task, {
     ...driver,
+    pi: driver.pi ?? createPiClient(driver),
     gate: driver.gate ?? createGateClient(config.gateSocket ?? config.baseUrl),
     clock: driver.clock ?? { now: Date.now, wait: (ms, { signal }) => wait(ms, undefined, { signal }),
       timeout: AbortSignal.timeout },

@@ -34,19 +34,24 @@ node tools/local-builder/loop.cjs --config "$CONFIG_JSON" --task "$TASK_JSON" --
 | 3 | Three red edit rounds. See `HANDBACK.md`. |
 | 4 | Protected path or oversized fix. |
 
+## pi RPC transport
+
+The command uses the bundled pi client unless the driver supplies its own. The driver provides `setModels(models, options)` to write the rendered pi provider template and `open(options)` to start pi 0.87 in the code sandbox with the supplied args. Open returns writable input, readable output, and async `close(options)` to stop and join the process. Give the sandbox the mounted gate socket and a credential-free environment. Wire `reserveCorrection` and `onChatResponse` from `open(options)` into the shim. The client reads the retry count from those response headers and reports the total when the prompt settles or fails.
+
 ## Dedicated gate installer
 
-Preview the owner-run install with the reviewed source hash, router origin, and the pause files used by the existing gate. Pass `--pause-file` once per file, including the existing quiet-window flag. If the existing gate uses a heartbeat, pass its path with `--heartbeat-file`. An upstream that requires a credential uses `--upstream-key` with the existing root-only file.
+Pass the two effective pause flags and the same watchdog heartbeat that the existing gate reads. The reviewed source, router origin, separate socket, daily cap, and unprivileged builder account are supplied by the operator. An upstream credential, if needed, comes from an existing root-only file.
 
 ```sh
 bash tools/local-builder/install-builder-gate.sh check \
   --gate-src "$GATE_SRC" --gate-sha256 "$GATE_SHA256" \
   --socket "$GATE_SOCKET" --upstream "$ROUTER_ORIGIN" --daily-cap "$DAILY_REQUESTS" \
-  --pause-file "$PAUSE_FILE" --pause-file "$WINDOW_PAUSE_FILE"
+  --pause-file "$PAUSE_FILE" --window-pause-file "$WINDOW_PAUSE_FILE" \
+  --heartbeat-file "$HEARTBEAT_FILE" --builder-user "$BUILDER_USER"
 ```
 
-The socket path must be directly inside the service's dedicated runtime directory `/run/local-builder-gate`. Paths must be absolute and free of whitespace. The preview lists the files and commands. With owner approval, run the same command with `sudo bash` and mode `apply`. The service account and its group own the socket. Give the sandbox transport that group and mount the socket. The installer generates a root-only client key file. Unix-socket access uses filesystem permissions.
+Preview prints the generated unit and the group membership command for the owner. With approval, run the same command with `sudo bash` and mode apply. The socket sits directly inside `/run/local-builder-gate` with mode `0660`. It is owned by the dedicated service user and group. Add only the builder's user to that group using the printed command.
 
-The installer refuses an existing account, unit, or runtime directory. It checks the service and socket after startup and uses the same rollback if startup fails. To remove this installation, run `sudo bash tools/local-builder/install-builder-gate.sh rollback`. A receipt identifies the installer-owned files and account. The shared pause files and upstream credential remain in place.
+Run `sudo bash tools/local-builder/install-builder-gate.sh rollback` to remove this installation. The receipt records creation intent, file digests and identity details. Rollback preserves replacements and exits nonzero if it finds any. The shared pause files and optional upstream credential remain in place.
 
-Run the synthetic suite with `node --test tools/local-builder/*.test.cjs`. The installer test uses a disposable root and fake system commands.
+Run the synthetic suite with `node --test tools/local-builder/*.test.cjs`. Fake systemd simulates startup and socket creation without executing the unit. The fixture verifies all `ExecStart` and `ExecStartPre` path arguments against the preview.

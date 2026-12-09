@@ -2,214 +2,231 @@
 # Owner-run installer for a second, Unix-socket model gate.
 set -euo pipefail
 
-name=local-builder-gate
-unit=$name.service
-mode=check
-root= socket= src= digest= upstream= upstream_key= heartbeat= daily=
-pauses=()
+name=local-builder-gate unit=local-builder-gate.service mode=check
+root= socket= src= digest= upstream= upstream_key= daily= pause= window= heartbeat= builder=
 refuse() { printf 'refused: %s\n' "$*" >&2; exit 1; }
 usage() {
   printf '%s\n' \
     'install-builder-gate.sh [check|apply] --gate-src FILE --gate-sha256 SHA256 --socket PATH' \
-    '    --upstream HTTP_ORIGIN --daily-cap REQUESTS --pause-file PATH [--pause-file PATH ...]' \
-    '    [--upstream-key FILE] [--heartbeat-file FILE]' \
+    '    --upstream HTTP_ORIGIN --daily-cap REQUESTS --builder-user USER' \
+    '    --pause-file PATH --window-pause-file PATH --heartbeat-file PATH [--upstream-key FILE]' \
     'install-builder-gate.sh rollback'
 }
-case "${1-}" in
-  check|apply|rollback) mode=$1; shift ;;
-  -h|--help) usage; exit 0 ;;
-esac
+case "${1-}" in check|apply|rollback) mode=$1; shift ;; -h|--help) usage; exit ;; esac
 while (( $# )); do
   (( $# >= 2 )) || refuse "$1 needs a value"
   case $1 in
-    --root) root=$2 ;;
-    --socket) socket=$2 ;;
-    --gate-src) src=$2 ;;
-    --gate-sha256) digest=$2 ;;
-    --upstream) upstream=$2 ;;
-    --upstream-key) upstream_key=$2 ;;
-    --heartbeat-file) heartbeat=$2 ;;
-    --daily-cap) daily=$2 ;;
-    --pause-file) pauses+=("$2") ;;
-    *) usage >&2; refuse "unknown option $1" ;;
+    --root) root=$2 ;; --socket) socket=$2 ;; --gate-src) src=$2 ;; --gate-sha256) digest=$2 ;;
+    --upstream) upstream=$2 ;; --upstream-key) upstream_key=$2 ;; --daily-cap) daily=$2 ;;
+    --pause-file) pause=$2 ;; --window-pause-file) window=$2 ;; --heartbeat-file) heartbeat=$2 ;;
+    --builder-user) builder=$2 ;; *) usage >&2; refuse "unknown option $1" ;;
   esac
   shift 2
 done
 
-safe_path() {
-  [[ $1 =~ ^(/[[:alnum:]_.-]+)+$ && $1/ != */../* && $1/ != */./* ]]
-}
+safe_path() { [[ $1 =~ ^(/[[:alnum:]_.-]+)+$ && $1/ != */../* && $1/ != */./* ]]; }
+absent() { [[ ! -e $1 && ! -L $1 ]]; }
 if [[ -n $root ]]; then
-  safe_path "$root" && [[ -d $root && ! -L $root ]] || refuse "invalid test root"
+  safe_path "$root" && [[ -d $root && ! -L $root ]] || refuse 'invalid test root'
   : "${ID:?required for test root}" "${GETENT:?required for test root}" "${USERADD:?required for test root}"
-  : "${USERDEL:?required for test root}" "${GROUPDEL:?required for test root}" "${SYSTEMCTL:?required for test root}"
+  : "${USERDEL:?required for test root}" "${GROUPADD:?required for test root}" "${GROUPDEL:?required for test root}"
+  : "${SYSTEMCTL:?required for test root}"
   root=$("${REALPATH:-realpath}" -e -- "$root")
-  safe_path "$root" || refuse "test root must be a dedicated directory"
+  safe_path "$root" || refuse 'test root must be a dedicated directory'
 else
   export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-  ID=id GETENT=getent USERADD=useradd USERDEL=userdel GROUPDEL=groupdel SYSTEMCTL=systemctl
-  INSTALL=install MKDIR=mkdir RM=rm RMDIR=rmdir CMP=cmp SHA256SUM=sha256sum
-  STAT=stat OPENSSL=openssl PYTHON=python3 SLEEP=sleep
+  ID=id GETENT=getent USERADD=useradd USERDEL=userdel GROUPADD=groupadd GROUPDEL=groupdel SYSTEMCTL=systemctl
+  INSTALL=install MKDIR=mkdir RM=rm RMDIR=rmdir SHA256SUM=sha256sum STAT=stat PYTHON=python3 SLEEP=sleep
 fi
 INSTALL=${INSTALL:-install} MKDIR=${MKDIR:-mkdir} RM=${RM:-rm} RMDIR=${RMDIR:-rmdir}
-CMP=${CMP:-cmp} SHA256SUM=${SHA256SUM:-sha256sum} STAT=${STAT:-stat}
-OPENSSL=${OPENSSL:-openssl} PYTHON=${PYTHON:-python3} SLEEP=${SLEEP:-sleep}
+SHA256SUM=${SHA256SUM:-sha256sum} STAT=${STAT:-stat} PYTHON=${PYTHON:-python3} SLEEP=${SLEEP:-sleep}
 
-state=$root/etc/$name
-unit_file=$root/etc/systemd/system/$unit
-runtime=$root/run/$name
-key=$state/client.key
-if [[ $mode != check ]]; then
-  [[ $("$ID" -u) == 0 ]] || refuse 'run with sudo'
-fi
-
-absent() { [[ ! -e $1 && ! -L $1 ]]; }
+state=$root/etc/$name receipt=$root/etc/$unit.receipt
+unit_file=$root/etc/systemd/system/$unit runtime=$root/run/$name
+[[ $mode == check || $("$ID" -u) == 0 ]] || refuse 'run with sudo'
+record() { printf '%s %s %s\n' "$1" "$2" "$3" >> "$receipt"; }
 sum_of() {
-  local digest_line
-  digest_line=$("$SHA256SUM" -- "$1") || return
-  printf '%s\n' "${digest_line%% *}"
+  local line
+  line=$("$SHA256SUM" -- "$@") || return
+  printf '%s\n' "${line%% *}"
+}
+
+matches() {
+  [[ ! -L $1 && -f $1 && $2 =~ ^[a-f0-9]{64}$ && $(sum_of "$1") == "$2" ]]
+}
+
+remove_identity() {
+  local kind=$1 expected=$2 command=$3 row id gid annotation status
+  if row=$("$GETENT" "$kind" "$name"); then
+    if [[ $kind == passwd ]]; then
+      IFS=: read -r _ _ id gid annotation _ <<< "$row"
+      [[ $id:$gid:$annotation != "$expected" ]] || { "$command" "$name"; return; }
+    else
+      IFS=: read -r _ _ gid annotation <<< "$row"
+      [[ $gid != "$expected" || -n $annotation ]] || { "$command" "$name"; return; }
+    fi
+    printf 'preserving changed %s %s\n' "$kind" "$name" >&2
+    return 1
+  else
+    status=$?
+    [[ $status == 2 ]]
+  fi
 }
 
 rollback() {
-  if absent "$state"; then
-    absent "$unit_file" || { printf 'refused: unit has no installer receipt\n' >&2; return 1; }
-    printf 'nothing was installed\n'
-    return 0
+  if absent "$receipt"; then
+    absent "$state" && absent "$unit_file" || { printf 'refused: installer receipt missing\n' >&2; return 1; }
+    printf 'nothing was installed\n'; return 0
   fi
-  if [[ -L $state || ! -f $state/receipt ]] || ! read -r marker < "$state/receipt" || [[ $marker != "$unit" ]]; then
-    printf 'refused: installer receipt missing or invalid\n' >&2
-    return 1
-  fi
-  local uid gid passwd_entry group_entry entry_uid entry_gid members
-  if [[ -f $state/account ]]; then
-    read -r uid gid < "$state/account" || return
-    [[ $uid =~ ^[0-9]+$ && $gid =~ ^[0-9]+$ ]] || return 1
-    if passwd_entry=$("$GETENT" passwd "$name"); then
-      IFS=: read -r _ _ entry_uid entry_gid _ <<< "$passwd_entry"
-      [[ $uid == "$entry_uid" && $gid == "$entry_gid" ]] || { printf 'refused: account changed\n' >&2; return 1; }
-    fi
-    if group_entry=$("$GETENT" group "$name"); then
-      IFS=: read -r _ _ entry_gid members <<< "$group_entry"
-      [[ $gid == "$entry_gid" && -z $members ]] || { printf 'refused: group changed\n' >&2; return 1; }
-    fi
-  fi
+  [[ -f $receipt && ! -L $receipt && ! -L $state ]] || return 1
+  local phase item value marker failed=0 path
+  local -A intent=()
+  {
+    read -r marker && [[ $marker == "$unit" ]] || return 1
+    while read -r phase item value; do
+      case $item in state|group|account|gate.env|model-gate.py|unit|service) ;; *) return 1 ;; esac
+      case $phase in
+        intent) intent[$item]=$value ;;
+        done) [[ ${intent[$item]:-} == "$value" ]] || return 1 ;;
+        *) return 1 ;;
+      esac
+    done
+  } < "$receipt"
   if ! absent "$unit_file"; then
-    if [[ -L $unit_file ]] || ! "$CMP" -s -- "$state/unit" "$unit_file"; then
-      printf 'refused: unit changed since installation\n' >&2
-      return 1
-    fi
-    "$SYSTEMCTL" disable --now "$unit" || return
+    matches "$unit_file" "${intent[unit]:-}" ||
+      { printf 'preserving changed unit %s\n' "$unit_file" >&2; return 1; }
+    if [[ -n ${intent[service]:-} ]]; then "$SYSTEMCTL" disable --now "$unit" || return; fi
     "$RM" -- "$unit_file" || return
+    "$SYSTEMCTL" daemon-reload || return
   fi
-  "$SYSTEMCTL" daemon-reload || return
-  if [[ -n ${passwd_entry:-} ]]; then "$USERDEL" "$name" || return; fi
-  if [[ -n ${group_entry:-} ]] && "$GETENT" group "$name" >/dev/null; then "$GROUPDEL" "$name" || return; fi
-  "$RM" -f -- "$state/account" "$state/gate.env" "$state/model-gate.py" "$state/unit" "$key" "$state/receipt" || return
-  "$RMDIR" -- "$state" || return
+  for item in gate.env model-gate.py; do
+    path=$state/$item
+    absent "$path" && continue
+    if matches "$path" "${intent[$item]:-}"; then
+      "$RM" -- "$path" || failed=1
+    else
+      printf 'preserving changed file %s\n' "$path" >&2
+      failed=1
+    fi
+  done
+  if [[ -n ${intent[account]:-} ]]; then remove_identity passwd "${intent[account]}" "$USERDEL" || failed=1; fi
+  if [[ -n ${intent[group]:-} ]]; then remove_identity group "${intent[group]}" "$GROUPDEL" || failed=1; fi
+  if (( !failed )) && [[ -n ${intent[state]:-} ]] && ! absent "$state"; then "$RMDIR" -- "$state" || failed=1; fi
+  (( !failed )) || return 1
+  "$RM" -- "$receipt" || return
   printf 'rolled back %s\n' "$unit"
 }
-
 if [[ $mode == rollback ]]; then rollback; exit; fi
 
+missing=()
+[[ -n $pause ]] || missing+=(--pause-file)
+[[ -n $window ]] || missing+=(--window-pause-file)
+[[ -n $heartbeat ]] || missing+=(--heartbeat-file)
+[[ -n $builder ]] || missing+=(--builder-user)
+(( ${#missing[@]} == 0 )) || refuse "missing ${missing[*]}"
+[[ $pause != "$window" && $pause != "$heartbeat" && $window != "$heartbeat" ]] || refuse 'three distinct control files required'
+for flag in "$pause" "$window" "$heartbeat"; do
+  safe_path "$flag" && [[ -d $root${flag%/*}/ ]] || refuse "control file parent must exist: $flag"
+done
 safe_path "$socket" && [[ ${socket%/*} == "/run/$name" && ${#root}+${#socket} -lt 108 ]] ||
-  refuse "socket must be a Unix socket path directly under /run/$name"
-safe_path "$src" && [[ -f $src && $digest =~ ^[a-f0-9]{64}$ ]] || refuse 'reviewed gate source and SHA256 required'
-[[ $(sum_of "$src") == "$digest" ]] || refuse 'gate source hash does not match'
-"$PYTHON" -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), "model-gate.py", "exec")' "$src" ||
-  refuse 'gate source does not compile'
+  refuse "socket path must be directly under /run/$name"
+safe_path "$src" && [[ -f $src && $digest =~ ^[a-f0-9]{64}$ && $(sum_of "$src") == "$digest" ]] ||
+  refuse 'reviewed gate source and matching SHA256 required'
+"$PYTHON" -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), "model-gate.py", "exec")' "$src"
 [[ $upstream =~ ^http://[[:alnum:].-]+(:[0-9]{1,5})?$ ]] || refuse 'upstream must be one HTTP origin'
 if [[ ${upstream#http://} == *:* ]]; then
-  port=${upstream##*:}
-  (( 10#$port > 0 && 10#$port <= 65535 )) || refuse 'invalid upstream port'
+  port=${upstream##*:}; (( 10#$port > 0 && 10#$port <= 65535 )) || refuse 'invalid upstream port'
 fi
 [[ $daily =~ ^[1-9][0-9]{0,5}$ ]] || refuse 'daily cap must be a positive request count'
-(( ${#pauses[@]} )) || refuse 'give the pause files used by the existing gate'
 if [[ -n $upstream_key ]]; then
-  safe_path "$upstream_key" && [[ -f $upstream_key && ! -L $upstream_key ]] ||
-    refuse 'upstream key must be a regular file'
+  safe_path "$upstream_key" && [[ -f $upstream_key && ! -L $upstream_key ]] || refuse 'invalid upstream credential file'
   key_mode=$("$STAT" -c '%u:%a' -- "$upstream_key")
-  [[ $key_mode == 0:600 || $key_mode == 0:400 ]] || refuse 'upstream key must be root-only'
+  [[ $key_mode == 0:600 || $key_mode == 0:400 ]] || refuse 'upstream credential must be root-only'
 fi
-pause_paths=()
-for flag in "${pauses[@]}"; do
-  safe_path "$flag" && [[ -d $root${flag%/*} ]] || refuse "pause file parent must exist: $flag"
-  pause_paths+=("$root$flag")
+[[ $builder =~ ^[a-z_][a-z0-9_-]*$ && $builder != "$name" ]] || refuse 'invalid builder account'
+builder_entry=$("$GETENT" passwd "$builder") || refuse 'builder account does not exist'
+IFS=: read -r _ _ builder_uid _ <<< "$builder_entry"
+[[ $builder_uid =~ ^[1-9][0-9]*$ ]] || refuse 'builder account must be unprivileged'
+absent "$receipt" && absent "$state" && absent "$unit_file" && absent "$runtime" || refuse 'installer paths already exist'
+[[ -d ${unit_file%/*} ]] || refuse 'systemd unit directory is missing'
+if "$GETENT" passwd "$name" >/dev/null || "$GETENT" group "$name" >/dev/null; then refuse 'account or group already exists'; fi
+[[ $("$SYSTEMCTL" show -p LoadState --value "$unit") == not-found ]] || refuse 'unit name already exists'
+
+# Choose IDs before creating either identity so an interrupted creation still has a receipt.
+for (( number=999; number>=101; number-- )); do
+  if ! "$GETENT" passwd "$number" >/dev/null && ! "$GETENT" group "$number" >/dev/null; then break; fi
 done
-pause_csv=$(IFS=:; printf '%s' "${pause_paths[*]}")
-if [[ -n $heartbeat ]]; then
-  safe_path "$heartbeat" && [[ -d $root${heartbeat%/*} ]] || refuse 'heartbeat parent must exist'
-  heartbeat=$root$heartbeat
-fi
-
-preflight() {
-  absent "$state" && absent "$unit_file" && absent "$runtime" || refuse 'installer paths already exist'
-  [[ -d ${unit_file%/*} ]] || refuse 'systemd unit directory is missing'
-  if "$GETENT" passwd "$name" >/dev/null || "$GETENT" group "$name" >/dev/null; then
-    refuse 'installer account or group already exists'
-  fi
-  [[ $("$SYSTEMCTL" show -p LoadState --value "$unit") == not-found ]] || refuse 'unit name already exists'
-}
-preflight
-
-printf '%s\n' 'would create:' "$state" "$state/receipt" "$state/account" "$state/model-gate.py" \
-  "$state/gate.env" "$key (root-only)" "$state/unit" "$unit_file" \
-  "${unit_file%/*}/multi-user.target.wants/$unit" "$runtime" "$root$socket"
-printf '%s\n' 'would run:' \
-  "$MKDIR -m 0755 $state" "$USERADD --system --user-group --no-create-home --shell /usr/sbin/nologin $name" \
-  "$GETENT passwd $name" "$INSTALL -m 0644 $src $state/model-gate.py" \
-  "$SHA256SUM $state/model-gate.py" "$OPENSSL rand -hex 32 > $key" "$INSTALL -m 0644 $state/unit $unit_file" \
-  "$SYSTEMCTL daemon-reload" "$SYSTEMCTL enable --now $unit" "$SYSTEMCTL is-active --quiet $unit" \
-  "$SLEEP 1 (up to ten times while waiting for the socket)"
-[[ $mode == apply ]] || exit 0
-
-umask 077
-"$MKDIR" -m 0755 -- "$state"
-printf '%s\n' "$unit" > "$state/receipt"
-on_exit() {
-  local status=$?
-  if (( status != 0 )); then
-    printf 'apply failed; restoring the previous state\n' >&2
-    rollback || printf 'rollback incomplete; inspect the installer receipt and retry rollback\n' >&2
-  fi
-}
-trap on_exit EXIT
-"$USERADD" --system --user-group --no-create-home --shell /usr/sbin/nologin "$name"
-entry=$("$GETENT" passwd "$name")
-IFS=: read -r _ _ uid gid _ <<< "$entry"
-[[ $uid =~ ^[0-9]+$ && $gid =~ ^[0-9]+$ ]] || refuse 'could not record the new system account'
-printf '%s %s\n' "$uid" "$gid" > "$state/account"
-"$INSTALL" -m 0644 -- "$src" "$state/model-gate.py"
-[[ $(sum_of "$state/model-gate.py") == "$digest" ]] || refuse 'source changed during installation'
-"$OPENSSL" rand -hex 32 > "$key"
-printf '%s\n' \
-  "GATE_SOCKET=$root$socket" "GATE_UPSTREAM=$upstream" "GATE_DAILY_REQUESTS=$daily" \
-  "GATE_PAUSE_FILES=$pause_csv" 'GATE_MAX_TOKENS=2048' 'GATE_CAN_SWAP=false' \
-  'GATE_AUTOLOAD=false' 'GATE_MAX_SWAPS_PER_HOUR=0' 'GATE_LISTEN=' \
-  "GATE_HEARTBEAT_FILE=$heartbeat" > "$state/gate.env"
-{
+(( number >= 101 )) || refuse 'no free system account ID'
+annotation=builder-install-$$
+group_args=(--system --gid "$number" "$name")
+user_args=(--system --uid "$number" --gid "$number" --no-user-group --no-create-home
+  --shell /usr/sbin/nologin --comment "$annotation" "$name")
+controls=("$root$pause" "$root$window" "$root$heartbeat")
+parents=()
+for path in "${controls[@]}"; do parents+=("${path%/*}"); done
+env_text=$(printf '%s\n' "GATE_SOCKET=$root$socket" "GATE_UPSTREAM=$upstream" "GATE_DAILY_REQUESTS=$daily" \
+  "GATE_PAUSE_FILES=${controls[0]}:${controls[1]}" "GATE_HEARTBEAT_FILE=${controls[2]}" 'GATE_MAX_TOKENS=2048' \
+  'GATE_LISTEN=' 'GATE_CAN_SWAP=false' 'GATE_AUTOLOAD=false' 'GATE_MAX_SWAPS_PER_HOUR=0')
+unit_text=$(
   printf '%s\n' '[Unit]' 'Description=Local builder model gate' 'After=network-online.target' \
     '[Service]' 'Type=exec' "User=$name" "Group=$name" "RuntimeDirectory=$name" 'RuntimeDirectoryMode=0750' \
     "EnvironmentFile=$state/gate.env"
   if [[ -n $upstream_key ]]; then
     printf '%s\n' "LoadCredential=upstream.key:$upstream_key" 'Environment=GATE_UPSTREAM_KEY_FILE=%d/upstream.key'
   fi
-  for flag in "${pause_paths[@]}"; do
-    printf 'ExecStartPre=/usr/bin/test -x %s\n' "${flag%/*}"
-  done
-  printf '%s\n' "ExecStart=/usr/bin/python3 -I -B $state/model-gate.py" 'Restart=on-failure' \
-    'RestartSec=5' 'NoNewPrivileges=yes' 'ProtectSystem=strict' 'ProtectHome=read-only' 'PrivateDevices=yes' \
-    'PrivateTmp=yes' 'RestrictAddressFamilies=AF_UNIX AF_INET' 'MemoryMax=256M' 'TasksMax=64' \
-    '[Install]' 'WantedBy=multi-user.target'
-} > "$state/unit"
-absent "$unit_file" || refuse 'unit path appeared during installation'
-"$INSTALL" -m 0644 -- "$state/unit" "$unit_file"
+  printf 'ExecStartPre=/usr/bin/test -x %s\n' "${parents[@]}"
+  printf '%s\n' "ExecStart=/usr/bin/python3 -I -B $state/model-gate.py" 'Restart=on-failure' 'RestartSec=5' \
+    'NoNewPrivileges=yes' 'ProtectSystem=strict' 'ProtectHome=read-only' 'PrivateDevices=yes' 'PrivateTmp=yes' \
+    'RestrictAddressFamilies=AF_UNIX AF_INET' 'MemoryMax=256M' 'TasksMax=64' '[Install]' 'WantedBy=multi-user.target'
+)
+
+printf '%s\n' 'existing inputs and executables:' "$src" "${controls[@]}" "${parents[@]}" /usr/bin/test /usr/bin/python3
+printf '%s\n' 'would create:' "$receipt" "$state" "$state/gate.env" "$state/model-gate.py" "$unit_file" \
+  "${unit_file%/*}/multi-user.target.wants/$unit" "$runtime" "$root$socket"
+printf '%s\n' 'would run:' "$MKDIR -m 0755 $state" "$GROUPADD ${group_args[*]}" "$USERADD ${user_args[*]}" \
+  "$INSTALL -m 0644 $src $state/model-gate.py" "$SHA256SUM (verify source and record generated file hashes)" \
+  "$SYSTEMCTL daemon-reload" "$SYSTEMCTL enable --now $unit" \
+  "$SYSTEMCTL is-active --quiet $unit" "$STAT -c %a:%U:%G $root$socket" "$SLEEP 1 (while waiting for the socket)"
+printf '%s\n' 'unit:' "$unit_text" 'owner command for the builder account:' "sudo usermod -aG $name $builder"
+[[ $mode == apply ]] || exit 0
+
+write_generated() {
+  local item=$1 path=$2 value=$3 hash
+  hash=$(printf '%s\n' "$value" | sum_of)
+  record intent "$item" "$hash"
+  (set -o noclobber; printf '%s\n' "$value" > "$path")
+  record done "$item" "$hash"
+}
+
+umask 077
+(set -o noclobber; printf '%s\n' "$unit" > "$receipt")
+trap 'if (( $? )); then printf "apply failed; restoring the previous state\n" >&2; rollback || printf "rollback incomplete; inspect the receipt\n" >&2; fi' EXIT
+record intent state directory
+"$MKDIR" -m 0755 -- "$state"
+record done state directory
+record intent group "$number"
+"$GROUPADD" "${group_args[@]}"
+record done group "$number"
+identity=$number:$number:$annotation
+record intent account "$identity"
+"$USERADD" "${user_args[@]}"
+record done account "$identity"
+record intent model-gate.py "$digest"
+"$INSTALL" -m 0644 -- "$src" "$state/model-gate.py"
+matches "$state/model-gate.py" "$digest" || refuse 'source changed during installation'
+record done model-gate.py "$digest"
+write_generated gate.env "$state/gate.env" "$env_text"
+write_generated unit "$unit_file" "$unit_text"
 "$SYSTEMCTL" daemon-reload
+record intent service started
 "$SYSTEMCTL" enable --now "$unit"
 for (( attempt=0; attempt<10; attempt++ )); do
   "$SYSTEMCTL" is-active --quiet "$unit" || refuse 'builder gate failed to start'
   [[ ! -S $root$socket ]] || break
   "$SLEEP" 1
 done
-[[ -S $root$socket ]] || refuse 'builder gate socket never appeared'
+[[ -S $root$socket && $("$STAT" -c '%a:%U:%G' -- "$root$socket") == "660:$name:$name" ]] ||
+  refuse 'builder gate socket has missing or incorrect permissions'
+record done service started
 trap - EXIT
 printf 'applied: %s is active\n' "$unit"

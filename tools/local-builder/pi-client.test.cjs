@@ -1,0 +1,42 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { PassThrough } = require('node:stream');
+const { test } = require('node:test');
+const { createPiClient, renderModels, piArgs } = require('./lib/pi-client.cjs');
+const modelId = 'fixture-' + 4;
+
+test('RPC gates its prompt on retry disable, waits for settled and maps transient errors', async () => {
+  for (const errorMessage of [null, '503 request reserved', '429 request limit', 'socket hang up']) {
+    const input = new PassThrough(), output = new PassThrough(), sent = [];
+    const pi = createPiClient({
+      setModels: async models => assert.equal(models.providers.builder.models[0].id, modelId),
+      open: async ({ args, onChatResponse }) => {
+        assert.ok(args.includes('--offline'));
+        input.on('data', data => {
+          const cmd = JSON.parse(data);
+          sent.push(cmd.type);
+          const events = [{ type: 'response', id: cmd.id, success: true }];
+          if (cmd.type === 'prompt') {
+            onChatResponse?.({ 'x-local-builder-retries': '1' });
+            onChatResponse?.({ 'x-local-builder-retries': '2' });
+            events.push({ type: 'tool_execution_end', toolName: 'edit', isError: false },
+              { type: 'agent_end', messages: errorMessage ? [{ role: 'assistant', stopReason: 'error', errorMessage }] : [] },
+              { type: 'agent_settled' });
+          }
+          output.write(events.map(event => JSON.stringify(event) + '\n').join(''));
+        });
+        return { input, output, close: async () => { input.destroy(); output.destroy(); } };
+      },
+    });
+    await pi.configure({ modelId, baseUrl: 'http://127.0.0.1:1/v1' });
+    const running = pi.prompt('test prompt', { signal: new AbortController().signal, reserveCorrection() {} });
+    if (errorMessage) await assert.rejects(running, { code: 'TRANSIENT', retries: 3 });
+    else assert.deepEqual(await running, { edited: true, retries: 3 });
+    assert.deepEqual(sent, ['set_auto_retry', 'set_auto_compaction', 'prompt']);
+    assert.ok(input.destroyed);
+    assert.ok(output.destroyed);
+  }
+  assert.equal(renderModels({ modelId, baseUrl: 'http://127.0.0.1:1/v1' }).providers.builder.models[0].maxTokens, 2048);
+  assert.ok(!piArgs(modelId).includes('bash'));
+});
