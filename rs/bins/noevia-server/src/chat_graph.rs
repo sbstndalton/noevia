@@ -88,7 +88,75 @@ pub fn graph_root(user_dir: &Path) -> PathBuf {
 
 /// Whether a turn of this space and project may use the graph at all.
 pub fn eligible(space_id: Option<&str>, project_id: Option<&str>) -> bool {
-    !space_id.is_some_and(|s| s.starts_with("diary")) && project_id != Some(DIARY_EXTRAS)
+    !space_id.is_some_and(is_diary_word)
+        && !project_id.is_some_and(|p| p.eq_ignore_ascii_case(DIARY_EXTRAS))
+}
+
+/// Whether `s` starts with "diary", any case (the Diary's spaces: "diary", "Diary", "DIARY-extras").
+fn is_diary_word(s: &str) -> bool {
+    s.as_bytes()
+        .get(..5)
+        .is_some_and(|h| h.eq_ignore_ascii_case(b"diary"))
+}
+
+/// A Diary tool's name: `/^diary[_-]/i` (the router's own rule, chat-prepare `has_diary_content`).
+fn is_diary_tool(name: &str) -> bool {
+    is_diary_word(name) && matches!(name.as_bytes().get(5), Some(b'_' | b'-'))
+}
+
+/// The name of a tool call entry (`name`, or OpenAI-style `function.name`).
+fn call_name(call: &JValue) -> Option<&str> {
+    call.get("name")
+        .as_str()
+        .or_else(|| call.get("function").get("name").as_str())
+}
+
+/// Whether a Diary tool ran anywhere in `v` (a transcript or a prompt): a `tool`/`function` entry named for it,
+/// or a name in a `toolCalls` / `tool_calls` / `tools` list, at any depth (answers, branches). A chat with one
+/// is Diary-tainted and never touches the graph, read or write (the owner's Diary must not reach the brain).
+/// Nesting past 64 levels counts as tainted (fail closed).
+pub fn diary_tool_in(v: &JValue) -> bool {
+    fn walk(v: &JValue, depth: usize) -> bool {
+        if depth > 64 {
+            return true;
+        }
+        match v {
+            JValue::Arr(items) => items.iter().any(|i| walk(i, depth + 1)),
+            JValue::Obj(fields) => {
+                let role = v.get("role").as_str();
+                if matches!(role, Some("tool" | "function"))
+                    && v.get("name").as_str().is_some_and(is_diary_tool)
+                {
+                    return true;
+                }
+                fields.iter().any(|(k, x)| {
+                    if matches!(k.as_str(), "toolCalls" | "tool_calls" | "tools") {
+                        if let JValue::Arr(calls) = x {
+                            if calls
+                                .iter()
+                                .any(|c| call_name(c).is_some_and(is_diary_tool))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                    walk(x, depth + 1)
+                })
+            }
+            _ => false,
+        }
+    }
+    walk(v, 0)
+}
+
+/// Whether the chat's stored transcript holds a Diary tool call (see [`diary_tool_in`]). A transcript that
+/// cannot be read counts as tainted: the graph is only used when the history is known clean.
+pub async fn history_tainted(data_dir: &Path, user: &str, chat: &str) -> bool {
+    let (d, u, c) = (data_dir.to_path_buf(), user.to_owned(), chat.to_owned());
+    match tokio::task::spawn_blocking(move || server_projects::transcript::read(&d, &u, &c)).await {
+        Ok(Ok(current)) => diary_tool_in(&current.history),
+        _ => true,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -466,6 +534,34 @@ pub async fn add_context(
     }
 }
 
+/// [`add_context`] behind the Diary rules, for the chat turn: nothing is added unless the turn runs on the local
+/// engine (`local_engine`: never a cloud or external provider, so a graph page cannot leave the box), the chat's
+/// prompt and stored transcript hold no Diary tool call ([`diary_tool_in`]), and the transcript could be read.
+/// Returns whether context was added.
+#[allow(clippy::too_many_arguments)]
+pub async fn add_context_guarded(
+    on: bool,
+    local_engine: bool,
+    data_dir: &Path,
+    user: &str,
+    user_dir: &Path,
+    chat: Option<&str>,
+    list_id: Option<&str>,
+    now_ms: i64,
+    messages: &mut Vec<JValue>,
+) -> bool {
+    if !on || !local_engine {
+        return false;
+    }
+    let Some(c) = chat.filter(|c| !c.is_empty()) else {
+        return false;
+    };
+    if diary_tool_in(&JValue::Arr(messages.clone())) || history_tainted(data_dir, user, c).await {
+        return false;
+    }
+    add_context(on, user_dir, chat, list_id, now_ms, messages).await
+}
+
 // ---------------------------------------------------------------------------------------------
 // Write side.
 // ---------------------------------------------------------------------------------------------
@@ -546,6 +642,9 @@ pub fn write_chat(
         list_entry(&user_dir, Where::of(list_id), chat).ok_or(Fail::Skipped("not-listed"))?;
     let current = server_projects::transcript::read(data_dir, user, chat)
         .map_err(|_| Fail::Skipped("transcript"))?;
+    if diary_tool_in(&current.history) {
+        return Err(Fail::Skipped("diary"));
+    }
     let (messages, without_id) = messages_of(&current.history);
     if messages.is_empty() {
         return Err(Fail::Skipped("no-messages"));
@@ -679,9 +778,10 @@ pub fn after_turn(
     user: String,
     chat: String,
     list_id: Option<String>,
+    space_id: Option<String>,
     timing: Timing,
 ) {
-    if !on || chat.is_empty() || !eligible(None, list_id.as_deref()) {
+    if !on || chat.is_empty() || !eligible(space_id.as_deref(), list_id.as_deref()) {
         return;
     }
     let key = (user.clone(), chat.clone());
@@ -871,6 +971,7 @@ mod tests {
             ALICE.into(),
             "c1".into(),
             None,
+            None,
             Timing {
                 settle: Duration::ZERO,
                 lock_wait: Duration::from_millis(50),
@@ -889,6 +990,7 @@ mod tests {
             t.path().to_path_buf(),
             ALICE.into(),
             "c1".into(),
+            None,
             None,
             Timing {
                 settle: Duration::ZERO,
@@ -1049,6 +1151,202 @@ mod tests {
         assert!(eligible(Some("cowork"), None));
     }
 
+    // ---- the Diary rules (a Diary tool taints a chat; the graph is local-only) ---------------------
+
+    const DIARY_CALL_HISTORY: &str = r#"[
+      {"id":"m1","role":"user","content":"What did I write on my birthday?"},
+      {"id":"m2","role":"assistant","content":"You wrote about the lake.","toolCalls":[{"name":"Diary_Search","status":"done","result":"private text"}]}]"#;
+
+    #[test]
+    fn a_diary_tool_anywhere_in_a_history_is_found() {
+        assert!(diary_tool_in(&json(DIARY_CALL_HISTORY)));
+        assert!(diary_tool_in(&json(
+            r#"[{"role":"tool","name":"diary-read_month","content":"x"}]"#
+        )));
+        assert!(diary_tool_in(&json(
+            r#"[{"role":"assistant","content":"a","answers":[{"toolCalls":[{"function":{"name":"DIARY_x"}}]}]}]"#
+        )));
+        assert!(diary_tool_in(&json(
+            r#"[{"role":"assistant","branches":[{"tail":[{"role":"assistant","toolCalls":[{"name":"diary_a"}]}]}]}]"#
+        )));
+        assert!(!diary_tool_in(&json(HISTORY)));
+        assert!(!diary_tool_in(&json(
+            r#"[{"role":"assistant","toolCalls":[{"name":"diaryx"},{"name":"web_search"}],"attachments":[{"name":"diary_2020.pdf"}]}]"#
+        )));
+    }
+
+    #[test]
+    fn the_diary_spaces_and_extras_project_are_blocked_in_any_case() {
+        for s in ["diary", "Diary", "DIARY-extras", "dIaRy"] {
+            assert!(!eligible(Some(s), None), "{s}");
+        }
+        assert!(!eligible(None, Some("Cowork-Diary-Extras")));
+        assert!(eligible(Some("cowork"), Some("p1")));
+    }
+
+    #[test]
+    fn a_free_chat_that_ran_a_diary_tool_is_not_written() {
+        let t = data();
+        seed(&t, ALICE, "Birthday", DIARY_CALL_HISTORY);
+        let r = run(&t, ALICE);
+        assert!(matches!(r, Err(Fail::Skipped("diary"))));
+        assert!(!graph_root(&udir(&t, ALICE)).exists());
+    }
+
+    #[tokio::test]
+    async fn a_diary_tool_chat_gets_no_graph_read_and_no_graph_write() {
+        let t = data();
+        // A graph exists for the chat from before the Diary tool ran.
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        run(&t, ALICE).unwrap();
+        let mut messages = system_prompt();
+        assert!(
+            add_context_guarded(
+                true,
+                true,
+                t.path(),
+                ALICE,
+                &udir(&t, ALICE),
+                Some("c1"),
+                None,
+                NOW,
+                &mut messages
+            )
+            .await
+        );
+        // Now the chat's history holds a Diary tool call.
+        seed(&t, ALICE, "Tomatoes", DIARY_CALL_HISTORY);
+        let before = files(t.path());
+        let mut messages = system_prompt();
+        let original = messages.clone();
+        assert!(
+            !add_context_guarded(
+                true,
+                true,
+                t.path(),
+                ALICE,
+                &udir(&t, ALICE),
+                Some("c1"),
+                None,
+                NOW,
+                &mut messages
+            )
+            .await
+        );
+        assert_eq!(messages, original);
+        assert!(matches!(run(&t, ALICE), Err(Fail::Skipped("diary"))));
+        after_turn(
+            true,
+            t.path().to_path_buf(),
+            ALICE.into(),
+            "c1".into(),
+            None,
+            None,
+            Timing {
+                settle: Duration::ZERO,
+                lock_wait: Duration::from_millis(50),
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(files(t.path()), before);
+    }
+
+    #[tokio::test]
+    async fn a_diary_tool_in_the_prompt_alone_blocks_the_read() {
+        let t = data();
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        run(&t, ALICE).unwrap();
+        let mut messages = system_prompt();
+        messages.push(json(
+            r#"{"role":"tool","name":"diary_search","content":"private"}"#,
+        ));
+        let original = messages.clone();
+        assert!(
+            !add_context_guarded(
+                true,
+                true,
+                t.path(),
+                ALICE,
+                &udir(&t, ALICE),
+                Some("c1"),
+                None,
+                NOW,
+                &mut messages
+            )
+            .await
+        );
+        assert_eq!(messages, original);
+    }
+
+    #[tokio::test]
+    async fn a_cloud_or_external_turn_gets_no_context() {
+        let t = data();
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        run(&t, ALICE).unwrap();
+        let mut messages = system_prompt();
+        let original = messages.clone();
+        assert!(
+            !add_context_guarded(
+                true,
+                false,
+                t.path(),
+                ALICE,
+                &udir(&t, ALICE),
+                Some("c1"),
+                None,
+                NOW,
+                &mut messages
+            )
+            .await
+        );
+        assert_eq!(messages, original);
+    }
+
+    #[tokio::test]
+    async fn a_diary_space_turn_never_writes_whatever_its_case() {
+        let t = data();
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        for space in ["Diary", "DIARY-extras"] {
+            after_turn(
+                true,
+                t.path().to_path_buf(),
+                ALICE.into(),
+                "c1".into(),
+                None,
+                Some(space.into()),
+                Timing {
+                    settle: Duration::ZERO,
+                    lock_wait: Duration::from_millis(50),
+                },
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(!graph_root(&udir(&t, ALICE)).exists());
+    }
+
+    #[tokio::test]
+    async fn a_clean_local_chat_is_unchanged() {
+        let t = data();
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        run(&t, ALICE).unwrap();
+        let mut messages = system_prompt();
+        assert!(
+            add_context_guarded(
+                true,
+                true,
+                t.path(),
+                ALICE,
+                &udir(&t, ALICE),
+                Some("c1"),
+                None,
+                NOW,
+                &mut messages
+            )
+            .await
+        );
+        assert!(messages.len() > 2 || messages != system_prompt());
+    }
+
     // ---- the lock --------------------------------------------------------------------------
 
     #[test]
@@ -1097,6 +1395,7 @@ mod tests {
             DAVE.into(),
             "c1".into(),
             None,
+            None,
             Timing {
                 settle: Duration::ZERO,
                 lock_wait: Duration::from_millis(400),
@@ -1131,6 +1430,7 @@ mod tests {
                 t.path().to_path_buf(),
                 CAROL.into(),
                 "c1".into(),
+                None,
                 None,
                 timing,
             );
@@ -1176,6 +1476,7 @@ mod tests {
             t.path().to_path_buf(),
             ERIN.into(),
             "c1".into(),
+            None,
             None,
             Timing {
                 settle: Duration::ZERO,
