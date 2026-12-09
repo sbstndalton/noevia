@@ -550,13 +550,24 @@ pub struct Prepared {
 pub const STILL_TOO_FULL: &str = "Context is still too full after compaction. Reduce attached sources or start a new chat. No messages were deleted.";
 /// The start of the refusal that names an oversized message (#3491).
 pub const MESSAGE_TOO_LONG: &str = "This message is too long for the loaded model";
+/// The `code` of that refusal's error event (#3603): the client leaves a turn so refused out of the chat's memory.
+pub const MESSAGE_TOO_LONG_CODE: &str = "message_too_long";
+/// chat.cjs `ABANDONED_TURN_NOTE`: the stand-in the history carries for a message that got no reply (chat-prepare
+/// writes it; the fit reads it).
+pub const ABANDONED_TURN_NOTE: &str = "(No reply was kept for the message above: it was stopped or failed before an answer. It is not an open request. Answer only the newest message unless the user asks about it.)";
 
 impl Refused {
-    /// Whether this is the refusal of a turn that is still too full at the end of [`prepare`], either wording.
+    /// Whether this is the refusal of a turn that is still too full at the end of [`prepare`].
     /// core saves the meter before it throws this one, and so does the native executor.
     #[must_use]
     pub fn is_still_too_full(&self) -> bool {
-        self.0.starts_with("Context is still too full") || self.0.starts_with(MESSAGE_TOO_LONG)
+        self.0.starts_with("Context is still too full")
+    }
+
+    /// Whether this refuses a message the model's context can never hold (#3603). Nothing is saved for it.
+    #[must_use]
+    pub fn is_message_too_long(&self) -> bool {
+        self.0.starts_with(MESSAGE_TOO_LONG)
     }
 }
 
@@ -573,35 +584,31 @@ fn grouped(n: u64) -> String {
     out
 }
 
-/// core `stillTooFull` (#3491): the refusal text when the context is still over its threshold at the end of
-/// `prepare`. A fresh chat has nothing older to compact, so one message larger than the model's context was
-/// refused with advice about attached sources the chat did not have. When the newest user message cannot fit by
-/// itself (with the tools), or does not fit with the instructions and is the largest part, the refusal names the
-/// message and the sizes. If the instructions, sources and tools are over the limit on their own too, it says so
-/// as well. Anything else keeps [`STILL_TOO_FULL`].
-fn still_too_full(
-    system: &[JValue],
-    original: &[JValue],
-    tools: &JValue,
-    limit: u64,
-    model: &str,
-    meter: &Meter,
-) -> String {
-    let Some(message) = original.iter().rev().find(|m| role(m) == Some("user")) else {
-        return STILL_TOO_FULL.to_owned();
-    };
-    let by_itself = measure(std::slice::from_ref(message), tools, limit);
+/// core `neverFits` (#3491, #3603): a message the model's context can never hold. A fresh chat has nothing older to
+/// compact, so it is too long when it cannot fit by itself (with the tools), or does not fit with the instructions
+/// and is then the largest part.
+fn never_fits(system: &[JValue], message: &JValue, tools: &JValue, limit: u64) -> bool {
+    if over(&measure(std::slice::from_ref(message), tools, limit)) {
+        return true;
+    }
     let with_system: Vec<JValue> = system
         .iter()
         .chain(std::iter::once(message))
         .cloned()
         .collect();
     let alone = measure(&with_system, tools, limit);
-    let named = over(&by_itself)
-        || (over(&alone) && biggest(&alone.parts).map(|p| p.name) == Some("Messages & summary"));
-    if !named {
-        return STILL_TOO_FULL.to_owned();
-    }
+    over(&alone) && biggest(&alone.parts).map(|p| p.name) == Some("Messages & summary")
+}
+
+/// core `tooLongError`: the refusal that names the message and the sizes. If the instructions, sources and tools
+/// are over the limit on their own too, it says so as well.
+fn too_long(
+    system: &[JValue],
+    message: &JValue,
+    tools: &JValue,
+    limit: u64,
+    model: &str,
+) -> Refused {
     let sources = measure(system, tools, limit);
     let also = if !system.is_empty() && over(&sources) {
         format!(
@@ -611,13 +618,54 @@ fn still_too_full(
     } else {
         String::new()
     };
-    format!(
+    Refused(format!(
         "{MESSAGE_TOO_LONG}: it is about {} tokens, and {} has a {}-token context, of which about {} tokens can hold the conversation (the rest is kept for the reply). Shorten or split the message, or choose a model with more context.{also} No inference call was made.",
         grouped(tokens(message)),
         if model.is_empty() { "the model" } else { model },
         grouped(limit),
-        grouped(u64::try_from(meter.threshold.max(0)).unwrap_or(0)),
-    )
+        grouped(u64::try_from(sources.threshold.max(0)).unwrap_or(0)),
+    ))
+}
+
+/// core `withoutRefusedTurns` (#3603): the conversation without the messages that were refused as too long. Such a
+/// message stays in the person's transcript but is not context: left in, every later turn of the chat failed too. It
+/// is a user message that can never fit AND that no reply answered (the next entry is another user message, or
+/// [`ABANDONED_TURN_NOTE`], which goes with it). A compact-only request (`force`) has no new message, so there the
+/// last entry counts as unanswered as well.
+#[must_use]
+pub fn without_refused_turns(
+    messages: &[JValue],
+    tools: &JValue,
+    limit: u64,
+    force: bool,
+) -> Vec<JValue> {
+    let system: Vec<JValue> = messages
+        .iter()
+        .filter(|m| role(m) == Some("system"))
+        .cloned()
+        .collect();
+    let mut kept = Vec::new();
+    let mut rest = messages
+        .iter()
+        .filter(|m| role(m) != Some("system"))
+        .peekable();
+    while let Some(message) = rest.next() {
+        let noted = rest.peek().is_some_and(|n| {
+            role(n) == Some("assistant") && n.get("content").as_str() == Some(ABANDONED_TURN_NOTE)
+        });
+        let unanswered = rest
+            .peek()
+            .map_or(force, |n| noted || role(n) == Some("user"));
+        if role(message) == Some("user") && unanswered && never_fits(&system, message, tools, limit)
+        {
+            if noted {
+                rest.next();
+            }
+            continue;
+        }
+        kept.push(message.clone());
+    }
+    kept
 }
 
 /// core `prepareUnlocked`, without its file: fits a turn's messages, compacting older exchanges into the
@@ -645,11 +693,12 @@ where
         .filter(|m| role(m) == Some("system"))
         .cloned()
         .collect();
-    let original: Vec<JValue> = messages
-        .iter()
-        .filter(|m| role(m) != Some("system"))
-        .cloned()
-        .collect();
+    let original = without_refused_turns(messages, tools, limit, force);
+    // #3603: the new message is checked first, so its refusal makes no summary or answer call and saves nothing.
+    let newest = original.iter().rev().find(|m| role(m) == Some("user"));
+    if let Some(message) = newest.filter(|m| !force && never_fits(&system, m, tools, limit)) {
+        return Err(too_long(&system, message, tools, limit, model));
+    }
     let (applied, covered) = apply_summary(&original, &state);
     let mut wire: Vec<JValue> = system.iter().chain(&applied).cloned().collect();
     if covered == 0 {
@@ -775,9 +824,7 @@ where
         }
     }
     if over(&meter) {
-        return Err(Refused::new(still_too_full(
-            &system, &original, tools, limit, model, &meter,
-        )));
+        return Err(Refused::new(STILL_TOO_FULL));
     }
     Ok(Prepared {
         messages: wire,

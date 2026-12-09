@@ -4130,3 +4130,84 @@ async fn a_chat_deleted_after_its_client_left_is_not_written_again() {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(kept(), Vec::<String>::new());
 }
+
+/// The events of a chat answer.
+fn events(sse: &str) -> Vec<serde_json::Value> {
+    sse.lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// #3603 (live PB54): a message too long for the model, sent as the web sends it (a turn the front keeps), got the
+/// refusal and then an empty saved reply, which the page read back over it: "The reply ended without any answer
+/// text", the memory meter at 100% and a chat that stayed stuck. Synthetic text only.
+#[tokio::test]
+async fn a_kept_turn_refused_as_too_long_keeps_the_refusal_and_leaves_the_chat_usable() {
+    const TOO_LONG: &str = "This message is too long for the loaded model";
+    let f = spawn_front(true, true, true, &[]).await;
+    let huge = "QA public-domain filler sentence. ".repeat(4000);
+    // The web saves the message before it sends it.
+    let history = f.user_dir.join("history-qa-3603.json");
+    let saved = serde_json::json!({ "history": [{ "role": "user", "content": huge }] });
+    std::fs::write(&history, saved.to_string()).unwrap();
+
+    let kept = [("x-noevia-detach", "1")];
+    let body =
+        serde_json::json!({ "chatId": "qa-3603", "message": huge, "history": [] }).to_string();
+    let (st, sse) = post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &body).await;
+    assert_eq!(st, 200, "{sse}");
+    let error = events(&sse)
+        .into_iter()
+        .find(|e| e["type"] == "error")
+        .unwrap_or_else(|| panic!("no refusal: {sse}"));
+    assert!(
+        error["text"].as_str().unwrap().starts_with(TOO_LONG),
+        "{error}"
+    );
+    assert!(f.engine.chat_requests.lock().unwrap().is_empty());
+
+    // The reply is saved as the turn ends.
+    let mut entries = Vec::new();
+    for _ in 0..100 {
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&history).unwrap()).unwrap();
+        entries = file["history"].as_array().unwrap().clone();
+        if entries.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(entries.len(), 2, "the refusal is the saved reply");
+    let reply = &entries[1];
+    assert_eq!(reply["error"], true, "{reply}");
+    assert!(
+        reply["failure"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with(TOO_LONG),
+        "{reply}"
+    );
+    assert_eq!(reply["content"], "", "{reply}");
+    assert_eq!(error["code"], "message_too_long", "{error}");
+    for file in std::fs::read_dir(&f.user_dir).unwrap().flatten() {
+        if file.file_name().to_string_lossy().starts_with("context-") {
+            let state = std::fs::read_to_string(file.path()).unwrap();
+            assert!(!state.contains("\"meter\""), "a meter was saved: {state}");
+        }
+    }
+
+    // The next message of the same chat is answered, without the refused one.
+    let body = serde_json::json!({
+        "chatId": "qa-3603",
+        "message": "QA synthetic: hi",
+        "history": [{ "role": "user", "content": huge }]
+    })
+    .to_string();
+    let (st, sse) = post_chat_with(f.addr, Some(&f.jar), Some(&f.csrf), &kept, &body).await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(!events(&sse).iter().any(|e| e["type"] == "error"), "{sse}");
+    let asked = f.engine.chat_requests.lock().unwrap();
+    assert!(!asked.is_empty(), "{sse}");
+    assert!(!format!("{:?}", *asked).contains("filler sentence"));
+}

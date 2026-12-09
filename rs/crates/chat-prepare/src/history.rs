@@ -15,7 +15,7 @@ pub const APPLIED_ARG_MAX: usize = 300;
 /// The cut chat-sources.cjs `sanitizeFailure` makes (a non-empty trimmed failure stays non-empty).
 pub const STORED_FAILURE_MAX: usize = 1000;
 pub const FAILED_REPLY_TOOLS_NOTE: &str = "(The reply to the message above ended before its answer. These tool results came back for it and can be used.)";
-pub const ABANDONED_TURN_NOTE: &str = "(No reply was kept for the message above: it was stopped or failed before an answer. It is not an open request. Answer only the newest message unless the user asks about it.)";
+pub use context_fit::ABANDONED_TURN_NOTE;
 const DO_NOT_REPEAT: &str = "Do not run it again for the same change; if the user asks for it again, say it is already done unless they clearly want a second, separate change.";
 
 /// One entry of the mapped history, as chat.cjs's map makes it: `{ role, content }`, plus the
