@@ -16,7 +16,7 @@ const MAX_SEQUENCE: u64 = 9_007_199_254_740_991;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Facts {
-    env: [Option<bool>; 24],
+    env: [Option<bool>; 25],
     restart: [bool; 2],
     browser: Browser,
     code: bool,
@@ -327,7 +327,7 @@ mod tests {
         ))?;
         drop(db);
         let writer = Writer::open(dir.path(), RustAuth::owned())?;
-        let controller = Controller::new(Arc::new(FeatureRuntime::new()?), [None; 24]);
+        let controller = Controller::new(Arc::new(FeatureRuntime::new()?), [None; 25]);
         Ok((dir, writer, controller))
     }
     fn control(id: Uuid) -> Control {
@@ -352,7 +352,7 @@ mod tests {
             json!({"op":"register","request":id.to_string(),"start":START,
             "incarnation":controller.runtime().incarnation(),"boot":Uuid::new_v4().to_string(),
             "session":Uuid::new_v4().to_string(),"sequence":0,
-            "facts":{"env":[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],"restart":[false,true],"browser":"playwright","code":false,"trustProxy":true},"snapshot":snapshot(writer)?}),
+            "facts":{"env":vec![Option::<bool>::None;server_features::Feature::ALL.len()],"restart":[false,true],"browser":"playwright","code":false,"trustProxy":true},"snapshot":snapshot(writer)?}),
         )
     }
     #[test]

@@ -6,6 +6,7 @@
 //! - [`engine`]: the engine from the environment Node reads, and one shared answer's reads.
 //! - [`compose`]: the reply bytes Node sends for those reads.
 //! - [`shared`]: the shared answer (concurrent polls share one read; kept 2 s after it lands).
+//! - [`activity`]: what each model is doing right now (Engine Live; not part of `/api/stats`).
 //!
 //! Where the port and Node differ (all documented at the item):
 //!
@@ -19,6 +20,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod activity;
 pub mod compose;
 pub mod engine;
 pub mod js;

@@ -422,7 +422,7 @@ mod tests {
             })
         })?;
         let facts = BootFacts {
-            env: [None; 24],
+            env: [None; 25],
             restart: [false, false],
             browser: BrowserFact::Available,
             code: false,

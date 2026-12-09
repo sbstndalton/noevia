@@ -26,10 +26,11 @@ pub enum Feature {
     ChatgptOAuth,
     NativeClientAuth,
     SteerQueue,
+    EngineView,
 }
 
 impl Feature {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::StepSupervision,
         Self::SystemOneRouting,
         Self::ToolGate,
@@ -54,6 +55,7 @@ impl Feature {
         Self::ChatgptOAuth,
         Self::NativeClientAuth,
         Self::SteerQueue,
+        Self::EngineView,
     ];
 
     pub fn from_name(name: &str) -> Option<Self> {
@@ -82,6 +84,7 @@ impl Feature {
             "chatgptOAuth" => Some(Self::ChatgptOAuth),
             "nativeClientAuth" => Some(Self::NativeClientAuth),
             "steerQueue" => Some(Self::SteerQueue),
+            "engineView" => Some(Self::EngineView),
             _ => None,
         }
     }
@@ -382,6 +385,18 @@ pub const fn spec(feature: Feature) -> Spec {
             legacy: None,
             label: "Steer and queue",
             description: "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            availability: AvailabilityKind::Static,
+        },
+        Feature::EngineView => Spec {
+            name: "engineView",
+            env: "NOEVIA_FEATURE_ENGINE_VIEW",
+            setting: "feature:engineView",
+            default: false,
+            experimental: false,
+            restart: false,
+            legacy: None,
+            label: "Engine Live",
+            description: "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
             availability: AvailabilityKind::Static,
         },
     }

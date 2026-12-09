@@ -338,6 +338,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_STEER_QUEUE",
             "pendingRestart": false
+          },
+          {
+            "id": "engineView",
+            "name": "engineView",
+            "label": "Engine Live",
+            "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+            "pendingRestart": false
           }
         ]
       }

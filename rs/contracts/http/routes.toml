@@ -66,6 +66,13 @@ owner = "rust"
 path = "/api/admin/quota-hub"
 owner = "rust"
 
+# Engine Live: the engine machine's device readings and model activity (bins/noevia-server
+# engine_devices_routes.rs): signed-in accounts, 404 while the engineView switch is off. Node never
+# had it.
+[[route]]
+path = "/api/engine/devices"
+owner = "rust"
+
 [[route]]
 path = "/api/admin/features"
 owner = "rust"

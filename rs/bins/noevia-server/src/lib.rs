@@ -75,6 +75,7 @@ pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
 pub mod engine_architectures;
+pub mod engine_devices_routes;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
@@ -865,6 +866,8 @@ pub struct App {
     pub routing_default: Arc<tokio::sync::Semaphore>,
     /// GET /api/stats and its shared answer under NOEVIA_RUST_AUTH (M6, #1650; permanent since #1071).
     pub stats: Option<Arc<stats_routes::StatsLayer>>,
+    /// GET /api/engine/devices: its shared one-second answer (Engine Live).
+    pub engine_live: engine_devices_routes::Live,
     /// GET /api/export/conversations runs one export at a time (#1315; export_routes.rs).
     pub export: Arc<tokio::sync::Semaphore>,
     pub routing_files:
@@ -1057,6 +1060,7 @@ impl App {
             routing_mode: Arc::new(tokio::sync::Semaphore::new(4)),
             routing_default: Arc::new(tokio::sync::Semaphore::new(4)),
             export: Arc::new(tokio::sync::Semaphore::new(1)),
+            engine_live: engine_devices_routes::Live::default(),
             stats: config.rust_stats.as_ref().map(|engine| {
                 Arc::new(stats_routes::StatsLayer::new(Arc::clone(engine)).with_host(
                     config.model_manager_scan.clone(),
@@ -1186,6 +1190,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::RoutingDefault
                     | routes::Native::Stats
                     | routes::Native::QuotaHub
+                    | routes::Native::EngineDevices
                     | routes::Native::Export
                     | routes::Native::ChatgptStatus
                     | routes::Native::Diary
@@ -1328,6 +1333,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::RoutingDefault
             | routes::Native::Stats
             | routes::Native::QuotaHub
+            | routes::Native::EngineDevices
             | routes::Native::Export
             | routes::Native::ChatgptStatus
             | routes::Native::Diary
@@ -1522,6 +1528,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             quota_hub_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::EngineDevices) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            engine_devices_routes::serve(&app, req, p).await
         }
         Some(routes::Native::Stats) => {
             let Some(p) = whatwg else {
