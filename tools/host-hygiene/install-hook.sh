@@ -31,9 +31,16 @@ install_one() {
     first=$(head -n 1 "$file")
     case "$first" in
       '#!'*)
-        case "$first" in
-          *sh|*sh\ *|*bash*|*dash*|*zsh*|*"env sh"*) ;;
-          *) echo "host-hygiene: existing $name hook is not a shell script; wire $hooks/host-hygiene/scan.py into it by hand" >&2; rm -f "$tmp"; exit 1 ;;
+        # allow only POSIX-style shells; anything else (fish, python, ...) is wired in by hand
+        interp=$(printf '%s' "$first" | sed 's/^#![[:space:]]*//' | awk '{print $1}')
+        interp=${interp##*/}
+        if [ "$interp" = env ]; then
+          interp=$(printf '%s' "$first" | sed 's/^#![[:space:]]*//' | awk '{print $2}')
+          interp=${interp##*/}
+        fi
+        case "$interp" in
+          sh|bash|dash|zsh|ksh) ;;
+          *) echo "host-hygiene: existing $name hook is not a POSIX shell script; wire $hooks/host-hygiene/scan.py into it by hand" >&2; rm -f "$tmp"; exit 1 ;;
         esac
         shebang=$first
         ;;

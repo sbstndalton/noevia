@@ -25,6 +25,10 @@ lines are scanned in chunks; a file that cannot be inspected is an error, never 
 Single-number address forms (a whole address written as one decimal, hex or octal integer) are out
 of scope.
 
+New file names are checked (added, copied or renamed files, empty ones included), not every edit
+to an old path. Known false positives are release strings such as `v1.2.3.4` with a private first
+octet and code that looks like a host (`config` plus a `.local` suffix); use a marker with a reason.
+
 Findings and locations are **masked** (`file:line: rule: ***.lan`, and a file name that contains a
 match is masked too), because CI logs of a public repository are public. `--reveal` shows full
 matches but only locally, never for a denylist match, and is refused when `CI` or
@@ -56,15 +60,22 @@ The `denylist` rule can never be allow-listed.
 ## CI (pull requests and pushes)
 
 The workflow triggers on `pull_request` and `push` only, never `pull_request_target`. For a pull
-request the scanner (and its exception policy handling) is taken from the **base** revision, so
-the change under review cannot swap out the code that receives the denylist; the change itself is
-only read as data. The first pull request that introduces the scanner has no base copy: it runs
-its own copy with generic rules only and says so in a warning. The secret is written to a mode-600
-temp file, every name in it is masked in log output, nothing is echoed, and the file is removed
-at the end. **No secret means the check fails** with a clear message. That includes pull requests
-from forks, which cannot read secrets: a maintainer pushes the branch to this repository (after
-reviewing it) so the check can run with the secret. Unit tests run in a separate job that never
-sees the secret.
+request the scanner is read out of the git object database at the **base** commit (not from a
+directory of the work tree), so the change under review cannot swap out the code that receives
+the denylist; the change itself is only read as data. The first pull request that introduces the
+scanner has no base copy: it runs its own copy with generic rules only and says so in a warning.
+The secret is written to a mode-600 temp file, every name in it is masked in log output, nothing
+is echoed, and the file is removed at the end. **No secret means the check fails** with a clear
+message. That includes pull requests from forks, which cannot read secrets: a maintainer pushes
+the reviewed branch to this repository so the check can run with the secret. A push to main whose
+previous tip cannot be verified (force push) also fails instead of passing. Unit tests run in a
+separate job that never sees the secret.
+
+Accepted property: anyone with write access to this repository can already read repository
+secrets through a workflow on their own branch (that is how GitHub secrets work). The guard
+protects the denylist from outsiders and forks and keeps the scanner from being swapped inside
+a pull request; it is not a defence against a malicious collaborator with write access. To add
+a human gate, put the secret in a protected environment with required reviewers.
 
 ## Allowing a documented fixture
 
@@ -77,8 +88,8 @@ Prefer an inline comment marker on the same line, with a rule id and a reason (b
 another. For files that cannot carry comments (json, lock files) add
 `path-glob rule-id reason` to `tools/host-hygiene/allowlist.txt`; the glob must start with a
 directory prefix (`fixtures/*.json`, not `*.json`), and a line without a reason makes the scanner
-exit with an error. The policy is read from the snapshot being scanned (the index for the
-pre-commit hook), and every marker and allowlist line is visible in the diff, so a reviewer
+exit with an error. The policy is read per scanned commit (the index for the pre-commit hook), so a
+waiver added in a later commit does not excuse an earlier one, and every marker and allowlist line is visible in the diff, so a reviewer
 decides each exception.
 
 ## Modes

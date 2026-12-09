@@ -73,9 +73,17 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(rules("a " + "::ffff:" + ":".join(["0a00", "0001"])), ["private-ipv4"])
         self.assertEqual(rules("a " + "::ffff:" + ip(8, 8, 8, 8)), [])
 
+    def test_dotted_octal_widths(self):
+        self.assertEqual(rules("a " + ip("0012", 0, 0, 1)), ["private-ipv4"])
+        self.assertEqual(rules("a " + ip("0300", "0250", 0, 1)), ["private-ipv4"])
+
+    def test_dot_account_name(self):
+        self.assertEqual(rules("cd /home/" + ".fixture" + "/workspace"), ["home-path"])
+        self.assertEqual(rules("cd /home/.."), [])
+
     def test_zero_padded_and_octal_forms(self):
         self.assertEqual(rules("a " + ip("010", 0, 0, 1)), ["private-ipv4"])
-        self.assertEqual(rules("a " + ip("0192", "0168", 0, 1)), [])
+        self.assertEqual(rules("a " + ip("0192", "0168", 0, 1)), ["private-ipv4"])  # decimal reading, conservative
         self.assertEqual(rules("a " + ip(10, 0, 0, 999)), [])
 
     def test_public_loopback_and_documentation_ranges_pass(self):
@@ -139,7 +147,7 @@ class RuleTests(unittest.TestCase):
 
     def test_masking_never_shows_full_match(self):
         self.assertNotIn("168", scan.mask("private-ipv4", ip(192, 168, 1, 5)))
-        self.assertEqual(scan.mask("denylist", "testhost-alpha"), "t***a")
+        self.assertEqual(scan.mask("denylist", "testhost-alpha"), "***")
         self.assertEqual(scan.mask("local-hostname", dns("box-1", "lan")), "***.lan")
         self.assertEqual(scan.mask("home-path", "alice"), "/***/")
 
@@ -179,6 +187,9 @@ class MarkerTests(unittest.TestCase):
     def test_marker_text_in_a_string_is_not_a_waiver(self):
         a = ip(10, 0, 0, 1)
         self.assertEqual(rules('x = "%s @@ allow private-ipv4 -- sneaky"' % a), ["private-ipv4"])
+        self.assertEqual(rules('x = "%s # @@ allow private-ipv4 -- sneaky"' % a), ["private-ipv4"])
+        self.assertEqual(rules("x = '%s' # @@ allow private-ipv4 -- real comment" % a), [])
+        self.assertEqual(rules('x = "it\'s" + "%s"  # @@ allow private-ipv4 -- real comment' % a), [])
 
     def test_allow_next_line_and_context_line(self):
         s = scanner()
@@ -221,9 +232,9 @@ class DiffParserTests(unittest.TestCase):
 
     def test_path_with_space_quote_and_tab(self):
         diff = ('diff --git a/a b.txt b/a b.txt\n--- a/a b.txt\t\n+++ b/a b.txt\t\n@@ -0,0 +1 @@\n+x\n')
-        self.assertIn(("path", "a b.txt"), self.events(diff))
+        self.assertEqual([e[1] for e in self.events(diff) if e[0] == "line"], ["a b.txt"])
         diff = 'diff --git "a/q\\"x" "b/q\\"x"\n--- "a/q\\"x"\n+++ "b/q\\"x"\n@@ -0,0 +1 @@\n+x\n'
-        self.assertIn(("path", 'q"x'), self.events(diff))
+        self.assertEqual([e[1] for e in self.events(diff) if e[0] == "line"], ['q"x'])
 
     def test_commit_after_headerless_diff_block_is_seen(self):
         diff = "commit:a\ndiff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\ncommit:b\n"
@@ -403,7 +414,7 @@ class GitTests(unittest.TestCase):
         base = self.git("rev-parse", "main").strip()
         rc, out, _ = self.run_scan("--push", stdin="refs/heads/topic %s refs/heads/topic %s\n" % (head, base))
         self.assertEqual(rc, 1)
-        self.assertIn("denylist: t***a", out)
+        self.assertIn("denylist: ***", out)
         self.assertNotIn("testhost-alpha", out)
 
     def test_push_new_branch_delete_and_bad_input(self):
@@ -527,6 +538,79 @@ class GitTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertNotIn("testhost-alpha", out + err)
 
+    def test_empty_file_with_private_path_name_is_caught(self):
+        self.write("docs/testhost-alpha.md", "")
+        self.git("add", "-A")
+        rc, out, _ = self.run_scan("--staged")
+        self.assertEqual(rc, 1)
+        self.assertIn("path: denylist", out)
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit("add empty file")
+        rc, out, _ = self.run_scan("--diff", "main..topic")
+        self.assertEqual(rc, 1)
+        self.assertIn("denylist", out)
+
+    def test_content_edit_of_an_existing_odd_path_is_not_a_path_finding(self):
+        self.write("docs/" + dns("fixture", "lan") + ".txt", "one\n")
+        self.commit("old")
+        self.write("docs/" + dns("fixture", "lan") + ".txt", "two\n")
+        self.git("add", "-A")
+        rc, out, _ = self.run_scan("--staged")
+        self.assertEqual((rc, out), (0, ""))
+
+    def test_policy_is_taken_per_commit(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("fixtures/demo.json", '{"a": "%s"}\n' % ip(10, 0, 0, 1))
+        self.commit("add fixture without a waiver")
+        self.write("tools/host-hygiene/allowlist.txt", "fixtures/*.json private-ipv4 recorded sample\n")
+        self.commit("add waiver later")
+        rc, out, _ = self.run_scan("--diff", "main..topic")
+        self.assertEqual(rc, 1)
+        self.assertIn("fixtures/demo.json:1", out)
+
+    def test_nested_tag_message_is_scanned(self):
+        self.git("tag", "-a", "inner", "-m", "for " + dns("box", "lan"))
+        inner = self.git("rev-parse", "inner").strip()
+        mktag = "object %s\ntype tag\ntag outer\ntagger t <t@example.com> 0 +0000\n\nclean\n" % inner
+        outer = subprocess.run(["git", "-C", self.repo, "mktag"], input=mktag, env=self.env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True).stdout.strip()
+        rc, out, _ = self.run_scan("--push", stdin="refs/tags/outer %s refs/tags/outer %s\n" % (outer, ZERO))
+        self.assertEqual(rc, 1)
+        self.assertIn("tag message", out)
+
+    def test_tree_reads_the_index_blob_when_the_file_is_missing_from_the_work_tree(self):
+        self.write("fixtures/a.txt", "x " + ip(10, 0, 0, 1) + "\n")
+        self.commit("add")
+        os.remove(os.path.join(self.repo, "fixtures/a.txt"))
+        rc, out, _ = self.run_scan("--tree")
+        self.assertEqual(rc, 1)
+        self.assertIn("fixtures/a.txt:1", out)
+
+    def test_control_characters_in_paths_are_escaped(self):
+        s = scanner()
+        rep_ = scan.Report(False, s)
+        rep_.add("a\nb.txt:1", "private-ipv4", ip(10, 0, 0, 1))
+        self.assertNotIn("\n", rep_.items[0][0])
+        self.assertIn("\\x0a", rep_.items[0][0])
+
+    def test_denylist_entries_are_validated(self):
+        for body in ("two words\n", "qx\n"):
+            d = os.path.join(self.tmp.name, "bad.txt")
+            with open(d, "w") as fh:
+                fh.write(body)
+            self.assertEqual(self.run_scan("--tree", "--denylist-file", d, deny=False)[0], 2, body)
+
+    def test_bounded_run_kills_the_whole_process_group(self):
+        import time
+        fake = os.path.join(self.tmp.name, "fakegit")
+        with open(fake, "w") as fh:
+            fh.write("#!/bin/sh\nsleep 5 &\necho hi\nsleep 5\n")
+        os.chmod(fake, 0o755)
+        t0 = time.time()
+        with self.assertRaises(SystemExit):
+            scan.run_bounded([fake], 0.3)
+        self.assertLess(time.time() - t0, 3)
+
     # ---- hook installer -----------------------------------------------------
     def install(self):
         os.makedirs(os.path.join(self.repo, "tools/host-hygiene"), exist_ok=True)
@@ -569,6 +653,26 @@ class GitTests(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("scanner missing", r.stderr)
+
+    def test_hook_installer_rejects_non_posix_interpreters_and_keeps_shebangless_hooks(self):
+        hook = os.path.join(self.repo, ".git/hooks/pre-commit")
+        with open(hook, "w") as fh:
+            fh.write("#!/usr/bin/env fish\necho hi\n")
+        os.makedirs(os.path.join(self.repo, "tools/host-hygiene"), exist_ok=True)
+        for name in ("scan.py", "install-hook.sh"):
+            with open(os.path.join(HERE, name)) as src, \
+                    open(os.path.join(self.repo, "tools/host-hygiene", name), "w") as dst:
+                dst.write(src.read())
+        r = subprocess.run(["sh", os.path.join(self.repo, "tools/host-hygiene/install-hook.sh")],
+                           env=self.env, cwd=self.repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        with open(hook) as fh:
+            self.assertEqual(fh.read(), "#!/usr/bin/env fish\necho hi\n")
+        os.remove(hook)
+        with open(hook, "w") as fh:
+            fh.write("echo no-shebang-hook-ran\n")
+        self.install()
+        self.assertIn("no-shebang-hook-ran", self.read_hook("pre-commit"))
 
     def test_pre_push_hook_replays_stdin_to_the_rest_of_the_hook(self):
         hook = os.path.join(self.repo, ".git/hooks/pre-push")

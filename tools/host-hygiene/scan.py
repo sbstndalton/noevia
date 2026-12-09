@@ -53,7 +53,7 @@ HISTORY_SKIP_GLOBS = (
     "*.safetensors", "*.mp3", "*.mp4", "*.wav", "*.parquet", "*.sqlite",
 )
 
-IPV4 = re.compile(r"(?<![0-9])(?<![0-9]\.)(\d{1,3}(?:\.\d{1,3}){3})(?![0-9])(?!\.[0-9])")
+IPV4 = re.compile(r"(?<![0-9])(?<![0-9]\.)(\d{1,4}(?:\.\d{1,4}){3})(?![0-9])(?!\.[0-9])")
 IPV6 = re.compile(
     r"(?<![\w:.])((?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:\.\d{1,3}){0,3})(?![\w:])"
 )
@@ -62,7 +62,7 @@ HOST = re.compile(
     r"(?:local|lan|home|internal|home\.arpa|ts\.net))(?![\w-])(?!\.\w)",
     re.I,
 )
-_USER = r"([A-Za-z0-9_][^/\\\s\"'`<>${}:;,)\]*]*)"
+_USER = r"([A-Za-z0-9_.][^/\\\s\"'`<>${}:;,)\]*]*)"
 _END = r"(?=[/\\\s\"'`,;:)\]}]|$)"
 HOMEP = re.compile(
     r"(?<![\w.-])/home/" + _USER + _END
@@ -75,8 +75,25 @@ PLACEHOLDER_USERS = {
     "runner", "ubuntu", "root", "example", "www-data", "shared",
 }
 
+def outside_string(text, pos):
+    """True if position pos is not inside a quoted string (single-line lexer)."""
+    quote = None
+    i = 0
+    while i < pos:
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'`":
+            quote = ch
+        i += 1
+    return quote is None
+
+
 MARKER = re.compile(
-    r"(?:^|[\s(])(?:#|//|/\*|<!--|--|;|%|\{#)\s*host-hygiene:\s*(allow-next-line|allow)\b(.*)$"
+    r"(?:^|[\s(])(?P<lead>#|//|/\*|<!--|--|;|%|\{#)\s*host-hygiene:\s*(allow-next-line|allow)\b(.*)$"
 )
 MARKER_BODY = re.compile(
     r"^\s+([a-z][a-z0-9-]*(?:\s*,\s*[a-z][a-z0-9-]*)*)\s+--\s+(\S.{2,}?)"
@@ -99,7 +116,7 @@ def die(msg):
 
 def mask(rule, tok):
     if rule == "denylist":
-        return "%s***%s" % (tok[0], tok[-1]) if len(tok) > 1 else "***"
+        return "***"
     if rule in ("private-ipv4", "cgnat-tailnet"):
         return tok.split(".")[0] + ".***"
     if rule == "link-local-ula":
@@ -194,6 +211,9 @@ def load_denylist(explicit, require):
             die("a private denylist is required but not available (set the HOST_DENYLIST secret)")
         sys.stderr.write("host-hygiene: WARNING no private denylist found; generic rules only\n")
         return None
+    for n in names:
+        if len(n) < 3 or re.search(r"\s", n):
+            die("the private denylist has an entry that is too short or contains whitespace")
     names.sort(key=len, reverse=True)
     return re.compile(
         r"(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_])" % "|".join(re.escape(n) for n in names),
@@ -221,21 +241,44 @@ def parse_allowlist(text):
     return entries
 
 
+def _kill_group(proc):
+    try:
+        os.killpg(proc.pid, 9)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def run_bounded(cmd, timeout):
+    """Run cmd with a hard deadline over the whole process group; return (rc, stdout bytes)."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            pass
+        die("git timed out")
+    return proc.returncode, out
+
+
 class Git:
     def __init__(self, root):
         self.root = root
 
+    def _cmd(self, args):
+        return ["git", "-C", self.root, "-c", "core.quotePath=false", *args]
+
     def run(self, *args, timeout=GIT_TIMEOUT, check=True):
-        try:
-            r = subprocess.run(
-                ["git", "-C", self.root, "-c", "core.quotePath=false", *args],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
-            die("git timed out")
-        if check and r.returncode != 0:
+        rc, out = run_bounded(self._cmd(args), timeout)
+        if check and rc != 0:
             die("git command failed")
-        return r
+        return type("R", (), {"returncode": rc, "stdout": out})()
 
     def text(self, *args, **kw):
         return self.run(*args, **kw).stdout.decode("utf-8", errors="replace")
@@ -245,15 +288,13 @@ class Git:
         return r.stdout.decode("utf-8", errors="replace") if r.returncode == 0 else None
 
     def stream(self, args, timeout=GIT_TIMEOUT):
-        proc = subprocess.Popen(
-            ["git", "-C", self.root, "-c", "core.quotePath=false", *args],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        )
+        proc = subprocess.Popen(self._cmd(args), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
         state = {"timed_out": False}
 
         def _kill():
             state["timed_out"] = True
-            proc.kill()
+            _kill_group(proc)
 
         timer = threading.Timer(timeout, _kill)
         timer.start()
@@ -264,7 +305,7 @@ class Git:
         finally:
             timer.cancel()
             if proc.poll() is None:
-                proc.kill()
+                _kill_group(proc)
         if state["timed_out"]:
             die("git timed out")
         if proc.returncode != 0:
@@ -302,7 +343,7 @@ class Scanner:
             out.append(("local-hostname", tok))
         for m in HOMEP.finditer(line):
             user = next(g for g in m.groups() if g is not None)
-            if user.lower() in PLACEHOLDER_USERS or user.startswith(("<", "$", "{", "%")):
+            if user in (".", "..") or user.lower() in PLACEHOLDER_USERS or user.startswith(("<", "$", "{", "%")):
                 continue
             out.append(("home-path", user))
         if self.deny is not None:
@@ -327,8 +368,10 @@ class Scanner:
         next_marker = None
         bad = False
         m = MARKER.search(text)
+        if m and not outside_string(text, m.start("lead")):
+            m = None
         if m:
-            body = MARKER_BODY.match(m.group(2))
+            body = MARKER_BODY.match(m.group(3))
             rules = []
             if body:
                 rules = [r.strip() for r in body.group(1).split(",")]
@@ -336,7 +379,7 @@ class Scanner:
             else:
                 bad = True
             if not bad:
-                if m.group(1) == "allow":
+                if m.group(2) == "allow":
                     allowed |= set(rules)
                 else:
                     next_marker = set(rules)
@@ -361,15 +404,12 @@ class Scanner:
 
 def repo_root(start):
     try:
-        r = subprocess.run(
-            ["git", "-C", start, "rev-parse", "--show-toplevel"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-        )
+        rc, out = run_bounded(["git", "-C", start, "rev-parse", "--show-toplevel"], 30)
     except OSError:
         die("git is not available")
-    if r.returncode != 0:
+    if rc != 0:
         die("not inside a git repository")
-    return r.stdout.strip()
+    return out.decode("utf-8", errors="replace").strip()
 
 
 _UNQ = re.compile(r'\\(?:([0-7]{3})|(.))')
@@ -405,7 +445,6 @@ def iter_diff(stream):
     """Yield events from a unified/combined diff stream (git diff or git log -p).
 
     ("commit", sha)                   commit header from --format=commit:%h
-    ("path", path)                    a new or changed path
     ("line", path, lineno, text, is_added)   result-side line (context or added)
     A combined (merge) diff counts a line as added only if it is new relative to ALL parents.
     """
@@ -424,13 +463,9 @@ def iter_diff(stream):
             in_header = True
             continue
         if in_header:
-            if line.startswith("rename to "):
-                yield ("path", unquote_path(line[10:]))  # rename targets carry no b/ prefix
-            elif line.startswith("+++ "):
+            if line.startswith("+++ "):
                 p = line[4:]
                 path = None if p.strip() == "/dev/null" else strip_prefix(unquote_path(p))
-                if path is not None:
-                    yield ("path", path)
             elif line.startswith("@@"):
                 in_header = False
             else:
@@ -449,6 +484,10 @@ def iter_diff(stream):
         lineno += 1
 
 
+def printable(text):
+    return "".join(c if (c.isprintable() and c not in "\r\n") else "\\x%02x" % (ord(c) & 0xff) for c in text)
+
+
 class Report:
     def __init__(self, reveal, scanner):
         self.reveal = reveal
@@ -463,7 +502,7 @@ class Report:
             deny = self.scanner.deny
             if deny is None or not deny.search(tok):
                 shown = tok
-        self.items.append((self.scanner.redact(where), rule, shown, commit))
+        self.items.append((printable(self.scanner.redact(where)), rule, shown, commit))
 
     def total(self):
         return sum(self.counts.values())
@@ -477,29 +516,16 @@ class Report:
             sys.stderr.write("host-hygiene: %d finding(s): %s\n" % (self.total(), summary))
 
 
-def consume(scanner, events, report, skip_globs=(), first_seen=None):
+def consume(scanner, events, report, skip_globs=(), first_seen=None, policy_for=None):
     commit = None
     marks = {}
-    seen_paths = set()
     for ev in events:
         kind = ev[0]
         if kind == "commit":
             commit = ev[1]
-            seen_paths = set()
             marks = {}
-            continue
-        if kind == "path":
-            path = ev[1]
-            if (commit, path) in seen_paths:
-                continue
-            seen_paths.add((commit, path))
-            for rule, tok in scanner.hits(path):
-                if scanner.file_allowed(path, rule):
-                    continue
-                if first_seen is not None:
-                    first_seen[(rule, path, 0, tok)] = commit
-                else:
-                    report.add("%s:path" % path, rule, tok, commit)
+            if policy_for is not None:
+                scanner.allow = policy_for(commit)
             continue
         _, path, lineno, text, added = ev
         if skip_globs and any(fnmatch.fnmatch(os.path.basename(path), g) for g in skip_globs):
@@ -513,6 +539,38 @@ def consume(scanner, events, report, skip_globs=(), first_seen=None):
                 first_seen[(rule, path, lineno, tok)] = commit
             else:
                 report.add("%s:%d" % (path, lineno), rule, tok, commit)
+
+
+def scan_new_paths(git, scanner, report, args, first_seen=None, staged=False):
+    """New, copied or renamed path names, from NUL-delimited metadata (empty files included)."""
+    if staged:
+        out = git.run("diff", "--cached", "--name-only", "-z", "--diff-filter=ACR").stdout
+        tokens = [(None, t) for t in out.decode("utf-8", errors="replace").split("\0") if t]
+    else:
+        out = git.run("log", "--no-merges", "-z", "--name-only", "--diff-filter=ACR",
+                      "--format=%x01%h", *args).stdout.decode("utf-8", errors="replace")
+        tokens = []
+        commit = None
+        for t in out.split("\0"):
+            t = t.strip("\n")
+            if not t:
+                continue
+            if t.startswith("\x01"):
+                commit = t[1:]
+                rest = t[1:].split("\n", 1)
+                commit = rest[0]
+                if len(rest) > 1 and rest[1]:
+                    tokens.append((commit, rest[1]))
+                continue
+            tokens.append((commit, t))
+    for commit, path in tokens:
+        for rule, tok in scanner.hits(path):
+            if scanner.file_allowed(path, rule):
+                continue
+            if first_seen is not None:
+                first_seen[(rule, path, 0, tok)] = commit
+            else:
+                report.add("%s:path" % path, rule, tok, commit)
 
 
 def scan_messages(git, scanner, report, log_args):
@@ -546,13 +604,22 @@ def load_policy(git, rev):
     return parse_allowlist(text) if text else []
 
 
-def range_scan(git, deny, rng, head, report_reveal, include_messages=True, extra=()):
-    scanner = Scanner(deny, load_policy(git, head))
-    report = Report(report_reveal, scanner)
+def range_scan(git, deny, rng, reveal):
+    """Scan every commit of a range with the policy that commit itself carries."""
+    scanner = Scanner(deny, [])
+    report = Report(reveal, scanner)
+    cache = {}
+
+    def policy_for(sha):
+        if sha not in cache:
+            cache[sha] = load_policy(git, sha)
+        return cache[sha]
+
     consume(scanner, iter_diff(git.stream(
-        ["log", "-p", "--cc", "--format=commit:%h", *DIFF_FLAGS, *rng])), report)
-    if include_messages:
-        scan_messages(git, scanner, report, rng)
+        ["log", "-p", "--cc", "--format=commit:%h", *DIFF_FLAGS, *rng])), report, policy_for=policy_for)
+    scanner.allow = []
+    scan_new_paths(git, scanner, report, rng)
+    scan_messages(git, scanner, report, rng)
     return report, scanner
 
 
@@ -597,11 +664,11 @@ def main(argv=None):
         scanner = Scanner(deny, load_policy(git, "INDEX"))
         report = Report(a.reveal, scanner)
         consume(scanner, iter_diff(git.stream(["diff", "--cached", *DIFF_FLAGS, "--diff-filter=ACMRT"])), report)
+        scan_new_paths(git, scanner, report, [], staged=True)
     elif a.diff:
         if "..." in a.diff or ".." not in a.diff:
             die("--diff needs A..B")
-        head = a.diff.split("..", 1)[1] or "HEAD"
-        report, scanner = range_scan(git, deny, [a.diff], head, a.reveal)
+        report, scanner = range_scan(git, deny, [a.diff], a.reveal)
     elif a.push is not None:
         reports = []
         n = 0
@@ -617,12 +684,19 @@ def main(argv=None):
                 continue
             n += 1
             kind = git.text("cat-file", "-t", lsha).strip()
-            tag_message = None
-            if kind == "tag":
-                tag_message = git.text("cat-file", "tag", lsha)
-                peeled = git.text("rev-parse", lsha + "^{}").strip()
-                kind = git.text("cat-file", "-t", peeled).strip()
-                lsha = peeled
+            tag_messages = []
+            depth = 0
+            while kind == "tag":
+                depth += 1
+                if depth > 10:
+                    die("too many nested tag objects")
+                body = git.text("cat-file", "tag", lsha)
+                tag_messages.append(body)
+                target = re.match(r"object ([0-9a-f]{40,64})\n", body)
+                if not target:
+                    die("cannot read a tag object")
+                lsha = target.group(1)
+                kind = git.text("cat-file", "-t", lsha).strip()
             if kind != "commit":
                 die("cannot inspect a pushed %s object" % kind)
             if rsha == zero:
@@ -630,11 +704,11 @@ def main(argv=None):
                 rng = [lsha, "--not", "--remotes=%s" % remote] if remote else [lsha, "--not", "--remotes"]
             else:
                 rng = ["%s..%s" % (rsha, lsha)]
-            rep, scn = range_scan(git, deny, rng, lsha, a.reveal)
+            rep, scn = range_scan(git, deny, rng, a.reveal)
             for rule, tok in scn.hits(rref):
                 rep.add("ref", rule, tok)
-            if tag_message:
-                for i, line in enumerate(tag_message.splitlines(), 1):
+            for body in tag_messages:
+                for i, line in enumerate(body.splitlines(), 1):
                     for rule, tok in scn.scan_line("tag-message", line, None)[0]:
                         rep.add("tag message:%d" % i, rule, tok)
             reports.append(rep)
@@ -660,8 +734,11 @@ def main(argv=None):
                         die("a tracked file is too large to inspect")
                     with open(full, "rb") as fh:
                         data = fh.read()
+                elif os.path.lexists(full):
+                    continue  # a directory (submodule)
                 else:
-                    continue
+                    # tracked but missing from the work tree: inspect the index blob instead
+                    data = git.run("show", ":" + rel).stdout
             except OSError:
                 die("cannot read a tracked file")
             pm = None
@@ -677,6 +754,7 @@ def main(argv=None):
             ["log", "-p", "--unified=1", "--no-color", "--no-ext-diff", "--no-textconv",
              "--format=commit:%h", "--branches", "--remotes", "--tags"], timeout=a.timeout)),
             report, HISTORY_SKIP_GLOBS, first_seen)
+        scan_new_paths(git, scanner, report, ["--branches", "--remotes", "--tags"], first_seen)
         for (rule, path, lineno, tok), commit in sorted(first_seen.items(), key=lambda kv: (kv[0][1], kv[0][2])):
             report.add("%s:%s" % (path, lineno if lineno else "path"), rule, tok, commit)
 
