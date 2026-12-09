@@ -25058,7 +25058,8 @@
     },
     {
      "type": "error",
-     "text": "This message is too long for the loaded model: it is about 5,494 tokens, and qa-model has a 2,048-token context, of which about 1,228 tokens can hold the conversation (the rest is kept for the reply). Shorten or split the message, or choose a model with more context. The instructions, attached sources and tools are also over the limit on their own (about 1,461 tokens): reduce the attached sources too. No inference call was made."
+     "text": "This message is too long for the loaded model: it is about 5,494 tokens, and qa-model has a 2,048-token context, of which about 1,228 tokens can hold the conversation (the rest is kept for the reply). Shorten or split the message, or choose a model with more context. The instructions, attached sources and tools are also over the limit on their own (about 1,461 tokens): reduce the attached sources too. No inference call was made.",
+     "code": "message_too_long"
     }
    ],
    "requests": [],
@@ -25095,37 +25096,6 @@
       "observedAt": 1794571200000
      },
      "history": []
-    },
-    "context-ab6486d4537c4ee5c52496d74de8ce4d1163c5dfb821f2e2aee27633b5596eaa.json": {
-     "meter": {
-      "model": "qa-model",
-      "limit": 2048,
-      "limitSource": "Configured backend context",
-      "estimated": true,
-      "used": 6955,
-      "reserve": 512,
-      "safety": 308,
-      "parts": [
-       {
-        "name": "Messages & summary",
-        "tokens": 5494
-       },
-       {
-        "name": "Instructions, memory & sources",
-        "tokens": 298
-       },
-       {
-        "name": "Tools",
-        "tokens": 1163
-       }
-      ],
-      "free": 0,
-      "threshold": 1228,
-      "updatedAt": 1794571200000,
-      "historyCount": 1,
-      "compactedAt": null,
-      "covered": 0
-     }
     }
    },
    "record": {

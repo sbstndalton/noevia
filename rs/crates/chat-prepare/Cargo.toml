@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# ABANDONED_TURN_NOTE, which the fit reads back (#3603).
+context-fit = { path = "../context-fit" }
 js-json = { path = "../js-json" }
 prompt-framing = { path = "../prompt-framing" }
 # chat-frame-steering.cjs safeTag's /[\p{L}\p{N}_-]/u: ICU4X's General_Category, the Unicode release Node's ICU
