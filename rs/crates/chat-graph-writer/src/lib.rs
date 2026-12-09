@@ -169,6 +169,8 @@ pub enum GraphError {
     LockTimeout,
     /// A message has an empty id: nothing was written (a position is never used as a key).
     EmptyMessageId,
+    /// A scope's folder belongs to another id (its marker names one), or has no usable marker.
+    ScopeMismatch,
     Io(std::io::ErrorKind),
 }
 
@@ -185,6 +187,7 @@ impl std::fmt::Display for GraphError {
             GraphError::Conflict => f.write_str("page changed during the write"),
             GraphError::LockTimeout => f.write_str("graph lock not free in time"),
             GraphError::EmptyMessageId => f.write_str("message without an id"),
+            GraphError::ScopeMismatch => f.write_str("scope folder belongs to another id"),
             GraphError::Io(k) => write!(f, "graph write failed: {k}"),
         }
     }

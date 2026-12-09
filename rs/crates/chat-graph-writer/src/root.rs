@@ -5,33 +5,48 @@
 //! <brain>/                       the folder the server names (the v1 graph is still here)
 //! <brain>/global/                the account's global scope
 //! <brain>/projects/<slug>--<h>/  one project: <slug> is the project name reduced to [a-z0-9-] (at most 40),
-//!                                <h> the 16-digit hash of the project id
+//!                                <h> the first 32 hex digits of the SHA-256 of the project id
+//! <brain>/projects/<slug>--<h>/.noevia-project-id   the project id, written when the folder is made
 //! ```
 //!
-//! A project is found by its hash, never by its name: renaming the project keeps its folder, and a name
-//! can never put a path component in the way (it is reduced to `[a-z0-9-]`; a name of dots or slashes
-//! becomes `project`). Every folder is made one component at a time, mode 0700, and a component that is
-//! a symlink or not a directory is refused, so `projects/` or a project folder swapped for a link
-//! to another scope's (or any) folder is never followed. The files below a root are then opened by the
-//! existing [`GraphReader`] / [`GraphWriter`], which pin that root and refuse symlinks, hard links and
-//! traversal.
+//! A project is found by its id, never by its name: renaming the project keeps its folder, and a name can
+//! never put a path component in the way (it is reduced to `[a-z0-9-]`; a name of dots or slashes becomes
+//! `project`). The folder suffix is only an index: the marker file holds the real id and is compared on every
+//! open, so a folder that merely ends in the right suffix (a planted one, or a collision) is never taken for
+//! the project's. A project's folder with a different (or missing) marker is skipped when one is searched
+//! for, and refused ([`GraphError::ScopeMismatch`]) when a writer would have to claim it. An empty id (or one
+//! over [`MAX_ID`] bytes) names no project.
 //!
-//! Not closed: a process of the same account that swaps `projects/` for a link between the check and the
-//! open could redirect one open (the pinned root below it is then still the final folder it names). That
-//! needs write access to the account's own brain folder, which the server's own user already has.
+//! Every folder is made one component at a time, mode 0700, and a component that is a symlink or not a
+//! directory is refused, so `projects/` or a project folder swapped for a link to another scope's (or any)
+//! folder is never followed; the brain folder itself must be a real directory. Finding or making a project's
+//! folder happens under an exclusive lock on `projects/`, so two first writes of one project (even with
+//! different names) end in one folder. The files below a root are then opened by the existing
+//! `GraphReader` / `GraphWriter`, which pin that root (a path, canonicalised when opened) and refuse
+//! symlinks, hard links and traversal below it.
 //!
-//! [`Brain`] is the one constructor the server uses: it never names the raw `open` functions (a test in
-//! the server crate scans its sources for them).
+//! Not closed: a process of the same account that swaps `projects/` for a link between a check here and the
+//! open of the root could redirect that one open. That needs write access to the account's own brain
+//! folder, which the server's own user already has, so it is outside this layer's threat model.
+//!
+//! [`Brain`] is the one constructor the server uses: it never names the raw `open` functions (a test
+//! scans the server's sources for them).
 
-use crate::names::hash_hex;
-use crate::{GraphError, GraphReader, GraphWriter};
+use crate::fs::Root;
+use crate::{GraphError, GraphReader, GraphWriter, DEFAULT_LOCK_WAIT};
+use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// The most project folders looked at when one is searched for by its hash.
+/// The most project folders looked at when one is searched for.
 const MAX_PROJECT_DIRS: usize = 10_000;
 /// The longest readable part of a project folder's name.
 const MAX_SLUG: usize = 40;
+/// The longest project id a folder is made for.
+pub const MAX_ID: usize = 1024;
+/// The marker file holding a project folder's id.
+const MARKER: &str = ".noevia-project-id";
 
 /// Which scope's root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,9 +90,22 @@ pub fn slug(name: &str) -> String {
     }
 }
 
-/// The folder name of a project: `<slug>--<hash of the id>`.
+/// The first 32 hex digits of the SHA-256 of `id`: the folder suffix.
+pub fn id_suffix(id: &str) -> String {
+    let digest = Sha256::digest(id.as_bytes());
+    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// The folder name of a project: `<slug>--<suffix of the id>`.
 pub fn project_folder(id: &str, name: &str) -> String {
-    format!("{}--{}", slug(name), hash_hex(id))
+    format!("{}--{}", slug(name), id_suffix(id))
+}
+
+fn valid_id(id: &str) -> Result<(), GraphError> {
+    if id.is_empty() || id.len() > MAX_ID {
+        return Err(GraphError::RootInvalid);
+    }
+    Ok(())
 }
 
 /// A real directory (not a symlink, not a file) or nothing.
@@ -109,6 +137,35 @@ fn ensure_dir(parent: &Path, name: &str) -> Result<PathBuf, GraphError> {
     Ok(at)
 }
 
+/// The id a project folder's marker holds: `Ok(None)` when there is no marker, an error for a marker that is
+/// not a small regular file (never followed through a link).
+fn read_marker(dir: &Path) -> Result<Option<String>, GraphError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let p = dir.join(MARKER);
+    let mut f = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&p)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(GraphError::ScopeMismatch),
+    };
+    let m = f.metadata().map_err(|e| GraphError::Io(e.kind()))?;
+    if !m.is_file() || m.len() > MAX_ID as u64 {
+        return Err(GraphError::ScopeMismatch);
+    }
+    let mut s = String::new();
+    f.read_to_string(&mut s)
+        .map_err(|_| GraphError::ScopeMismatch)?;
+    Ok(Some(s))
+}
+
+/// Whether `dir` is the folder of project `id`: its marker holds that id.
+fn is_folder_of(dir: &Path, id: &str) -> bool {
+    matches!(read_marker(dir), Ok(Some(m)) if m == id)
+}
+
 impl Brain {
     /// The account's brain folder (the caller has made it; this never makes it).
     pub fn new(dir: impl Into<PathBuf>) -> Brain {
@@ -119,45 +176,99 @@ impl Brain {
         &self.dir
     }
 
-    /// The existing folder of project `id`, found by its hash (the lexically first when, against the
-    /// rules, there are several).
+    /// The brain folder must be a real directory, as a legacy root's is.
+    fn check_dir(&self) -> Result<(), GraphError> {
+        if real_dir(&self.dir).map_err(|_| GraphError::RootInvalid)? {
+            Ok(())
+        } else {
+            Err(GraphError::RootInvalid)
+        }
+    }
+
+    /// The existing folder of project `id`: a real directory ending in the id's suffix whose marker holds
+    /// the id (the lexically first when, against the rules, there are several). Links, files and folders of
+    /// another id are skipped. A search that cannot finish (over [`MAX_PROJECT_DIRS`] entries, an unreadable
+    /// listing) is an error, never "none".
     fn find_project(&self, id: &str) -> Result<Option<PathBuf>, GraphError> {
+        valid_id(id)?;
         let projects = self.dir.join("projects");
         if !real_dir(&projects)? {
             return Ok(None);
         }
-        let suffix = format!("--{}", hash_hex(id));
-        let mut found: Option<String> = None;
+        let suffix = format!("--{}", id_suffix(id));
+        let mut names: Vec<String> = Vec::new();
         let entries = fs::read_dir(&projects).map_err(|e| GraphError::Io(e.kind()))?;
         for (n, entry) in entries.enumerate() {
-            // A search that cannot finish is an error, never "no such project" (a writer would then make
-            // a second folder for a project that has one).
             if n >= MAX_PROJECT_DIRS {
                 return Err(GraphError::RootInvalid);
             }
             let entry = entry.map_err(|e| GraphError::Io(e.kind()))?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if name.ends_with(&suffix) && found.as_deref().is_none_or(|f| name < f) {
-                found = Some(name.to_owned());
+            if let Some(name) = entry.file_name().to_str() {
+                if name.ends_with(&suffix) {
+                    names.push(name.to_owned());
+                }
             }
         }
-        match found {
-            Some(name) => {
-                let at = projects.join(name);
-                real_dir(&at)?;
-                Ok(Some(at))
+        names.sort();
+        for name in names {
+            let at = projects.join(&name);
+            // A planted link or file is skipped; so is a folder that vanished or is another id's.
+            if matches!(real_dir(&at), Ok(true)) && is_folder_of(&at, id) {
+                return Ok(Some(at));
             }
-            None => Ok(None),
         }
+        Ok(None)
+    }
+
+    /// Finds project `id`'s folder or makes it, under an exclusive lock on `projects/` so two first writes
+    /// end in one folder.
+    fn find_or_make_project(&self, id: &str, name: &str) -> Result<PathBuf, GraphError> {
+        if let Some(at) = self.find_project(id)? {
+            return Ok(at);
+        }
+        let projects = ensure_dir(&self.dir, "projects")?;
+        let _lock = Root::open(&projects)?.lock(DEFAULT_LOCK_WAIT)?;
+        if let Some(at) = self.find_project(id)? {
+            return Ok(at);
+        }
+        let at = ensure_dir(&projects, &project_folder(id, name))?;
+        match read_marker(&at)? {
+            Some(m) if m == id => {}
+            // Another id's folder under exactly this name: never claimed.
+            Some(_) => return Err(GraphError::ScopeMismatch),
+            None => {
+                // Made by a write that stopped before its marker: claimed only while empty.
+                let empty = fs::read_dir(&at)
+                    .map_err(|e| GraphError::Io(e.kind()))?
+                    .next()
+                    .is_none();
+                if !empty {
+                    return Err(GraphError::ScopeMismatch);
+                }
+                let mut f = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(at.join(MARKER))
+                    .map_err(|e| GraphError::Io(e.kind()))?;
+                f.write_all(id.as_bytes())
+                    .map_err(|e| GraphError::Io(e.kind()))?;
+            }
+        }
+        Ok(at)
     }
 
     /// A reader for the scope. It makes nothing: a scope with no folder yet is [`GraphError::RootInvalid`].
     pub fn reader(&self, place: &Place<'_>) -> Result<GraphReader, GraphError> {
         let root = match place {
             Place::Legacy => self.dir.clone(),
-            Place::Global => self.dir.join("global"),
-            Place::Project { id, .. } => self.find_project(id)?.ok_or(GraphError::RootInvalid)?,
+            Place::Global => {
+                self.check_dir()?;
+                self.dir.join("global")
+            }
+            Place::Project { id, .. } => {
+                self.check_dir()?;
+                self.find_project(id)?.ok_or(GraphError::RootInvalid)?
+            }
         };
         GraphReader::open(&root)
     }
@@ -166,17 +277,15 @@ impl Brain {
     pub fn writer(&self, place: &Place<'_>) -> Result<GraphWriter, GraphError> {
         let root = match place {
             Place::Legacy => self.dir.clone(),
-            Place::Global => ensure_dir(&self.dir, "global")?,
-            Place::Project { id, name } => match self.find_project(id)? {
-                Some(at) => at,
-                None => {
-                    let projects = ensure_dir(&self.dir, "projects")?;
-                    ensure_dir(&projects, &project_folder(id, name))?;
-                    // Two first writes of one project with different names may both have made a folder:
-                    // both then open the lexically first, so the project is never split.
-                    self.find_project(id)?.ok_or(GraphError::RootInvalid)?
-                }
-            },
+            Place::Global => {
+                self.check_dir()?;
+                ensure_dir(&self.dir, "global")?
+            }
+            Place::Project { id, name } => {
+                self.check_dir()?;
+                valid_id(id)?;
+                self.find_or_make_project(id, name)?
+            }
         };
         GraphWriter::open(&root)
     }

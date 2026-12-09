@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 //! Scope roots (Brain v2, PR 2b): one folder per scope, nothing crosses. Synthetic graphs only.
 
-use chat_graph_writer::root::{project_folder, slug, Brain, Place};
+use chat_graph_writer::root::{id_suffix, project_folder, slug, Brain, Place};
 use chat_graph_writer::{
     Chat, ChatMessage, GraphError, ReadLimits, Relation, Target, DEFAULT_LOCK_WAIT,
 };
@@ -23,6 +23,15 @@ fn brain() -> (tempfile::TempDir, Brain) {
     fs::create_dir(&dir).unwrap();
     let b = Brain::new(&dir);
     (t, b)
+}
+
+/// The folders (not the lock file) directly under `dir`.
+fn dirs(dir: &Path) -> usize {
+    fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .count()
 }
 
 fn project<'a>(id: &'a str, name: &'a str) -> Place<'a> {
@@ -80,7 +89,7 @@ fn folders_are_found_by_the_id_hash_and_survive_a_rename() {
     assert_eq!(b.reader(&project("p-1", "x")).unwrap().root(), first);
     let other = b.writer(&project("p-2", "Garden Shed!")).unwrap();
     assert_ne!(other.root(), first);
-    assert_eq!(fs::read_dir(b.dir().join("projects")).unwrap().count(), 2);
+    assert_eq!(dirs(&b.dir().join("projects")), 2);
     // Global is its own folder; the reader makes nothing.
     assert!(b.reader(&Place::Global).is_err());
     assert!(!b.dir().join("global").exists());
@@ -174,7 +183,7 @@ fn project_a_cannot_read_project_b_through_links_backlinks_or_the_journal() {
     assert!(page_names(&b, &Place::Global, "Shared").is_empty());
     // A project that has no folder is not readable (and the read makes nothing).
     assert!(b.reader(&project("p-none", "Nothing")).is_err());
-    assert_eq!(fs::read_dir(b.dir().join("projects")).unwrap().count(), 2);
+    assert_eq!(dirs(&b.dir().join("projects")), 2);
 }
 
 #[test]
@@ -207,9 +216,11 @@ fn symlinks_cannot_move_a_scope_to_another_folder() {
     // `projects/<slug>--<hash of p-b>` is a link to Alpha's folder.
     let projects = b.dir().join("projects");
     symlink(&a, projects.join(project_folder("p-b", "Beta"))).unwrap();
+    // The link is skipped when the folder is searched for (it holds no marker of p-b's id), and a writer
+    // will not make a folder in its place.
     assert_eq!(
         b.reader(&project("p-b", "Beta")).unwrap_err(),
-        GraphError::PathEscape
+        GraphError::RootInvalid
     );
     assert_eq!(
         b.writer(&project("p-b", "Beta")).unwrap_err(),
@@ -340,4 +351,132 @@ fn two_first_writes_with_different_names_end_in_one_folder() {
     let again = b.writer(&project("p-1", "Zed")).unwrap();
     assert_eq!(again.root(), first);
     assert_eq!(b.reader(&project("p-1", "Zed")).unwrap().root(), first);
+}
+
+#[test]
+fn the_folder_holds_its_id_and_an_empty_or_huge_id_names_no_project() {
+    let (_t, b) = brain();
+    let w = b.writer(&project("p-1", "Alpha")).unwrap();
+    assert_eq!(
+        fs::read_to_string(w.root().join(".noevia-project-id")).unwrap(),
+        "p-1"
+    );
+    assert_eq!(id_suffix("p-1").len(), 32);
+    assert_ne!(id_suffix("p-1"), id_suffix("p-2"));
+    for id in ["".to_owned(), "x".repeat(2000)] {
+        assert_eq!(
+            b.writer(&project(&id, "Alpha")).unwrap_err(),
+            GraphError::RootInvalid
+        );
+        assert_eq!(
+            b.reader(&project(&id, "Alpha")).unwrap_err(),
+            GraphError::RootInvalid
+        );
+    }
+    assert_eq!(dirs(&b.dir().join("projects")), 1);
+}
+
+#[test]
+fn a_folder_with_the_right_suffix_but_another_id_is_never_taken() {
+    let (_t, b) = brain();
+    let projects = b.dir().join("projects");
+    fs::create_dir(&projects).unwrap();
+    // A forced collision: the folder p-1 would get, holding another id's marker and a page.
+    let planted = projects.join(project_folder("p-1", "Alpha"));
+    put(&planted, "pages/Theirs.md", "- other id\n");
+    fs::write(planted.join(".noevia-project-id"), "someone-else").unwrap();
+    assert_eq!(
+        b.writer(&project("p-1", "Alpha")).unwrap_err(),
+        GraphError::ScopeMismatch
+    );
+    assert_eq!(
+        b.reader(&project("p-1", "Alpha")).unwrap_err(),
+        GraphError::RootInvalid
+    );
+    // Under another name p-1 gets its own folder and the planted one is untouched.
+    let w = b.writer(&project("p-1", "Beta")).unwrap();
+    assert_ne!(w.root(), planted.canonicalize().unwrap());
+    assert!(planted.join("pages/Theirs.md").is_file());
+    assert!(!w.root().join("pages/Theirs.md").exists());
+    assert_eq!(b.reader(&project("p-1", "Alpha")).unwrap().root(), w.root());
+    // A planted folder without a marker but with content is not claimed either.
+    let unmarked = projects.join(project_folder("p-2", "Gamma"));
+    put(&unmarked, "pages/Stray.md", "- stray\n");
+    assert_eq!(
+        b.writer(&project("p-2", "Gamma")).unwrap_err(),
+        GraphError::ScopeMismatch
+    );
+    // ... but an empty one (a write that stopped before its marker) is.
+    let empty = projects.join(project_folder("p-3", "Delta"));
+    fs::create_dir(&empty).unwrap();
+    assert!(b.writer(&project("p-3", "Delta")).is_ok());
+    assert_eq!(
+        fs::read_to_string(empty.join(".noevia-project-id")).unwrap(),
+        "p-3"
+    );
+}
+
+#[test]
+fn a_planted_link_or_file_with_the_suffix_does_not_block_the_project() {
+    let (t, b) = brain();
+    let outside = t.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let projects = b.dir().join("projects");
+    fs::create_dir(&projects).unwrap();
+    let suffix = id_suffix("p-1");
+    symlink(&outside, projects.join(format!("0--{suffix}"))).unwrap();
+    fs::write(projects.join(format!("1--{suffix}")), "file").unwrap();
+    let w = b.writer(&project("p-1", "Alpha")).unwrap();
+    assert!(w
+        .root()
+        .starts_with(b.dir().canonicalize().unwrap().join("projects")));
+    assert!(w.root().is_dir());
+    assert_eq!(b.reader(&project("p-1", "Alpha")).unwrap().root(), w.root());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn a_symlinked_brain_folder_is_refused_for_global_and_project_scopes() {
+    let t = tempfile::tempdir().unwrap();
+    let real = t.path().join("real-brain");
+    fs::create_dir(&real).unwrap();
+    let link = t.path().join("Noevia Brain");
+    symlink(&real, &link).unwrap();
+    let b = Brain::new(&link);
+    for place in [Place::Global, project("p-1", "Alpha")] {
+        assert_eq!(b.writer(&place).unwrap_err(), GraphError::RootInvalid);
+        assert_eq!(b.reader(&place).unwrap_err(), GraphError::RootInvalid);
+    }
+    assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
+}
+
+#[test]
+fn concurrent_first_writes_of_one_project_end_in_one_folder() {
+    for round in 0..20 {
+        let (_t, b) = brain();
+        let roots: Vec<_> = (0..4)
+            .map(|i| {
+                let b = b.clone();
+                std::thread::spawn(move || {
+                    b.writer(&project("p-1", &format!("Name {i}")))
+                        .unwrap()
+                        .root()
+                        .to_path_buf()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        assert!(
+            roots.iter().all(|r| *r == roots[0]),
+            "round {round}: {roots:?}"
+        );
+        let dirs: Vec<_> = fs::read_dir(b.dir().join("projects"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .collect();
+        assert_eq!(dirs.len(), 1, "round {round}");
+    }
 }
