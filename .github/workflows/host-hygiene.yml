@@ -1,5 +1,7 @@
 name: host-hygiene
 
+# Triggers are pull_request and push only. Never pull_request_target: that would run with
+# secrets against code from a fork.
 on:
   pull_request:
   push:
@@ -13,32 +15,61 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      HOST_DENYLIST: ${{ secrets.HOST_DENYLIST }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
+
       - name: unit tests
         run: python3 tools/host-hygiene/test_scan.py
+
+      # The private denylist lives in a repository secret. It goes into a mode-600 temp file,
+      # every name in it is masked in later log output, and it is never echoed (no set -x).
+      # No secret (for example a pull request from a fork) means FAIL, never a quiet pass.
+      - name: load private denylist (never printed)
+        env:
+          HOST_DENYLIST: ${{ secrets.HOST_DENYLIST }}
+        run: |
+          set +x
+          umask 077
+          if [ -z "${HOST_DENYLIST//[[:space:]]/}" ]; then
+            echo "host-hygiene: FAIL the HOST_DENYLIST secret is not available to this run."
+            echo "Fork pull requests cannot read secrets: a maintainer must push the branch to this repository and re-run."
+            exit 1
+          fi
+          f="$RUNNER_TEMP/host-denylist"
+          printf '%s\n' "$HOST_DENYLIST" > "$f"
+          while IFS= read -r line; do
+            case "$line" in ''|'#'*) ;; *) echo "::add-mask::$line" ;; esac
+          done < "$f"
+          echo "HOST_DENYLIST_FILE=$f" >> "$GITHUB_ENV"
+
       - name: scan added lines (pull request)
         if: github.event_name == 'pull_request'
-        run: |
-          # fork pull requests cannot read the secret: generic rules only
-          if [ "${{ github.event.pull_request.head.repo.fork }}" = "true" ]; then REQ=""; else REQ="--require-denylist"; fi
-          python3 tools/host-hygiene/scan.py $REQ --diff "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/host-hygiene/scan.py --require-denylist --diff "$BASE_SHA..$HEAD_SHA"
+
       - name: scan added lines (push)
         if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
         run: |
-          before="${{ github.event.before }}"
-          if [ -z "${before%%0*}" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
+          if [ -z "${BEFORE_SHA//0/}" ] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
             python3 tools/host-hygiene/scan.py --require-denylist --tree
           else
-            python3 tools/host-hygiene/scan.py --require-denylist --diff "$before..${{ github.sha }}"
+            python3 tools/host-hygiene/scan.py --require-denylist --diff "$BEFORE_SHA..$AFTER_SHA"
           fi
-      - name: scan whole tree and history (manual)
+
+      - name: scan whole tree and history (manual run)
         if: github.event_name == 'workflow_dispatch'
         run: |
           python3 tools/host-hygiene/scan.py --require-denylist --tree
           python3 tools/host-hygiene/scan.py --require-denylist --history
+
+      - name: remove private denylist
+        if: always()
+        run: rm -f "$RUNNER_TEMP/host-denylist"
