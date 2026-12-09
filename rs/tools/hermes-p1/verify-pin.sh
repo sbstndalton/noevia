@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Read-only. Proves the Hermes code the instances execute (the copy inside the P0b venv volume) is exactly
-# upstream commit a6d60eda: every file git tracks at that commit must have the same blob hash in /venv/src, and
+# upstream commit 2e0157dd: every file git tracks at that commit must have the same blob hash in /venv/src, and
 # no extra Python file may be present.
 . "$(dirname "$0")/lib.sh"
 [ "$(git -C "$SRC" rev-parse HEAD)" = "$HERMES_COMMIT" ] || die "$SRC is not at $HERMES_COMMIT"
