@@ -913,12 +913,6 @@ async fn drive_prepared(
     // background. Neither can fail the turn. The chat is keyed like the transcript the turn's save writes
     // (`p.title.chat_id`, the request's own id; `p.chat_id` is made up for a new project chat and would never
     // match the saved transcript).
-    // The graph is read only on the local engine: an external or cloud turn (egress facts, an egress gate, or a
-    // provider row) never gets a page of it.
-    #[cfg(feature = "rust-storage-reads")]
-    let local_engine = provider.is_none() && !egress;
-    #[cfg(not(feature = "rust-storage-reads"))]
-    let local_engine = !egress;
     let graph = chat_graph::enabled(&app)
         .then(|| {
             let chat = chat_turn::after::safe_chat_id(&p.title.chat_id);
@@ -933,7 +927,6 @@ async fn drive_prepared(
     if let Some((chat, list)) = &graph {
         chat_graph::add_context_guarded(
             true,
-            local_engine,
             &data_dir,
             &user,
             &user_dir,

@@ -108,6 +108,7 @@ fn is_diary_tool(name: &str) -> bool {
 fn call_name(call: &JValue) -> Option<&str> {
     call.get("name")
         .as_str()
+        .or_else(|| call.get("toolName").as_str())
         .or_else(|| call.get("function").get("name").as_str())
 }
 
@@ -130,7 +131,10 @@ pub fn diary_tool_in(v: &JValue) -> bool {
                     return true;
                 }
                 fields.iter().any(|(k, x)| {
-                    if matches!(k.as_str(), "toolCalls" | "tool_calls" | "tools") {
+                    if matches!(
+                        k.as_str(),
+                        "toolCalls" | "tool_calls" | "tools" | "toolInvocations" | "content"
+                    ) {
                         if let JValue::Arr(calls) = x {
                             if calls
                                 .iter()
@@ -534,14 +538,13 @@ pub async fn add_context(
     }
 }
 
-/// [`add_context`] behind the Diary rules, for the chat turn: nothing is added unless the turn runs on the local
-/// engine (`local_engine`: never a cloud or external provider, so a graph page cannot leave the box), the chat's
-/// prompt and stored transcript hold no Diary tool call ([`diary_tool_in`]), and the transcript could be read.
+/// [`add_context`] behind the Diary rules, for the chat turn: nothing is added unless the chat's prompt and
+/// stored transcript hold no Diary tool call ([`diary_tool_in`]) and the transcript could be read. Any provider
+/// may then get the context (the owner allows the brain on cloud models); a Diary chat gets none, anywhere.
 /// Returns whether context was added.
 #[allow(clippy::too_many_arguments)]
 pub async fn add_context_guarded(
     on: bool,
-    local_engine: bool,
     data_dir: &Path,
     user: &str,
     user_dir: &Path,
@@ -550,7 +553,7 @@ pub async fn add_context_guarded(
     now_ms: i64,
     messages: &mut Vec<JValue>,
 ) -> bool {
-    if !on || !local_engine {
+    if !on {
         return false;
     }
     let Some(c) = chat.filter(|c| !c.is_empty()) else {
@@ -1169,6 +1172,12 @@ mod tests {
         assert!(diary_tool_in(&json(
             r#"[{"role":"assistant","branches":[{"tail":[{"role":"assistant","toolCalls":[{"name":"diary_a"}]}]}]}]"#
         )));
+        assert!(diary_tool_in(&json(
+            r#"[{"role":"assistant","content":[{"type":"tool_use","name":"Diary_Search"}]}]"#
+        )));
+        assert!(diary_tool_in(&json(
+            r#"[{"role":"assistant","toolInvocations":[{"toolName":"diary_x"}]}]"#
+        )));
         assert!(!diary_tool_in(&json(HISTORY)));
         assert!(!diary_tool_in(&json(
             r#"[{"role":"assistant","toolCalls":[{"name":"diaryx"},{"name":"web_search"}],"attachments":[{"name":"diary_2020.pdf"}]}]"#
@@ -1203,7 +1212,6 @@ mod tests {
         assert!(
             add_context_guarded(
                 true,
-                true,
                 t.path(),
                 ALICE,
                 &udir(&t, ALICE),
@@ -1221,7 +1229,6 @@ mod tests {
         let original = messages.clone();
         assert!(
             !add_context_guarded(
-                true,
                 true,
                 t.path(),
                 ALICE,
@@ -1264,7 +1271,6 @@ mod tests {
         assert!(
             !add_context_guarded(
                 true,
-                true,
                 t.path(),
                 ALICE,
                 &udir(&t, ALICE),
@@ -1279,27 +1285,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cloud_or_external_turn_gets_no_context() {
+    async fn a_tainted_chat_gets_no_context_on_any_provider_and_a_clean_one_does() {
+        // The guard does not look at the provider: a Diary chat gets nothing whoever answers, and a clean
+        // chat gets its context on a cloud provider too (the owner allows it).
         let t = data();
         seed(&t, ALICE, "Tomatoes", HISTORY);
         run(&t, ALICE).unwrap();
-        let mut messages = system_prompt();
-        let original = messages.clone();
+        let mut clean = system_prompt();
         assert!(
-            !add_context_guarded(
+            add_context_guarded(
                 true,
-                false,
                 t.path(),
                 ALICE,
                 &udir(&t, ALICE),
                 Some("c1"),
                 None,
                 NOW,
-                &mut messages
+                &mut clean
             )
             .await
         );
-        assert_eq!(messages, original);
+        assert_ne!(clean, system_prompt());
+        seed(&t, ALICE, "Tomatoes", DIARY_CALL_HISTORY);
+        let mut tainted = system_prompt();
+        assert!(
+            !add_context_guarded(
+                true,
+                t.path(),
+                ALICE,
+                &udir(&t, ALICE),
+                Some("c1"),
+                None,
+                NOW,
+                &mut tainted
+            )
+            .await
+        );
+        assert_eq!(tainted, system_prompt());
+    }
+
+    /// KNOWN GAP: the taint is read from the history, so a chat whose Diary tool result was trimmed out of
+    /// the window, while an assistant reply that quoted it stays, looks clean. Closed by L2's brain-v2 PR, which
+    /// persists a monotonic taint on the chat; remove the ignore then.
+    #[test]
+    #[ignore = "KNOWN-GAP: needs the persistent taint (L2 brain-v2 PR)"]
+    fn a_trimmed_diary_tool_result_still_taints_the_chat() {
+        let quoted = r#"[
+          {"id":"m1","role":"user","content":"What did I write on my birthday?"},
+          {"id":"m2","role":"assistant","content":"You wrote: 'we sat by the lake at dawn'."}]"#;
+        assert!(diary_tool_in(&json(quoted)));
     }
 
     #[tokio::test]
@@ -1333,7 +1367,6 @@ mod tests {
         assert!(
             add_context_guarded(
                 true,
-                true,
                 t.path(),
                 ALICE,
                 &udir(&t, ALICE),
@@ -1344,7 +1377,7 @@ mod tests {
             )
             .await
         );
-        assert!(messages.len() > 2 || messages != system_prompt());
+        assert_ne!(messages, system_prompt());
     }
 
     // ---- the lock --------------------------------------------------------------------------
