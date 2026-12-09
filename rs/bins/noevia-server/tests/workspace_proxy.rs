@@ -85,7 +85,7 @@ async fn workspace() -> (SocketAddr, Seen) {
                             .header("access-control-allow-origin", "*")
                             .header("content-security-policy", "default-src *")
                             .header("x-frame-options", "ALLOWALL");
-                        if path.starts_with("/app/n8n/rest/login") {
+                        if path.starts_with("/rest/login") {
                             res = res
                                 .header(
                                     "set-cookie",
@@ -93,10 +93,17 @@ async fn workspace() -> (SocketAddr, Seen) {
                                 )
                                 .header("set-cookie", "cowork_session=evil; Path=/");
                         }
-                        if path.starts_with("/app/n8n/leave") {
-                            res = res
-                                .status(302)
-                                .header("location", "https://evil.test/x");
+                        if path.starts_with("/assets/") {
+                            res = res.header("content-type", "text/css");
+                        }
+                        if path.starts_with("/static/") {
+                            res = res.header("content-type", "text/javascript");
+                        }
+                        if path.starts_with("/redir") {
+                            res = res.status(302).header("location", "/signin");
+                        }
+                        if path.starts_with("/leave") {
+                            res = res.status(302).header("location", "https://evil.test/x");
                         }
                         Ok::<_, std::convert::Infallible>(
                             res.body(Full::new(Bytes::from_static(b"ok"))).unwrap(),
@@ -125,7 +132,12 @@ async fn front(data: &Path, upstream: Option<SocketAddr>) -> SocketAddr {
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(serve(listener, app, Limits::default(), std::future::pending()));
+    tokio::spawn(serve(
+        listener,
+        app,
+        Limits::default(),
+        std::future::pending(),
+    ));
     addr
 }
 
@@ -133,9 +145,10 @@ type Reply = (u16, HashMap<String, Vec<String>>, String);
 
 async fn call(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)]) -> Reply {
     let stream = TcpStream::connect(addr).await.unwrap();
-    let (mut send, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
-        .await
-        .unwrap();
+    let (mut send, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
     tokio::spawn(conn);
     let mut b = Request::builder()
         .method(method)
@@ -161,7 +174,9 @@ async fn call(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str
 }
 
 fn first<'a>(r: &'a Reply, name: &str) -> &'a str {
-    r.1.get(name).and_then(|v| v.first()).map_or("", String::as_str)
+    r.1.get(name)
+        .and_then(|v| v.first())
+        .map_or("", String::as_str)
 }
 
 #[tokio::test]
@@ -175,7 +190,10 @@ async fn only_a_signed_in_administrator_reaches_the_workspace() {
     assert_eq!(anon.0, 401, "no session");
     let member = call(front, "GET", "/app/n8n/", &[("cookie", MEMBER)]).await;
     assert_eq!(member.0, 403, "a member is refused");
-    assert!(seen.lock().unwrap().is_empty(), "nothing reached the workspace");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "nothing reached the workspace"
+    );
 
     let ok = call(front, "GET", "/app/n8n/rest/settings", &[("cookie", ADMIN)]).await;
     assert_eq!((ok.0, ok.2.as_str()), (200, "ok"));
@@ -203,13 +221,22 @@ async fn the_workspace_never_sees_a_noevia_credential() {
     .await;
     let seen = seen.lock().unwrap();
     let (path, h) = &seen[0];
-    assert_eq!(path, "/app/n8n/rest/settings?x=1", "path and query are kept");
+    assert_eq!(
+        path, "/rest/settings?x=1",
+        "the prefix is stripped, the query kept"
+    );
     assert_eq!(h.get("cookie").map(String::as_str), Some("n8n-auth=wk"));
     for gone in ["authorization", "x-csrf-token", "x-noevia-client-ip"] {
         assert!(!h.contains_key(gone), "{gone} must not be forwarded");
     }
-    assert_eq!(h.get("x-forwarded-host").map(String::as_str), Some("front.test"));
-    assert_ne!(h.get("x-forwarded-for").map(String::as_str), Some("9.9.9.9"));
+    assert_eq!(
+        h.get("x-forwarded-host").map(String::as_str),
+        Some("front.test")
+    );
+    assert_ne!(
+        h.get("x-forwarded-for").map(String::as_str),
+        Some("9.9.9.9")
+    );
 }
 
 #[tokio::test]
@@ -218,18 +245,29 @@ async fn its_cookies_stay_on_the_subpath_and_its_headers_are_replaced() {
     seed(data.path());
     let (up, _) = workspace().await;
     let front = front(data.path(), Some(up)).await;
-    let r = call(front, "POST", "/app/n8n/rest/login", &[
-        ("cookie", ADMIN),
-        ("origin", "http://127.0.0.1:18021"),
-        ("sec-fetch-site", "same-origin"),
-    ])
+    let r = call(
+        front,
+        "POST",
+        "/app/n8n/rest/login",
+        &[
+            ("cookie", ADMIN),
+            ("origin", "http://127.0.0.1:18021"),
+            ("sec-fetch-site", "same-origin"),
+        ],
+    )
     .await;
     assert_eq!(r.0, 200);
     let cookies = r.1.get("set-cookie").unwrap();
-    assert_eq!(cookies.len(), 1, "a cowork_* cookie from the workspace is dropped: {cookies:?}");
+    assert_eq!(
+        cookies.len(),
+        1,
+        "a cowork_* cookie from the workspace is dropped: {cookies:?}"
+    );
     let c = &cookies[0];
     assert!(c.starts_with("n8n-auth=tok"));
-    assert!(c.contains("Path=/app/n8n/") && c.contains("SameSite=Strict") && c.contains("HttpOnly"));
+    assert!(
+        c.contains("Path=/app/n8n/") && c.contains("SameSite=Strict") && c.contains("HttpOnly")
+    );
     assert!(!c.contains("Domain") && !c.contains("Lax"));
     assert!(first(&r, "content-security-policy").contains("frame-ancestors 'self'"));
     assert!(!first(&r, "content-security-policy").contains("default-src *"));
@@ -246,16 +284,43 @@ async fn a_cross_site_request_and_a_write_without_origin_are_refused() {
     seed(data.path());
     let (up, seen) = workspace().await;
     let front = front(data.path(), Some(up)).await;
-    let cross = call(front, "GET", "/app/n8n/", &[("cookie", ADMIN), ("sec-fetch-site", "cross-site")]).await;
+    let cross = call(
+        front,
+        "GET",
+        "/app/n8n/",
+        &[("cookie", ADMIN), ("sec-fetch-site", "cross-site")],
+    )
+    .await;
     assert_eq!(cross.0, 403);
-    let same_site = call(front, "GET", "/app/n8n/", &[("cookie", ADMIN), ("sec-fetch-site", "same-site")]).await;
+    let same_site = call(
+        front,
+        "GET",
+        "/app/n8n/",
+        &[("cookie", ADMIN), ("sec-fetch-site", "same-site")],
+    )
+    .await;
     assert_eq!(same_site.0, 403);
     let bare_write = call(front, "POST", "/app/n8n/rest/login", &[("cookie", ADMIN)]).await;
-    assert_eq!(bare_write.0, 403, "a write that says nothing about where it came from");
-    let foreign = call(front, "POST", "/app/n8n/rest/login", &[("cookie", ADMIN), ("origin", "http://evil.test")]).await;
+    assert_eq!(
+        bare_write.0, 403,
+        "a write that says nothing about where it came from"
+    );
+    let foreign = call(
+        front,
+        "POST",
+        "/app/n8n/rest/login",
+        &[("cookie", ADMIN), ("origin", "http://evil.test")],
+    )
+    .await;
     assert_eq!(foreign.0, 403, "a write from another origin");
     assert!(seen.lock().unwrap().is_empty());
-    let nav = call(front, "GET", "/app/n8n/", &[("cookie", ADMIN), ("sec-fetch-site", "none")]).await;
+    let nav = call(
+        front,
+        "GET",
+        "/app/n8n/",
+        &[("cookie", ADMIN), ("sec-fetch-site", "none")],
+    )
+    .await;
     assert_eq!(nav.0, 200, "a typed address or bookmark");
 }
 
@@ -265,11 +330,26 @@ async fn a_path_that_climbs_or_upgrades_never_reaches_the_workspace() {
     seed(data.path());
     let (up, seen) = workspace().await;
     let front = front(data.path(), Some(up)).await;
-    for bad in ["/app/n8n/%2e%2e/api/auth/session", "/app/n8n/a%2fb", "/app/n8n//x", "/app/n8n/a%5cb"] {
+    for bad in [
+        "/app/n8n/%2e%2e/api/auth/session",
+        "/app/n8n/a%2fb",
+        "/app/n8n//x",
+        "/app/n8n/a%5cb",
+    ] {
         let r = call(front, "GET", bad, &[("cookie", ADMIN)]).await;
         assert_eq!(r.0, 400, "{bad}");
     }
-    let ws = call(front, "GET", "/app/n8n/push", &[("cookie", ADMIN), ("connection", "Upgrade"), ("upgrade", "websocket")]).await;
+    let ws = call(
+        front,
+        "GET",
+        "/app/n8n/push",
+        &[
+            ("cookie", ADMIN),
+            ("connection", "Upgrade"),
+            ("upgrade", "websocket"),
+        ],
+    )
+    .await;
     assert_eq!(ws.0, 501);
     assert!(seen.lock().unwrap().is_empty());
 }
@@ -299,7 +379,10 @@ async fn unset_the_subpath_is_not_a_proxy_and_a_bad_value_refuses_startup() {
         ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
         ("UI_DATA_DIR", data.path().display().to_string()),
         ("PUBLIC_ORIGIN", "http://127.0.0.1:18021".into()),
-        ("NOEVIA_WORKSPACE_N8N_UPSTREAM", "http://example.com:5678".into()),
+        (
+            "NOEVIA_WORKSPACE_N8N_UPSTREAM",
+            "http://example.com:5678".into(),
+        ),
     ]);
     assert!(Config::from_lookup(|k| env.get(k).cloned()).is_err());
 }
@@ -310,13 +393,28 @@ async fn workflow_built_pages_are_sandboxed_and_the_editor_keeps_its_policy() {
     seed(data.path());
     let (up, _) = workspace().await;
     let front = front(data.path(), Some(up)).await;
-    for path in ["/app/n8n/webhook/abc", "/app/n8n/form/abc", "/app/n8n/webhook-waiting/1", "/app/n8n/form-test/x"] {
+    for path in [
+        "/app/n8n/webhook/abc",
+        "/app/n8n/form/abc",
+        "/app/n8n/webhook-waiting/1",
+        "/app/n8n/form-test/x",
+    ] {
         let r = call(front, "GET", path, &[("cookie", ADMIN)]).await;
         assert_eq!(r.0, 200, "{path}");
-        assert_eq!(first(&r, "content-security-policy"), "sandbox allow-forms allow-scripts", "{path}");
+        assert_eq!(
+            first(&r, "content-security-policy"),
+            "sandbox allow-forms allow-scripts",
+            "{path}"
+        );
         assert!(!first(&r, "content-security-policy").contains("allow-same-origin"));
     }
-    let r = call(front, "GET", "/app/n8n/home/workflows", &[("cookie", ADMIN)]).await;
+    let r = call(
+        front,
+        "GET",
+        "/app/n8n/home/workflows",
+        &[("cookie", ADMIN)],
+    )
+    .await;
     assert!(first(&r, "content-security-policy").contains("frame-ancestors 'self'"));
 }
 
@@ -345,5 +443,137 @@ async fn hop_by_hop_request_headers_are_not_forwarded() {
     let (_, h) = &seen[0];
     for gone in ["x-extra", "keep-alive", "proxy-authorization", "te"] {
         assert!(!h.contains_key(gone), "{gone} must not be forwarded");
+    }
+}
+
+#[tokio::test]
+async fn the_health_probe_reaches_the_workspace_under_the_same_rules() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let (up, seen) = workspace().await;
+    let front = front(data.path(), Some(up)).await;
+
+    assert_eq!(
+        call(front, "GET", "/app/n8n/healthz", &[]).await.0,
+        401,
+        "no session"
+    );
+    assert_eq!(
+        call(front, "GET", "/app/n8n/healthz", &[("cookie", MEMBER)])
+            .await
+            .0,
+        403,
+        "a member is refused"
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "nothing reached the workspace"
+    );
+
+    let ok = call(front, "GET", "/app/n8n/healthz", &[("cookie", ADMIN)]).await;
+    assert_eq!(ok.0, 200);
+    let ready = call(
+        front,
+        "GET",
+        "/app/n8n/healthz/readiness",
+        &[("cookie", ADMIN)],
+    )
+    .await;
+    assert_eq!(ready.0, 200);
+    let other = call(front, "GET", "/app/n8n/rest/settings", &[("cookie", ADMIN)]).await;
+    assert_eq!(other.0, 200);
+    let paths: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
+    assert_eq!(paths, ["/healthz", "/healthz/readiness", "/rest/settings"]);
+}
+
+#[tokio::test]
+async fn the_upstream_is_asked_without_the_prefix_and_its_redirects_come_back_inside_it() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let (up, seen) = workspace().await;
+    let front = front(data.path(), Some(up)).await;
+    // The same owner gate first.
+    assert_eq!(
+        call(front, "GET", "/app/n8n/assets/x.css", &[]).await.0,
+        401
+    );
+    assert_eq!(
+        call(front, "GET", "/app/n8n/assets/x.css", &[("cookie", MEMBER)])
+            .await
+            .0,
+        403
+    );
+    assert!(seen.lock().unwrap().is_empty());
+    for path in [
+        "/app/n8n/",
+        "/app/n8n/assets/x.css?v=1",
+        "/app/n8n/static/base-path.js",
+        "/app/n8n/rest/push?pushRef=a",
+        "/app/n8n/webhook-test/abc",
+        "/app/n8n/webhook/abc",
+    ] {
+        assert_eq!(
+            call(front, "GET", path, &[("cookie", ADMIN)]).await.0,
+            200,
+            "{path}"
+        );
+    }
+    let paths: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/",
+            "/assets/x.css?v=1",
+            "/static/base-path.js",
+            "/rest/push?pushRef=a",
+            "/webhook-test/abc",
+            "/webhook/abc"
+        ]
+    );
+    // A root-relative redirect from n8n is sent back under the prefix.
+    let r = call(front, "GET", "/app/n8n/redir", &[("cookie", ADMIN)]).await;
+    assert_eq!(r.0, 302);
+    assert_eq!(first(&r, "location"), "/app/n8n/signin");
+    // Climbing or hiding a separator never reaches the upstream.
+    let before = seen.lock().unwrap().len();
+    for path in [
+        "/app/n8n/../x",
+        "/app/n8n/assets/../../x",
+        "/app/n8n/%2e%2e/x",
+        "/app/n8n/assets%2f..%2fx",
+        "/app/n8n//evil.test/x",
+    ] {
+        assert_eq!(
+            call(front, "GET", path, &[("cookie", ADMIN)]).await.0,
+            400,
+            "{path}"
+        );
+    }
+    assert_eq!(seen.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn an_asset_comes_back_with_the_upstream_body_and_content_type() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let (up, _seen) = workspace().await;
+    let front = front(data.path(), Some(up)).await;
+    for (path, ct) in [
+        ("/app/n8n/assets/app-1.css", "text/css"),
+        ("/app/n8n/static/base-path.js", "text/javascript"),
+    ] {
+        let r = call(front, "GET", path, &[("cookie", ADMIN)]).await;
+        assert_eq!((r.0, r.2.as_str()), (200, "ok"), "{path}");
+        assert_eq!(first(&r, "content-type"), ct, "{path}");
     }
 }
