@@ -1,0 +1,178 @@
+"""models-ini-apply.py and the Flash-Next 524k / 131k section files (synthetic live file, no real config)."""
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("apply", ROOT / "tools" / "models-ini-apply.py")
+apply = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(apply)
+
+D = ROOT / "models.d"
+NAME = "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS"
+NEW = D / f"{NAME}.524k.ini"
+OLD = D / f"{NAME}.131k.ini"
+
+LIVE_HEAD = "version = 1\n\n[*]\nthreads = 16\n\n# header comment of the model\n"
+OTHER = "\n# the next model\n[other-model]\nmodel = /models/other.gguf\nctx-size = 4096\n"
+
+
+def kv(path):
+    out = {}
+    for line in path.read_text().splitlines():
+        s = line.strip()
+        if s and not s.startswith(("#", ";", "[")) and "=" in s:
+            k, v = s.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def run(*argv):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = apply.main(list(argv))
+    return rc, buf.getvalue()
+
+
+class Apply(unittest.TestCase):
+    def live(self, section):
+        d = tempfile.mkdtemp()
+        p = pathlib.Path(d) / "models.ini"
+        p.write_text(LIVE_HEAD + section + OTHER)
+        return p
+
+    def test_the_sections_differ_only_in_the_planned_keys(self):
+        a, b = kv(OLD), kv(NEW)
+        changed = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
+        self.assertEqual(
+            changed,
+            {"ctx-size", "rope-scaling", "rope-scale", "yarn-orig-ctx", "moe-cache-mib", "moe-cache-dev-mib"},
+        )
+        self.assertEqual(b["ctx-size"], "524288")
+        self.assertEqual((b["rope-scaling"], b["rope-scale"], b["yarn-orig-ctx"]), ("yarn", "2", "262144"))
+        self.assertEqual(int(b["rope-scale"]) * int(b["yarn-orig-ctx"]), int(b["ctx-size"]))
+        self.assertEqual((b["cache-type-k"], b["cache-type-v"]), ("f16", "f16"))
+        self.assertLessEqual(4000, int(b["moe-cache-mib"]))
+        self.assertLessEqual(int(b["moe-cache-mib"]), 6000)
+        self.assertEqual(sum(int(x) for x in b["moe-cache-dev-mib"].split(",")), int(b["moe-cache-mib"]))
+        # Nothing else about the model may move: same weights, same draft, same sampling.
+        self.assertEqual(a["model"], b["model"])
+        self.assertEqual(a["model-draft"], b["model-draft"])
+
+    def test_check_shows_a_diff_and_writes_nothing_then_apply_is_idempotent(self):
+        p = self.live(OLD.read_text())
+        before = p.read_text()
+        rc, out = run("--ini", str(p), "--section", str(NEW), "--check")
+        self.assertEqual(rc, 1)
+        self.assertIn("+ctx-size = 524288", out)
+        self.assertIn("-ctx-size = 131072", out)
+        self.assertEqual(p.read_text(), before)
+        rc, out = run("--ini", str(p), "--section", str(NEW), "--apply")
+        self.assertEqual(rc, 0, out)
+        text = p.read_text()
+        self.assertIn("ctx-size = 524288", text)
+        self.assertEqual(len([f for f in os.listdir(p.parent) if ".bak-" in f]), 1)
+        self.assertEqual(run("--ini", str(p), "--section", str(NEW), "--check"), (0, "models-ini-apply: no change\n"))
+        rc, _ = run("--ini", str(p), "--section", str(NEW), "--apply")
+        self.assertEqual(rc, 0)
+        self.assertEqual(len([f for f in os.listdir(p.parent) if ".bak-" in f]), 1, "no second backup when nothing changes")
+
+    def test_everything_outside_the_section_is_left_alone(self):
+        p = self.live(OLD.read_text())
+        run("--ini", str(p), "--section", str(NEW), "--apply")
+        text = p.read_text()
+        self.assertTrue(text.startswith(LIVE_HEAD), text[:200])
+        self.assertTrue(text.endswith(OTHER), text[-200:])
+        self.assertIn("# header comment of the model\n[" + NAME + "]", text)
+        self.assertEqual(text.count("[" + NAME + "]"), 1)
+
+    def test_rollback_restores_the_old_section_byte_for_byte(self):
+        p = self.live(OLD.read_text())
+        original = p.read_text()
+        run("--ini", str(p), "--section", str(NEW), "--apply")
+        self.assertNotEqual(p.read_text(), original)
+        rc, _ = run("--ini", str(p), "--section", str(OLD), "--apply")
+        self.assertEqual(rc, 0)
+        self.assertEqual(p.read_text(), original)
+
+    def test_bad_input_changes_nothing(self):
+        p = self.live(OLD.read_text())
+        before = p.read_text()
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "nohdr.ini").write_text("ctx-size = 1\n")
+        (d / "missing.ini").write_text("[not-in-live]\nctx-size = 1\n")
+        for section in ("nohdr.ini", "missing.ini", "absent.ini"):
+            rc, _ = run("--ini", str(p), "--section", str(d / section), "--apply")
+            self.assertEqual(rc, 2, section)
+        self.assertEqual(p.read_text(), before)
+        self.assertEqual([f for f in os.listdir(p.parent) if ".bak-" in f], [])
+
+    def test_two_applies_in_one_second_keep_both_backups(self):
+        p = self.live(OLD.read_text())
+        original = p.read_text()
+        run("--ini", str(p), "--section", str(NEW), "--apply")
+        run("--ini", str(p), "--section", str(OLD), "--apply")
+        backups = sorted(f for f in os.listdir(p.parent) if ".bak-" in f)
+        self.assertEqual(len(backups), 2, backups)
+        contents = {(p.parent / f).read_text() for f in backups}
+        self.assertIn(original, contents, "the first backup (the original file) survives")
+
+    def test_a_crlf_file_keeps_its_line_endings_and_the_backup_is_byte_identical(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        p = d / "models.ini"
+        raw = (LIVE_HEAD + OLD.read_text() + OTHER).replace("\n", "\r\n").encode()
+        p.write_bytes(raw)
+        rc, _ = run("--ini", str(p), "--section", str(NEW), "--apply")
+        self.assertEqual(rc, 0)
+        out = p.read_bytes()
+        self.assertEqual(out.count(b"\n"), out.count(b"\r\n"), "no bare LF written")
+        self.assertIn(b"ctx-size = 524288\r\n", out)
+        backup = next(d / f for f in os.listdir(d) if ".bak-" in f)
+        self.assertEqual(backup.read_bytes(), raw)
+
+    def test_a_duplicate_live_section_or_a_two_section_file_is_refused(self):
+        p = self.live(OLD.read_text() + "\n" + OLD.read_text())
+        before = p.read_text()
+        self.assertEqual(run("--ini", str(p), "--section", str(NEW), "--apply")[0], 2)
+        self.assertEqual(p.read_text(), before)
+        d = pathlib.Path(tempfile.mkdtemp())
+        two = d / "two.ini"
+        two.write_text(NEW.read_text() + "\n[other-model]\nctx-size = 1\n")
+        q = self.live(OLD.read_text())
+        before = q.read_text()
+        self.assertEqual(run("--ini", str(q), "--section", str(two), "--apply")[0], 2)
+        self.assertEqual(q.read_text(), before)
+
+    def test_a_symlinked_live_file_is_edited_where_it_points(self):
+        real = self.live(OLD.read_text())
+        link = real.parent / "link.ini"
+        link.symlink_to(real)
+        rc, _ = run("--ini", str(link), "--section", str(NEW), "--apply")
+        self.assertEqual(rc, 0)
+        self.assertTrue(link.is_symlink())
+        self.assertIn("ctx-size = 524288", real.read_text())
+
+    def test_the_last_section_of_a_file_without_a_trailing_newline(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        p = d / "models.ini"
+        p.write_text("[*]\nthreads = 1\n\n" + OLD.read_text().rstrip("\n"))
+        rc, _ = run("--ini", str(p), "--section", str(NEW), "--apply")
+        self.assertEqual(rc, 0)
+        self.assertTrue(p.read_text().endswith(NEW.read_text().rstrip("\n") + "\n"))
+
+    def test_the_default_roles_name_the_section_of_this_directory(self):
+        roles = json.loads((D / "default-roles.flash-next.json").read_text())
+        # No "vision": this section has no mmproj, so image chats must keep whatever vision model is set now.
+        self.assertNotIn("mmproj", NEW.read_text())
+        self.assertEqual(set(roles), {"fast", "smart", "code", "creative"})
+        self.assertEqual(set(roles.values()), {apply.header_of(NEW.read_text())})
+        self.assertEqual(apply.header_of(OLD.read_text()), apply.header_of(NEW.read_text()))
+
+
+if __name__ == "__main__":
+    unittest.main()
