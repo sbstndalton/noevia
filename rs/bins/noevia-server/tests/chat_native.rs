@@ -3844,7 +3844,7 @@ async fn graph_turn(
     };
     let leaving = Arc::clone(&script.lock().unwrap().leaving);
     let body = case.get("input").get("body").clone();
-    let (status, sse, _) = chat(
+    let (status, sse, _, _) = chat(
         f,
         &js::stringify(&body),
         &leaving,
