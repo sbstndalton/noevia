@@ -144,7 +144,7 @@ pub struct Config {
     pub rust_routing_mode: Option<server_store::RustRoutingMode>,
     pub routing_feature_env: Option<bool>,
     /// Immutable native operator selections, in the canonical full catalog order.
-    pub feature_context_env: [Option<bool>; 24],
+    pub feature_context_env: [Option<bool>; 25],
     /// GET /api/routing-default (M6, #1305).
     pub rust_routing_default: bool,
     /// GET /api/stats (M6, #1650): the engine it reads, configured from the keys core index.cjs
@@ -629,7 +629,7 @@ impl Config {
         } else {
             None
         };
-        let mut feature_context_env = [None; 24];
+        let mut feature_context_env = [None; 25];
         for (feature, slot) in server_features::Feature::ALL
             .into_iter()
             .zip(&mut feature_context_env)

@@ -585,7 +585,7 @@ fn feature_capability_grants_only_canonical_catalog_keys_and_exact_epoch() {
     assert!(server_features::Feature::ALL
         .iter()
         .any(|f| server_features::spec(*f).setting == "feature:steerQueue"));
-    assert_eq!(count, 25);
+    assert_eq!(count, 26);
 }
 
 #[test]

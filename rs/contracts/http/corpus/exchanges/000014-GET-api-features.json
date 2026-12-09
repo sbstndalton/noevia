@@ -55,7 +55,8 @@
           "kiwix": false,
           "chatgptOAuth": false,
           "nativeClientAuth": false,
-          "steerQueue": false
+          "steerQueue": false,
+          "engineView": false
         }
       }
     }

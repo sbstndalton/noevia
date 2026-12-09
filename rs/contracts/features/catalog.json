@@ -269,6 +269,17 @@
       "label": "Steer and queue",
       "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
       "availability": "none"
+    },
+    {
+      "id": "engineView",
+      "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+      "default": false,
+      "experimental": false,
+      "restart": false,
+      "legacy": null,
+      "label": "Engine Live",
+      "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+      "availability": "none"
     }
   ]
 }
