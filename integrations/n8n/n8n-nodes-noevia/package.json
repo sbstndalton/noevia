@@ -1,0 +1,17 @@
+{
+  "name": "n8n-nodes-noevia",
+  "version": "0.1.0",
+  "description": "n8n community node for Noevia: send a chat message, run the daily brief agent, read a brain page. Plain CommonJS, no build step.",
+  "license": "UNLICENSED",
+  "private": true,
+  "keywords": ["n8n-community-node-package", "noevia"],
+  "main": "lib/client.js",
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test" },
+  "files": ["lib", "nodes", "credentials"],
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "credentials": ["credentials/NoeviaApi.credentials.js"],
+    "nodes": ["nodes/Noevia/Noevia.node.js"]
+  }
+}
