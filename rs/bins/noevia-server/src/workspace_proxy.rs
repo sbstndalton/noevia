@@ -165,22 +165,15 @@ fn is_label(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// n8n serves its health probes at its own root, not under `N8N_PATH`: `/app/n8n/healthz` (and
-/// `/healthz/readiness`) is asked of the upstream as `/healthz` (and `/healthz/readiness`), query kept. Only
-/// those two exact paths; everything else is sent as it came.
+/// n8n serves at its own root: `N8N_PATH` only sets the URLs it generates, so its assets, `/rest/*`, push,
+/// webhooks and health probes are all at `/<rest>`, and the same paths with the prefix fall through to its SPA
+/// page. The upstream is therefore asked for `/app/n8n/<rest>` as `/<rest>`, query kept. The path is already
+/// plain (no dot segments, no encoded separators), so stripping cannot climb out of the workspace root.
 fn upstream_target(path_and_query: &str) -> String {
-    let (path, query) = match path_and_query.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (path_and_query, None),
-    };
-    let mapped = match path {
-        "/app/n8n/healthz" => "/healthz",
-        "/app/n8n/healthz/readiness" => "/healthz/readiness",
-        _ => return path_and_query.to_string(),
-    };
-    match query {
-        Some(q) => format!("{mapped}?{q}"),
-        None => mapped.to_string(),
+    match path_and_query.strip_prefix(N8N_PREFIX) {
+        Some(rest) if rest.starts_with('/') => rest.to_string(),
+        Some(rest) if rest.starts_with('?') => format!("/{rest}"),
+        _ => path_and_query.to_string(),
     }
 }
 
@@ -559,23 +552,24 @@ mod tests {
     }
 
     #[test]
-    fn the_health_probes_are_asked_at_the_upstream_root() {
-        assert_eq!(upstream_target("/app/n8n/healthz"), "/healthz");
-        assert_eq!(upstream_target("/app/n8n/healthz?x=1"), "/healthz?x=1");
+    fn the_prefix_is_stripped_before_the_upstream_is_asked() {
+        assert_eq!(upstream_target("/app/n8n/"), "/");
         assert_eq!(
-            upstream_target("/app/n8n/healthz/readiness"),
-            "/healthz/readiness"
+            upstream_target("/app/n8n/assets/app-1.css?v=2"),
+            "/assets/app-1.css?v=2"
         );
-        // Nothing else moves: not a longer path, not another case, not the editor.
-        for p in [
-            "/app/n8n/healthz/other",
-            "/app/n8n/healthzx",
-            "/app/n8n/Healthz",
-            "/app/n8n/",
-            "/app/n8n/rest/healthz",
-        ] {
-            assert_eq!(upstream_target(p), p);
-        }
+        assert_eq!(upstream_target("/app/n8n/healthz"), "/healthz");
+        assert_eq!(
+            upstream_target("/app/n8n/rest/push?pushRef=a"),
+            "/rest/push?pushRef=a"
+        );
+        assert_eq!(
+            upstream_target("/app/n8n/webhook-test/x"),
+            "/webhook-test/x"
+        );
+        assert_eq!(upstream_target("/app/n8n?x=1"), "/?x=1");
+        // Something that is not under the subpath is not touched.
+        assert_eq!(upstream_target("/app/n8nx/y"), "/app/n8nx/y");
     }
 
     #[test]
