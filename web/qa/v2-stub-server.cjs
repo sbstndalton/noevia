@@ -47,6 +47,7 @@
 //   adds a running download whose size is not known.
 //   QA_MODEL_PLAN=1 (use with QA_CATALOG=1) serves the placement routes: GET /api/models/hardware (two 16 GiB cards, 40 GiB of RAM for models), POST
 //   /api/models/plan (a scripted plan for the repository's file under the asked mode) and GET /api/model-manager/card.
+//   QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ for the workspace switcher; POST /api/qa-workspaces {down:[..]} / {up:[..]} stops and starts one.
 //   QA_CLI_RUNNER=1 (#334) serves the subscription sign-in routes (/api/cli-providers…) with a fake login; see the block above http.createServer. Use with QA_AI_PANE=1.
 //   QA_SLOTS=1|routing serves "Who answers what" (/api/providers/slots, /slots/{slot}, /slots/status; aiPane + aiProviders on, routing = aiSlots on); POST /api/qa-slots-bump is an edit made elsewhere (the next save answers 409); POST /api/qa-slots-damage makes the stored slots unreadable (500 slots_damaged until Reset all); POST /api/qa-slots-conflict puts two always-loaded slots on one card without a write (both read device_conflict).
 'use strict';
@@ -958,10 +959,20 @@ function cliRoute(req, res, p, url, b, user, json) {
   return err(404, null, 'Not found.'), true;
 }
 
+// QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ (the switcher's health check and its frame); POST /api/qa-workspaces {down:['hermes']} stops one, {up:['hermes']} starts it again.
+const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((x) => ['hermes', 'n8n'].includes(x)));
+
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
   const json = (v, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)); };
+  // The workspace switcher's apps (QA_WORKSPACES=hermes,n8n): the gateway's same-origin subpaths. One that is not served answers like the real gateway does, 404 JSON, never the page.
+  if (p.startsWith('/app/')) {
+    const id = p.split('/')[2] || '';
+    if (workspaces.has(id)) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(`<!doctype html><title>Synthetic ${id}</title><body style="font:16px system-ui;padding:24px;background:#fff;color:#111"><h1 data-synthetic-app="${id}">Synthetic ${id} workspace</h1><p>Sample page served by the QA stub for the switcher check.</p></body>`); }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    return res.end('{"error":"not found"}');
+  }
   if (!p.startsWith('/api/') && !p.startsWith('/hermes/')) {
     // A3: the build the server would serve now. QA_VERSION=<id> reports it, so a page built with another STAMP_VERSION sees itself as stale and reloads once.
     if (p === '/version.json') { if (!process.env.QA_VERSION) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end(JSON.stringify({ version: process.env.QA_VERSION })); }
@@ -974,6 +985,7 @@ http.createServer(async (req, res) => {
   }
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
   let dm;
+  if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
   if (p === '/api/auth/session') return state.signedIn ? json({ user: USER }) : json({ error: 'not signed in' }, 401);
   if (p === '/api/auth/login/password') {
     if (ACCOUNTS[b.username] && b.password === 'qa-v2-password') { USER = ACCOUNTS[b.username]; state.signedIn = true; return json({ user: USER }); }
@@ -2251,3 +2263,22 @@ http.createServer(async (req, res) => {
   }
   return json({ error: `stub: ${p}` }, 404);
 }).listen(PORT, '127.0.0.1', () => console.log(`v2 stub on http://127.0.0.1:${PORT}/ui-v2.html (dist ${DIST})`));
+
+// The stub never outlives what started it. A script that is killed (a timeout, a SIGKILL, the runner stopped) cannot close its stub, and a stub left
+// on the build host holds a port and CPU for the next run (it made chat_turn_nodeoff fail on DaPC). So: a stop signal ends it, and so does the start
+// script going away (its parent process changes, which is what an orphan looks like on Linux and macOS). QA_STUB_KEEP=1 turns the parent check off,
+// for a stub started by hand in a terminal that is then closed.
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => process.exit(0));
+if (process.env.QA_STUB_KEEP !== '1') {
+  const parent = process.ppid;
+  // A process that has ended but not yet been reaped (a killed runner under a supervisor that is slow to wait for it) still answers kill(pid, 0): count it as gone.
+  const gone = (pid) => {
+    try { process.kill(pid, 0); } catch (e) { return e.code === 'ESRCH'; }
+    try { return /^\d+ \(.*\) Z/.test(require('node:fs').readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+  };
+  const runner = Number(process.env.QA_RUNNER_PID) || 0;
+  // Under the runner, a stub whose start script is already gone (its parent is init) has nothing to wait for. Outside the runner a parent of 1 is a
+  // legitimate launch (`docker run --init`), so only the runner's own pid is trusted there.
+  if (runner && parent === 1) process.exit(0);
+  setInterval(() => { if (process.ppid !== parent || (runner && gone(runner))) process.exit(0); }, 500).unref();
+}

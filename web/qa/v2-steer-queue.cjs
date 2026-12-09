@@ -368,7 +368,7 @@ async function runOff(p, opts) {
   check((await p.locator('[data-queue-strip="true"]').count()) === 0, `${tag}: no queue strip`);
   check((await p.locator('button[aria-label="Queue message"]').count()) === 0, `${tag}: no Queue button`);
   check((await p.locator('button[aria-label="Steer current reply"]').count()) === 0, `${tag}: no Steer button`);
-  check(browserReqs.filter((u) => u.includes('/hermes')).length === 0, `${tag}: zero /hermes requests`);
+  check(browserReqs.filter((u) => /^\/(api\/)?hermes(\/|$)/.test(new URL(u, 'http://x').pathname)).length === 0, `${tag}: zero /hermes requests`);
   await tap(p.locator('button[aria-label="Stop generating"]:visible'));
 }
 

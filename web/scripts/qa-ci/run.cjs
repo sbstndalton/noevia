@@ -79,6 +79,13 @@ if (!fs.existsSync(path.join(process.env.QA_DIST, 'index.html'))) die(`QA_DIST h
 fs.rmSync(SHOTS_ROOT, { recursive: true, force: true });
 fs.mkdirSync(SHOTS_ROOT, { recursive: true });
 
+// Every script runs in a process group of its own (so a timeout can kill it and everything it started, its stub server included). If this runner is
+// stopped instead (the job's time limit, Ctrl-C, a closed terminal), those groups would be left running, so they are all ended on the way out.
+const live = new Set();
+const reapAll = () => { for (const pid of live) { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } } live.clear(); };
+process.on('exit', reapAll);
+for (const [sig, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]]) process.on(sig, () => { reapAll(); process.exit(code); });
+
 let portCounter = 0;
 const nextPort = () => 24000 + 4 * (portCounter++);
 
@@ -91,8 +98,9 @@ function runScript(name) {
     const started = Date.now();
     const child = spawn(process.execPath, [path.join('qa', name)], {
       cwd: ROOT, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, QA_PORT: String(port), QA_SHOTS: shots, QA_SCREENSHOTS: shots, QA_SCREENSHOT: shots, QA_SHOT_ON_CLOSE: '1', CI: '1' },
+      env: { ...process.env, QA_RUNNER_PID: String(process.pid), QA_PORT: String(port), QA_SHOTS: shots, QA_SCREENSHOTS: shots, QA_SCREENSHOT: shots, QA_SHOT_ON_CLOSE: '1', CI: '1' },
     });
+    live.add(child.pid);
     let output = '', timedOut = false, sawFail = '';
     const keep = (d) => {
       const hit = /(?:^|\n)\s*((?:FAIL\b|not ok\b)[^\n]*)/.exec(String(d));
@@ -106,6 +114,7 @@ function runScript(name) {
     const finish = (code, signal) => {
       clearTimeout(timer);
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* nothing left */ }
+      live.delete(child.pid);
       const lines = output.split('\n');
       const failLine = sawFail || lines.find((l) => /^\s*(FAIL\b|not ok\b)/.test(l));
       const checks = lines.filter((l) => PASS_LINE.test(l.trim())).length;

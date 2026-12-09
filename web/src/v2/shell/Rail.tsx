@@ -109,7 +109,7 @@ function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
   );
 }
 
-function Surfaces({ surface, collapsed, nav, hideProjects, hideChat }: { surface: Surface; collapsed: boolean; nav: Nav; hideProjects: boolean; hideChat: boolean }) {
+function Surfaces({ surface, collapsed, nav, hideProjects, hideChat }: { surface: Surface | null; collapsed: boolean; nav: Nav; hideProjects: boolean; hideChat: boolean }) {
   const { needsYou } = useActiveTasks();
   const stats = useEngineStats();
   const busy = !!stats?.up && (stats.gpuPercent ?? 0) >= 20;
@@ -494,7 +494,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
  */
 export function RailSections({
   surface, collapsed, rail, onNavigate,
-}: { surface: Surface; collapsed: boolean; rail: RailEntry[]; onNavigate?: () => void }) {
+}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onNavigate?: () => void }) {
   const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
   const ids = visibleRailSections(rail, collapsed);
   const projectsShown = ids.includes('projects');
@@ -549,7 +549,7 @@ export function AccountRow({ collapsed, onSettings, gear = false }: { collapsed:
 
 export function Rail({
   surface, collapsed, rail, onToggle, onSettings,
-}: { surface: Surface; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void }) {
+}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void }) {
   const t = useT();
   return (
     <nav

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Cpu, FolderKanban, MoreHorizontal, Search, Settings, SlidersHorizontal, Users } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
@@ -24,6 +24,8 @@ import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
 import { ChatSurface } from '../surfaces/Chat';
+import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
+import { WORKSPACES, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
 
 // Everything but Chat (the page people land on) is fetched the first time it is opened, so the first paint carries the shell and the chat only.
 const AgentsSurface = lazyNamed(() => import('../surfaces/Agents'), 'AgentsSurface');
@@ -65,10 +67,14 @@ function SurfaceView({ surface }: { surface: Surface }) {
 export function AppShell() {
   const t = useT();
   useRadioGroupKeys();
+  const { health, settled: healthSettled } = useWorkspaceHealth();
+  const activeApp = useActiveWorkspace();
   const facts = useNavFacts();
   // A surface with nothing real behind it (deep link, old bookmark, switch turned off) falls back to Chat.
   const urlSurface = useSurface();
   const surface = resolveSurface(urlSurface, facts);
+  // While an app is open in the shell nothing in Noevia's own navigation is the current page.
+  const navSurface = activeApp ? null : surface;
   const agentsProbed = useAgentsProbeSettled();
   const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
@@ -136,6 +142,35 @@ export function AppShell() {
     return () => window.removeEventListener('hashchange', run);
   }, [isMobile, setRailCollapsed]);
 
+  // The Noevia | Hermes | n8n strip at the very top. An app opens inside the shell at `#/workspace/<app>`; Noevia means "back to the page I left".
+  const lastNoevia = useRef('#/chat');
+  const pickWorkspace = useCallback((id: WorkspaceId) => {
+    if (id === 'noevia') { if (activeApp) window.location.hash = lastNoevia.current; return; }
+    if (!activeApp) lastNoevia.current = window.location.hash.startsWith('#/') ? window.location.hash : '#/chat';
+    window.location.hash = workspaceHash(id);
+  }, [activeApp]);
+  // An app that does not answer (a deep link, or it stopped while open) has nothing to show: back to chat, with the reason said once.
+  useEffect(() => {
+    if (!activeApp || !healthSettled || health[activeApp]) return;
+    setEntryNotice(t('shell.workspaces.unavailable', { name: WORKSPACES.find((w) => w.id === activeApp)?.name ?? '' }));
+    window.location.replace('#/chat');
+  }, [activeApp, healthSettled, health, t]);
+  // Alt + 1/2/3 opens the first, second or third tab, for the ones that are showing. The same handler is given to the app frame, because a key pressed
+  // inside the app never reaches this window. Where Option types a character (a Mac), a text field keeps its own keys.
+  const onWorkspaceKey = useCallback((e: KeyboardEvent) => {
+    const id = workspaceForKey(e);
+    if (!id || !visibleWorkspaces(health).some((w) => w.id === id)) return;
+    const target = e.target as HTMLElement | null;
+    const editable = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+    if (e.isComposing || (editable && /Mac|iPhone|iPad/.test(navigator.platform))) return;
+    e.preventDefault();
+    pickWorkspace(id);
+  }, [health, pickWorkspace]);
+  useEffect(() => {
+    window.addEventListener('keydown', onWorkspaceKey);
+    return () => window.removeEventListener('keydown', onWorkspaceKey);
+  }, [onWorkspaceKey]);
+
   // Global shortcuts (legacy parity): ⌘K search chats, ⌘, settings, ⌘⇧O new chat.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -192,10 +227,12 @@ export function AppShell() {
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile ? '' : 'md:flex-row')}>
+        <div className="flex h-dvh-shell w-full flex-col bg-bg text-fg">
+          <div className="print:hidden"><WorkspaceBar health={health} active={activeApp ?? 'noevia'} onPick={pickWorkspace} isMobile={isMobile} /></div>
+          <div className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'md:flex-row')}>
           {!isMobile && (
             <Rail
-              surface={surface}
+              surface={navSurface}
               collapsed={collapsed}
               rail={layout.rail}
               onToggle={() => (isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
@@ -211,7 +248,9 @@ export function AppShell() {
             )}
             <Later fallback={null}><ActiveTasksBanner /></Later>
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
-            {urlSurface === surface || probed ? <Later><SurfaceView key={surface} surface={surface} /></Later> : null}
+            {activeApp
+              ? (healthSettled && health[activeApp] ? <WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /> : null)
+              : urlSurface === surface || probed ? <Later><SurfaceView key={surface} surface={surface} /></Later> : null}
             {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
             <Later fallback={null}><DownloadsTray /></Later>
           </main>
@@ -224,8 +263,8 @@ export function AppShell() {
                     key={s}
                     type="button"
                     onClick={() => go(s)}
-                    aria-current={surface === s ? 'page' : undefined}
-                    className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', surface === s && 'text-fg')}
+                    aria-current={navSurface === s ? 'page' : undefined}
+                    className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === s && 'text-fg')}
                   >
                     <Icon className="size-5" strokeWidth={1.75} />
                     {surfaceLabel(t, s)}
@@ -235,14 +274,15 @@ export function AppShell() {
               <button
                 type="button"
                 onClick={() => setMoreOpen(true)}
-                aria-current={MORE_SURFACES.includes(surface) ? 'page' : undefined}
-                className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', MORE_SURFACES.includes(surface) && 'text-fg')}
+                aria-current={navSurface && MORE_SURFACES.includes(navSurface) ? 'page' : undefined}
+                className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface && MORE_SURFACES.includes(navSurface) && 'text-fg')}
               >
                 <MoreHorizontal className="size-5" strokeWidth={1.75} />
                 {t('shell.nav.more')}
               </button>
             </nav>
           )}
+          </div>
         </div>
 
         {isMobile && (
@@ -258,7 +298,7 @@ export function AppShell() {
                 <SheetDescription>{t('shell.sheetDescription')}</SheetDescription>
                 <ScrollArea className="flex-1 px-2">
                   {/* Chat, Agents, Diary and More live in the bottom bar, so the sidebar keeps only chats and projects. */}
-                  <RailSections surface={surface} collapsed={false} rail={layout.rail.filter((e) => e.id !== 'surfaces')} onNavigate={() => setHistoryOpen(false)} />
+                  <RailSections surface={navSurface} collapsed={false} rail={layout.rail.filter((e) => e.id !== 'surfaces')} onNavigate={() => setHistoryOpen(false)} />
                 </ScrollArea>
                 <div className="border-t border-border p-3"><AccountRow collapsed={false} gear onSettings={() => { setHistoryOpen(false); setSettingsOpen(true); }} /></div>
               </SheetContent>
