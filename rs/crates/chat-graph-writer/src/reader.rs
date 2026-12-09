@@ -261,6 +261,7 @@ struct Fetched {
 impl GraphReader {
     /// Open the graph rooted at `user_root` (the caller's per-user folder; it must exist).
     /// Nothing is written or created.
+    #[doc(hidden)]
     pub fn open(user_root: &Path) -> Result<GraphReader, GraphError> {
         Ok(GraphReader {
             root: fs::Root::open(user_root)?,

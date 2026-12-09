@@ -95,6 +95,7 @@ pub mod fs;
 mod locate_tests;
 pub mod names;
 pub mod reader;
+pub mod root;
 pub mod scope;
 mod text;
 
@@ -331,7 +332,9 @@ struct Located {
 
 impl GraphWriter {
     /// Open the graph rooted at `user_root` (the caller's per-user folder; it must exist), and
-    /// remove temp files that crashed writes left behind.
+    /// remove temp files that crashed writes left behind. The server opens graphs through
+    /// [`root::Brain`], never this.
+    #[doc(hidden)]
     pub fn open(user_root: &Path) -> Result<GraphWriter, GraphError> {
         let root = fs::Root::open(user_root)?;
         root.clean_stale_temps();
