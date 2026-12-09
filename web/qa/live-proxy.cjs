@@ -34,8 +34,14 @@ const remember = (setCookie) => {
 };
 const cookieHeader = () => [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
 
+function qaEnvHost() {
+  const h = process.env.QA_ENV_HOST;
+  if (!h) { console.error('live-proxy: set QA_ENV_HOST to the ssh host that holds the QA accounts file'); process.exit(2); }
+  return h;
+}
+
 function credentials() {
-  const out = execFileSync('ssh', ['-o', 'ConnectTimeout=10', process.env.QA_ENV_HOST || 'modelhost', `grep -E '^QA_${ROLE}_(USER|PASSWORD)=' ${ENV_FILE}`], { encoding: 'utf8' });
+  const out = execFileSync('ssh', ['-o', 'ConnectTimeout=10', qaEnvHost(), `grep -E '^QA_${ROLE}_(USER|PASSWORD)=' ${ENV_FILE}`], { encoding: 'utf8' });
   const get = (k) => { const m = new RegExp(`^QA_${ROLE}_${k}=(.*)$`, 'm').exec(out); return m ? m[1].replace(/^['"]|['"]$/g, '') : ''; };
   const username = get('USER'), password = get('PASSWORD');
   if (!username.startsWith('qa-') || !password) throw new Error('QA credentials not found (the user name must start with qa-)');
