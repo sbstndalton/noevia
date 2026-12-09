@@ -53,5 +53,12 @@ jobs:
           persist-credentials: false
       - name: scanner unit tests
         run: python3 tools/host-hygiene/test_scan.py
-      - name: scan the whole tree (generic rules, output masked)
-        run: python3 tools/host-hygiene/scan.py --tree
+      # Only what this ref adds over main (the same unit the full scan gates), not the whole tree:
+      # existing synthetic fixtures legitimately contain private-looking addresses.
+      - name: scan the commits this ref adds over main (generic rules, output masked)
+        run: |
+          set -euo pipefail
+          git fetch -q origin main:refs/remotes/origin/main || true
+          base=$(git merge-base refs/remotes/origin/main HEAD)
+          [ "$base" != "$(git rev-parse HEAD)" ] || base=$(git rev-parse HEAD~1)
+          python3 tools/host-hygiene/scan.py --diff "$base..HEAD"
