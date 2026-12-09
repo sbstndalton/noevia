@@ -262,6 +262,18 @@ test('pack checks ancestors with lstat and refuses watchdog paths and gitlinks',
     ['vendor/dependency']);
 });
 
+test('the builder never edits its own guard, the host-hygiene kit or git hook setup', () => {
+  const blocked = ['tools/local-builder/lib/guard.cjs', 'tools/local-builder/lib/deny.json', 'tools/host-hygiene/check.sh',
+    'sub/tools/host-hygiene/rules.json', '.githooks/pre-commit', '.husky/pre-push', 'scripts/install-hooks.sh',
+    'tools/setup-git-hooks.sh', 'hooks-init.sh', 'scripts/pre-commit-check.sh', 'x/commit-msg'];
+  assert.deepEqual(denied(blocked), blocked);
+  const renamed = guardDiff('R100\0src/note.txt\0tools/local-builder/lib/guard.cjs\0',
+    ':100644 100644 aaaa bbbb R100\0src/note.txt\0tools/local-builder/lib/guard.cjs\0');
+  assert.deepEqual(renamed, ['tools/local-builder/lib/guard.cjs']);
+  const allowed = ['rs/crates/example/src/lib.rs', 'web/src/store/steer.test.ts', 'tools/embed-parity-check.cjs'];
+  assert.deepEqual(denied(allowed), []);
+});
+
 test('malformed JSON repair preserves numeric lexemes', () => {
   const text = '{"a":1e-400,"b":-0,"c":1.0,"d":1E5}';
   assert.deepEqual(repairToolArguments("notes " + text.slice(0, -1) + ',}'), { ok: true, text });

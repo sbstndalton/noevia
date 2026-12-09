@@ -1,5 +1,8 @@
 [
   "(?:^|/)tools/home-agent(?:/|$)",
+  "(?:^|/)tools/(?:local-builder|host-hygiene)(?:/|$)",
+  "(?:^|/)(?:\\.githooks|\\.husky)(?:/|$)",
+  "(?:^|/)(?:[^/]*hooks?[^/]*(?:install|setup|init)[^/]*|[^/]*(?:install|setup|init)[^/]*hooks?[^/]*|pre-(?:commit|push|receive|merge-commit)[^/]*|commit-msg)$",
   "(?:^|/)(?:SECURITY\\.md|CODEOWNERS|AGENTS\\.md|CLAUDE\\.md)$|(?:^|/)\\.github(?:/|$)",
   "(?:^|/)(?:\\.git(?:/|$)|\\.env[^/]*|\\.npmrc|\\.netrc|\\.ssh(?:/|$)|\\.gitmodules$)",
   "(?:^|[/_.-])(?:auth(?:entication|orization)?|oauth|secrets?|credentials?|passwords?|tokens?|sandbox|egress|network(?:ing)?|firewall|numerics|gpu|slots?|deploy(?:ment)?|cutover|release|inference|router|model-gate|pi-gate|pi[0-9]*|rock[0-9]*|tls|ssl)(?=[/_.-]|$)",
