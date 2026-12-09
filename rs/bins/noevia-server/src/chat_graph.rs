@@ -656,6 +656,20 @@ impl Default for Timing {
     }
 }
 
+/// The log line for a write's result (`None`: nothing to say). Kinds and counts only: never a title, text or
+/// path, so a skipped write is visible without the log holding anything of the chat.
+fn log_line(r: &Result<Done, Fail>) -> Option<String> {
+    match r {
+        Ok(d) if d.without_id > 0 => Some(format!(
+            "chat graph: {} message(s) left out for want of an id",
+            d.without_id
+        )),
+        Ok(_) => None,
+        Err(Fail::Skipped(why)) => Some(format!("chat graph: skipped: {why}")),
+        Err(e) => Some(format!("chat graph: write failed: {e}")),
+    }
+}
+
 /// After a turn: starts the graph write in the background and returns at once (nothing waits for it, and
 /// nothing it does reaches the chat: a failure is a log line of its kind only). `on` is [`enabled`].
 /// The write runs on a blocking thread; the lock wait bounds it.
@@ -695,8 +709,11 @@ pub fn after_turn(
             })
             .await;
             match wrote {
-                Ok(Ok(_)) | Ok(Err(Fail::Skipped(_))) => {}
-                Ok(Err(e)) => eprintln!("chat graph: write failed: {e}"),
+                Ok(r) => {
+                    if let Some(line) = log_line(&r) {
+                        eprintln!("{line}");
+                    }
+                }
                 Err(_) => eprintln!("chat graph: write task failed"),
             }
             if !again(&key) {
@@ -1550,5 +1567,28 @@ mod tests {
         let r = run(&t, ALICE);
         assert!(r.is_err());
         assert!(!udir(&t, ALICE).exists());
+    }
+
+    #[test]
+    fn a_skipped_or_partial_write_logs_its_kind_and_nothing_of_the_chat() {
+        for why in ["user", "not-listed", "transcript", "no-messages"] {
+            assert_eq!(
+                log_line(&Err(Fail::Skipped(why))),
+                Some(format!("chat graph: skipped: {why}"))
+            );
+        }
+        let done = |without_id| {
+            Ok(Done {
+                page: Written::Created,
+                journal: Written::Created,
+                project: None,
+                without_id,
+            })
+        };
+        assert_eq!(log_line(&done(0)), None);
+        assert_eq!(
+            log_line(&done(2)),
+            Some("chat graph: 2 message(s) left out for want of an id".into())
+        );
     }
 }

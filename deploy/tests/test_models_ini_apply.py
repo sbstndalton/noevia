@@ -17,6 +17,7 @@ D = ROOT / "models.d"
 NAME = "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS"
 NEW = D / f"{NAME}.524k.ini"
 OLD = D / f"{NAME}.131k.ini"
+NATIVE = D / f"{NAME}.256k.ini"
 
 LIVE_HEAD = "version = 1\n\n[*]\nthreads = 16\n\n# header comment of the model\n"
 OTHER = "\n# the next model\n[other-model]\nmodel = /models/other.gguf\nctx-size = 4096\n"
@@ -177,6 +178,44 @@ class Apply(unittest.TestCase):
         self.assertEqual(set(roles), {"fast", "smart", "code", "creative"})
         self.assertEqual(set(roles.values()), {apply.header_of(NEW.read_text())})
         self.assertEqual(apply.header_of(OLD.read_text()), apply.header_of(NEW.read_text()))
+
+
+class Native256k(unittest.TestCase):
+    """The current target: the native 262144 context (no YaRN keys), KV f16, MTP draft kept and unpinned."""
+
+    def test_it_is_the_native_context_with_the_524k_cache_sizing_replaced(self):
+        a, b = kv(NEW), kv(NATIVE)
+        changed = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
+        self.assertEqual(
+            changed,
+            {"ctx-size", "rope-scaling", "rope-scale", "yarn-orig-ctx", "moe-cache-mib", "moe-cache-dev-mib"},
+        )
+        self.assertEqual(b["ctx-size"], "262144")
+        self.assertFalse({"rope-scaling", "rope-scale", "yarn-orig-ctx"} & set(b))
+        self.assertEqual((b["cache-type-k"], b["cache-type-v"]), ("f16", "f16"))
+        self.assertEqual(b["moe-cache-mib"], "7600")
+        self.assertEqual(b["moe-cache-dev-mib"], "4400,3200")
+        c0, c1 = (int(x) for x in b["moe-cache-dev-mib"].split(","))
+        self.assertEqual(c0 + c1, int(b["moe-cache-mib"]))
+        self.assertLess(c1, c0)
+        # The draft stays (MTP) and is not pinned to a card.
+        self.assertEqual(b["spec-type"], "draft-mtp")
+        self.assertIn("model-draft", b)
+        self.assertNotIn("spec-draft-device", b)
+        self.assertEqual(apply.header_of(NATIVE.read_text()), apply.header_of(NEW.read_text()))
+        self.assertNotIn("mmproj", NATIVE.read_text())
+
+    def test_check_against_the_131k_section_changes_only_context_and_cache(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        p = d / "models.ini"
+        p.write_text(LIVE_HEAD + OLD.read_text() + OTHER)
+        rc, out = run("--ini", str(p), "--section", str(NATIVE), "--apply")
+        self.assertEqual(rc, 0)
+        self.assertIn("ctx-size = 262144", p.read_text())
+        self.assertNotIn("rope-scaling", p.read_text())
+        rc, out = run("--ini", str(p), "--section", str(OLD), "--apply")
+        self.assertEqual(rc, 0)
+        self.assertIn("ctx-size = 131072", p.read_text())
 
 
 if __name__ == "__main__":
