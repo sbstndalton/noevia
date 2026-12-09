@@ -35,7 +35,7 @@ preflight() {
   check "venv volume $VENV_VOLUME" docker volume inspect "$VENV_VOLUME"
   check "ripgrep volume $RG_VOLUME" docker volume inspect "$RG_VOLUME"
   check "interpreter directory" test -d "$PYTHON_DIR"
-  check "Hermes code is upstream a6d60eda, unmodified" "$HERE/verify-pin.sh"
+  check "Hermes code is upstream 2e0157dd, unmodified" "$HERE/verify-pin.sh"
   check "at least one provisioned instance" test -s "$ROOT/registry.tsv"
   check "$BIND_IP is on $LINK_IF" has_ip
   check "firewall rules installed (needs root)" net_check

@@ -19,8 +19,8 @@ MAX_SLOTS=64
 SUPERNET=10.251.0.0/16
 PROJECT_PREFIX=${NOEVIA_HERMES_PROJECT_PREFIX:-nv-hermes}
 
-# Pinned upstream: NousResearch/hermes-agent v0.23.6, the commit measured in P0b. Never edited.
-HERMES_COMMIT=a6d60eda2aa6d0bf59189a79647ca8e35600a141
+# Pinned upstream: NousResearch/hermes-agent v1.0.0 (stable tag). Never edited.
+HERMES_COMMIT=2e0157dd930767521e3f9ed1a7f61a7b59a0576d
 HERMES_IMAGE=python@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
 SRC=${NOEVIA_HERMES_SRC:-$HOME/noevia-worktrees/hermes-p0}
 PYTHON_DIR=${NOEVIA_HERMES_PYTHON_DIR:-$HOME/noevia-worktrees/hermes-p0-data/.local/share/uv/python}

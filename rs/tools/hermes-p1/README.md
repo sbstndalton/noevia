@@ -20,7 +20,7 @@ browser ── Cloudflare ──>  secrets: scope, upstream         ┌───
 - The link is the point-to-point cable: ports bind to `10.70.0.2` only, and the firewall admits only `10.70.0.1`
   arriving on that interface. Authentication is the per-account bearer key. The traffic is plain HTTP.
 - MS02 never holds the scope or upstream root secrets, only each account's derived values (`hermes-derive`).
-- Hermes is upstream `NousResearch/hermes-agent` v0.23.6, `a6d60eda`, unmodified. It runs from the P0b artefacts:
+- Hermes is upstream `NousResearch/hermes-agent` v1.0.0, `2e0157dd`, unmodified. It runs from the P0b artefacts:
   volumes `hermes-p0-venv` and `hermes-p0-rg`, the interpreter under `~/noevia-worktrees/hermes-p0-data`, and image
   `python@sha256:191083cd…`. Do not prune them. No image is pulled or built.
 - Phase 1 toolsets are `file` and `memory`. Web, terminal, code and browser are off.
