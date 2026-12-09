@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The folder suffix of a project is the SHA-256 of its id (already in the workspace lock file).
+sha2 = "=0.10.9"
 
 [target.'cfg(unix)'.dependencies]
 # Constants only (O_NOFOLLOW, O_NONBLOCK, ELOOP); already in the workspace lock file.

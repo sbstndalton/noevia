@@ -42,9 +42,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use chat_graph_writer::root::{Brain, Place};
 use chat_graph_writer::{
-    Chat, ChatMessage, ChatRef, GraphContext, GraphError, GraphReader, GraphWriter, Project,
-    ProjectRef, ReadLimits, Relation, Target, Written,
+    Chat, ChatMessage, ChatRef, GraphContext, GraphError, Project, ProjectRef, ReadLimits,
+    Relation, Target, Written,
 };
 use js_json::JValue;
 use rand_core::RngCore;
@@ -446,7 +447,7 @@ pub fn read_block_pages(
 ) -> Option<(String, Vec<(&'static str, String)>)> {
     let root = graph_root(user_dir);
     // A missing folder is no graph yet (a read never makes one); a symlink is refused by the reader.
-    let reader = GraphReader::open(&root).ok()?;
+    let reader = Brain::new(&root).reader(&Place::Legacy).ok()?;
     let hint = list_entry(user_dir, Where::of(list_id), chat).map(|l| l.title);
     let target = Target::Chat {
         id: chat.to_owned(),
@@ -668,7 +669,9 @@ pub fn write_chat(
     let root = graph_root(&user_dir);
     store::create_dirs_below(&user_dir, &root)
         .map_err(|e| Fail::Graph(GraphError::Io(e.kind())))?;
-    let writer = GraphWriter::open(&root)?.with_lock_wait(lock_wait);
+    let writer = Brain::new(&root)
+        .writer(&Place::Legacy)?
+        .with_lock_wait(lock_wait);
     let created = listed.created_ms.unwrap_or(now_ms);
     let updated = listed.updated_ms.unwrap_or(now_ms);
     let chat_out = writer.write_chat(&Chat {
@@ -1126,7 +1129,7 @@ mod tests {
     #[test]
     fn the_writer_itself_refuses_an_empty_message_id() {
         let t = tempfile::tempdir().unwrap();
-        let w = GraphWriter::open(t.path()).unwrap();
+        let w = Brain::new(t.path()).writer(&Place::Legacy).unwrap();
         let chat = Chat {
             id: "c1".into(),
             title: "T".into(),

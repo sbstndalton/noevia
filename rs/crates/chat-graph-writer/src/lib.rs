@@ -95,6 +95,7 @@ pub mod fs;
 mod locate_tests;
 pub mod names;
 pub mod reader;
+pub mod root;
 pub mod scope;
 mod text;
 
@@ -168,6 +169,8 @@ pub enum GraphError {
     LockTimeout,
     /// A message has an empty id: nothing was written (a position is never used as a key).
     EmptyMessageId,
+    /// A scope's folder belongs to another id (its marker names one), or has no usable marker.
+    ScopeMismatch,
     Io(std::io::ErrorKind),
 }
 
@@ -184,6 +187,7 @@ impl std::fmt::Display for GraphError {
             GraphError::Conflict => f.write_str("page changed during the write"),
             GraphError::LockTimeout => f.write_str("graph lock not free in time"),
             GraphError::EmptyMessageId => f.write_str("message without an id"),
+            GraphError::ScopeMismatch => f.write_str("scope folder belongs to another id"),
             GraphError::Io(k) => write!(f, "graph write failed: {k}"),
         }
     }
@@ -331,7 +335,9 @@ struct Located {
 
 impl GraphWriter {
     /// Open the graph rooted at `user_root` (the caller's per-user folder; it must exist), and
-    /// remove temp files that crashed writes left behind.
+    /// remove temp files that crashed writes left behind. The server opens graphs through
+    /// [`root::Brain`], never this.
+    #[doc(hidden)]
     pub fn open(user_root: &Path) -> Result<GraphWriter, GraphError> {
         let root = fs::Root::open(user_root)?;
         root.clean_stale_temps();

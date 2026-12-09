@@ -105,8 +105,11 @@ pub struct PageView {
 /// Reads one page of the graph below `user_dir`, with its links and backlinks (names only). `None`: no graph or
 /// no such page.
 pub fn read_page(user_dir: &Path, name: &str, now_ms: i64) -> Option<PageView> {
-    use chat_graph_writer::{GraphReader, ReadLimits, Relation, Target};
-    let reader = GraphReader::open(&chat_graph::graph_root(user_dir)).ok()?;
+    use chat_graph_writer::root::{Brain, Place};
+    use chat_graph_writer::{ReadLimits, Relation, Target};
+    let reader = Brain::new(chat_graph::graph_root(user_dir))
+        .reader(&Place::Legacy)
+        .ok()?;
     let limits = ReadLimits {
         max_pages: 100,
         max_page_bytes: 32 * 1024,
