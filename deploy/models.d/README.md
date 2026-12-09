@@ -6,10 +6,10 @@ setting that reaches production is a reviewed commit on the default branch.
 - `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.524k.ini`: ctx 524288 = YaRN 2x over the native 262144
   (`rope-scaling = yarn`, `rope-scale = 2`, `yarn-orig-ctx = 262144`: the fork's `common/arg.cpp` names, env
   `LLAMA_ARG_ROPE_SCALING_TYPE` / `LLAMA_ARG_ROPE_SCALE` / `LLAMA_ARG_YARN_ORIG_CTX`), KV f16, and
-  `moe-cache-mib = 5000` (was 10600) split 3800,1200 over the two cards (card 1 runs fuller than card 0:
-  131k run 12465 vs 10544 MiB), and the MTP draft is pinned to card 0 (`spec-draft-device = SYCL0`; the fork's
-  `--spec-draft-device` / `-devd` / `--device-draft`), because the 524k run (2026-12-09) allocated the main
-  context and then ran the draft's 1 GiB KV out of memory on card 1 ("cannot allocate 1024 MiB ... 138 MiB usable").
+  `moe-cache-mib = 3500` (was 10600) split 3200,300 over the two cards (card 1 runs fuller than card 0 and
+  must also hold the draft's 1 GiB KV at 524k; the first 524k run missed it by about 900 MiB). The MTP draft is
+  not pinned to a device: pinning it to card 0 (`spec-draft-device = SYCL0`) failed on 2026-12-09 because its
+  2305 MiB of weights did not fit there, while with the default split they loaded fine.
   The feasibility note's total is ~21.6 GiB with the 12 GiB KV already in it, but it is a total, not a per-card figure.
 - `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.131k.ini`: the rollback, the section as it was (ctx 131072).
 

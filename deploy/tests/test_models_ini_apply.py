@@ -51,18 +51,18 @@ class Apply(unittest.TestCase):
         changed = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
         self.assertEqual(
             changed,
-            {"ctx-size", "rope-scaling", "rope-scale", "yarn-orig-ctx", "moe-cache-mib", "moe-cache-dev-mib", "spec-draft-device"},
+            {"ctx-size", "rope-scaling", "rope-scale", "yarn-orig-ctx", "moe-cache-mib", "moe-cache-dev-mib"},
         )
         self.assertEqual(b["ctx-size"], "524288")
         self.assertEqual((b["rope-scaling"], b["rope-scale"], b["yarn-orig-ctx"]), ("yarn", "2", "262144"))
         self.assertEqual(int(b["rope-scale"]) * int(b["yarn-orig-ctx"]), int(b["ctx-size"]))
         self.assertEqual((b["cache-type-k"], b["cache-type-v"]), ("f16", "f16"))
-        self.assertLessEqual(4000, int(b["moe-cache-mib"]))
+        self.assertLessEqual(3000, int(b["moe-cache-mib"]))
         self.assertLessEqual(int(b["moe-cache-mib"]), 6000)
         self.assertEqual(sum(int(x) for x in b["moe-cache-dev-mib"].split(",")), int(b["moe-cache-mib"]))
-        # The draft context (about 1 GiB of f16 KV at 524k) goes on card 0, which has about 2 GiB more room than
-        # card 1 (131k run: 10544 vs 12465 MiB); card 1 also gives up cache so the main context fits there.
-        self.assertEqual(b["spec-draft-device"], "SYCL0")
+        # The draft is not pinned (a pin put its 2305 MiB of weights on card 0, which had no room): it loads with
+        # the default split, and card 1 gives up cache so the draft's 1 GiB KV and compute fit.
+        self.assertNotIn("spec-draft-device", b)
         card0, card1 = (int(x) for x in b["moe-cache-dev-mib"].split(","))
         self.assertLess(card1, card0)
         # Nothing else about the model may move: same weights, same draft, same sampling.
