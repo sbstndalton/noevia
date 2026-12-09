@@ -160,6 +160,55 @@ pub fn permit(user: &str, caller: &Caller, action: Action, mem: Memory) -> bool 
         .allowed()
 }
 
+/// Compiled-in marker: this build holds the Brain cloud fence (a caller that is not on the front's own local
+/// engine never reads the graph, with or without Brain v2). Raised only when the fence logic changes shape.
+pub const BRAIN_CLOUD_FENCE: u32 = 1;
+
+/// The fence's self-check, run at startup: with v2 off and on, a free chat and a project chat on a cloud or
+/// external model (`local_model` false) must be refused a read, and the same chats on the local engine must be
+/// allowed one. Uses a throwaway account name that no real account has.
+pub fn fence_self_check() -> Result<(), String> {
+    const WHO: &str = "startup-fence-self-check";
+    for v2 in [false, true] {
+        let mem = Memory { v2 };
+        for list in [None, Some("fence-check-project")] {
+            let kind = if list.is_some() { "project" } else { "free" };
+            let cloud = caller_of("fence-check-chat", list, None, false, false, false);
+            if permit(WHO, &cloud, Action::Read, mem) {
+                return Err(format!(
+                    "a cloud turn may read the Brain (v2 {v2}, {kind} chat)"
+                ));
+            }
+            let local = caller_of("fence-check-chat", list, None, false, false, true);
+            if !permit(WHO, &local, Action::Read, mem) {
+                return Err(format!(
+                    "a local turn may not read the Brain (v2 {v2}, {kind} chat)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The startup guard: a front that runs cloud provider rows (`providers`) or egress turns (`egress`) must pass
+/// `check` (normally [`fence_self_check`]) or it does not start, so a build with a broken fence never sends a
+/// user's notes to a cloud model. It runs whether or not the Brain feature is on now, because the feature can
+/// be switched on later in Settings without a restart. Nothing to check when neither switch is on.
+pub fn guard_startup(
+    providers: bool,
+    egress: bool,
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if !(providers || egress) {
+        return Ok(());
+    }
+    check().map_err(|why| {
+        format!(
+            "the Brain cloud fence failed its self-check ({why}); refusing to start with cloud providers or egress on"
+        )
+    })
+}
+
 /// The scope root of a chat: v1 is the flat graph; v2 is the chat's project folder, or the global one.
 fn place_for<'a>(
     mem: Memory,
@@ -1048,6 +1097,26 @@ mod tests {
     use chat_graph_writer::ContextPage;
     use js_json::wtf16;
 
+    #[test]
+    fn the_fence_self_check_passes_on_this_build() {
+        assert_eq!(BRAIN_CLOUD_FENCE, 1);
+        assert_eq!(fence_self_check(), Ok(()));
+    }
+
+    #[test]
+    fn startup_is_refused_when_a_cloud_switch_is_on_and_the_fence_check_fails() {
+        let broken = || Err("a cloud turn may read the Brain (v2 false, free chat)".to_owned());
+        for (providers, egress) in [(true, false), (false, true), (true, true)] {
+            let why = guard_startup(providers, egress, broken).unwrap_err();
+            assert!(why.contains("Brain cloud fence failed"), "{why}");
+            assert!(why.contains("a cloud turn may read the Brain"), "{why}");
+        }
+        // Neither switch on: nothing runs the check, so a failing one is not even called.
+        assert_eq!(guard_startup(false, false, broken), Ok(()));
+        // A passing check lets a cloud front start.
+        assert_eq!(guard_startup(true, true, || Ok(())), Ok(()));
+    }
+
     const ALICE: &str = "11111111-1111-1111-1111-111111111111";
     const BOB: &str = "22222222-2222-2222-2222-222222222222";
     // One account per test that starts a background write: the pending-write slots are process wide.
@@ -1358,10 +1427,19 @@ mod tests {
                 let local = caller_of("c1", project, None, false, false, true);
                 let cloud = caller_of("c1", project, None, false, false, false);
                 // Positive control: the same chat on a local model does get the context.
-                assert!(permit(CAROL, &local, Action::Read, mem), "v2={v2} {project:?}");
+                assert!(
+                    permit(CAROL, &local, Action::Read, mem),
+                    "v2={v2} {project:?}"
+                );
                 // The cloud-routed request does not; what the turn writes afterwards is not a leak.
-                assert!(!permit(CAROL, &cloud, Action::Read, mem), "v2={v2} {project:?}");
-                assert!(permit(CAROL, &cloud, Action::Write, mem), "v2={v2} {project:?}");
+                assert!(
+                    !permit(CAROL, &cloud, Action::Read, mem),
+                    "v2={v2} {project:?}"
+                );
+                assert!(
+                    permit(CAROL, &cloud, Action::Write, mem),
+                    "v2={v2} {project:?}"
+                );
             }
         }
     }
