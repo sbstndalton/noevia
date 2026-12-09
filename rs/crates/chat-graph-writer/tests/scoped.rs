@@ -442,10 +442,25 @@ fn a_symlinked_brain_folder_is_refused_for_global_and_project_scopes() {
     fs::create_dir(&real).unwrap();
     let link = t.path().join("Noevia Brain");
     symlink(&real, &link).unwrap();
-    let b = Brain::new(&link);
-    for place in [Place::Global, project("p-1", "Alpha")] {
-        assert_eq!(b.writer(&place).unwrap_err(), GraphError::RootInvalid);
-        assert_eq!(b.reader(&place).unwrap_err(), GraphError::RootInvalid);
+    // The link as the server names it, with a trailing slash, and with a trailing `/.`.
+    for spelling in [
+        link.clone(),
+        std::path::PathBuf::from(format!("{}/", link.display())),
+        std::path::PathBuf::from(format!("{}/.", link.display())),
+    ] {
+        let b = Brain::new(&spelling);
+        for place in [Place::Global, project("p-1", "Alpha")] {
+            assert_eq!(
+                b.writer(&place).unwrap_err(),
+                GraphError::RootInvalid,
+                "{spelling:?}"
+            );
+            assert_eq!(
+                b.reader(&place).unwrap_err(),
+                GraphError::RootInvalid,
+                "{spelling:?}"
+            );
+        }
     }
     assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
 }
@@ -454,10 +469,13 @@ fn a_symlinked_brain_folder_is_refused_for_global_and_project_scopes() {
 fn concurrent_first_writes_of_one_project_end_in_one_folder() {
     for round in 0..20 {
         let (_t, b) = brain();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(4));
         let roots: Vec<_> = (0..4)
             .map(|i| {
                 let b = b.clone();
+                let start = start.clone();
                 std::thread::spawn(move || {
+                    start.wait();
                     b.writer(&project("p-1", &format!("Name {i}")))
                         .unwrap()
                         .root()
@@ -479,4 +497,33 @@ fn concurrent_first_writes_of_one_project_end_in_one_folder() {
             .collect();
         assert_eq!(dirs.len(), 1, "round {round}");
     }
+}
+
+#[test]
+fn a_half_made_folder_and_a_stale_marker_temp_are_claimed_and_an_oversized_marker_is_refused() {
+    let (_t, b) = brain();
+    let projects = b.dir().join("projects");
+    fs::create_dir(&projects).unwrap();
+    // A write that stopped after writing its temp marker: only that file in the folder.
+    let half = projects.join(project_folder("p-1", "Alpha"));
+    fs::create_dir(&half).unwrap();
+    fs::write(half.join(".noevia-project-id.tmp-1"), "p-1").unwrap();
+    let w = b.writer(&project("p-1", "Alpha")).unwrap();
+    assert_eq!(
+        fs::read_to_string(w.root().join(".noevia-project-id")).unwrap(),
+        "p-1"
+    );
+    assert!(!w.root().join(".noevia-project-id.tmp-1").exists());
+    // A marker over the cap (a planted file) is never read whole and never trusted.
+    let big = projects.join(project_folder("p-2", "Beta"));
+    fs::create_dir(&big).unwrap();
+    fs::write(big.join(".noevia-project-id"), "p".repeat(5000)).unwrap();
+    assert_eq!(
+        b.reader(&project("p-2", "Beta")).unwrap_err(),
+        GraphError::RootInvalid
+    );
+    assert_eq!(
+        b.writer(&project("p-2", "Beta")).unwrap_err(),
+        GraphError::ScopeMismatch
+    );
 }

@@ -47,6 +47,8 @@ const MAX_SLUG: usize = 40;
 pub const MAX_ID: usize = 1024;
 /// The marker file holding a project folder's id.
 const MARKER: &str = ".noevia-project-id";
+/// The prefix of the temporary file a marker is written to first.
+const MARKER_TMP: &str = ".noevia-project-id.tmp-";
 
 /// Which scope's root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +144,7 @@ fn ensure_dir(parent: &Path, name: &str) -> Result<PathBuf, GraphError> {
 fn read_marker(dir: &Path) -> Result<Option<String>, GraphError> {
     use std::os::unix::fs::OpenOptionsExt;
     let p = dir.join(MARKER);
-    let mut f = match fs::OpenOptions::new()
+    let f = match fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&p)
@@ -155,15 +157,32 @@ fn read_marker(dir: &Path) -> Result<Option<String>, GraphError> {
     if !m.is_file() || m.len() > MAX_ID as u64 {
         return Err(GraphError::ScopeMismatch);
     }
+    // Never more than the cap, even if the file grew after the size check.
     let mut s = String::new();
-    f.read_to_string(&mut s)
+    f.take(MAX_ID as u64 + 1)
+        .read_to_string(&mut s)
         .map_err(|_| GraphError::ScopeMismatch)?;
+    if s.len() > MAX_ID {
+        return Err(GraphError::ScopeMismatch);
+    }
     Ok(Some(s))
 }
 
-/// Whether `dir` is the folder of project `id`: its marker holds that id.
-fn is_folder_of(dir: &Path, id: &str) -> bool {
-    matches!(read_marker(dir), Ok(Some(m)) if m == id)
+/// Writes the marker whole under a temporary name, then links it into place: a stopped write leaves a temp
+/// file (swept on the next claim), never a partial marker; an existing marker is never replaced.
+fn publish_marker(dir: &Path, id: &str) -> Result<(), GraphError> {
+    let tmp = dir.join(format!("{MARKER_TMP}{}", std::process::id()));
+    let io = |e: std::io::Error| GraphError::Io(e.kind());
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(io)?;
+    f.write_all(id.as_bytes()).map_err(io)?;
+    f.sync_all().map_err(io)?;
+    let linked = fs::hard_link(&tmp, dir.join(MARKER)).map_err(io);
+    let _ = fs::remove_file(&tmp);
+    linked
 }
 
 impl Brain {
@@ -178,7 +197,10 @@ impl Brain {
 
     /// The brain folder must be a real directory, as a legacy root's is.
     fn check_dir(&self) -> Result<(), GraphError> {
-        if real_dir(&self.dir).map_err(|_| GraphError::RootInvalid)? {
+        // `Path::components` drops a trailing `/` and `.`, so `brain-link/` and `brain-link/.` are checked as
+        // the link `brain-link` itself, not as the directory it points at.
+        let clean: PathBuf = self.dir.components().collect();
+        if real_dir(&clean).map_err(|_| GraphError::RootInvalid)? {
             Ok(())
         } else {
             Err(GraphError::RootInvalid)
@@ -212,9 +234,17 @@ impl Brain {
         names.sort();
         for name in names {
             let at = projects.join(&name);
-            // A planted link or file is skipped; so is a folder that vanished or is another id's.
-            if matches!(real_dir(&at), Ok(true)) && is_folder_of(&at, id) {
-                return Ok(Some(at));
+            // A planted link or file, a folder that vanished, and one holding another id (or a marker that
+            // is not usable) are skipped; a failure to look (an I/O error) is an error, never "none".
+            match real_dir(&at) {
+                Ok(true) => {}
+                Ok(false) | Err(GraphError::PathEscape) => continue,
+                Err(e) => return Err(e),
+            }
+            match read_marker(&at) {
+                Ok(Some(m)) if m == id => return Ok(Some(at)),
+                Ok(_) | Err(GraphError::ScopeMismatch) => {}
+                Err(e) => return Err(e),
             }
         }
         Ok(None)
@@ -237,21 +267,20 @@ impl Brain {
             // Another id's folder under exactly this name: never claimed.
             Some(_) => return Err(GraphError::ScopeMismatch),
             None => {
-                // Made by a write that stopped before its marker: claimed only while empty.
-                let empty = fs::read_dir(&at)
-                    .map_err(|e| GraphError::Io(e.kind()))?
-                    .next()
-                    .is_none();
-                if !empty {
-                    return Err(GraphError::ScopeMismatch);
+                // Made by a write that stopped before its marker: claimed only while empty (stale marker
+                // temp files of such a write do not count).
+                let mut stale = Vec::new();
+                for e in fs::read_dir(&at).map_err(|e| GraphError::Io(e.kind()))? {
+                    let e = e.map_err(|e| GraphError::Io(e.kind()))?;
+                    match e.file_name().to_str() {
+                        Some(n) if n.starts_with(MARKER_TMP) => stale.push(e.path()),
+                        _ => return Err(GraphError::ScopeMismatch),
+                    }
                 }
-                let mut f = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(at.join(MARKER))
-                    .map_err(|e| GraphError::Io(e.kind()))?;
-                f.write_all(id.as_bytes())
-                    .map_err(|e| GraphError::Io(e.kind()))?;
+                for p in stale {
+                    let _ = fs::remove_file(p);
+                }
+                publish_marker(&at, id)?;
             }
         }
         Ok(at)
