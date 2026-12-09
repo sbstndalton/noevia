@@ -74,7 +74,7 @@ function replay(answer) {
     (usage ? frame({ choices: [], usage }) : '') + 'data: [DONE]\n\n';
 }
 
-function createShim({ upstream, cap = 2048, log = console.log } = {}) {
+function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection = () => true } = {}) {
   if (!Number.isInteger(cap) || cap < 1 || cap > 2048) throw new Error('cap must be between 1 and 2048');
   const url = upstream?.startsWith('/') ? null : new URL(upstream);
   if (url && (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash)) {
@@ -137,6 +137,7 @@ function createShim({ upstream, cap = 2048, log = console.log } = {}) {
           }, streaming ? replay(answer) : JSON.stringify(answer));
         }
         if (retries === 2) return fail(422, 'invalid tool arguments after correction');
+        if (!await reserveCorrection()) return fail(429, 'correction budget exhausted');
         retries++;
         body.messages = [...input.messages, { role: 'user',
           content: 'Tool arguments had a JSON parse error: "' + error + '". Return one valid JSON object per tool call.' }];
@@ -166,4 +167,4 @@ if (require.main === module) {
     cap: Number(values.cap ?? process.env.BUILDER_TOKEN_CAP ?? 2048) }).listen(port, LOOPBACK);
 }
 
-module.exports = { createShim };
+module.exports = { createShim, upstreamRequest };
