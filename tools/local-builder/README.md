@@ -56,3 +56,9 @@ Preview prints the generated unit and the group membership command for the owner
 Run `sudo bash tools/local-builder/install-builder-gate.sh rollback` to remove this installation. The receipt records creation intent, file hashes, owners, groups, modes, and identity details. Apply and rollback serialize on a persistent installer.lock. A matching group can be removed if it has only supplementary members, which are listed with their gpasswd commands. Rollback preserves replacements and exits nonzero if it finds any. The shared pause files and optional upstream credential remain in place.
 
 Run the synthetic suite with `node --test tools/local-builder/*.test.cjs`. Fake systemd simulates startup and socket creation without executing the unit. The fixture verifies all `ExecStart` and `ExecStartPre` path arguments against the preview.
+
+## Pause files and the heartbeat
+
+The installer takes one `--pause-file`, one `--window-pause-file` and one `--heartbeat-file`, and passes the first two to the gate as `GATE_PAUSE_FILES`. Point them at the same files the agent gate uses. The host's yield watcher copies every pause source into the window file: the release pause, the offline flag, the gate-pause flag, and the daily no-work window. So all of those pauses are honoured through that one file, and the owner's own pause through the other.
+
+The gate only reads the heartbeat file's modification time (`stat`) and never writes it, so the unit needs no `ReadWritePaths` for it. The watcher keeps it fresh; if the watcher stops, the gate refuses work, which is the intended fail-closed behaviour. The builder gate therefore depends on that watcher running.
