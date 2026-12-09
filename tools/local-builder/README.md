@@ -32,3 +32,20 @@ node tools/local-builder/loop.cjs --config "$CONFIG_JSON" --task "$TASK_JSON" --
 | 2 | Activity wait or a task limit elapsed, or the gate is temporarily unavailable. State is saved. |
 | 3 | Three red edit rounds. See `HANDBACK.md`. |
 | 4 | Protected path or oversized fix. |
+
+## Dedicated gate installer
+
+Preview the owner-run install with the reviewed source hash, router origin, and the pause files used by the existing gate. Pass `--pause-file` once per file, including the existing quiet-window flag. If the existing gate uses a heartbeat, pass its path with `--heartbeat-file`. An upstream that requires a credential uses `--upstream-key` with the existing root-only file.
+
+```sh
+bash tools/local-builder/install-builder-gate.sh check \
+  --gate-src "$GATE_SRC" --gate-sha256 "$GATE_SHA256" \
+  --socket "$GATE_SOCKET" --upstream "$ROUTER_ORIGIN" --daily-cap "$DAILY_REQUESTS" \
+  --pause-file "$PAUSE_FILE" --pause-file "$WINDOW_PAUSE_FILE"
+```
+
+The socket path must be directly inside the service's dedicated runtime directory `/run/local-builder-gate`. Paths must be absolute and free of whitespace. The preview lists the files and commands. With owner approval, run the same command with `sudo bash` and mode `apply`. The service account and its group own the socket. Give the sandbox transport that group and mount the socket. The installer generates a root-only client key file. Unix-socket access uses filesystem permissions.
+
+The installer refuses an existing account, unit, or runtime directory. It checks the service and socket after startup and uses the same rollback if startup fails. To remove this installation, run `sudo bash tools/local-builder/install-builder-gate.sh rollback`. A receipt identifies the installer-owned files and account. The shared pause files and upstream credential remain in place.
+
+Run the synthetic suite with `node --test tools/local-builder/*.test.cjs`. The installer test uses a disposable root and fake system commands.
