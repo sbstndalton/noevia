@@ -1,6 +1,25 @@
 'use strict';
 
-function buildPack({ task, files = [], failingTest, tree }, { maxTokens = 6000 } = {}) {
+const { denied } = require('./guard.cjs');
+
+async function buildPack({ task, paths = [], files = [], failingTest, tree }, { maxTokens = 6000, lstat } = {}) {
+  const touched = [...paths, ...files.map(file => file.path)];
+  const refused = () => Object.assign(Error('protected pack path'), { code: 'DENIED' });
+  if (denied(touched).length) throw refused();
+  const inspected = new Set();
+  for (const path of touched) {
+    let prefix = '';
+    for (const part of path.split('/')) {
+      prefix = prefix ? prefix + '/' + part : part;
+      if (inspected.has(prefix)) continue;
+      inspected.add(prefix);
+      try {
+        if ((await lstat(prefix)).isSymbolicLink()) throw refused();
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  }
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 0) throw new RangeError('invalid pack ceiling');
   const limit = Math.floor(maxTokens * 2.5);
   const parts = [

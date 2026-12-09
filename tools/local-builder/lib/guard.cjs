@@ -23,7 +23,7 @@ function diffPaths(text, raw, symlinks) {
     const count = ['R', 'C'].includes(match[3]) ? 2 : 1;
     const names = fields.slice(i, i += count);
     if (names.length !== count || names.includes('')) throw Error('missing diff path');
-    if (match[1] === '120000' || match[2] === '120000') symlinks.push(...names);
+    if (match.slice(1, 3).some(mode => mode === '120000' || mode === '160000')) symlinks.push(...names);
     paths.push(...names);
   }
   return paths;

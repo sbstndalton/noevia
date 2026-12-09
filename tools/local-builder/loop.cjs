@@ -35,7 +35,7 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
   if (!Array.isArray(task.paths) || !Array.isArray(task.files) || typeof task.text !== 'string' ||
       !['test', 'pin', 'lint', 'docs-with-code', 'fix'].includes(task.kind)) return 1;
   const paths = [...task.paths, ...task.files.map(file => file.path)];
-  if (denied(paths, { symlinks: task.symlinks }).length) return 4;
+  if (denied(paths).length) return 4;
   if (!paths.length || task.files.length > 3 || !task.text?.trim()) return 1;
 
   const key = createHash('sha256').update(JSON.stringify([modelId, task])).digest('hex');
@@ -68,8 +68,8 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
   const wait = ms => invoke(({ signal, ...limit }) => clock.wait(Math.min(ms, limit.timeoutMs),
     { signal, ...limit }));
   const diff = () => invoke(options => fs.diff(options));
-  const pack = () => buildPack({ ...task, task: task.text, failingTest: state.testTail ?? task.failingTest },
-    { maxTokens: config.maxTokens }).text;
+  const pack = async () => (await buildPack({ ...task, task: task.text, failingTest: state.testTail ?? task.failingTest },
+    { maxTokens: config.maxTokens, lstat: path => invoke(options => fs.lstat(path, options)) })).text;
   const diffDenied = ({ nameStatus, rawMode, lines }) => {
     if (typeof nameStatus !== 'string' || typeof rawMode !== 'string') return true;
     try {
@@ -143,7 +143,7 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
         state.roundMs = 0;
         if (++state.rounds === 3) {
           const plan = await read('PLAN.md');
-          await write('HANDBACK.md', [task.text, '## Context\n' + pack(), '## Plan\n' + plan,
+          await write('HANDBACK.md', [task.text, '## Context\n' + await pack(), '## Plan\n' + plan,
             '## Last test output\n' + state.testTail, '## Diff\n' + changes.text].join('\n\n') + '\n', true);
           state.finished = 3;
           return 3;
@@ -151,7 +151,7 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
         await save();
       }
       if (state.steps >= STEPS || state.roundMs >= ROUND_MS || !await idle()) return 2;
-      const prompt = [pack(), '## PLAN.md\n' + String(await read('PLAN.md') ?? '').slice(-2000),
+      const prompt = [await pack(), '## PLAN.md\n' + String(await read('PLAN.md') ?? '').slice(-2000),
         '## NOTES.md\n' + String(await read('NOTES.md') ?? '').slice(-2000),
         'Make one small T0 edit step. Record progress in PLAN.md and NOTES.md. The loop runs the targeted test.'].join('\n\n');
       const start = clock.now();
@@ -187,6 +187,7 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
     return 2;
   } catch (error) {
     if (error.code === 'LIMIT' || retryable(error)) return 2;
+    if (error.code === 'DENIED') return 4;
     if (error.status === 409) return 1;
     throw error;
   } finally {

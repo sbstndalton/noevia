@@ -60,7 +60,7 @@ function repairAnswer(answer) {
       }
       const parsed = repairToolArguments(text);
       if (!parsed.ok) return parsed.error;
-      tool.function.arguments = JSON.stringify(parsed.value);
+      tool.function.arguments = parsed.text;
     }
   }
   return null;
@@ -95,7 +95,7 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
     res.once('close', () => controller.abort());
     const reply = (status, headers, body) => {
       if (req.method === 'POST' && req.url === CHAT) {
-        const receipt = { 'x-local-builder-retries': String(retries) };
+        const receipt = { 'x-local-builder-retries': String(retries), 'x-local-builder-completions': '1' };
         onChatResponse?.(receipt);
         headers = { ...headers, ...receipt };
       }
@@ -142,7 +142,10 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
             !Number.isSafeInteger(answer.created) || answer.created < 0 ||
             !Array.isArray(answer.choices) || !answer.choices.length || answer.choices.some(choice =>
               !choice?.message || typeof choice.message !== 'object' || Array.isArray(choice.message) ||
-              typeof choice.finish_reason !== 'string' || !choice.finish_reason)) {
+              !Number.isSafeInteger(choice.index) || choice.index < 0 ||
+              typeof choice.finish_reason !== 'string' || !choice.finish_reason ||
+              (Array.isArray(choice.message.tool_calls) && choice.message.tool_calls.some(call =>
+                typeof call?.id !== 'string' || !call.id.trim())))) {
           return fail(502, 'upstream completion was incomplete');
         }
         usage = answer.usage;
@@ -154,6 +157,14 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
           }, streaming ? replay(answer) : JSON.stringify(answer));
         }
         if (retries === 2) return fail(422, 'invalid tool arguments after correction');
+        try {
+          const activity = await upstreamRequest(target, 'GET', '/activity', undefined, controller.signal);
+          if (activity.status !== 200 || JSON.parse(activity.body)?.others_active !== false) {
+            return fail(503, 'upstream activity prevents correction');
+          }
+        } catch {
+          return fail(503, 'upstream activity prevents correction');
+        }
         if (!await reserveCorrection()) return fail(429, 'correction budget exhausted');
         retries++;
         body.messages = [...input.messages, { role: 'user',

@@ -3,7 +3,8 @@
 const assert = require('node:assert/strict');
 const { mkdtemp, rm } = require('node:fs/promises');
 const { createServer } = require('node:http');
-const { resolve } = require('node:path');
+const { tmpdir } = require('node:os');
+const { resolve, join } = require('node:path');
 const { once } = require('node:events');
 const { test } = require('node:test');
 const { runBuilder } = require('./loop.cjs');
@@ -45,6 +46,7 @@ function fixture(overrides = {}) {
       read: async name => files.get(name),
       write: async (name, content) => files.set(name, content),
       diff: async () => diff,
+      lstat: async () => ({ isSymbolicLink: () => false }),
     },
     runTest: async () => { tests++; return overrides.test ?? { code: 0 }; },
   };
@@ -201,7 +203,7 @@ test('null seconds_since requires continuous quiet polls and resets on owner act
 });
 
 test('direct Unix gate transport only calls the two read endpoints', async () => {
-  const temp = await mkdtemp('.loop-fixture-');
+  const temp = await mkdtemp(join(tmpdir(), 'loop-'));
   const socket = resolve(temp, 'gate');
   const calls = [];
   const server = createServer((req, res) => {
