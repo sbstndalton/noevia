@@ -2,7 +2,8 @@
 //! `chat-graph-writer` crate (the writer and the bounded reader of slices 1 and 2) into the native chat
 //! turn ([`crate::chat_native`]).
 //!
-//! Switch: `NOEVIA_RUST_CHAT_GRAPH` is on only when it is exactly `1` ([`chat_graph_writer::enabled`]).
+//! Switch: the "Brain (Logseq graph)" feature (`brainContext`: Settings, or `NOEVIA_FEATURE_BRAIN_CONTEXT`),
+//! read at every turn, so a change in Settings takes effect without a restart ([`enabled`]).
 //! Off (the default) nothing here reads or writes a file and the prompt is not touched.
 //!
 //! Where: the graph root is [`FOLDER`] (`Noevia Brain`) directly under the account's own workspace
@@ -38,7 +39,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use chat_graph_writer::{
@@ -75,11 +76,9 @@ pub fn prompt_limits() -> ReadLimits {
     }
 }
 
-/// The switch: exactly `NOEVIA_RUST_CHAT_GRAPH=1`, read once (like the other `NOEVIA_RUST_*` switches: a
-/// change takes a restart).
-pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(chat_graph_writer::enabled)
+/// The switch: the "Brain (Logseq graph)" feature (env first, then the admin setting, then off).
+pub fn enabled(app: &crate::App) -> bool {
+    crate::code_routes::feature(app, server_features::Feature::BrainContext)
 }
 
 /// The graph root of an account: [`FOLDER`] under its workspace directory.
@@ -349,6 +348,17 @@ pub fn read_block(
     now_ms: i64,
     limits: &ReadLimits,
 ) -> Option<String> {
+    read_block_pages(user_dir, chat, list_id, now_ms, limits).map(|(block, _)| block)
+}
+
+/// [`read_block`] and the pages it was built from: `(relation, page name)`, never their text.
+pub fn read_block_pages(
+    user_dir: &Path,
+    chat: &str,
+    list_id: Option<&str>,
+    now_ms: i64,
+    limits: &ReadLimits,
+) -> Option<(String, Vec<(&'static str, String)>)> {
     let root = graph_root(user_dir);
     // A missing folder is no graph yet (a read never makes one); a symlink is refused by the reader.
     let reader = GraphReader::open(&root).ok()?;
@@ -358,7 +368,20 @@ pub fn read_block(
         title: hint.filter(|t| !t.is_empty()),
     };
     let ctx = reader.read_context(&target, now_ms, limits).ok()?;
-    render_context(&ctx, &nonce()?)
+    let pages = ctx
+        .pages
+        .iter()
+        .map(|p| {
+            let relation = match p.relation {
+                Relation::Current => "current",
+                Relation::Link => "link",
+                Relation::Backlink => "backlink",
+                Relation::Journal => "journal",
+            };
+            (relation, p.name.clone())
+        })
+        .collect();
+    Some((render_context(&ctx, &nonce()?)?, pages))
 }
 
 /// Most context reads running at once, all accounts together (each holds a blocking thread).
@@ -416,7 +439,23 @@ pub async fn add_context(
     );
     let read = tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        read_block(&dir, &chat, list.as_deref(), now_ms, &prompt_limits())
+        let found = read_block_pages(&dir, &chat, list.as_deref(), now_ms, &prompt_limits());
+        if let Some((_, pages)) = &found {
+            // The feed behind the Brain panel: page names and how they relate, no text.
+            let current = pages
+                .iter()
+                .find(|(r, _)| *r == "current")
+                .map(|(_, n)| n.clone());
+            for (relation, name) in pages {
+                let from = if *relation == "current" {
+                    None
+                } else {
+                    current.as_deref()
+                };
+                crate::brain_routes::record(&dir, "read", relation, name, from, now_ms);
+            }
+        }
+        found.map(|(block, _)| block)
     });
     match tokio::time::timeout(READ_DEADLINE, read).await {
         Ok(Ok(Some(block))) => {
@@ -530,6 +569,16 @@ pub fn write_chat(
         updated_ms: updated,
         messages,
     })?;
+    let page_name = chat_out.page_name.clone();
+    crate::brain_routes::record(&user_dir, "write", "current", &page_name, None, now_ms);
+    crate::brain_routes::record(
+        &user_dir,
+        "write",
+        "journal",
+        &chat_graph_writer::journal_stem(created).replace('_', "-"),
+        Some(&page_name),
+        now_ms,
+    );
     let project = match &listed.project {
         Some(p) => Some(writer.write_project(&Project {
             id: p.id.clone(),
@@ -540,6 +589,9 @@ pub fn write_chat(
         })?),
         None => None,
     };
+    if let Some(p) = &listed.project {
+        crate::brain_routes::record(&user_dir, "write", "project", &p.name, Some(&page_name), now_ms);
+    }
     Ok(Done {
         page: chat_out.page,
         journal: chat_out.journal,

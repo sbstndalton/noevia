@@ -201,6 +201,7 @@ pub mod provider_test_routes;
 pub mod prune_missing;
 pub mod public_pages;
 pub mod quota_hub_routes;
+pub mod brain_routes;
 pub mod reasoning_settings_routes;
 pub mod reply;
 pub mod reranker_routes;
@@ -1191,6 +1192,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::RoutingDefault
                     | routes::Native::Stats
                     | routes::Native::QuotaHub
+                    | routes::Native::Brain
                     | routes::Native::EngineDevices
                     | routes::Native::Export
                     | routes::Native::ChatgptStatus
@@ -1334,6 +1336,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::RoutingDefault
             | routes::Native::Stats
             | routes::Native::QuotaHub
+                    | routes::Native::Brain
             | routes::Native::EngineDevices
             | routes::Native::Export
             | routes::Native::ChatgptStatus
@@ -1529,6 +1532,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             quota_hub_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::Brain) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            brain_routes::serve(&app, req, p).await
         }
         Some(routes::Native::EngineDevices) => {
             let Some(p) = whatwg else {

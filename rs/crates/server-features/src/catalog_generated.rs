@@ -311,8 +311,8 @@ pub const fn spec(feature: Feature) -> Spec {
             experimental: true,
             restart: false,
             legacy: None,
-            label: "Brain context",
-            description: "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+            label: "Brain (Logseq graph)",
+            description: "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
             availability: AvailabilityKind::Static,
         },
         Feature::ProvenancePolicy => Spec {

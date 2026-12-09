@@ -3733,9 +3733,12 @@ async fn gate_require_request_body_narrows_to_required_tool(
         ));
     }
     Ok(())
+}
+
 // ---- noevia#3488 slice 3: the chat graph wired into a whole turn ------------------------------------
-// The switch (`NOEVIA_RUST_CHAT_GRAPH`) is read once per process, so each phase runs this test binary again
-// with only the inner test and the switch set (ON) or removed (OFF). Synthetic accounts and data only.
+// The switch is the "Brain (Logseq graph)" feature (`NOEVIA_FEATURE_BRAIN_CONTEXT` here), read when the
+// server config is built, so each phase runs this test binary again with only the inner test and the switch
+// set (ON) or removed (OFF). Synthetic accounts and data only.
 
 const GRAPH_INNER: &str = "chat_graph_whole_turn_inner";
 const GRAPH_PROJECT: &str = "qa-graph-project";
@@ -3754,9 +3757,9 @@ fn the_chat_graph_switch_drives_a_whole_turn() {
             "--nocapture",
         ]);
         if on {
-            cmd.env("NOEVIA_RUST_CHAT_GRAPH", "1");
+            cmd.env("NOEVIA_FEATURE_BRAIN_CONTEXT", "true");
         } else {
-            cmd.env_remove("NOEVIA_RUST_CHAT_GRAPH");
+            cmd.env_remove("NOEVIA_FEATURE_BRAIN_CONTEXT");
         }
         let out = cmd.output().unwrap();
         let text = format!(
@@ -3892,8 +3895,7 @@ async fn graph_page_with(root: &Path, needle: &str, secs: u64) -> Option<PathBuf
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run by the_chat_graph_switch_drives_a_whole_turn, once per switch state"]
 async fn chat_graph_whole_turn_inner() {
-    let on = std::env::var("NOEVIA_RUST_CHAT_GRAPH").ok().as_deref() == Some("1");
-    assert_eq!(noevia_server::chat_graph::enabled(), on);
+    let on = std::env::var("NOEVIA_FEATURE_BRAIN_CONTEXT").ok().as_deref() == Some("true");
     engine_admission::authority::global()
         .node_session("qa-chat-graph-boot", 1)
         .unwrap();
