@@ -51,7 +51,7 @@ class Apply(unittest.TestCase):
         changed = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
         self.assertEqual(
             changed,
-            {"ctx-size", "rope-scaling", "rope-scale", "yarn-orig-ctx", "moe-cache-mib", "moe-cache-dev-mib"},
+            {"ctx-size", "rope-scaling", "rope-scale", "yarn-orig-ctx", "moe-cache-mib", "moe-cache-dev-mib", "spec-draft-device"},
         )
         self.assertEqual(b["ctx-size"], "524288")
         self.assertEqual((b["rope-scaling"], b["rope-scale"], b["yarn-orig-ctx"]), ("yarn", "2", "262144"))
@@ -60,6 +60,11 @@ class Apply(unittest.TestCase):
         self.assertLessEqual(4000, int(b["moe-cache-mib"]))
         self.assertLessEqual(int(b["moe-cache-mib"]), 6000)
         self.assertEqual(sum(int(x) for x in b["moe-cache-dev-mib"].split(",")), int(b["moe-cache-mib"]))
+        # The draft context (about 1 GiB of f16 KV at 524k) goes on card 0, which has about 2 GiB more room than
+        # card 1 (131k run: 10544 vs 12465 MiB); card 1 also gives up cache so the main context fits there.
+        self.assertEqual(b["spec-draft-device"], "SYCL0")
+        card0, card1 = (int(x) for x in b["moe-cache-dev-mib"].split(","))
+        self.assertLess(card1, card0)
         # Nothing else about the model may move: same weights, same draft, same sampling.
         self.assertEqual(a["model"], b["model"])
         self.assertEqual(a["model-draft"], b["model-draft"])
