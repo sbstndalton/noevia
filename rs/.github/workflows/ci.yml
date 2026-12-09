@@ -27,9 +27,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     name: Rust fmt, clippy, test
-    # All jobs run on self-hosted DaPC runners ($0 GitHub-hosted minutes); steps marked github-hosted only
-    # are skipped because the hardened DaPC runners preinstall Python 3.12, OCR tools and local sccache.
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    # All jobs run on self-hosted Buildhost runners ($0 GitHub-hosted minutes); steps marked github-hosted only
+    # are skipped because the hardened Buildhost runners preinstall Python 3.12, OCR tools and local sccache.
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -133,7 +133,7 @@ jobs:
     # tools/ci/changed_areas.py replays five merged pull requests at their own merge commits
     # (tools/ci/changed_areas_samples.json) and a set of synthetic edits, and prints the job table.
     name: CI scoping decides recorded pull requests as expected
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -145,7 +145,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native Laya HTTP and retained worker lifecycle
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     env:
       NOEVIA_LAYA_REFERENCE: ${{ github.workspace }}/.ci-laya/laya
     steps:
@@ -187,7 +187,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native Docling HTTP and real worker transport
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     env:
       NOEVIA_DOCLING_REFERENCE: ${{ github.workspace }}/.ci-docling/docling
     steps:
@@ -252,7 +252,7 @@ jobs:
     # web.ref (and add the new paths) when the client grows a route. A second, advisory step checks
     # noevia-web main so drift shows before the pin moves.
     name: HTTP routes cover the web client
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned web ref
@@ -292,7 +292,7 @@ jobs:
     # copy of an empty data dir). A Rust slice later passes the same replay to take a route over.
     name: Contract corpus replays clean against Node
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
@@ -375,7 +375,7 @@ jobs:
     # run here by name as well as in the workspace tests.
     name: Contract corpus replays clean through the Rust front
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - name: Free runner disk (preinstalled toolchains this job does not use)
         if: runner.environment == 'github-hosted'
@@ -509,7 +509,7 @@ jobs:
     # show zero differences and leave the data dir a Node-only run leaves.
     name: Contract corpus replays clean with Rust owning sign-in (NOEVIA_RUST_AUTH=1)
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
@@ -634,7 +634,7 @@ jobs:
     # project store (#1264). Zero differences and the data dir a Node-only run leaves.
     name: Contract corpus replays clean with Rust owning the project routes
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
@@ -769,7 +769,7 @@ jobs:
     # digest in the job summary (compare it with DAV_PARSE_WASM_SHA256 in noevia-core's
     # server/dav-parse.lock when re-pinning).
     name: dav-parse.wasm (reproducible build)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
@@ -811,7 +811,7 @@ jobs:
     # so the build must be reproducible. Build it twice from clean target dirs, require identical
     # bytes, check the ABI, and record the digest in the job summary.
     name: sandbox-bridge.wasm (reproducible build)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
@@ -854,7 +854,7 @@ jobs:
     # verify each; crates/passkey must reach every verdict, store exactly what auth.cjs stores and
     # return the same counter. Keys are random per run, so the test runs on the fresh output.
     name: Passkeys verify like @simplewebauthn
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
@@ -897,7 +897,7 @@ jobs:
     # requests; the committed fixture must equal that output byte for byte, and the Rust
     # differential test runs against the freshly generated file as well as the committed one.
     name: Auth verdicts match Node
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
@@ -940,7 +940,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native model-manager policy, bounded Docker transport and omission
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1013,7 +1013,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native prompt CRUD, seed, actual Python differential and omission
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1138,7 +1138,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native settings read, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1185,7 +1185,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native downloads, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1226,7 +1226,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native model delete, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1274,7 +1274,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native draft-head read, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1328,7 +1328,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native search reads, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1384,7 +1384,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native benchmark overview, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1429,7 +1429,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native model update check, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1475,7 +1475,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native benchmark runner (prompt suite, sweeps, startup cleanup), actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1528,7 +1528,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: FastAPI 422 bodies byte for byte, actual Python (#1908)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1562,7 +1562,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native settings write, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1609,7 +1609,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native backend sampler and GET /backends, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1664,7 +1664,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native backend restart and test, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1711,7 +1711,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native model update status read, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1762,7 +1762,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native model detail read, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1815,7 +1815,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native model list and overview reads, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1868,7 +1868,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native section autoconfig read, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1931,7 +1931,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native section autoconfig telemetry ingest, actual Python differential (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1975,7 +1975,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native benchmark observations, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -2027,7 +2027,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native download targets read, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -2078,7 +2078,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native badge writes, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -2132,7 +2132,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native benchmark run read, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -2194,7 +2194,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native models.ini writers, actual Python differential and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -2259,7 +2259,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native diagnosis closed transport, actual oracles and ownership
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -2441,7 +2441,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native OCR matches the pinned Python sidecar (real engines)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -2514,7 +2514,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native reasoning default contracts
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -2609,7 +2609,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Backend telemetry parser, actual Python differential (#1318 step 3c)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -2642,7 +2642,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native stored-token validator matches actual Python
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -2679,7 +2679,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native database bootstrap, actual Python schema and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     env:
       PYTHON: python3
@@ -2725,7 +2725,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native safe-default plans, actual Python oracle and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -2765,7 +2765,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Combined native runtime helpers and real capability omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 45
     env:
       PYTHON: python3
@@ -2826,7 +2826,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native download planning, actual Python oracle and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -2862,7 +2862,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Native public ASGI routing, actual framework oracle and omission (#1318)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -2907,7 +2907,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native browser task contracts (track R5)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -3030,7 +3030,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native chat edge and shared llm budget contracts (chat port S6)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -3087,7 +3087,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native chat search and download contracts (#1450, #1471)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -3206,7 +3206,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Chat preparation recorded from core reproduces
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -3318,7 +3318,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Chat turns recorded from core's chat.cjs reproduce
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -3398,7 +3398,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Provider call path, routed-local hand-off and chat brains recorded from core reproduce
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -3466,7 +3466,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native ChatGPT status contracts (#1373)
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 40
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -3600,7 +3600,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Diary corpus backends recorded from the Python reproduce
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -3669,7 +3669,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Engine facts recorded from core reproduce
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -3718,7 +3718,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native conversation export contracts (#1315)
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 40
     # Debug, release and a second featureless target dir together outgrew the hosted runner's disk
     # ("No space left on device" linking libnoevia_server). Line tables keep panic locations while
@@ -3864,7 +3864,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Selected-core full catalog and native consumers
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -3895,7 +3895,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native framing suggestion and chat activity contracts (chat port S3, S4)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -3964,7 +3964,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Load decision recorded from core reproduces
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -4001,7 +4001,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Machine turn facts and calls recorded from core reproduce
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -4042,7 +4042,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native MCP discovery contracts (row T)
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -4171,7 +4171,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Model-manager proxy recorded from core reproduces
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -4208,7 +4208,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Model pull recorded from core reproduces
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -4239,7 +4239,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Model writes recorded from core reproduce
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -4271,7 +4271,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native project-writes contracts (sbstndalton/noevia#1264)
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 40
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -4408,7 +4408,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native routing default contracts (#1305)
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -4463,7 +4463,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native routing configuration contracts
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 30
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -4563,7 +4563,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native engine statistics contracts (#1650)
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 40
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -4755,7 +4755,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native storage metadata contracts (#1368)
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -4934,7 +4934,7 @@ jobs:
     needs: [changes, rust, ci-scope-selftest, laya-native, docling-native, routes-check, corpus-replay-node, corpus-replay-front, corpus-replay-front-rust-auth, corpus-replay-front-rust-projects, dav-parse-wasm, sandbox-bridge-wasm, passkey-compat, auth-differential, native-model-manager, native-prompts, native-settings, native-downloads, native-model-delete, native-draft-heads, native-search, native-benchmark-overview, native-check-updates, native-benchmark-runner, validation-422-order, native-settings-write, native-backends, native-backend-control, native-model-updates, native-model-detail, native-model-list, native-section-autoconfig, native-telemetry, native-bench-observe, native-download-targets, native-badges, native-bench-runs, native-section-writes, native-diagnose, native-ocr, reasoning-native, backend-telemetry, native-token-test, native-db-init, native-safe-defaults, native-runtime-integration, native-download-plan, native-routing, browser-task, chat-edge-native, chat-lists-native, chat-prepare-recording, chat-turn-recording, chat-upstream-recording, chatgpt-status-native, diary-corpus-backend-recording, engine-facts-recording, export-native, feature-catalog, chat-framing-suggest-native, load-refusal-recording, machine-turns-recording, mcp-discovery, model-manager-proxy-recording, model-pull-recording, model-writes-recording, project-writes, routing-default-native, routing-native, stats-native, storage-reads-native]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     name: CI ok
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 5
     steps:
       - name: Every job succeeded or was skipped

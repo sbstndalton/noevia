@@ -18,7 +18,7 @@ jobs:
   changes:
     name: Detect changed areas
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ["self-hosted", "Linux", "X64", "dapc"]
+    runs-on: ["self-hosted", "Linux", "X64", "${{ vars.BUILD_RUNNER_LABEL }}"]
     timeout-minutes: 10
     outputs:
       full: ${{ steps.decide.outputs.full || 'true' }}
