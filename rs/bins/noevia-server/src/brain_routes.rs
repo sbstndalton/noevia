@@ -26,6 +26,134 @@ use std::time::UNIX_EPOCH;
 pub const STATUS: &str = "/api/brain/status";
 pub const ACTIVITY: &str = "/api/brain/activity";
 pub const PATHS: [&str; 2] = [STATUS, ACTIVITY];
+/// One page by name (`/api/brain/pages/<name>`, a namespace's `/` stays a path separator, each segment
+/// percent-encoded). The route row takes any suffix, which the route patterns cannot express (like the storage
+/// browse): routes.rs decides it before the generic table.
+pub const PAGES: &str = "/api/brain/pages";
+pub const PAGES_ROUTE: &str = "/api/brain/pages{*?}";
+/// Longest page name taken (bytes, decoded).
+const MAX_NAME_BYTES: usize = 300;
+/// Most markdown returned (bytes); more is cut at a character boundary and `truncated` says so.
+const MAX_MARKDOWN: usize = 64 * 1024;
+/// Most names listed under `links` and under `backlinks`.
+const MAX_LISTED: usize = 200;
+
+/// Whether `path` is the pages route or below it.
+pub fn is_pages(path: &str) -> bool {
+    path == PAGES
+        || path
+            .strip_prefix(PAGES)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn hex(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// One path segment, percent-decoded; `None` for bad encoding, bad UTF-8, an empty segment, `.` or `..`, a
+/// backslash, a NUL or any control character.
+fn decode_segment(seg: &str) -> Option<String> {
+    let bytes = seg.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&c) = bytes.get(i) {
+        if c == b'%' {
+            let h = hex(*bytes.get(i + 1)?)?;
+            let l = hex(*bytes.get(i + 2)?)?;
+            out.push(h * 16 + l);
+            i += 3;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    let s = String::from_utf8(out).ok()?;
+    let bad = s.is_empty()
+        || s == "."
+        || s == ".."
+        || s.contains(['/', '\\'])
+        || s.chars().any(char::is_control);
+    (!bad).then_some(s)
+}
+
+/// The page name a pages path asks for: the segments after the route, decoded and joined with `/`.
+pub fn page_name(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(PAGES)?.strip_prefix('/')?;
+    let mut parts = Vec::new();
+    for seg in rest.split('/') {
+        parts.push(decode_segment(seg)?);
+    }
+    let name = parts.join("/");
+    (name.len() <= MAX_NAME_BYTES).then_some(name)
+}
+
+/// What one page read found.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PageView {
+    pub name: String,
+    pub markdown: String,
+    pub links: Vec<String>,
+    pub backlinks: Vec<String>,
+    pub truncated: bool,
+}
+
+/// Reads one page of the graph below `user_dir`, with its links and backlinks (names only). `None`: no graph or
+/// no such page.
+pub fn read_page(user_dir: &Path, name: &str, now_ms: i64) -> Option<PageView> {
+    use chat_graph_writer::{GraphReader, ReadLimits, Relation, Target};
+    let reader = GraphReader::open(&chat_graph::graph_root(user_dir)).ok()?;
+    let limits = ReadLimits {
+        max_pages: 100,
+        max_page_bytes: 32 * 1024,
+        max_total_bytes: 256 * 1024,
+        ..ReadLimits::default()
+    };
+    let ctx = reader
+        .read_context(
+            &Target::Page {
+                name: name.to_owned(),
+            },
+            now_ms,
+            &limits,
+        )
+        .ok()?;
+    let cur = ctx.pages.iter().find(|p| p.relation == Relation::Current)?;
+    let mut markdown = String::new();
+    for block in cur.user_blocks.iter().chain(&cur.noevia_blocks) {
+        markdown.push_str("- ");
+        markdown.push_str(block);
+        markdown.push('\n');
+    }
+    let mut truncated = cur.truncated;
+    if markdown.len() > MAX_MARKDOWN {
+        let mut end = MAX_MARKDOWN;
+        while !markdown.is_char_boundary(end) {
+            end -= 1;
+        }
+        markdown.truncate(end);
+        truncated = true;
+    }
+    let names = |rel: Relation| -> Vec<String> {
+        ctx.pages
+            .iter()
+            .filter(|p| p.relation == rel)
+            .take(MAX_LISTED)
+            .map(|p| clip(&p.name))
+            .collect()
+    };
+    Some(PageView {
+        name: cur.name.clone(),
+        markdown,
+        links: names(Relation::Link),
+        backlinks: names(Relation::Backlink),
+        truncated,
+    })
+}
 /// Most events kept per account.
 pub const MAX_EVENTS: usize = 200;
 /// Most accounts with a feed at once (a bound on memory; the oldest-seen account is dropped past it).
@@ -169,6 +297,7 @@ pub fn scan(root: &Path) -> Scan {
 pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
     let (parts, _) = req.into_parts();
     let is_activity = path == ACTIVITY;
+    let page_path = is_pages(&path).then(|| path.clone());
     let creds = identity::creds_of(&parts);
     let layer = Arc::clone(&app.identity);
     let now = identity::now_ms();
@@ -187,6 +316,24 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let Ok(user_dir) = server_projects::store::user_dir(&data_dir, &id.user.id) else {
         return reply::error(StatusCode::NOT_FOUND, "not found", true);
     };
+    if let Some(p) = page_path {
+        let Some(name) = page_name(&p) else {
+            return reply::error(StatusCode::BAD_REQUEST, "bad page name", true);
+        };
+        let now = identity::now_ms();
+        let found = tokio::task::spawn_blocking(move || read_page(&user_dir, &name, now)).await;
+        return match found {
+            Ok(Some(v)) => reply::json_text(
+                StatusCode::OK,
+                json!({"name": v.name, "markdown": v.markdown, "links": v.links,
+                    "backlinks": v.backlinks, "truncated": v.truncated})
+                .to_string(),
+                true,
+            ),
+            Ok(None) => reply::error(StatusCode::NOT_FOUND, "no such page", true),
+            Err(_) => reply::error(StatusCode::INTERNAL_SERVER_ERROR, "page unavailable", true),
+        };
+    }
     if is_activity {
         let since = parts
             .uri
@@ -249,6 +396,63 @@ mod tests {
         let s = scan(dir.path());
         assert_eq!((s.pages, s.journals, s.truncated), (2, 1, false));
         assert!(s.last_write_ms.is_some());
+    }
+
+    #[test]
+    fn page_names_decode_per_segment_and_refuse_traversal() {
+        assert_eq!(
+            page_name("/api/brain/pages/Garden").as_deref(),
+            Some("Garden")
+        );
+        assert_eq!(
+            page_name("/api/brain/pages/Plants/Tomato%20beds").as_deref(),
+            Some("Plants/Tomato beds")
+        );
+        assert_eq!(
+            page_name("/api/brain/pages/caf%C3%A9").as_deref(),
+            Some("caf\u{e9}")
+        );
+        for bad in [
+            "/api/brain/pages",
+            "/api/brain/pages/",
+            "/api/brain/pages/..",
+            "/api/brain/pages/a/../b",
+            "/api/brain/pages/a//b",
+            "/api/brain/pages/%2e%2e",
+            "/api/brain/pages/a%2Fb",
+            "/api/brain/pages/a%5Cb",
+            "/api/brain/pages/a%00b",
+            "/api/brain/pages/%zz",
+            "/api/brain/pages/%ff",
+            "/api/brain/pages/%",
+        ] {
+            assert_eq!(page_name(bad), None, "{bad}");
+        }
+        assert_eq!(
+            page_name(&format!("/api/brain/pages/{}", "x".repeat(301))),
+            None
+        );
+        assert!(is_pages("/api/brain/pages") && is_pages("/api/brain/pages/a"));
+        assert!(!is_pages("/api/brain/pagesx") && !is_pages("/api/brain/status"));
+    }
+
+    #[test]
+    fn a_page_is_read_with_its_links_and_backlinks_and_a_missing_one_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path();
+        assert_eq!(read_page(user, "Garden", 0), None);
+        let root = chat_graph::graph_root(user);
+        std::fs::create_dir_all(root.join("pages")).unwrap();
+        std::fs::create_dir_all(root.join("journals")).unwrap();
+        std::fs::write(root.join("pages/Garden.md"), "- Plant [[Tomatoes]] early\n").unwrap();
+        std::fs::write(root.join("pages/Tomatoes.md"), "- Likes sun\n").unwrap();
+        std::fs::write(root.join("pages/Notes.md"), "- See [[Garden]]\n").unwrap();
+        let v = read_page(user, "garden", 0).unwrap();
+        assert_eq!(v.name, "Garden");
+        assert!(v.markdown.contains("Plant [[Tomatoes]] early"), "{v:?}");
+        assert_eq!(v.links, ["Tomatoes"]);
+        assert_eq!(v.backlinks, ["Notes"]);
+        assert_eq!(read_page(user, "Nope", 0), None);
     }
 
     #[test]
