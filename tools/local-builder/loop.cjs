@@ -2,7 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { buildPack } = require('./lib/pack.cjs');
-const { denied } = require('./lib/guard.cjs');
+const { denied, guardDiff } = require('./lib/guard.cjs');
 
 const STEPS = 12, WALL_MS = 40 * 60_000, ROUND_MS = 20 * 60_000, REQUEST_MS = 420_000;
 const POLL_MS = 30_000, IDLE_WAIT_MS = 10 * 60_000;
@@ -10,137 +10,175 @@ const retryable = error => [429, 502, 503, 504].includes(error.status) ||
   ['TRANSIENT', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE'].includes(error.code);
 const capped = () => Object.assign(Error('task time limit'), { code: 'LIMIT' });
 
-function holdsOnly(reply, modelId) {
-  if (!Array.isArray(reply?.data)) return false;
-  const ids = reply.data.map(item => item?.id);
-  if (!ids.includes(modelId)) return false;
-  // The model gate may list the same physical model under its documented alias.
-  return ids.length === 1 || (ids.length === 2 && ids.includes('home'));
+const CLEANUP_MS = 2000;
+
+function raceSignal(pending, signal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+function listsModel(reply, modelId, alias) {
+  const ids = Array.isArray(reply?.data) ? reply.data.map(item => item?.id) : [];
+  return ids.includes(modelId) && ids.every(id => id === modelId || id === alias);
 }
 
 async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
   const modelId = config.roles?.[config.role];
+  const alias = config.modelAlias ?? 'home';
   const minIdle = config.minIdleSeconds ?? 900;
-  if (typeof modelId !== 'string' || !modelId || modelId === 'home' || !Number.isSafeInteger(minIdle) ||
+  if (typeof modelId !== 'string' || !modelId || typeof alias !== 'string' || !alias || modelId === alias || !Number.isSafeInteger(minIdle) ||
       (minIdle !== 0 && minIdle < 900)) return 1;
   if (!Array.isArray(task.paths) || !Array.isArray(task.files) || typeof task.text !== 'string' ||
       !['test', 'pin', 'lint', 'docs-with-code', 'fix'].includes(task.kind)) return 1;
   const paths = [...task.paths, ...task.files.map(file => file.path)];
-  if (denied(paths).length) return 4;
+  if (denied(paths, { symlinks: task.symlinks }).length) return 4;
   if (!paths.length || task.files.length > 3 || !task.text?.trim()) return 1;
 
   const key = createHash('sha256').update(JSON.stringify([modelId, task])).digest('hex');
-  const saved = await fs.read('STATE.json');
-  const state = saved ? JSON.parse(saved) : { key, started: clock.now(), steps: 0, rounds: 0, roundMs: 0 };
-  if (state.key !== key) return 1;
-  const remaining = () => state.started + WALL_MS - clock.now();
-  const save = () => fs.write('STATE.json', JSON.stringify(state) + '\n');
-  const wait = async ms => {
-    const duration = Math.min(ms, remaining());
-    if (duration > 0) await clock.wait(duration);
-  };
-  const request = async (action, max = REQUEST_MS, recheck = false) => {
-    const duration = Math.min(remaining(), max, REQUEST_MS);
-    if (duration <= 0) throw capped();
-    const signal = clock.timeout(duration);
+  const started = clock.now();
+  let deadline = started + WALL_MS, state;
+  const remaining = () => deadline - clock.now();
+  async function invoke(action, max = REQUEST_MS, checkpoint = false) {
+    const left = remaining();
+    const timeoutMs = left > 0 ? Math.min(left, max, REQUEST_MS) : checkpoint ? CLEANUP_MS : 0;
+    if (timeoutMs <= 0) throw capped();
+    const signal = clock.timeout(timeoutMs);
     signal.throwIfAborted();
-    let abort;
-    const timeout = new Promise((_, reject) => {
-      abort = () => reject(signal.reason);
-      signal.addEventListener('abort', abort, { once: true });
-    });
+    const pending = Promise.resolve(action({ signal, deadline, timeoutMs }));
     try {
-      const value = await Promise.race([action(signal), timeout]);
-      if (signal.aborted) throw signal.reason;
+      const value = await raceSignal(pending, signal);
+      if (!checkpoint && remaining() <= 0) throw capped();
       return value;
     } catch (error) {
-      if (signal.aborted) {
-        if (!recheck || remaining() <= 0) throw capped();
-        throw Object.assign(Error('request deadline reached'), { code: 'TRANSIENT' });
-      }
-      throw error;
-    } finally {
-      signal.removeEventListener('abort', abort);
+      if (!signal.aborted) throw error;
+      const cleanup = pending.then(() => true, () => true);
+      const joined = await raceSignal(cleanup, clock.timeout(CLEANUP_MS)).catch(() => false);
+      if (!joined || checkpoint || remaining() <= 0) throw capped();
+      throw Object.assign(Error('operation timed out'), { code: 'TRANSIENT' });
     }
-  };
+  }
+  const read = name => invoke(options => fs.read(name, options));
+  const write = (name, data, checkpoint = false) =>
+    invoke(options => fs.write(name, data, options), checkpoint ? CLEANUP_MS : REQUEST_MS, checkpoint);
+  const save = () => write('STATE.json', JSON.stringify(state) + '\n', true);
+  const wait = ms => invoke(({ signal, ...limit }) => clock.wait(Math.min(ms, limit.timeoutMs),
+    { signal, ...limit }));
+  const diff = () => invoke(options => fs.diff(options));
   const pack = () => buildPack({ ...task, task: task.text, failingTest: state.testTail ?? task.failingTest },
     { maxTokens: config.maxTokens }).text;
-  const diffDenied = diff => denied(diff.paths).length ||
-    (task.kind === 'fix' && (!Number.isSafeInteger(diff.lines) || diff.lines < 0 || diff.lines >= 150));
+  const diffDenied = ({ nameStatus, rawMode, lines }) => {
+    if (typeof nameStatus !== 'string' || typeof rawMode !== 'string') return true;
+    try {
+      return guardDiff(nameStatus, rawMode).length ||
+        (task.kind === 'fix' && (!Number.isSafeInteger(lines) || lines < 0 || lines >= 150));
+    } catch {
+      return true;
+    }
+  };
 
+  let quietSince;
   async function idle() {
-    const until = clock.now() + IDLE_WAIT_MS;
+    let blockedSince = clock.now();
     for (;;) {
+      let activity;
       try {
-        const activity = await request(gate.activity, Math.max(1, until - clock.now()), true);
-        const seconds = activity?.seconds_since;
-        if (activity?.others_active === false && (minIdle === 0 || (Number.isFinite(seconds) && seconds >= minIdle))) {
-          return clock.now() <= until;
-        }
+        activity = await invoke(options => gate.activity(options), blockedSince === undefined ?
+          POLL_MS : Math.min(POLL_MS, Math.max(1, blockedSince + IDLE_WAIT_MS - clock.now())));
       } catch (error) {
         if (!retryable(error)) throw error;
       }
-      if (clock.now() >= until || remaining() <= 0) return false;
-      await wait(Math.min(POLL_MS, until - clock.now()));
+      const now = clock.now(), seconds = activity?.seconds_since;
+      if (activity?.others_active === false && (minIdle === 0 || (Number.isFinite(seconds) && seconds >= minIdle))) {
+        return true;
+      }
+      if (activity?.others_active === false && seconds === null) {
+        quietSince ??= now;
+        blockedSince = undefined;
+        if (now - quietSince >= minIdle * 1000) return true;
+      } else {
+        quietSince = undefined;
+        blockedSince ??= now;
+        if (now - blockedSince >= IDLE_WAIT_MS) return false;
+      }
+      await wait(blockedSince === undefined ? POLL_MS : Math.min(POLL_MS, blockedSince + IDLE_WAIT_MS - now));
     }
   }
 
   try {
-    if (state.finished !== undefined) return diffDenied(await fs.diff()) ? 4 : state.finished;
-    if (!holdsOnly(await request(gate.models), modelId)) return 1;
-    await request(signal => pi.configure({ modelId, baseUrl: config.baseUrl, contextWindow: config.contextWindow, signal }));
-    if (await fs.read('PLAN.md') == null) await fs.write('PLAN.md', task.text + '\n');
-    if (await fs.read('NOTES.md') == null) await fs.write('NOTES.md', '');
+    const saved = await read('STATE.json');
+    if (saved) {
+      const prior = JSON.parse(saved);
+      if (prior.key !== key) return 1;
+      state = prior;
+      deadline = Math.min(deadline, state.started + WALL_MS);
+    } else state = { key, started, steps: 0, rounds: 0, roundMs: 0 };
+    if (state.finished !== undefined) return diffDenied(await diff()) ? 4 : state.finished;
+    if (!listsModel(await invoke(options => gate.models(options)), modelId, alias)) return 1;
+    await invoke(options => pi.configure({ modelId, baseUrl: config.baseUrl, contextWindow: config.contextWindow, ...options }));
+    if (await read('PLAN.md') == null) await write('PLAN.md', task.text + '\n');
+    if (await read('NOTES.md') == null) await write('NOTES.md', '');
     while (remaining() > 0) {
-      const before = await fs.diff();
+      const before = await diff();
       if (diffDenied(before)) return 4;
       if (state.pendingTest) {
-        const result = await request(signal => runTest({ signal }), WALL_MS);
+        const result = await invoke(runTest);
         if (result?.code === 75) {
           await wait(POLL_MS);
           continue;
         }
         if (!Number.isInteger(result?.code)) return 1;
         state.pendingTest = false;
-        const diff = await fs.diff();
-        if (diffDenied(diff)) return 4;
+        const changes = await diff();
+        if (diffDenied(changes)) return 4;
         if (result.code === 0) {
-          if (!diff.paths.length) return 1;
+          if (!changes.nameStatus.length) return 1;
           state.finished = 0;
           return 0;
         }
         state.testTail = String(result.output ?? '').slice(-8000);
         state.roundMs = 0;
         if (++state.rounds === 3) {
-          const plan = await fs.read('PLAN.md');
-          await fs.write('HANDBACK.md', [task.text, '## Context\n' + pack(), '## Plan\n' + plan,
-            '## Last test output\n' + state.testTail, '## Diff\n' + diff.text].join('\n\n') + '\n');
+          const plan = await read('PLAN.md');
+          await write('HANDBACK.md', [task.text, '## Context\n' + pack(), '## Plan\n' + plan,
+            '## Last test output\n' + state.testTail, '## Diff\n' + changes.text].join('\n\n') + '\n', true);
           state.finished = 3;
           return 3;
         }
         await save();
       }
       if (state.steps >= STEPS || state.roundMs >= ROUND_MS || !await idle()) return 2;
-      const prompt = [pack(), '## PLAN.md\n' + String(await fs.read('PLAN.md') ?? '').slice(-2000),
-        '## NOTES.md\n' + String(await fs.read('NOTES.md') ?? '').slice(-2000),
+      const prompt = [pack(), '## PLAN.md\n' + String(await read('PLAN.md') ?? '').slice(-2000),
+        '## NOTES.md\n' + String(await read('NOTES.md') ?? '').slice(-2000),
         'Make one small T0 edit step. Record progress in PLAN.md and NOTES.md. The loop runs the targeted test.'].join('\n\n');
       const start = clock.now();
-      async function reserveCorrection() {
-        if (state.steps >= STEPS || remaining() <= 0) return false;
+      let reserved = 0, reported = 0, resumeLater = false, promptSignal;
+      const reserveCorrection = async () => {
+        if (state.steps >= STEPS || remaining() <= 0 || promptSignal?.aborted) return false;
         state.steps++;
+        reserved++;
         await save();
         return true;
-      }
-      let resumeLater = false;
+      };
       try {
-        if (!await reserveCorrection()) return 2;
-        const result = await request(signal => pi.prompt(prompt, { signal, reserveCorrection }), ROUND_MS - state.roundMs);
+        state.steps++;
+        await save();
+        const result = await invoke(options => {
+          promptSignal = options.signal;
+          return pi.prompt(prompt, { ...options, reserveCorrection });
+        }, ROUND_MS - state.roundMs);
+        reported = result.retries;
         state.pendingTest = result.edited;
       } catch (error) {
+        reported = error.retries;
         if (!retryable(error)) throw error;
-        if (diffDenied(await fs.diff())) return 4;
+        if (diffDenied(await diff())) return 4;
         resumeLater = true;
       } finally {
+        if (Number.isSafeInteger(reported)) state.steps += Math.max(0, reported - reserved);
         state.roundMs += Math.min(REQUEST_MS, clock.now() - start);
         await save();
       }
@@ -152,7 +190,7 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs }) {
     if (error.status === 409) return 1;
     throw error;
   } finally {
-    await save();
+    if (state) await save();
   }
 }
 
@@ -161,7 +199,7 @@ async function main() {
   const { resolve } = require('node:path');
   const { setTimeout: wait } = require('node:timers/promises');
   const { parseArgs } = require('node:util');
-  const { createGateClient, createPiClient } = require('./lib/clients.cjs');
+  const { createGateClient } = require('./lib/clients.cjs');
   const { values } = parseArgs({ options: {
     config: { type: 'string' }, task: { type: 'string' }, driver: { type: 'string' },
     'min-idle-seconds': { type: 'string' },
@@ -174,8 +212,8 @@ async function main() {
   return runBuilder(config, task, {
     ...driver,
     gate: driver.gate ?? createGateClient(config.gateSocket ?? config.baseUrl),
-    pi: driver.pi ?? createPiClient(driver),
-    clock: driver.clock ?? { now: Date.now, wait, timeout: AbortSignal.timeout },
+    clock: driver.clock ?? { now: Date.now, wait: (ms, { signal }) => wait(ms, undefined, { signal }),
+      timeout: AbortSignal.timeout },
   });
 }
 

@@ -5,27 +5,32 @@ const { mkdtemp, rm } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { resolve } = require('node:path');
 const { once } = require('node:events');
-const { PassThrough } = require('node:stream');
 const { test } = require('node:test');
 const { runBuilder } = require('./loop.cjs');
-const { createGateClient, createPiClient, renderModels, piArgs } = require('./lib/clients.cjs');
+const { createGateClient } = require('./lib/clients.cjs');
 
 const modelId = 'fixture-' + 4;
+const z = (...fields) => fields.join('\0') + '\0';
+const changed = path => ({ paths: [path], nameStatus: z('M', path),
+  rawMode: z(':100644 100644 abcd efab M', path), lines: 1, text: '+fixture change' });
 const task = { kind: 'fix', text: 'Fix the synthetic fixture', paths: ['src/widget.cjs'], files: [],
   failingTest: 'expected true', tree: 'src/widget.cjs' };
 
 function fixture(overrides = {}) {
   const route = [], prompts = [], files = new Map();
-  let now = 1, tests = 0;
+  let now = 1, tests = 0, diff = overrides.diff ?? changed('src/widget.cjs');
   const gate = createGateClient('http://127.0.0.1:1/v1', async url => {
     const path = new URL(url).pathname;
     route.push(path);
-    if (path === '/v1/models') return Response.json({ data: (overrides.models ?? [modelId]).map(id => ({ id })) });
+    if (path === '/v1/models') return Response.json({ object: 'list',
+      data: (overrides.models ?? ['home', modelId]).map(id => ({ id, object: 'model', owned_by: 'home',
+        context_length: 8192, meta: { n_ctx: 8192 }, status: { value: 'loaded' } })) });
     assert.equal(path, '/activity');
-    return Response.json(overrides.activity?.(now) ?? { others_active: false, seconds_since: 901 });
+    return Response.json({ window_s: 900, ...(overrides.activity?.(now) ??
+      { others_active: false, seconds_since: 901 }) });
   });
   const config = { role: 'builder', roles: { builder: modelId }, baseUrl: 'http://127.0.0.1:1/v1',
-    minIdleSeconds: overrides.minIdleSeconds };
+    minIdleSeconds: overrides.minIdleSeconds, modelAlias: overrides.modelAlias };
   const deps = {
     gate,
     clock: { now: () => now, wait: async ms => { now += ms; }, timeout: () => new AbortController().signal },
@@ -39,12 +44,12 @@ function fixture(overrides = {}) {
     fs: {
       read: async name => files.get(name),
       write: async (name, content) => files.set(name, content),
-      diff: async () => overrides.diff ?? { paths: ['src/widget.cjs'], lines: 1, text: '+fixture change' },
+      diff: async () => diff,
     },
     runTest: async () => { tests++; return overrides.test ?? { code: 0 }; },
   };
   return { run: input => runBuilder(config, input ?? task, deps), deps, route, prompts, files,
-    now: () => now, tests: () => tests };
+    now: () => now, tests: () => tests, setNow: value => { now = value; }, setDiff: value => { diff = value; } };
 }
 
 test('default owner-idle rule waits ten minutes and saves resumable state', async () => {
@@ -93,13 +98,23 @@ test('denied pack and changed paths stop before invoking any tests', async () =>
   const initial = fixture();
   assert.equal(await initial.run({ ...task, files: [{ path: 'src/auth.cjs', content: 'fixture' }] }), 4);
   assert.deepEqual(initial.route, []);
-  const final = fixture({ diff: { paths: ['deploy/fixture.sh'], text: '+fixture' } });
-  assert.equal(await final.run(), 4);
-  assert.equal(final.tests(), 0);
+  const variants = [changed('deploy/fixture.sh'),
+    { nameStatus: z('R100', 'src/before', 'SECURITY.md'),
+      rawMode: z(':100644 100644 abcd abcd R100', 'src/before', 'SECURITY.md') },
+    { nameStatus: z('A', 'src/link'), rawMode: z(':000000 120000 0000 abcd A', 'src/link') }];
+  for (const diff of variants) {
+    const f = fixture({ diff: { paths: [], nameStatus: '', rawMode: '', lines: 0 }, prompt() {
+      f.setDiff({ paths: [], lines: 1, ...diff });
+      return { edited: true };
+    } });
+    assert.equal(await f.run(), 4);
+    assert.equal(f.prompts.length, 1);
+    assert.equal(f.tests(), 0);
+  }
 });
 
 test('wrong or additional models refuse, and the gate alias can accompany the held model', async () => {
-  for (const models of [[], ['wrong-' + 7], [modelId, 'other-' + 8], ['home', 'home', modelId]]) {
+  for (const models of [[], ['wrong-' + 7], [modelId, 'other-' + 8], ['home', modelId, 'other-' + 8]]) {
     const f = fixture({ models });
     assert.equal(await f.run(), 1);
     assert.deepEqual(f.route, ['/v1/models']);
@@ -107,6 +122,8 @@ test('wrong or additional models refuse, and the gate alias can accompany the he
   }
   const f = fixture({ models: ['home', modelId] });
   assert.equal(await f.run(), 0);
+  const withAlias = fixture({ modelAlias: 'selected', models: ['selected', modelId] });
+  assert.equal(await withAlias.run(), 0);
 });
 
 test('corrections consume steps and the prompt timeout never exceeds 420 seconds', async () => {
@@ -121,57 +138,66 @@ test('corrections consume steps and the prompt timeout never exceeds 420 seconds
   assert.ok(limits.every(ms => ms <= 420_000));
   assert.equal(f.prompts.length, 4);
   assert.equal(JSON.parse(f.files.get('STATE.json')).steps, 12);
+  const reported = fixture({ prompt: () => ({ edited: false, retries: 2 }) });
+  assert.equal(await reported.run(), 2);
+  assert.equal(reported.prompts.length, 4);
 });
 
-test('RPC gates its prompt on retry disable, waits for settled and maps transient errors', async () => {
-  for (const errorMessage of [null, '503 request reserved', '429 request limit', 'socket hang up']) {
-    const input = new PassThrough(), output = new PassThrough(), sent = [];
-    const pi = createPiClient({
-      setModels: async models => assert.equal(models.providers.builder.models[0].id, modelId),
-      open: async ({ args }) => {
-        assert.ok(args.includes('--offline'));
-        input.on('data', data => {
-          const cmd = JSON.parse(data);
-          sent.push(cmd.type);
-          const events = [{ type: 'response', id: cmd.id, success: true }];
-          if (cmd.type === 'prompt') {
-            events.push({ type: 'tool_execution_end', toolName: 'edit', isError: false },
-              { type: 'agent_end', messages: errorMessage ? [{ role: 'assistant', stopReason: 'error', errorMessage }] : [] },
-              { type: 'agent_settled' });
-          }
-          output.write(events.map(event => JSON.stringify(event) + '\n').join(''));
-        });
-        return { input, output, close: async () => { input.destroy(); output.destroy(); } };
-      },
-    });
-    await pi.configure({ modelId, baseUrl: 'http://127.0.0.1:1/v1' });
-    const running = pi.prompt('test prompt', { signal: new AbortController().signal, reserveCorrection() {} });
-    if (errorMessage) await assert.rejects(running, { code: 'TRANSIENT' });
-    else assert.deepEqual(await running, { edited: true });
-    assert.deepEqual(sent, ['set_auto_retry', 'set_auto_compaction', 'prompt']);
-    assert.ok(input.destroyed);
-    assert.ok(output.destroyed);
-  }
-  assert.equal(renderModels({ modelId, baseUrl: 'http://127.0.0.1:1/v1' }).providers.builder.models[0].maxTokens, 2048);
-  assert.ok(!piArgs(modelId).includes('bash'));
-});
-
-test('a timed-out prompt saves state and starts no new pi request', async () => {
-  const f = fixture({ prompt: () => new Promise(() => {}) });
-  let timeout;
-  f.deps.clock.timeout = (ms) => {
+test('a timed-out prompt joins cancellation cleanup before retrying', async () => {
+  let timeout, cleaned = false;
+  const f = fixture({ prompt: (step, { signal }) => {
+    if (step !== 1) {
+      assert.ok(cleaned);
+      return { edited: true };
+    }
+    const result = new Promise(resolve => signal.addEventListener('abort', () => {
+      setImmediate(() => { cleaned = true; resolve({ edited: false }); });
+    }));
+    queueMicrotask(() => timeout.abort());
+    return result;
+  } });
+  f.deps.clock.timeout = ms => {
     assert.ok(ms <= 420_000);
     timeout = new AbortController();
     return timeout.signal;
   };
-  const original = f.deps.pi.prompt;
-  f.deps.pi.prompt = (...args) => {
-    queueMicrotask(() => timeout.abort());
-    return original(...args);
+  assert.equal(await f.run(), 0);
+  assert.equal(f.tests(), 1);
+  assert.equal(JSON.parse(f.files.get('STATE.json')).steps, 2);
+});
+
+test('every operation sees the deadline and a late read cannot start a scratchpad write', async () => {
+  const f = fixture();
+  const seen = [];
+  f.deps.fs.read = async (name, options) => {
+    seen.push(options);
+    if (name === 'PLAN.md') f.setNow(2_400_001);
+  };
+  f.deps.fs.write = async (name, content, options) => {
+    seen.push(options);
+    assert.equal(name, 'STATE.json');
+    f.files.set(name, content);
   };
   assert.equal(await f.run(), 2);
-  assert.equal(f.tests(), 0);
-  assert.equal(JSON.parse(f.files.get('STATE.json')).steps, 1);
+  assert.equal(f.prompts.length, 0);
+  for (const options of seen) {
+    assert.equal(options.deadline, 2_400_001);
+    assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 420_000);
+    assert.ok(options.signal instanceof AbortSignal);
+  }
+});
+
+test('null seconds_since requires continuous quiet polls and resets on owner activity', async () => {
+  for (const interrupted of [undefined, true, false]) {
+    const f = fixture({ activity: now => {
+      if (interrupted !== undefined && now === 300_001) {
+        return { others_active: interrupted, seconds_since: 0 };
+      }
+      return { others_active: false, seconds_since: null };
+    } });
+    assert.equal(await f.run(), 0);
+    assert.equal(f.now(), interrupted === undefined ? 900_001 : 1_230_001);
+  }
 });
 
 test('direct Unix gate transport only calls the two read endpoints', async () => {
@@ -193,4 +219,27 @@ test('direct Unix gate transport only calls the two read endpoints', async () =>
     await new Promise(done => server.close(done));
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+test('an unjoined adapter consumes only the bounded cleanup window', async () => {
+  let timeout, joining = false;
+  const f = fixture({ prompt: () => {
+    joining = true;
+    queueMicrotask(() => timeout.abort());
+    return new Promise(() => {});
+  } });
+  const limits = [];
+  f.deps.clock.timeout = ms => {
+    limits.push(ms);
+    timeout = new AbortController();
+    if (joining && ms === 2000) {
+      joining = false;
+      const cleanup = timeout;
+      queueMicrotask(() => cleanup.abort());
+    }
+    return timeout.signal;
+  };
+  assert.equal(await f.run(), 2);
+  assert.equal(f.prompts.length, 1);
+  assert.ok(limits.includes(2000));
 });

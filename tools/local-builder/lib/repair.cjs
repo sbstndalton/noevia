@@ -3,6 +3,24 @@
 const refused = error => ({ ok: false, error });
 const stripComma = text => text.replace(/([^,\s[{])\s*,\s*$/, '$1');
 
+function repairHazard(json) {
+  const objects = [];
+  // JSON.parse has already checked syntax. Scan complete tokens before serializing its values.
+  for (const [token, key] of json.matchAll(/("(?:\\.|[^"\\])*")(?=\s*:)|"(?:\\.|[^"\\])*"|[{}[\]]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)) {
+    if (token === '{' || token === '[') objects.push(new Set());
+    else if (token === '}' || token === ']') objects.pop();
+    else if (key) {
+      const name = JSON.parse(key), seen = objects.at(-1);
+      if (seen.has(name)) return 'duplicate object key';
+      seen.add(name);
+    } else if (/^-?\d/.test(token)) {
+      const value = Number(token);
+      if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) return 'number out of range';
+    }
+  }
+  return null;
+}
+
 function repairToolArguments(text) {
   if (typeof text !== 'string') return refused('arguments must be text');
   const start = text.indexOf('{');
@@ -51,11 +69,9 @@ function repairToolArguments(text) {
   if (closes.length) json = stripComma(json) + closes.pop();
 
   try {
-    const value = JSON.parse(json, (_, part) => {
-      if (typeof part === 'number' && !Number.isFinite(part)) throw new Error('number out of range');
-      return part;
-    });
-    return { ok: true, value };
+    const value = JSON.parse(json);
+    const error = repairHazard(json);
+    return error ? refused(error) : { ok: true, value };
   } catch (error) {
     const position = error.message.match(/\bat position (\d+)/)?.[1];
     return refused(position ? 'invalid JSON at position ' + position : 'invalid JSON object');
