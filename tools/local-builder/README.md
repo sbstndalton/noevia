@@ -6,6 +6,6 @@ Run the shim in the sandbox with `node tools/local-builder/shim.cjs --port "$SHI
 
 The gate routes to a held model. The shim forwards only chat completions, model listings and activity. It has no model switch or slot control. Logs contain timestamp, response status, token counts and correction count.
 
-Context packs use a 6000-token default budget at 2.5 characters per token. Tree listings and then target files are dropped before the task. Protected paths are listed in `lib/deny.json`. T0 scope covers tests, pins, lint, documentation accompanying code and small non-security fixes.
+Context packs use a 6000-token default budget at 2.5 characters per token. Tree listings and then target files are dropped before the task. Protected paths are listed in `lib/deny.json`. They include the builder's own folder, the host-hygiene kit, `.githooks/`, `.husky/` and hook install scripts: the model never edits its own guard or the security tooling. A hook-install name match is deliberately broad; a false refusal hands the task back, it never lets one through. T0 scope covers tests, pins, lint, documentation accompanying code and small non-security fixes.
 
 Run the synthetic checks with `node --test tools/local-builder/shim.test.cjs`.
