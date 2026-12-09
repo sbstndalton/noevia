@@ -929,31 +929,6 @@ mod tests {
         assert_eq!(dims[0].1, vec![2048]);
     }
 
-    /// Evidence aid, not a gate: `NOEVIA_FIT_PAIRS=<dir>` holds `pairs.txt` (`label|text|projector`, files
-    /// beside it) and the verdicts print as a table.
-    /// `cargo test ... real_pairs_table -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn real_pairs_table() {
-        let Ok(dir) = std::env::var("NOEVIA_FIT_PAIRS") else {
-            return;
-        };
-        let dir = std::path::PathBuf::from(dir);
-        let pairs = std::fs::read_to_string(dir.join("pairs.txt")).unwrap();
-        println!("| pair | text n_embd_inp | verdict |\n|---|---|---|");
-        for line in pairs.lines().filter(|l| !l.trim().is_empty()) {
-            let mut cols = line.split('|');
-            let (label, t, p) = (
-                cols.next().unwrap(),
-                cols.next().unwrap(),
-                cols.next().unwrap(),
-            );
-            let text = read_text_embd(&dir.join(t));
-            let fit = check_files(&dir.join(t), &dir.join(p));
-            println!("| {label} | {text:?} | {fit:?} |");
-        }
-    }
-
     #[test]
     fn the_chat_lookup_reads_only_the_cache() {
         let name = "cached-mismatch-unit";

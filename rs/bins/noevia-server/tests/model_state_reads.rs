@@ -891,63 +891,6 @@ async fn post_json(addr: SocketAddr, path: &str, body: &str) -> (u16, String) {
     )
 }
 
-/// Evidence aid, not a gate (noevia#3551 list-request time): `FIT_BENCH_DIR=<dir>` holds `pairs.txt`
-/// (`label|text|projector`) and the header copies under `models/`. Times `GET /api/models/installed`
-/// with one preset row per pair: the first request, warm ones, and the first after models.ini changed.
-/// `cargo test -p noevia-server --test model_state_reads fit_bench -- --ignored --nocapture`.
-#[tokio::test]
-#[ignore]
-async fn fit_bench() {
-    let Ok(src) = std::env::var("FIT_BENCH_DIR") else {
-        return;
-    };
-    let pairs = std::fs::read_to_string(format!("{src}/pairs.txt")).unwrap();
-    let rows: Vec<(String, String, String)> = pairs
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .enumerate()
-        .map(|(i, l)| {
-            let mut c = l.split('|');
-            let (_, t, p) = (c.next().unwrap(), c.next().unwrap(), c.next().unwrap());
-            (format!("row{i}"), t.to_owned(), p.to_owned())
-        })
-        .collect();
-    let d = tempfile::tempdir().unwrap();
-    let _db = seed(d.path(), None);
-    let ini = |extra: &str| {
-        let mut s = String::from("version = 1\n");
-        for (name, t, p) in &rows {
-            s.push_str(&format!(
-                "[{name}]\nmodel = /models/{}\nmmproj = /models/{}\n",
-                t.trim_start_matches("models/"),
-                p.trim_start_matches("models/")
-            ));
-        }
-        s.push_str(extra);
-        s
-    };
-    std::fs::write(d.path().join("models.ini"), ini("")).unwrap();
-    let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    let listing = json!({"data": ids.iter().map(|id| json!({"id":id,"source":"preset","status":{"value":"unloaded"}})).collect::<Vec<_>>()});
-    let (np, _n) = node(projector_scan(&ids)).await;
-    let (ep, _e) = router(listing).await;
-    let models = format!("{src}/models");
-    let addr = front_with(d.path(), np, Some(ep), &[("LLAMACPP_MODELS_PATH", &models)]).await;
-    let timed = |label: &'static str| async move {
-        let t = std::time::Instant::now();
-        let (status, _, _) = call(addr, "GET", "/api/models/installed", ADMIN).await;
-        assert_eq!(status, 200);
-        println!("BENCH {label}: {:?}", t.elapsed());
-    };
-    timed("first request (cold)").await;
-    for _ in 0..3 {
-        timed("warm request").await;
-    }
-    std::fs::write(d.path().join("models.ini"), ini("; edited\n")).unwrap();
-    timed("first request after models.ini changed").await;
-    timed("warm request").await;
-}
-
 // ── sbstndalton/noevia#3516: roles, labels and the first-loaded pick come from metadata ───────
 
 /// A minimal GGUF v3 header (string and u32 metadata, no tensors). Synthetic.
