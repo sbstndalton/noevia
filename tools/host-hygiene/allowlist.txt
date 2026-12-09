@@ -1,0 +1,3 @@
+# path-glob  rule-id  reason (all three required). Prefer an inline marker on the line;
+# use this file only for files that cannot carry comments (json, lock files).
+# rules that can be listed: private-ipv4 cgnat-tailnet link-local-ula local-hostname home-path

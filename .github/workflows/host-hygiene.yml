@@ -1,0 +1,44 @@
+name: host-hygiene
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HOST_DENYLIST: ${{ secrets.HOST_DENYLIST }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: unit tests
+        run: python3 tools/host-hygiene/test_scan.py
+      - name: scan added lines (pull request)
+        if: github.event_name == 'pull_request'
+        run: |
+          # fork pull requests cannot read the secret: generic rules only
+          if [ "${{ github.event.pull_request.head.repo.fork }}" = "true" ]; then REQ=""; else REQ="--require-denylist"; fi
+          python3 tools/host-hygiene/scan.py $REQ --diff "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+      - name: scan added lines (push)
+        if: github.event_name == 'push'
+        run: |
+          before="${{ github.event.before }}"
+          if [ -z "${before%%0*}" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
+            python3 tools/host-hygiene/scan.py --require-denylist --tree
+          else
+            python3 tools/host-hygiene/scan.py --require-denylist --diff "$before..${{ github.sha }}"
+          fi
+      - name: scan whole tree and history (manual)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 tools/host-hygiene/scan.py --require-denylist --tree
+          python3 tools/host-hygiene/scan.py --require-denylist --history
