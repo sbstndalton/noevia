@@ -2,9 +2,10 @@ import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { cn } from '../lib/utils';
 import { formatBinaryBytes } from '../../shared/number-format';
 import {
-  hasMemoryLine, machineState, memoryFigure, READOUT_ORDER,
-  type DeviceKind, type DeviceMachine, type DeviceReading, type ReadoutId,
+  hasMemoryLine, isWorking, machineState, memoryFigure, READOUT_ORDER,
+  type DeviceKind, type DeviceMachine, type DeviceReading, type Held, type ReadoutId,
 } from '../data/engine-devices-parse';
+import { Flow } from './EngineNow';
 import { activeLocale, useT } from '../i18n';
 import { formatCount, formatPct } from '../i18n/format';
 import '../i18n/engine';
@@ -81,7 +82,7 @@ function readoutText(id: ReadoutId, value: number, d: DeviceReading, t: ReturnTy
   }
 }
 
-function DeviceView({ d, stale }: { d: DeviceReading; stale: boolean }) {
+function DeviceView({ d, stale, held, live }: { d: DeviceReading; stale: boolean; held: readonly Held[]; live: boolean }) {
   const t = useT();
   const kind = t(KIND_KEY[d.kind]);
   const byKind = NAMED_BY_KIND.includes(d.kind);
@@ -89,21 +90,41 @@ function DeviceView({ d, stale }: { d: DeviceReading; stale: boolean }) {
   // Only the gauges the server named are drawn: a member's reduced answer names none.
   const named = READOUT_ORDER.filter((id) => id in d.readouts);
   // A device with nothing to show (a member's processor: no memory, no gauges) is left out rather than drawn as a bare heading.
-  if (!hasMemoryLine(d) && named.length === 0) return null;
+  if (!hasMemoryLine(d) && named.length === 0 && held.length === 0) return null;
+  const working = live && held.some((h) => isWorking(h.state));
   return (
-    <li data-device={d.id} data-kind={d.kind} className="flex min-w-0 flex-col gap-2">
+    <li data-device={d.id} data-kind={d.kind} {...(working ? { 'data-working': 'true' } : {})} className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 items-baseline justify-between gap-2">
         <span className="truncate text-sm font-medium text-fg" title={title}>{title}</span>
         {!byKind && d.name && <span className="shrink-0 text-xs text-fg-muted">{kind}</span>}
       </div>
+      {held.length > 0 && (
+        <ul aria-label={t('engine.now.onDevice', { device: title })} className="flex flex-col gap-0.5 text-xs text-fg-muted">
+          {held.map((h) => (
+            <li key={h.model} data-held={h.model} className="flex min-w-0 justify-between gap-2">
+              <span className={cn('truncate', live && isWorking(h.state) && 'font-medium text-fg')} title={h.model}>{h.model}</span>
+              <span className="shrink-0 tabular-nums">{h.bytes != null ? formatBinaryBytes(h.bytes, activeLocale()) : <NotMeasured />}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {working && <Flow />}
       <dl className="flex flex-wrap gap-x-5 gap-y-2">
         {hasMemoryLine(d) && <Memory d={d} title={title} stale={stale} />}
         {named.map((id) => {
           const value = d.readouts[id];
           return (
-            <div key={id} data-readout={id} className="flex min-w-0 flex-col gap-0.5">
+            <div key={id} data-readout={id} className={cn('flex min-w-0 flex-col gap-0.5', id === 'util' && value != null && 'min-w-28')}>
               <dt className="text-xs text-fg-muted">{t(READOUT_KEY[id])}</dt>
-              <dd className="text-sm tabular-nums text-fg">{value == null ? <NotMeasured /> : readoutText(id, value, d, t)}</dd>
+              <dd className="text-sm tabular-nums text-fg">
+                {value == null ? <NotMeasured /> : readoutText(id, value, d, t)}
+                {/* How busy the device is, as a bar: only from a measured percentage. */}
+                {id === 'util' && value != null && (
+                  <div data-busy-bar className="mt-1">
+                    <Meter label={t('engine.now.busyAria', { device: title })} pct={value} valueText={readoutText(id, value, d, t)} stale={stale} />
+                  </div>
+                )}
+              </dd>
             </div>
           );
         })}
@@ -113,14 +134,14 @@ function DeviceView({ d, stale }: { d: DeviceReading; stale: boolean }) {
 }
 
 /** The devices part of a machine's card. `machine` is what the server said about that machine's devices. */
-export function DeviceSection({ machine, name, stale = false }: { machine: DeviceMachine; name: string; /** The reading is older than the stale limit: bars are muted. */ stale?: boolean }) {
+export function DeviceSection({ machine, name, stale = false, held, live = false }: { machine: DeviceMachine; name: string; /** The reading is older than the stale limit: bars are muted. */ stale?: boolean; /** What each device holds (by device id), when the server says. */ held?: ReadonlyMap<string, Held[]>; /** The reading is current: only then may anything move. */ live?: boolean }) {
   const t = useT();
   const state = machineState(machine);
   return (
     <section data-devices={state} {...(stale ? { 'data-stale': 'true' } : {})} aria-label={t('engine.dev.regionAria', { machine: name })} className="flex flex-col gap-1.5">
       <h3 className="text-xs font-medium text-fg-muted">{t('engine.dev.title')}</h3>
       {state === 'devices'
-        ? <ul className="flex flex-col gap-4">{machine.devices.map((d) => <DeviceView key={d.id} d={d} stale={stale} />)}</ul>
+        ? <ul className="flex flex-col gap-4">{machine.devices.map((d) => <DeviceView key={d.id} d={d} stale={stale} held={held?.get(d.id) ?? []} live={live} />)}</ul>
         : state === 'noReadings'
           ? <div className="flex flex-col gap-0.5"><p data-no-readings className="text-sm text-fg-muted">{t('engine.dev.none')}</p><p className="text-xs text-fg-muted">{t('engine.dev.noneWhy')}</p></div>
           : <p className="text-sm text-fg-muted">{t('engine.dev.empty')}</p>}
@@ -129,14 +150,14 @@ export function DeviceSection({ machine, name, stale = false }: { machine: Devic
 }
 
 /** The card for the computer this app runs on: its own readings, named from the server host when known or "This server" on older servers, with a line saying chat models may run elsewhere. */
-export function ServerCard({ machine, stale = false, hostName = null }: { machine: DeviceMachine; stale?: boolean; hostName?: string | null }) {
+export function ServerCard({ machine, stale = false, hostName = null, held, live = false }: { machine: DeviceMachine; stale?: boolean; hostName?: string | null; held?: ReadonlyMap<string, Held[]>; live?: boolean }) {
   const t = useT();
   const name = hostName?.trim() || t('engine.dev.thisServer');
   return (
     <Card data-device-card="server">
       <CardHeader><CardTitle>{name}</CardTitle></CardHeader>
       <p className="text-xs text-fg-muted">{t('engine.dev.serverNote')}</p>
-      <DeviceSection machine={machine} name={name} stale={stale} />
+      <DeviceSection machine={machine} name={name} stale={stale} held={held} live={live} />
     </Card>
   );
 }

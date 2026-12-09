@@ -563,6 +563,12 @@
     from { opacity: 0; scale: 0.92; translate: 0 6px; }
     to { opacity: 1; scale: 1; translate: 0 0; }
   }
+  /* Engine > Live: a dot crossing its track while the server says a model is working (translate only). */
+  --animate-engine-flow: engine-flow 1.35s linear infinite;
+  @keyframes engine-flow {
+    from { translate: -17% 0; }
+    to { translate: 100% 0; }
+  }
 }
 
 /* Duration and stacking utilities, so components never write a literal. */

@@ -16,7 +16,8 @@ import { usePolled } from '../data/poll';
 import { fetchDevices } from '../data/engine-devices';
 import { fetchPlacement } from '../data/engine-placement';
 import { placementFor, type PlacementReading } from '../data/engine-placement-parse';
-import { ageUnit, machinesById, readingAge, serverMachine, type DeviceMachine } from '../data/engine-devices-parse';
+import { ageUnit, heldByDevice, machinesById, readingAge, serverMachine, type DeviceMachine, type ModelActivity } from '../data/engine-devices-parse';
+import { EngineNow } from './EngineNow';
 import { DeviceSection, ServerCard } from './EngineDevices';
 import { ModelLayers } from './LayerStrip';
 import {
@@ -33,6 +34,11 @@ const gib = (n: number) => formatBinaryUnit(n, 'GiB', activeLocale(), { max: 1 }
 
 import { LIVE_INTERVALS, type LiveIntervals } from '../data/engine-live-intervals';
 export { LIVE_INTERVALS, type LiveIntervals };
+/** This section watches the devices closely (2 s, and a hidden tab asks nothing); the AI page's status block keeps the slower shared pace. */
+const NOW_INTERVALS: LiveIntervals = { ...LIVE_INTERVALS, devices: 2000 };
+/** A reading whose time has not moved for this many polls (plus a little slack) is no longer current: nothing animates on it. */
+const LIVE_POLLS = 3;
+const LIVE_SLACK_MS = 2000;
 /** The speed line keeps the last five minutes of readings. */
 const SPARK_MINUTES = 5;
 const SPARK_WINDOW_MS = SPARK_MINUTES * 60_000;
@@ -156,7 +162,7 @@ function MemoryBarView({ bar, machine }: { bar: MemoryBar; machine: string }) {
   );
 }
 
-function MachineCard({ card, machine = null, services = [], bar, statsUp, devices, stale, placement }: { card: LiveCard; machine?: Machine | null; services?: readonly MachineService[]; /** What the server says about where each resident model's layers run (administrators only; null when it says nothing). */ placement: PlacementReading | null; /** The device readings are older than the stale limit. */ stale: boolean; bar: MemoryBar | null; /** What the engine's own reading says (null: not read). */ statsUp: boolean | null; /** What the server listed under this machine's id (null: nothing to show). */ devices: DeviceMachine | null }) {
+function MachineCard({ card, machine = null, services = [], bar, statsUp, devices, stale, placement, activity, live }: { activity: ModelActivity[] | null; live: boolean; card: LiveCard; machine?: Machine | null; services?: readonly MachineService[]; /** What the server says about where each resident model's layers run (administrators only; null when it says nothing). */ placement: PlacementReading | null; /** The device readings are older than the stale limit. */ stale: boolean; bar: MemoryBar | null; /** What the engine's own reading says (null: not read). */ statsUp: boolean | null; /** What the server listed under this machine's id (null: nothing to show). */ devices: DeviceMachine | null }) {
   const t = useT();
   const name = machine
     ? machineDisplayName(machine, services, t('engine.mach.primaryHost'))
@@ -183,7 +189,7 @@ function MachineCard({ card, machine = null, services = [], bar, statsUp, device
           ? (bar ? <MemoryBarView bar={bar} machine={name} /> : <p className="text-xs text-fg-muted"><NotMeasured /></p>)
           : <p className="text-xs text-fg-muted">{t('engine.live.mem.none')}</p>}
       </section>
-      {devices && <DeviceSection machine={devices} name={name} stale={stale} />}
+      {devices && <DeviceSection machine={devices} name={name} stale={stale} live={live} held={heldByDevice(placement?.models ?? [], activity, card.isEngine ? [devices.id, card.id, 'local', null] : [devices.id, card.id])} />}
       <section className="flex flex-col gap-1.5">
         <h3 className="text-xs font-medium text-fg-muted">{t('engine.models')}</h3>
         {card.entries.length === 0 ? <p className="text-xs text-fg-muted">{t('engine.live.noModels')}</p> : (
@@ -202,7 +208,7 @@ function MachineCard({ card, machine = null, services = [], bar, statsUp, device
                 )}
                 {(() => {
                   // Only a model the server gave a trustworthy per-layer list for gets a strip: without one nothing is shown (never drawn from a guess).
-                  const p = placementFor(placement, card.id, e.name) ?? (card.isEngine ? placementFor(placement, 'local', e.name) : null);
+                  const p = placementFor(placement, card.id, e.name) ?? (card.isEngine ? placementFor(placement, 'local', e.name) ?? placementFor(placement, null, e.name) : null);
                   return p?.layers ? <ModelLayers model={e.name} layers={p.layers} names={deviceNames} source={p.source} layersSource={p.layersSource} /> : null;
                 })()}
               </li>
@@ -225,7 +231,7 @@ const notAsked = { enabled: false } as const;
 const asLiveModels = (models: readonly InstalledModel[] | null): LiveModel[] => (models ?? []).filter((m) => !m.missingFile).map((m) => ({ name: m.name, sizeGB: m.sizeGB, resident: isResident(m), system: m.system === true }));
 /** The Live section of the Engine page (behind the `engineView` switch): how the engine and each machine are doing right now, from routes the
  *  server already has. It only reads. Each card has its own reading, so one route failing leaves the others as they are. */
-export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTERVALS }: { isAdmin: boolean; /** The page's own list: what shows until this section's first reading arrives. */ models: InstalledModel[] | null; intervals?: LiveIntervals }) {
+export function EngineLive({ isAdmin, models: pageModels, intervals = NOW_INTERVALS }: { isAdmin: boolean; /** The page's own list: what shows until this section's first reading arrives. */ models: InstalledModel[] | null; intervals?: LiveIntervals }) {
   const t = useT();
   // The model list is read again at the machines' pace (it follows an idle unload or a load made elsewhere): what is loaded decides the Free and
   // Other-in-use figures, so a list read once would go stale. A hidden tab asks nothing and closing the section stops it (usePolled).
@@ -238,7 +244,7 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTER
   const roles = usePolled(loadRoles, intervals.slow, () => true, keepTrying);
   const assignments = usePolled(fetchAssignments, intervals.slow, () => true, keepTrying);
   // Device readings: a 404 (the server's switch is off, or the route is not there yet) is "not available": one request, nothing new on screen, no error and no retry.
-  const devices = usePolled(fetchDevices, intervals.devices ?? LIVE_INTERVALS.devices ?? 10_000, (a) => a.available, keepTrying);
+  const devices = usePolled(fetchDevices, intervals.devices ?? 2000, (a) => a.available, keepTrying);
   // Model placement (administrators only; the server refuses anyone else, and a refusal stops the poll for good). A 404 is "not available": one request, nothing
   // on screen, no retry. Only the per-layer list in it is used here (the layer strip), and only when the server sent one.
   const placement = usePolled(fetchPlacement, intervals.placement ?? LIVE_INTERVALS.placement ?? 10_000, (a) => a.available, isAdmin ? keepTrying : notAsked);
@@ -279,6 +285,12 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTER
   const age = deviceReading ? readingAge(deviceReading.measuredAt, now) : null;
   const stale = age?.stale === true;
   const ageUnits = age ? ageUnit(age.seconds) : null;
+  // "Current" is judged by when the server's reading time last MOVED, by this device's clock, so a clock that differs from the server's does not matter.
+  const stamp = deviceReading ? deviceReading.measuredAt ?? deviceReading : null;
+  const [movedAt, setMovedAt] = useState(0);
+  useEffect(() => { if (stamp != null) setMovedAt(Date.now()); }, [stamp]);
+  const live = deviceReading != null && devices.error === '' && !stale && Date.now() - movedAt < LIVE_POLLS * (intervals.devices ?? 2000) + LIVE_SLACK_MS;
+  const activity = deviceReading?.activity ?? null;
   const failedStats = stats.error !== '' && !reading;
   const machinesFailed = isAdmin && machines.error !== '' && !view;
   // Machine cards need the list: an administrator's page makes none until it is in (a member's page has no list and shows this server's own card).
@@ -293,6 +305,7 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTER
       <Summary stats={reading} failed={failedStats} series={series} budgetGib={budget.data?.budgetGib ?? null} intervals={intervals} />
       {failedStats && <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{stats.error}</p>}
       {stats.error !== '' && reading && <p className="text-xs text-fg-muted">{t('engine.live.stale')}</p>}
+      <EngineNow available={devices.data ? devices.data.available : null} loading={devices.error === ''} activity={activity} live={live} placementMissing={isAdmin && placement.data?.available === false} />
       <section aria-labelledby="v2-live-machines" className="flex flex-col gap-3">
         <h2 id="v2-live-machines" className="text-sm font-medium text-fg">{t('engine.live.machines')}</h2>
         {deviceNote && <p data-devices-note className="text-xs text-fg-muted">{deviceNote}</p>}
@@ -311,11 +324,11 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = LIVE_INTER
           : null}
         {(server || machineCards) && (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {server && <ServerCard machine={server} stale={stale} hostName={serverHostName} />}
+            {server && <ServerCard machine={server} stale={stale} hostName={serverHostName} live={live} held={heldByDevice(placementReading?.models ?? [], activity, [server.id])} />}
             {machineCards && cards.map((c) => {
               const machine = view?.machines.find((m) => m.id === c.id) ?? null;
               const dev = byMachine.get(c.id) ?? (c.isEngine ? byMachine.get('local') : undefined);
-              return <MachineCard key={c.id} card={c} machine={machine} services={view?.services} bar={c.isEngine ? bar : null} statsUp={reading ? reading.up : null} devices={deviceFor(dev)} stale={stale} placement={placementReading} />;
+              return <MachineCard key={c.id} card={c} machine={machine} services={view?.services} bar={c.isEngine ? bar : null} statsUp={reading ? reading.up : null} devices={deviceFor(dev)} stale={stale} placement={placementReading} activity={activity} live={live} />;
             })}
           </div>
         )}
