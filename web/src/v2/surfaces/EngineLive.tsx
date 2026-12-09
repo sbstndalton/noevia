@@ -16,7 +16,7 @@ import { usePolled } from '../data/poll';
 import { fetchDevices } from '../data/engine-devices';
 import { fetchPlacement } from '../data/engine-placement';
 import { placementFor, type PlacementReading } from '../data/engine-placement-parse';
-import { ageUnit, heldByDevice, machinesById, readingAge, serverMachine, type DeviceMachine, type ModelActivity } from '../data/engine-devices-parse';
+import { ageUnit, ENGINE_IDS, heldByDevice, machinesById, readingAge, serverMachine, type DeviceMachine, type ModelActivity } from '../data/engine-devices-parse';
 import { EngineNow } from './EngineNow';
 import { DeviceSection, ServerCard } from './EngineDevices';
 import { ModelLayers } from './LayerStrip';
@@ -162,7 +162,7 @@ function MemoryBarView({ bar, machine }: { bar: MemoryBar; machine: string }) {
   );
 }
 
-function MachineCard({ card, machine = null, services = [], bar, statsUp, devices, stale, placement, activity, live }: { activity: ModelActivity[] | null; live: boolean; card: LiveCard; machine?: Machine | null; services?: readonly MachineService[]; /** What the server says about where each resident model's layers run (administrators only; null when it says nothing). */ placement: PlacementReading | null; /** The device readings are older than the stale limit. */ stale: boolean; bar: MemoryBar | null; /** What the engine's own reading says (null: not read). */ statsUp: boolean | null; /** What the server listed under this machine's id (null: nothing to show). */ devices: DeviceMachine | null }) {
+function MachineCard({ card, machine = null, services = [], bar, statsUp, devices, stale, placement, activity, live, ownsAliases = false }: { /** This card is the one that rows sent as `local`, `engine` or without a machine id belong to. */ ownsAliases?: boolean; activity: ModelActivity[] | null; live: boolean; card: LiveCard; machine?: Machine | null; services?: readonly MachineService[]; /** What the server says about where each resident model's layers run (administrators only; null when it says nothing). */ placement: PlacementReading | null; /** The device readings are older than the stale limit. */ stale: boolean; bar: MemoryBar | null; /** What the engine's own reading says (null: not read). */ statsUp: boolean | null; /** What the server listed under this machine's id (null: nothing to show). */ devices: DeviceMachine | null }) {
   const t = useT();
   const name = machine
     ? machineDisplayName(machine, services, t('engine.mach.primaryHost'))
@@ -189,7 +189,7 @@ function MachineCard({ card, machine = null, services = [], bar, statsUp, device
           ? (bar ? <MemoryBarView bar={bar} machine={name} /> : <p className="text-xs text-fg-muted"><NotMeasured /></p>)
           : <p className="text-xs text-fg-muted">{t('engine.live.mem.none')}</p>}
       </section>
-      {devices && <DeviceSection machine={devices} name={name} stale={stale} live={live} held={heldByDevice(placement?.models ?? [], activity, card.isEngine ? [devices.id, card.id, 'local', null] : [devices.id, card.id])} />}
+      {devices && <DeviceSection machine={devices} name={name} stale={stale} live={live} held={heldByDevice(placement?.models ?? [], activity, ownsAliases ? [devices.id, card.id, ...ENGINE_IDS, null] : [devices.id, card.id])} />}
       <section className="flex flex-col gap-1.5">
         <h3 className="text-xs font-medium text-fg-muted">{t('engine.models')}</h3>
         {card.entries.length === 0 ? <p className="text-xs text-fg-muted">{t('engine.live.noModels')}</p> : (
@@ -208,7 +208,7 @@ function MachineCard({ card, machine = null, services = [], bar, statsUp, device
                 )}
                 {(() => {
                   // Only a model the server gave a trustworthy per-layer list for gets a strip: without one nothing is shown (never drawn from a guess).
-                  const p = placementFor(placement, card.id, e.name) ?? (card.isEngine ? placementFor(placement, 'local', e.name) ?? placementFor(placement, null, e.name) : null);
+                  const p = placementFor(placement, card.id, e.name) ?? (ownsAliases ? placementFor(placement, 'local', e.name) ?? placementFor(placement, null, e.name) : null);
                   return p?.layers ? <ModelLayers model={e.name} layers={p.layers} names={deviceNames} source={p.source} layersSource={p.layersSource} /> : null;
                 })()}
               </li>
@@ -229,6 +229,13 @@ const keepTrying = { keepRetrying: true } as const;
 const notAsked = { enabled: false } as const;
 
 const asLiveModels = (models: readonly InstalledModel[] | null): LiveModel[] => (models ?? []).filter((m) => !m.missingFile).map((m) => ({ name: m.name, sizeGB: m.sizeGB, resident: isResident(m), system: m.system === true }));
+/** The one engine reading no card claims by id, for the card that may take it. An administrator's list says which card an id was merged into. A member's page has
+ *  no list, so the guess is allowed only when it cannot be wrong: exactly one unclaimed engine reading and exactly one engine card. */
+export function engineAliasFor<M extends { id: string }>({ isAdmin, engines, engineCardCount, cardId, idMap }: { isAdmin: boolean; engines: M[]; engineCardCount: number; cardId: string; idMap?: Record<string, string> }): M | undefined {
+  if (isAdmin) return engines.find((m) => idMap?.[m.id] === cardId);
+  return engines.length === 1 && engineCardCount === 1 ? engines[0] : undefined;
+}
+
 /** The Live section of the Engine page (behind the `engineView` switch): how the engine and each machine are doing right now, from routes the
  *  server already has. It only reads. Each card has its own reading, so one route failing leaves the others as they are. */
 export function EngineLive({ isAdmin, models: pageModels, intervals = NOW_INTERVALS }: { isAdmin: boolean; /** The page's own list: what shows until this section's first reading arrives. */ models: InstalledModel[] | null; intervals?: LiveIntervals }) {
@@ -327,8 +334,15 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = NOW_INTERV
             {server && <ServerCard machine={server} stale={stale} hostName={serverHostName} live={live} held={heldByDevice(placementReading?.models ?? [], activity, [server.id])} />}
             {machineCards && cards.map((c) => {
               const machine = view?.machines.find((m) => m.id === c.id) ?? null;
-              const dev = byMachine.get(c.id) ?? (c.isEngine ? byMachine.get('local') : undefined);
-              return <MachineCard key={c.id} card={c} machine={machine} services={view?.services} bar={c.isEngine ? bar : null} statsUp={reading ? reading.up : null} devices={deviceFor(dev)} stale={stale} placement={placementReading} activity={activity} live={live} />;
+              // The server may name the engine after a merged machine. An administrator's list says which card that id was merged into; a member's page has
+              // no list, so its one generic card takes the one engine reading no card claims by id. An id nothing confirms is not guessed onto a card.
+              const engines = (deviceReading?.machines ?? []).filter((m) => m.kind === 'engine' && !cards.some((x) => x.id === m.id));
+              // `local` and `engine` name one machine, so one card takes them: the one `local` was merged into, else the only engine card.
+              const engineCards = cards.filter((x) => x.isEngine);
+              const alias = engineAliasFor({ isAdmin, engines, engineCardCount: engineCards.length, cardId: c.id, idMap: view?.idMap });
+              const ownsAliases = c.isEngine && (view?.idMap.local ? view.idMap.local === c.id : engineCards.length === 1 || c.id === 'local');
+              const dev = byMachine.get(c.id) ?? (ownsAliases ? ENGINE_IDS.map((id) => byMachine.get(id)).find(Boolean) : undefined) ?? (c.isEngine ? alias : undefined);
+              return <MachineCard key={c.id} ownsAliases={ownsAliases} card={c} machine={machine} services={view?.services} bar={c.isEngine ? bar : null} statsUp={reading ? reading.up : null} devices={deviceFor(dev)} stale={stale} placement={placementReading} activity={activity} live={live} />;
             })}
           </div>
         )}

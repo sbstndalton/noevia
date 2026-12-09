@@ -6,11 +6,16 @@ import '../i18n/engine';
 import { useReducedMotion } from './LayerStrip';
 
 // "Right now" on the Engine page's Live section: what each model is doing, as the server's `activity` list says it, and the motion that goes with it.
-// Nothing here moves unless the server said a model is reading a prompt or writing AND the reading is current; an old or failed reading is still shown,
+// Nothing here moves unless the server said a model is busy AND the reading is current; an old or failed reading is still shown,
 // without motion and with a line saying so. With reduced motion the same facts are words and a still bar. CSS transforms only, no timers.
 
-const STATE_KEY = { idle: 'engine.now.idle', prompt: 'engine.now.prompt', generating: 'engine.now.generating' } as const satisfies Record<ActivityState, string>;
+const STATE_KEY = { idle: 'engine.now.idle', busy: 'engine.now.busy', unknown: 'engine.live.notMeasured' } as const satisfies Record<ActivityState, string>;
 const DOTS = [0, 1, 2] as const;
+
+/** The muted "?" of a model whose activity could not be read. Decoration: words beside it (or for a screen reader) say "Not measured". */
+export function Unknown() {
+  return <span aria-hidden data-unknown className="text-fg-muted">?</span>;
+}
 
 /** Dots running along a short track: work is going through. Decoration only (the words beside it carry the fact). */
 export function Flow({ className }: { className?: string }) {
@@ -52,14 +57,17 @@ export function EngineNow({ available, loading, activity, live, placementMissing
             {!live && note(t('engine.now.old'), 'old')}
             <ul className="flex flex-col gap-2">
               {activity.map((a) => {
-                const working = live && a.state !== 'idle';
+                const working = live && a.state === 'busy';
+                // The speed is of replies that have just finished (it can arrive on an idle row); a busy model has none until its reply ends. An old reading says neither.
+                const speed = !live ? null : a.tokensPerSecond != null ? t('engine.now.finished', { speed: t('engine.tune.tokS', { n: formatFixed(a.tokensPerSecond, 1) }) }) : a.state === 'busy' ? t('engine.now.noSpeed') : null;
                 return (
                   <li key={`${a.machineId ?? ''}:${a.model}`} data-activity={a.state} data-model={a.model} className="flex min-w-0 flex-col gap-1.5 rounded-lg bg-surface px-3 py-2">
                     <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
                       <span className="min-w-0 truncate text-sm font-medium text-fg" title={a.model}>{a.model}</span>
                       <span className={cn('text-sm tabular-nums', working ? 'font-medium text-fg' : 'text-fg-muted')}>
+                        {a.state === 'unknown' && <><Unknown /> </>}
                         {t(STATE_KEY[a.state])}
-                        {a.state === 'generating' && <> · {a.tokensPerSecond != null ? t('engine.tune.tokS', { n: formatFixed(a.tokensPerSecond, 1) }) : t('engine.now.noSpeed')}</>}
+                        {speed && <> · {speed}</>}
                       </span>
                     </span>
                     {working && <Flow />}

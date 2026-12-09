@@ -105,15 +105,17 @@ test('a key that is present but not a number is not measured (null), not absent'
   assert.deepEqual(plain(d.readouts), { util: null, temp: null });
 });
 
-test('activity: known states are kept, speed only as a number, and a row without a model or state is dropped; no list is null, not empty', () => {
+test('activity: idle and busy are kept, any other state is unknown, speed only as a number, a row without a model is dropped; no list is null, not empty', () => {
   const r = P.parseDevices({ machines: [], activity: [
-    { model: 'a', machineId: 'local', state: 'generating', tokensPerSecond: 12.5 },
+    { model: 'a', machineId: 'local', state: 'busy', tokensPerSecond: 12.5 },
     { model: 'b', state: 'idle', tokensPerSecond: 'fast' },
-    { model: 'c', state: 'dreaming' }, { state: 'idle' }, null,
+    { model: 'c', state: 'unknown' }, { model: 'd', state: 'dreaming' }, { state: 'idle' }, null,
   ] });
   assert.deepEqual(plain(r.activity), [
-    { model: 'a', machineId: 'local', state: 'generating', tokensPerSecond: 12.5 },
+    { model: 'a', machineId: 'local', state: 'busy', tokensPerSecond: 12.5 },
     { model: 'b', machineId: null, state: 'idle', tokensPerSecond: null },
+    { model: 'c', machineId: null, state: 'unknown', tokensPerSecond: null },
+    { model: 'd', machineId: null, state: 'unknown', tokensPerSecond: null },
   ]);
   assert.equal(P.parseDevices({ machines: [], activity: 'busy' }).activity, null);
 });
@@ -121,17 +123,17 @@ test('activity: known states are kept, speed only as a number, and a row without
 test('held by device: only this machine, with bytes and the state the activity list gives', () => {
   const part = (deviceId, weightsBytes, kvBytes = null) => ({ deviceId, weightsBytes, kvBytes, computeBytes: null });
   const placed = [{ model: 'a', machineId: 'local', parts: [part('gpu0', 7, 3), part('ram', null)] }, { model: 'b', machineId: 'other', parts: [part('gpu0', 5)] }];
-  const held = P.heldByDevice(placed, [{ model: 'a', machineId: 'local', state: 'prompt', tokensPerSecond: null }], ['local']);
-  assert.deepEqual(plain(held.get('gpu0')), [{ model: 'a', bytes: 10, state: 'prompt' }]);
-  assert.deepEqual(plain(held.get('ram')), [{ model: 'a', bytes: null, state: 'prompt' }]);
+  const held = P.heldByDevice(placed, [{ model: 'a', machineId: 'local', state: 'busy', tokensPerSecond: null }], ['local']);
+  assert.deepEqual(plain(held.get('gpu0')), [{ model: 'a', bytes: 10, state: 'busy' }]);
+  assert.deepEqual(plain(held.get('ram')), [{ model: 'a', bytes: null, state: 'busy' }]);
   assert.equal(P.heldByDevice(placed, null, ['local']).get('gpu0')[0].state, null);
 });
 
 test('held by device: a row without a machine id belongs only to the card that asks for null (the engine), in placement and in activity', () => {
   const parts = [{ deviceId: 'gpu0', weightsBytes: 1, kvBytes: null, computeBytes: null }];
   const placed = [{ model: 'a', machineId: null, parts }, { model: 'b', machineId: 'm2', parts }];
-  const activity = [{ model: 'a', machineId: null, state: 'generating', tokensPerSecond: 1 }, { model: 'b', machineId: null, state: 'generating', tokensPerSecond: 1 }];
-  assert.deepEqual(plain(P.heldByDevice(placed, activity, ['local', null]).get('gpu0')), [{ model: 'a', bytes: 1, state: 'generating' }]);
+  const activity = [{ model: 'a', machineId: null, state: 'busy', tokensPerSecond: 1 }, { model: 'b', machineId: null, state: 'busy', tokensPerSecond: 1 }];
+  assert.deepEqual(plain(P.heldByDevice(placed, activity, ['local', null]).get('gpu0')), [{ model: 'a', bytes: 1, state: 'busy' }]);
   assert.deepEqual(plain(P.heldByDevice(placed, activity, ['m2']).get('gpu0')), [{ model: 'b', bytes: 1, state: null }], 'the other machine gets neither the unnamed model nor the unnamed activity');
 });
 
