@@ -924,8 +924,31 @@ async fn drive_prepared(
             ok.then_some((chat, list))
         })
         .flatten();
-    if let Some((chat, list)) = &graph {
-        chat_graph::add_context_guarded(
+    // Brain v2 (NOEVIA_MEMORY_V2, off by default): the turn's chat goes to its project's own folder (or the
+    // global one) and the memory policy gate is asked before the read and before the write.
+    let mem = chat_graph::Memory {
+        v2: app.config.memory_v2,
+    };
+    let (read_ok, write_ok) = match &graph {
+        Some((chat, list)) => {
+            let caller = chat_graph::caller_of(
+                chat,
+                list.as_deref(),
+                p.space_id.as_deref(),
+                p.diary_journal.is_some(),
+                !p.record,
+                // A provider row's turn leaves the box; only the front's own engine is local.
+                provider.is_none(),
+            );
+            (
+                chat_graph::permit(&user, &caller, chat_graph::Action::Read, mem),
+                chat_graph::permit(&user, &caller, chat_graph::Action::Write, mem),
+            )
+        }
+        None => (false, false),
+    };
+    if let (Some((chat, list)), true) = (&graph, read_ok) {
+        chat_graph::add_context_guarded_with(
             true,
             &data_dir,
             &user,
@@ -934,11 +957,14 @@ async fn drive_prepared(
             list.as_deref(),
             crate::identity::now_ms(),
             &mut p.messages,
+            mem,
         )
         .await;
     }
     let space_after = p.space_id.clone();
-    let graph_after = graph.map(|(chat, list)| (data_dir.clone(), user.clone(), chat, list));
+    let graph_after = graph
+        .filter(|_| write_ok)
+        .map(|(chat, list)| (data_dir.clone(), user.clone(), chat, list));
     // #2936: where this turn's user message sits in the transcript when the turn starts; a card answered
     // after the client left runs only while the transcript still ends there (same length, same entry).
     let answers = match p
@@ -1077,7 +1103,7 @@ async fn drive_prepared(
     .await;
     // noevia#3488 slice 3: the chat's page and journal, written in the background (returns at once).
     if let Some((data_dir, user, chat, list)) = graph_after {
-        chat_graph::after_turn(
+        chat_graph::after_turn_with(
             true,
             data_dir,
             user,
@@ -1085,6 +1111,7 @@ async fn drive_prepared(
             list,
             space_after,
             chat_graph::Timing::default(),
+            mem,
         );
     }
 }
