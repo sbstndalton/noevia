@@ -30,20 +30,30 @@ if [[ -n $root ]]; then
   safe_path "$root" && [[ -d $root && ! -L $root ]] || refuse 'invalid test root'
   : "${ID:?required for test root}" "${GETENT:?required for test root}" "${USERADD:?required for test root}"
   : "${USERDEL:?required for test root}" "${GROUPADD:?required for test root}" "${GROUPDEL:?required for test root}"
-  : "${SYSTEMCTL:?required for test root}"
+  : "${SYSTEMCTL:?required for test root}" "${FLOCK:?required for test root}"
   root=$("${REALPATH:-realpath}" -e -- "$root")
   safe_path "$root" || refuse 'test root must be a dedicated directory'
 else
   export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-  ID=id GETENT=getent USERADD=useradd USERDEL=userdel GROUPADD=groupadd GROUPDEL=groupdel SYSTEMCTL=systemctl
-  INSTALL=install MKDIR=mkdir RM=rm RMDIR=rmdir SHA256SUM=sha256sum STAT=stat PYTHON=python3 SLEEP=sleep
+  ID=id GETENT=getent USERADD=useradd USERDEL=userdel GROUPADD=groupadd GROUPDEL=groupdel SYSTEMCTL=systemctl FLOCK=flock
+  INSTALL=install MKDIR=mkdir RM=rm SHA256SUM=sha256sum STAT=stat PYTHON=python3 SLEEP=sleep
 fi
-INSTALL=${INSTALL:-install} MKDIR=${MKDIR:-mkdir} RM=${RM:-rm} RMDIR=${RMDIR:-rmdir}
+INSTALL=${INSTALL:-install} MKDIR=${MKDIR:-mkdir} RM=${RM:-rm}
 SHA256SUM=${SHA256SUM:-sha256sum} STAT=${STAT:-stat} PYTHON=${PYTHON:-python3} SLEEP=${SLEEP:-sleep}
 
 state=$root/etc/$name receipt=$root/etc/$unit.receipt
 unit_file=$root/etc/systemd/system/$unit runtime=$root/run/$name
 [[ $mode == check || $("$ID" -u) == 0 ]] || refuse 'run with sudo'
+lock_installer() {
+  umask 077
+  if absent "$state"; then "$MKDIR" -m 0755 -- "$state" 2>/dev/null || [[ -d $state ]]; fi
+  if [[ -L $state || ! -d $state || $("$STAT" -c '%u:%g:%a' -- "$state") != 0:*:755 ||
+        -L $state/installer.lock || ( -e $state/installer.lock && ! -f $state/installer.lock ) ]]; then
+    refuse 'invalid installer state directory or lock'
+  fi
+  exec 9>> "$state/installer.lock"
+  "$FLOCK" -n 9 || refuse 'another gate install or rollback is active'
+}
 record() { printf '%s %s %s\n' "$1" "$2" "$3" >> "$receipt"; }
 sum_of() {
   local line
@@ -51,19 +61,33 @@ sum_of() {
   printf '%s\n' "${line%% *}"
 }
 
+proof() { printf '%s:%s:%s:%s\n' "$1" "$("$ID" -u)" "$("$ID" -g)" "$2"; }
 matches() {
-  [[ ! -L $1 && -f $1 && $2 =~ ^[a-f0-9]{64}$ && $(sum_of "$1") == "$2" ]]
+  [[ ! -L $1 && -f $1 && "$(sum_of "$1"):$("$STAT" -c '%u:%g:%a' -- "$1")" == "$2" ]]
 }
 
 remove_identity() {
-  local kind=$1 expected=$2 command=$3 row id gid annotation status
+  local kind=$1 expected=$2 command=$3 row id gid annotation status users primary member
+  local -a members
   if row=$("$GETENT" "$kind" "$name"); then
     if [[ $kind == passwd ]]; then
       IFS=: read -r _ _ id gid annotation _ <<< "$row"
       [[ $id:$gid:$annotation != "$expected" ]] || { "$command" "$name"; return; }
     else
       IFS=: read -r _ _ gid annotation <<< "$row"
-      [[ $gid != "$expected" || -n $annotation ]] || { "$command" "$name"; return; }
+      if [[ $gid == "$expected" ]]; then
+        users=$("$GETENT" passwd) || return
+        while IFS=: read -r member _ _ primary _; do
+          if [[ $primary == "$gid" ]]; then printf 'preserving primary group for %s\n' "$member" >&2; return 1; fi
+        done <<< "$users"
+        if [[ -n $annotation ]]; then
+          printf 'supplementary members: %s\n' "$annotation"
+          IFS=, read -ra members <<< "$annotation"
+          for member in "${members[@]}"; do printf 'gpasswd -d %q %q\n' "$member" "$name"; done
+        fi
+        "$command" "$name"
+        return
+      fi
     fi
     printf 'preserving changed %s %s\n' "$kind" "$name" >&2
     return 1
@@ -75,7 +99,7 @@ remove_identity() {
 
 rollback() {
   if absent "$receipt"; then
-    absent "$state" && absent "$unit_file" || { printf 'refused: installer receipt missing\n' >&2; return 1; }
+    absent "$state/gate.env" && absent "$state/model-gate.py" && absent "$unit_file" || { printf 'refused: installer receipt missing\n' >&2; return 1; }
     printf 'nothing was installed\n'; return 0
   fi
   [[ -f $receipt && ! -L $receipt && ! -L $state ]] || return 1
@@ -111,12 +135,11 @@ rollback() {
   done
   if [[ -n ${intent[account]:-} ]]; then remove_identity passwd "${intent[account]}" "$USERDEL" || failed=1; fi
   if [[ -n ${intent[group]:-} ]]; then remove_identity group "${intent[group]}" "$GROUPDEL" || failed=1; fi
-  if (( !failed )) && [[ -n ${intent[state]:-} ]] && ! absent "$state"; then "$RMDIR" -- "$state" || failed=1; fi
   (( !failed )) || return 1
   "$RM" -- "$receipt" || return
   printf 'rolled back %s\n' "$unit"
 }
-if [[ $mode == rollback ]]; then rollback; exit; fi
+if [[ $mode == rollback ]]; then lock_installer; rollback; exit; fi
 
 missing=()
 [[ -n $pause ]] || missing+=(--pause-file)
@@ -128,6 +151,7 @@ missing=()
 for flag in "$pause" "$window" "$heartbeat"; do
   safe_path "$flag" && [[ -d $root${flag%/*}/ ]] || refuse "control file parent must exist: $flag"
 done
+(( ${#socket} < 100 )) || refuse 'socket path must be shorter than 100 characters'
 safe_path "$socket" && [[ ${socket%/*} == "/run/$name" && ${#root}+${#socket} -lt 108 ]] ||
   refuse "socket path must be directly under /run/$name"
 safe_path "$src" && [[ -f $src && $digest =~ ^[a-f0-9]{64}$ && $(sum_of "$src") == "$digest" ]] ||
@@ -147,10 +171,14 @@ fi
 builder_entry=$("$GETENT" passwd "$builder") || refuse 'builder account does not exist'
 IFS=: read -r _ _ builder_uid _ <<< "$builder_entry"
 [[ $builder_uid =~ ^[1-9][0-9]*$ ]] || refuse 'builder account must be unprivileged'
-absent "$receipt" && absent "$state" && absent "$unit_file" && absent "$runtime" || refuse 'installer paths already exist'
-[[ -d ${unit_file%/*} ]] || refuse 'systemd unit directory is missing'
-if "$GETENT" passwd "$name" >/dev/null || "$GETENT" group "$name" >/dev/null; then refuse 'account or group already exists'; fi
-[[ $("$SYSTEMCTL" show -p LoadState --value "$unit") == not-found ]] || refuse 'unit name already exists'
+preflight() {
+  absent "$receipt" && absent "$state/gate.env" && absent "$state/model-gate.py" &&
+    absent "$unit_file" && absent "$runtime" || refuse 'installer paths already exist'
+  [[ -d ${unit_file%/*} ]] || refuse 'systemd unit directory is missing'
+  if "$GETENT" passwd "$name" >/dev/null || "$GETENT" group "$name" >/dev/null; then refuse 'account or group already exists'; fi
+  [[ $("$SYSTEMCTL" show -p LoadState --value "$unit") == not-found ]] || refuse 'unit name already exists'
+}
+[[ $mode != check ]] || preflight
 
 # Choose IDs before creating either identity so an interrupted creation still has a receipt.
 for (( number=999; number>=101; number-- )); do
@@ -181,9 +209,9 @@ unit_text=$(
 )
 
 printf '%s\n' 'existing inputs and executables:' "$src" "${controls[@]}" "${parents[@]}" /usr/bin/test /usr/bin/python3
-printf '%s\n' 'would create:' "$receipt" "$state" "$state/gate.env" "$state/model-gate.py" "$unit_file" \
+printf '%s\n' 'would create or reuse:' "$receipt" "$state" "$state/installer.lock" "$state/gate.env" "$state/model-gate.py" "$unit_file" \
   "${unit_file%/*}/multi-user.target.wants/$unit" "$runtime" "$root$socket"
-printf '%s\n' 'would run:' "$MKDIR -m 0755 $state" "$GROUPADD ${group_args[*]}" "$USERADD ${user_args[*]}" \
+printf '%s\n' 'would run:' "$MKDIR -m 0755 $state (when absent)" "$FLOCK -n on installer.lock" "$GROUPADD ${group_args[*]}" "$USERADD ${user_args[*]}" \
   "$INSTALL -m 0644 $src $state/model-gate.py" "$SHA256SUM (verify source and record generated file hashes)" \
   "$SYSTEMCTL daemon-reload" "$SYSTEMCTL enable --now $unit" \
   "$SYSTEMCTL is-active --quiet $unit" "$STAT -c %a:%U:%G $root$socket" "$SLEEP 1 (while waiting for the socket)"
@@ -192,18 +220,16 @@ printf '%s\n' 'unit:' "$unit_text" 'owner command for the builder account:' "sud
 
 write_generated() {
   local item=$1 path=$2 value=$3 hash
-  hash=$(printf '%s\n' "$value" | sum_of)
+  hash=$(proof "$(printf '%s\n' "$value" | sum_of)" 600)
   record intent "$item" "$hash"
   (set -o noclobber; printf '%s\n' "$value" > "$path")
   record done "$item" "$hash"
 }
 
-umask 077
+lock_installer
+preflight
 (set -o noclobber; printf '%s\n' "$unit" > "$receipt")
 trap 'if (( $? )); then printf "apply failed; restoring the previous state\n" >&2; rollback || printf "rollback incomplete; inspect the receipt\n" >&2; fi' EXIT
-record intent state directory
-"$MKDIR" -m 0755 -- "$state"
-record done state directory
 record intent group "$number"
 "$GROUPADD" "${group_args[@]}"
 record done group "$number"
@@ -211,10 +237,11 @@ identity=$number:$number:$annotation
 record intent account "$identity"
 "$USERADD" "${user_args[@]}"
 record done account "$identity"
-record intent model-gate.py "$digest"
+source_proof=$(proof "$digest" 644)
+record intent model-gate.py "$source_proof"
 "$INSTALL" -m 0644 -- "$src" "$state/model-gate.py"
-matches "$state/model-gate.py" "$digest" || refuse 'source changed during installation'
-record done model-gate.py "$digest"
+matches "$state/model-gate.py" "$source_proof" || refuse 'source changed during installation'
+record done model-gate.py "$source_proof"
 write_generated gate.env "$state/gate.env" "$env_text"
 write_generated unit "$unit_file" "$unit_text"
 "$SYSTEMCTL" daemon-reload

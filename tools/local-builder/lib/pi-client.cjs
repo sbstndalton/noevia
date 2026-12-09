@@ -36,9 +36,10 @@ async function* events(output) {
 
 const transient = message => Object.assign(Error(message), { code: 'TRANSIENT' });
 
-function createPiClient({ open, setModels }) {
+function createPiClient({ open, setModels, kill }) {
   let modelId;
   return {
+    kill,
     async configure(spec) {
       await setModels(renderModels(spec), spec);
       modelId = spec.modelId;
@@ -46,12 +47,15 @@ function createPiClient({ open, setModels }) {
     async prompt(message, options) {
       const { signal } = options;
       signal.throwIfAborted();
-      let retries = 0, result, error;
+      let retries = 0, completions = 0, result, error;
       const onChatResponse = headers => {
+        if (headers['x-local-builder-completions'] === '1') completions++;
         const count = headers['x-local-builder-retries'];
         if (/^[0-2]$/.test(count)) retries += Number(count);
       };
-      const { input, output, close } = await open({ ...options, args: piArgs(modelId), onChatResponse });
+      const { input, output, close } = await Promise.resolve()
+        .then(() => open({ ...options, args: piArgs(modelId), onChatResponse }))
+        .catch(failure => { throw Object.assign(failure, { retries, completions }); });
       const send = command => input.write(JSON.stringify(command) + '\n');
       const abort = () => output.destroy(transient('pi request was cut'));
       const onInputError = () => output.destroy(transient('pi connection was cut'));
@@ -99,8 +103,8 @@ function createPiClient({ open, setModels }) {
         }
         input.removeListener('error', onInputError);
       }
-      if (error) throw Object.assign(error, { retries });
-      return { ...result, retries };
+      if (error) throw Object.assign(error, { retries, completions });
+      return { ...result, retries, completions };
     },
   };
 }

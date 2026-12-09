@@ -18,8 +18,8 @@ test('RPC gates its prompt on retry disable, waits for settled and maps transien
           sent.push(cmd.type);
           const events = [{ type: 'response', id: cmd.id, success: true }];
           if (cmd.type === 'prompt') {
-            onChatResponse?.({ 'x-local-builder-retries': '1' });
-            onChatResponse?.({ 'x-local-builder-retries': '2' });
+            onChatResponse?.({ 'x-local-builder-retries': '1', 'x-local-builder-completions': '1' });
+            onChatResponse?.({ 'x-local-builder-retries': '2', 'x-local-builder-completions': '1' });
             events.push({ type: 'tool_execution_end', toolName: 'edit', isError: false },
               { type: 'agent_end', messages: errorMessage ? [{ role: 'assistant', stopReason: 'error', errorMessage }] : [] },
               { type: 'agent_settled' });
@@ -31,12 +31,22 @@ test('RPC gates its prompt on retry disable, waits for settled and maps transien
     });
     await pi.configure({ modelId, baseUrl: 'http://127.0.0.1:1/v1' });
     const running = pi.prompt('test prompt', { signal: new AbortController().signal, reserveCorrection() {} });
-    if (errorMessage) await assert.rejects(running, { code: 'TRANSIENT', retries: 3 });
-    else assert.deepEqual(await running, { edited: true, retries: 3 });
+    if (errorMessage) await assert.rejects(running, { code: 'TRANSIENT', retries: 3, completions: 2 });
+    else assert.deepEqual(await running, { edited: true, retries: 3, completions: 2 });
     assert.deepEqual(sent, ['set_auto_retry', 'set_auto_compaction', 'prompt']);
     assert.ok(input.destroyed);
     assert.ok(output.destroyed);
   }
   assert.equal(renderModels({ modelId, baseUrl: 'http://127.0.0.1:1/v1' }).providers.builder.models[0].maxTokens, 2048);
   assert.ok(!piArgs(modelId).includes('bash'));
+});
+
+test('retry and completion headers survive a rejected transport open', async () => {
+  const pi = createPiClient({ setModels() {}, async open({ onChatResponse }) {
+    onChatResponse({ 'x-local-builder-retries': '2', 'x-local-builder-completions': '1' });
+    throw new Error('faux transport failure');
+  } });
+  await pi.configure({ modelId, baseUrl: 'http://127.0.0.1:1/v1' });
+  await assert.rejects(pi.prompt('fixture', { signal: new AbortController().signal }),
+    { message: 'faux transport failure', retries: 2, completions: 1 });
 });

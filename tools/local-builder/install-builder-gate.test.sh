@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 script=$1 scenario=$2
-root=$(mktemp -d "$PWD/.installer-fixture.XXXXXX")
+root=$(mktemp -d /tmp/lb.XXXXXX)
 trap 'rm -rf -- "$root"' EXIT
 export FIXTURE_ROOT=$root
 mkdir -p "$root"/{etc/systemd/system,run,flags,bin}
@@ -15,8 +15,19 @@ cmd=${0##*/}
 printf '%s %s\n' "$cmd" "$*" >> "$FIXTURE_ROOT/commands"
 case $cmd in
   id) echo 0 ;;
-  stat) printf '%s:local-builder-gate:local-builder-gate\n' "$(/usr/bin/stat -c %a -- "$4")" ;;
+  stat)
+    mode=$(/usr/bin/stat -c %a -- "$4")
+    uid=0
+    [[ $4 != */gate.env || ! -e $FIXTURE_ROOT/changed-owner ]] || uid=33
+    if [[ $2 == '%u:%g:%a' ]]; then echo "$uid:0:$mode"; else echo "$mode:local-builder-gate:local-builder-gate"; fi
+    ;;
+  flock) [[ ${BUSY_LOCK:-0} == 0 ]] ;;
   getent)
+    if (( $# == 1 )); then
+      [[ ! -e $FIXTURE_ROOT/passwd ]] || cat "$FIXTURE_ROOT/passwd"
+      echo 'builder-fixture:x:2121:2121::/nonexistent:/usr/sbin/nologin'
+      exit
+    fi
     [[ $2 != builder-fixture ]] || { echo 'builder-fixture:x:2121:2121::/nonexistent:/usr/sbin/nologin'; exit; }
     file=$FIXTURE_ROOT/$1
     [[ -f $file ]] || exit 2
@@ -53,16 +64,16 @@ case $cmd in
 esac
 FAKE
 chmod +x "$root/bin/fake"
-for cmd in id getent groupadd useradd userdel groupdel systemctl stat; do ln -s fake "$root/bin/$cmd"; done
+for cmd in id getent groupadd useradd userdel groupdel systemctl stat flock; do ln -s fake "$root/bin/$cmd"; done
 export ID=$root/bin/id GETENT=$root/bin/getent GROUPADD=$root/bin/groupadd USERADD=$root/bin/useradd
-export USERDEL=$root/bin/userdel GROUPDEL=$root/bin/groupdel SYSTEMCTL=$root/bin/systemctl STAT=$root/bin/stat
+export FLOCK=$root/bin/flock USERDEL=$root/bin/userdel GROUPDEL=$root/bin/groupdel SYSTEMCTL=$root/bin/systemctl STAT=$root/bin/stat
 args=(--root "$root" --gate-src "$root/gate.py" --gate-sha256 "$sha" --socket /run/local-builder-gate/model
       --upstream "http://fixture.invalid:9" --daily-cap 7)
 flags=(--pause-file /flags/pause --window-pause-file /flags/window --heartbeat-file /flags/heartbeat
   --builder-user builder-fixture)
 state=$root/etc/local-builder-gate
 unit=$root/etc/systemd/system/local-builder-gate.service
-clean() { [[ ! -e $state && ! -e $unit && ! -e $root/passwd && ! -e $root/group && ! -e $root/run/local-builder-gate && ! -e $root/etc/local-builder-gate.service.receipt ]]; }
+clean() { [[ ! -e $state/gate.env && ! -e $state/model-gate.py && ! -e $unit && ! -e $root/passwd && ! -e $root/group && ! -e $root/run/local-builder-gate && ! -e $root/etc/local-builder-gate.service.receipt ]]; }
 
 case $scenario in
   inputs)
@@ -113,14 +124,41 @@ case $scenario in
     clean
     grep -Fq 'rolled back' "$root/failed"
     ;;
-  replaced)
+  replaced|mode|owner)
     bash "$script" apply "${args[@]}" "${flags[@]}" > "$root/apply"
-    printf 'replacement\n' > "$state/gate.env"
+    case $scenario in
+      replaced) printf 'replacement\n' > "$state/gate.env" ;;
+      mode) chmod 644 "$state/gate.env" ;;
+      owner) : > "$root/changed-owner" ;;
+    esac
     if bash "$script" rollback --root "$root" > "$root/rollback" 2>&1; then
       echo 'rollback removed a replaced file' >&2; exit 1
     fi
-    grep -Fxq 'replacement' "$state/gate.env"
+    [[ -f $state/gate.env ]]
+    [[ $scenario != replaced ]] || grep -Fxq replacement "$state/gate.env"
     grep -Fq 'changed' "$root/rollback"
     [[ ! -e $unit && ! -e $root/passwd && ! -e $root/group && ! -e $state/model-gate.py ]]
+    ;;
+
+  membership)
+    bash "$script" apply "${args[@]}" "${flags[@]}"
+    entry=$(cat "$root/group")
+    printf '%sbuilder-fixture\n' "$entry" > "$root/group"
+    bash "$script" rollback --root "$root" > "$root/rollback"
+    grep -Fq 'gpasswd -d builder-fixture local-builder-gate' "$root/rollback"
+    clean
+    ;;
+  lock)
+    for mode in apply rollback; do
+      if BUSY_LOCK=1 bash "$script" "$mode" "${args[@]}" "${flags[@]}" > "$root/locked" 2>&1; then exit 1; fi
+      grep -Fq 'another gate install or rollback' "$root/locked"
+      [[ ! -e $unit && ! -e $root/passwd && ! -e $root/group ]]
+    done
+    ;;
+  socket)
+    prefix=/run/local-builder-gate/
+    printf -v suffix '%0*d' "$((100 - ${#prefix}))" 0
+    if bash "$script" "${args[@]}" "${flags[@]}" --socket "$prefix$suffix" > "$root/socket" 2>&1; then exit 1; fi
+    grep -Fq 'shorter than 100 characters' "$root/socket"
     ;;
 esac
