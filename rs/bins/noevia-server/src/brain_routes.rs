@@ -113,7 +113,15 @@ pub struct Scan {
     pub truncated: bool,
 }
 
+/// A real directory: a symlink is not followed (the writer and the reader refuse one too).
+fn is_real_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
 fn scan_folder(dir: &Path, newest: &mut Option<i64>) -> (usize, bool) {
+    if !is_real_dir(dir) {
+        return (0, false);
+    }
     let Ok(rd) = std::fs::read_dir(dir) else {
         return (0, false);
     };
@@ -200,7 +208,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let enabled = chat_graph::enabled(app);
     let root = chat_graph::graph_root(&user_dir);
     let found = tokio::task::spawn_blocking(move || {
-        let exists = root.is_dir();
+        let exists = is_real_dir(&root);
         (exists, if exists { scan(&root) } else { Scan::default() })
     })
     .await;
