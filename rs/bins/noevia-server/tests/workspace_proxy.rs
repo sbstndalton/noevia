@@ -93,6 +93,12 @@ async fn workspace() -> (SocketAddr, Seen) {
                                 )
                                 .header("set-cookie", "cowork_session=evil; Path=/");
                         }
+                        if path.starts_with("/assets/") {
+                            res = res.header("content-type", "text/css");
+                        }
+                        if path.starts_with("/static/") {
+                            res = res.header("content-type", "text/javascript");
+                        }
                         if path.starts_with("/redir") {
                             res = res.status(302).header("location", "/signin");
                         }
@@ -554,4 +560,20 @@ async fn the_upstream_is_asked_without_the_prefix_and_its_redirects_come_back_in
         );
     }
     assert_eq!(seen.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn an_asset_comes_back_with_the_upstream_body_and_content_type() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let (up, _seen) = workspace().await;
+    let front = front(data.path(), Some(up)).await;
+    for (path, ct) in [
+        ("/app/n8n/assets/app-1.css", "text/css"),
+        ("/app/n8n/static/base-path.js", "text/javascript"),
+    ] {
+        let r = call(front, "GET", path, &[("cookie", ADMIN)]).await;
+        assert_eq!((r.0, r.2.as_str()), (200, "ok"), "{path}");
+        assert_eq!(first(&r, "content-type"), ct, "{path}");
+    }
 }
