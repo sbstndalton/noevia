@@ -81,14 +81,8 @@ fn the_engine_limit_and_the_free_machine_each_cap_the_ram_part() {
     host.other_services_gib = Some(90.0);
     assert_eq!(figure(&host).unwrap().gib, 29.8);
     // The reserve is a setting.
-    assert_eq!(
-        auto(&modelhost(), 20.0, 1.0, "local", 0.0).unwrap().gib,
-        60.8
-    );
-    assert_eq!(
-        auto(&modelhost(), 30.0, 1.0, "local", 0.0).unwrap().gib,
-        50.8
-    );
+    assert_eq!(auto(&modelhost(), 20.0, 1.0, "local", 0.0).unwrap().gib, 60.8);
+    assert_eq!(auto(&modelhost(), 30.0, 1.0, "local", 0.0).unwrap().gib, 50.8);
 }
 
 #[test]
