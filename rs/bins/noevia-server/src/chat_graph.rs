@@ -99,9 +99,22 @@ fn is_diary_word(s: &str) -> bool {
         .is_some_and(|h| h.eq_ignore_ascii_case(b"diary"))
 }
 
-/// A Diary tool's name: `/^diary[_-]/i` (the router's own rule, chat-prepare `has_diary_content`).
+/// A Diary tool's name: `/^diary[_-]/i` (the router's own rule, chat-prepare `has_diary_content`), also when a
+/// namespace is put in front of it: any segment of the name, split on `__`, `.`, `/` and `:`, that is `diary`,
+/// starts `diary_` / `diary-`, or names the Diary's MCP server (`noevia_diary...`, as in hermes-gateway
+/// `mcp__<server>__<tool>`). The in-app Diary box stores bare `diary_*` names (core mcp-toolbox-manifest.cjs);
+/// the prefixed forms come from the agent paths (hermes-gateway egress.rs, the code harness's `mcp__*`).
 fn is_diary_tool(name: &str) -> bool {
-    is_diary_word(name) && matches!(name.as_bytes().get(5), Some(b'_' | b'-'))
+    name.split("__")
+        .flat_map(|part| part.split(['.', '/', ':']))
+        .any(|seg| {
+            let b = seg.as_bytes();
+            let word = is_diary_word(seg) && matches!(b.get(5), None | Some(b'_' | b'-'));
+            let server = b.get(..12).is_some_and(|h| {
+                h.eq_ignore_ascii_case(b"noevia_diary") || h.eq_ignore_ascii_case(b"noevia-diary")
+            });
+            word || server
+        })
 }
 
 /// The name of a tool call entry (`name`, or OpenAI-style `function.name`).
@@ -1178,6 +1191,19 @@ mod tests {
         assert!(diary_tool_in(&json(
             r#"[{"role":"assistant","toolInvocations":[{"toolName":"diary_x"}]}]"#
         )));
+        for name in [
+            "mcp__noevia__diary_read_today",
+            "noevia.diary_read_month",
+            "noevia/Diary_Search",
+            "noevia:diary-list_months",
+            "mcp__noevia_diary__search",
+        ] {
+            let h = format!(r#"[{{"role":"assistant","toolCalls":[{{"name":"{name}"}}]}}]"#);
+            assert!(diary_tool_in(&json(&h)), "{name}");
+        }
+        assert!(!diary_tool_in(&json(
+            r#"[{"role":"assistant","toolCalls":[{"name":"mcp__github__create_diaryx"},{"name":"project_search"}]}]"#
+        )));
         assert!(!diary_tool_in(&json(HISTORY)));
         assert!(!diary_tool_in(&json(
             r#"[{"role":"assistant","toolCalls":[{"name":"diaryx"},{"name":"web_search"}],"attachments":[{"name":"diary_2020.pdf"}]}]"#
@@ -1334,6 +1360,46 @@ mod tests {
           {"id":"m1","role":"user","content":"What did I write on my birthday?"},
           {"id":"m2","role":"assistant","content":"You wrote: 'we sat by the lake at dawn'."}]"#;
         assert!(diary_tool_in(&json(quoted)));
+    }
+
+    #[tokio::test]
+    async fn a_new_chat_with_no_transcript_still_gets_context_and_an_unreadable_one_does_not() {
+        let t = data();
+        // Another chat's turn made today's journal.
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        run(&t, ALICE).unwrap();
+        // c2 has no transcript yet (its first turn): not tainted, the journal is read.
+        let mut fresh = system_prompt();
+        assert!(
+            add_context_guarded(
+                true,
+                t.path(),
+                ALICE,
+                &udir(&t, ALICE),
+                Some("c2"),
+                None,
+                NOW,
+                &mut fresh
+            )
+            .await
+        );
+        assert_ne!(fresh, system_prompt());
+        // A chat id the transcript store refuses is unreadable: nothing is added.
+        let mut bad = system_prompt();
+        assert!(
+            !add_context_guarded(
+                true,
+                t.path(),
+                ALICE,
+                &udir(&t, ALICE),
+                Some("***"),
+                None,
+                NOW,
+                &mut bad
+            )
+            .await
+        );
+        assert_eq!(bad, system_prompt());
     }
 
     #[tokio::test]
