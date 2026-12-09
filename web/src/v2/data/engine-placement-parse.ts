@@ -80,9 +80,9 @@ export function parsePlacement(raw: unknown): PlacementReading | null {
   return { version: text(r.version), models: r.models.map(parseModel).filter((m): m is PlacementModel => m !== null) };
 }
 
-/** The placement of one model on one machine, when the reading has it. A machine id the server did not send matches any machine. */
-export function placementFor(reading: PlacementReading | null, machineId: string, model: string): PlacementModel | null {
-  return reading?.models.find((m) => m.model === model && (m.machineId == null || m.machineId === machineId)) ?? null;
+/** The placement of one model on one machine, when the reading has it. A placement sent without a machine id is found only by asking for null (the engine's card does). */
+export function placementFor(reading: PlacementReading | null, machineId: string | null, model: string): PlacementModel | null {
+  return reading?.models.find((m) => m.model === model && m.machineId === machineId) ?? null;
 }
 
 // ---------- What the strip draws ----------

@@ -120,11 +120,12 @@ test('the layers source is measured, derived or not said', () => {
   assert.equal(pick('guessed'), null);
 });
 
-test('placementFor: the model on its machine; a placement without a machine id matches any machine; another machine does not match', () => {
+test('placementFor: the model on its machine; a placement without a machine id is found only by asking for none; another machine does not match', () => {
   const r = P.parsePlacement({ models: [{ model: 'a', machineId: 'local' }, { model: 'b' }] });
   assert.equal(P.placementFor(r, 'local', 'a').model, 'a');
   assert.equal(P.placementFor(r, 'other', 'a'), null);
-  assert.equal(P.placementFor(r, 'other', 'b').model, 'b');
+  assert.equal(P.placementFor(r, 'other', 'b'), null);
+  assert.equal(P.placementFor(r, null, 'b').model, 'b');
   assert.equal(P.placementFor(r, 'local', 'c'), null);
   assert.equal(P.placementFor(null, 'local', 'a'), null);
 });

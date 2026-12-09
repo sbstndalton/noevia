@@ -106,6 +106,7 @@ const keepModelChoice = (incoming, stored) => {
   return { ...rest, ...(routing === 'auto' || manual ? { routing } : {}), ...(manual ? { model } : {}) };
 };
 // QA_ENGINE_PLACEMENT (see the /api/engine/placement route): measured (the default), estimated, wide, nolayers or off.
+// QA_ENGINE_ACTIVITY (the devices route's activity list): generating (the default), prompt, idle, or none (the server does not say).
 const PLACEMENT = process.env.QA_ENGINE_PLACEMENT || 'measured';
 const PLACEMENT_NAMED = ENGINE_VIEW && ['measured', 'estimated', 'wide'].includes(process.env.QA_ENGINE_PLACEMENT || '');
 const STUB_STARTED = Date.now();
@@ -1679,7 +1680,12 @@ http.createServer(async (req, res) => {
     const admin = USER.role === 'admin';
     // measuredAt moves on with every read, unless QA_ENGINE_DEVICES_STALE=1 freezes it a minute before the stub started (the figures themselves keep moving, so only the time says they are old).
     const measuredAt = process.env.QA_ENGINE_DEVICES_STALE === '1' ? new Date(STUB_STARTED - 60_000).toISOString() : new Date().toISOString();
-    return json({ measuredAt, machines: [
+    const doing = process.env.QA_ENGINE_ACTIVITY || 'generating';
+    const activity = [
+      { model: 'Synthetic-27B', machineId: 'local', state: doing, tokensPerSecond: doing === 'generating' ? Math.round((42 + 6 * wave) * 10) / 10 : null },
+      { model: 'Synthetic-Embed', machineId: 'local', state: 'idle', tokensPerSecond: null },
+    ];
+    return json({ measuredAt, ...(doing === 'none' ? {} : { activity }), machines: [
       { machineId: 'server', name: 'This server', kind: 'server', source: 'local', reason: null, devices: admin ? devices : devices.map(reduced) },
       PLACEMENT_NAMED
         ? { machineId: 'local', name: 'Local engine', kind: 'engine', source: 'agent', reason: null, devices: [{ id: 'gpu0', kind: 'gpu', name: 'Synthetic GPU A', memTotalBytes: 17179869184, memUsedBytes: 12884901888 }, { id: 'gpu1', kind: 'gpu', name: 'Synthetic GPU B', memTotalBytes: 17179869184, memUsedBytes: 6442450944 }, { id: 'ram', kind: 'ram', name: 'RAM', memTotalBytes: 68719476736, memUsedBytes: 8589934592 }] }

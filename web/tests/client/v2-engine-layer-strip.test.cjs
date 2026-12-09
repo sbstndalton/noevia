@@ -237,6 +237,7 @@ test('an administrator whose switch is on polls placement at its own pace and an
 });
 
 // ---------- The token flow ----------
+// It is an illustration, and says so beside its button: live activity is the "Right now" panel (v2-engine-now.test.cjs).
 
 test('it never autoplays: opened, the strip sits still (no dot, nothing lit, state idle) however long it stays open', async () => {
   const st = world({ placement: [entry()] });
@@ -249,7 +250,7 @@ test('it never autoplays: opened, the strip sits still (no dot, nothing lit, sta
     assert.equal(dotShown(d), false);
     assert.equal(lit(d).length, 0);
     assert.equal(timers.open.size, 0, 'no timer of its own is running');
-    assert.equal(playButton(d).textContent, 'Show token flow');
+    assert.equal(playButton(d).textContent, 'Show layer order (illustration)');
   });
 });
 
@@ -263,7 +264,7 @@ test('Play steps a dot through the layers in order, lighting the device it is in
     await d.click(button);
     assert.equal(flowOf(d), 'playing');
     assert.equal(playButton(d), button, 'the same button (it is not remounted)');
-    assert.equal(button.textContent, 'Stop token flow');
+    assert.equal(button.textContent, 'Stop illustration');
     assert.equal(dotShown(d), true);
     const first = d.qa('[data-layer-cell][data-lit="2"]').map((c) => Number(c.getAttribute('data-layer-cell')));
     assert.deepEqual(first, [1], 'the dot starts on the first layer');
@@ -280,7 +281,7 @@ test('Play steps a dot through the layers in order, lighting the device it is in
     assert.equal(flowOf(d), 'idle');
     assert.equal(dotShown(d), false);
     assert.equal(lit(d).length, 0);
-    assert.equal(button.textContent, 'Show token flow');
+    assert.equal(button.textContent, 'Show layer order (illustration)');
     // Escape stops it too.
     await d.click(button);
     assert.equal(flowOf(d), 'playing');
@@ -310,8 +311,8 @@ test('the flow reaches the last layer and ends on its own: state done, nothing l
     assert.deepEqual([...seen].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6], 'every layer was passed, in order');
     assert.equal(lit(d).length, 0);
     assert.equal(dotShown(d), false);
-    assert.equal(status.textContent, 'Token flow shown');
-    assert.equal(playButton(d).textContent, 'Show token flow');
+    assert.equal(status.textContent, 'Illustration finished');
+    assert.equal(playButton(d).textContent, 'Show layer order (illustration)');
     assert.equal(timers.open.size, 0, 'the timer is gone once the flow ended');
     assert.equal(timers.frames(), 0, 'no animation frame loop either (transform and opacity transitions only)');
     await d.click(playButton(d));
@@ -412,7 +413,7 @@ test('the strip speaks the interface language', async () => {
     await d.waitFor(() => toggleOf(d, 'synth-chat-big')?.textContent === 'Schichten', { what: 'the German label' });
     const strip = await open(d);
     assert.match(strip.querySelector('[data-layers-summary]').textContent, /48 Schichten auf 2 Geräten/);
-    assert.equal(playButton(d).textContent, 'Token-Fluss zeigen');
+    assert.equal(playButton(d).textContent, 'Schichtreihenfolge zeigen (Illustration)');
     assert.deepEqual([...strip.querySelectorAll('[data-layers-text] li')].map((n) => n.textContent), ['Schichten 1-32 auf Synthetic GPU A', 'Schichten 33-48 auf Synthetic GPU B']);
   });
 });

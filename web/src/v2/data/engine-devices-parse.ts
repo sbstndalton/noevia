@@ -37,7 +37,15 @@ export interface DeviceMachine {
   reason: string | null;
   devices: DeviceReading[];
 }
-export interface DevicesReading { measuredAt: string | null; machines: DeviceMachine[] }
+/** What a model is doing at the moment of the reading, as the server says it (never inferred here from speeds or counts). */
+export type ActivityState = 'idle' | 'prompt' | 'generating';
+export interface ModelActivity { model: string; machineId: string | null; state: ActivityState; tokensPerSecond: number | null }
+export interface DevicesReading {
+  measuredAt: string | null;
+  machines: DeviceMachine[];
+  /** Null when the server sent no `activity` list at all: it does not say, which is not the same as nothing running. */
+  activity: ModelActivity[] | null;
+}
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const nonNegative = (v: unknown): number | null => (finite(v) && v >= 0 ? v : null);
@@ -80,12 +88,21 @@ function parseMachine(raw: unknown): DeviceMachine | null {
   return { id, name: text(m.name), kind, source, reason: text(m.reason), devices };
 }
 
+function parseActivity(raw: unknown): ModelActivity | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const a = raw as Record<string, unknown>;
+  const model = text(a.model);
+  const state = a.state === 'idle' || a.state === 'prompt' || a.state === 'generating' ? a.state : null;
+  return model && state ? { model, machineId: text(a.machineId), state, tokensPerSecond: nonNegative(a.tokensPerSecond) } : null;
+}
+
 /** Null when the answer is not the devices shape at all (no `machines` list). Anything extra the server adds is ignored. */
 export function parseDevices(raw: unknown): DevicesReading | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   if (!Array.isArray(r.machines)) return null;
-  return { measuredAt: text(r.measuredAt), machines: r.machines.map(parseMachine).filter((m): m is DeviceMachine => m !== null) };
+  const activity = Array.isArray(r.activity) ? r.activity.map(parseActivity).filter((a): a is ModelActivity => a !== null) : null;
+  return { measuredAt: text(r.measuredAt), machines: r.machines.map(parseMachine).filter((m): m is DeviceMachine => m !== null), activity };
 }
 
 /** What a machine's card says about its devices:
@@ -151,3 +168,26 @@ export function machinesById(reading: DevicesReading | null): Map<string, Device
 export function serverMachine(reading: DevicesReading | null): DeviceMachine | null {
   return reading?.machines.find((m) => m.kind === 'server') ?? null;
 }
+
+/** A model a device holds some of, and what it is doing. `bytes` is its part on this device (weights, context and working memory), null when none of
+ *  the three was measured. `state` is null when the server did not say. */
+export interface Held { model: string; bytes: number | null; state: ActivityState | null }
+interface PlacedModel { model: string; machineId: string | null; parts: readonly { deviceId: string; weightsBytes: number | null; kvBytes: number | null; computeBytes: number | null }[] }
+/** What each device of one machine holds, from the placement reading joined with the activity list. `machineIds` are the ids this machine goes by. A row the server
+ *  sent without a machine id (null) belongs to the engine's machine alone, so only the engine's card lists null: device ids repeat between machines. */
+export function heldByDevice(placed: readonly PlacedModel[], activity: readonly ModelActivity[] | null, machineIds: readonly (string | null)[]): Map<string, Held[]> {
+  const here = (id: string | null) => machineIds.includes(id);
+  const out = new Map<string, Held[]>();
+  for (const m of placed) {
+    if (!here(m.machineId)) continue;
+    const state = activity?.find((a) => a.model === m.model && here(a.machineId))?.state ?? null;
+    for (const part of m.parts) {
+      const sizes = [part.weightsBytes, part.kvBytes, part.computeBytes].filter((n): n is number => n != null);
+      const list = out.get(part.deviceId) ?? [];
+      list.push({ model: m.model, bytes: sizes.length ? sizes.reduce((a, b) => a + b, 0) : null, state });
+      out.set(part.deviceId, list);
+    }
+  }
+  return out;
+}
+export const isWorking = (state: ActivityState | null): boolean => state === 'prompt' || state === 'generating';

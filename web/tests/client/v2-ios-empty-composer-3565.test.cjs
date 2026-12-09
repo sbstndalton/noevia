@@ -12,7 +12,7 @@ const path = require('node:path');
 const chat = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/Chat.tsx'), 'utf8');
 
 test('#3565: on a phone the greeting block collapses while the empty-state composer textarea has focus', () => {
-  const wrapper = chat.match(/<div className="([^"]*pt-greeting[^"]*)">/);
+  const wrapper = chat.match(/<div className="([^"]*pt-greeting[^"]*)"[^>]*>/);
   assert.ok(wrapper, 'the empty-state wrapper exists');
   assert.match(wrapper[1], /\bgroup\/home\b/, 'the wrapper is the group');
   assert.match(wrapper[1], /max-md:has-\[textarea:focus\]:pt-3/, 'the top padding shrinks while the textarea is focused');

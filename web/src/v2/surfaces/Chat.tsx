@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   ArrowDown, ArrowUpRight, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Server, Square, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -466,6 +466,18 @@ function UserMessage({ m, chat }: { m: Message; chat: ChatApi }) {
   );
 }
 
+/**
+ * The new-chat screen collapses while the message box has focus (#3565). A press on a button there blurred the box first, so the screen
+ * jumped back before the tap ended and the click landed on empty space: Send did nothing the first time. A press on a button therefore
+ * leaves focus in the box. Menus and sheets render outside this element and are left alone.
+ */
+function keepMessageFocus(e: MouseEvent<HTMLDivElement>) {
+  const box = document.activeElement;
+  if (box?.tagName !== 'TEXTAREA' || !e.currentTarget.contains(box)) return;
+  const control = (e.target as Element).closest('button, a[href]');
+  if (control && e.currentTarget.contains(control)) e.preventDefault();
+}
+
 export function ChatSurface() {
   const t = useT();
   const { layout, isMobile } = useShell();
@@ -687,7 +699,7 @@ export function ChatSurface() {
         </div>
       ) : empty ? (
         <ScrollArea className="flex-1">
-          <div className="group/home relative flex flex-col items-center px-4 pt-greeting pb-8 max-md:has-[textarea:focus]:pt-3">
+          <div className="group/home relative flex flex-col items-center px-4 pt-greeting pb-8 max-md:has-[textarea:focus]:pt-3" onMouseDown={keepMessageFocus}>
             <div aria-hidden className="pointer-events-none absolute inset-0 bg-ambient" />
             <Column width="composer" className="relative flex flex-col items-center gap-5 px-0">
               <NoeviaMark className="size-9 text-fg max-md:group-has-[textarea:focus]/home:hidden" />

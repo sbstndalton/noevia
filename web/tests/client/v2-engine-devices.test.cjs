@@ -133,7 +133,8 @@ test('admin: "This server" card with built-in graphics, a second card with only 
     const cpu = dev(card, 'cpu');
     assert.match(cpu.textContent, /Processor/);
     assert.match(readout(cpu, 'util'), /^12\.5%$/);
-    assert.equal(cpu.querySelector('[role="meter"]'), null, 'a processor has no memory line');
+    assert.ok(!cpu.querySelector('[data-row="memory"]'), 'a processor has no memory line');
+    assert.equal(cpu.querySelector('[data-busy-bar] [role="meter"]').getAttribute('aria-valuenow'), '13', 'its measured busy share has a bar');
   });
 });
 
@@ -350,12 +351,13 @@ test('every bar is a meter with a name, a number and its words; headings and lis
     await page(d);
     const card = server_(d);
     const meters = [...card.querySelectorAll('[role="meter"]')];
-    assert.equal(meters.length, 2, 'built-in graphics and RAM');
+    assert.equal(meters.length, 4, 'built-in graphics memory and busy, RAM memory, processor busy');
     for (const m of meters) {
       assert.ok(m.getAttribute('aria-label'));
       const now = Number(m.getAttribute('aria-valuenow'));
       assert.ok(Number.isInteger(now) && now >= 0 && now <= 100);
-      assert.ok(m.getAttribute('aria-valuetext').length > 5);
+      // A busy bar's words are its name ("How busy ... is"); its value is the percentage alone.
+      assert.match(m.getAttribute('aria-valuetext'), m.closest('[data-busy-bar]') ? /\d\s?%$/ : /.{6,}/);
     }
     assert.ok(card.querySelector('section[aria-label]'), 'the devices part is a labelled region');
     assert.ok(card.querySelector('h3'), 'a heading');

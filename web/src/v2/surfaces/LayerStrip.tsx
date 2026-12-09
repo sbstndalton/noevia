@@ -17,7 +17,7 @@ import '../i18n/engine';
 // the track) AND a mark cut into its cells (none, dot, bar across, bar along, corner notch, base line), so colour is never the only cue. A text list
 // of the same facts follows the drawing, and the words of the legend name each device with its share.
 //
-// The token flow. It never starts by itself. "Show token flow" steps a single dot through the layers in order (about three seconds, transform and
+// The token flow is an illustration of the layer order, not a reading, and its words say so (live activity is EngineNow.tsx). It never starts by itself. "Show token flow" steps a single dot through the layers in order (about three seconds, transform and
 // opacity only), each stretch of layers on one device lighting up as the dot passes, and then stops. Pressing the button again, or Escape, stops it.
 // With reduced motion (the system setting or Settings > Appearance) nothing moves and there is no button: the order is shown as numbers instead.
 
@@ -198,8 +198,9 @@ export function LayerStrip({ model, layers, names, source, layersSource }: { mod
       {textList}
       {mode !== 'text' && (reduced
         ? <p data-flow-reduced className="text-xs text-fg-muted">{t('engine.layers.reduced', { last: n(total) })}</p>
-        : <div className="flex items-center gap-2">
+        : <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="secondary" size="sm" data-flow-play onClick={flow.toggle}>{playing ? t('engine.layers.stop') : t('engine.layers.play')}</Button>
+            <span data-flow-illustration className="text-xs text-fg-muted">{t('engine.layers.illustration')}</span>
             <span role="status" aria-live="polite" data-flow-status className="sr-only">{flow.phase === 'done' ? t('engine.layers.flowDone') : ''}</span>
           </div>)}
     </div>
