@@ -1,6 +1,6 @@
 'use strict';
 // The browser QA stub server must never be left running: a stop signal ends it, a killed start script cannot orphan it, and the runner ends every script's
-// process group when it is stopped or finishes (a stub left on the build host made chat_turn_nodeoff fail on DaPC).
+// process group when it is stopped or finishes (a stub left on the build host made chat_turn_nodeoff fail on the build host).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
