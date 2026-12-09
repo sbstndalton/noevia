@@ -256,7 +256,7 @@ mod tests {
         let start = "1".repeat(32);
         let request = Uuid::new_v4();
         let snapshot=writer.read(|r|Ok(json!({"sources":{"decision":source_fingerprint(r,ContextSource::Decision)?,"machines":source_fingerprint(r,ContextSource::InferenceMachines)?},"availability":{"stepSupervision":null,"toolGate":null,"chatFraming":null,"framingReasoner":null,"systemOneRouting":null}})))?;
-        let mut message = json!({"op":"register","request":request.to_string(),"start":start,"incarnation":runtime.incarnation(),"boot":Uuid::new_v4().to_string(),"session":Uuid::new_v4().to_string(),"sequence":0,"facts":{"env":vec![Option::<bool>::None;24],"restart":[false,false],"browser":"available","code":false,"trustProxy":true},"snapshot":snapshot});
+        let mut message = json!({"op":"register","request":request.to_string(),"start":start,"incarnation":runtime.incarnation(),"boot":Uuid::new_v4().to_string(),"session":Uuid::new_v4().to_string(),"sequence":0,"facts":{"env":vec![Option::<bool>::None;server_features::Feature::ALL.len()],"restart":[false,false],"browser":"available","code":false,"trustProxy":true},"snapshot":snapshot});
         let invoke = |body: &serde_json::Value, id| {
             wire::dispatch(
                 body.to_string().as_bytes(),

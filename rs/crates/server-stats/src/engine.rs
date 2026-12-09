@@ -291,7 +291,7 @@ impl Engine {
     }
 
     /// http.cjs `fetchJson(base + path, { headers }, timeout)`, GET.
-    async fn fetch(&self, path: String, timeout: Duration) -> Read {
+    pub(crate) async fn fetch(&self, path: String, timeout: Duration) -> Read {
         match tokio::time::timeout(timeout, self.fetch_inner(&path)).await {
             Ok(Some(read)) => read,
             _ => Read::Rejected,

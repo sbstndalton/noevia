@@ -382,6 +382,18 @@ impl Loader {
         }
     }
 
+    /// Engine Live: the `devices` array of a 2xx `GET /api/v1/devices`, else `None` (also what a
+    /// model manager without the route answers).
+    pub(crate) async fn devices(&self) -> Option<Vec<JValue>> {
+        let (status, body) = self
+            .get_bounded("/api/v1/devices", "", Duration::from_secs(3))
+            .await?;
+        match body?.get("devices") {
+            JValue::Arr(devices) if status.is_success() => Some(devices.clone()),
+            _ => None,
+        }
+    }
+
     /// Core's `embedding-service.cjs` status probe: `GET /api/v1/embedding-service` (4 s timeout),
     /// returning the JSON body of a 2xx answer with `managed: true`, else `None`.
     pub async fn embedding_service(&self) -> Option<JValue> {
