@@ -54,8 +54,8 @@ impl Default for Live {
 
 struct Snapshot {
     measured_at: String,
-    /// `None`: the engine machine has nothing that reports its devices.
-    devices: Option<Vec<JValue>>,
+    /// The model manager's answer; `None`: the engine machine has nothing that reports devices.
+    readings: Option<JValue>,
     activity: Vec<Activity>,
 }
 
@@ -76,10 +76,10 @@ async fn snapshot(
             None => Vec::new(),
         }
     };
-    let (devices, activity) = tokio::join!(readings, doing);
+    let (readings, activity) = tokio::join!(readings, doing);
     Arc::new(Snapshot {
         measured_at: crate::project_config_routes::iso(identity::now_ms()),
-        devices,
+        readings,
         activity,
     })
 }
@@ -154,14 +154,24 @@ async fn machine(app: &Arc<App>, admin: bool) -> (String, String) {
 }
 
 fn view(snapshot: &Snapshot, id: &str, name: &str, admin: bool) -> Value {
-    let devices: Vec<Value> = snapshot
-        .devices
-        .iter()
+    let readings = snapshot.readings.as_ref();
+    let devices: Vec<Value> = readings
+        .and_then(|r| match r.get("devices") {
+            JValue::Arr(devices) => Some(devices),
+            _ => None,
+        })
+        .into_iter()
         .flatten()
         .take(MAX_DEVICES)
         .filter_map(|d| device(d, admin))
         .collect();
-    let measured = snapshot.devices.is_some();
+    let measured = readings.is_some();
+    let reason: Value = match readings.and_then(|r| r.get("reason").as_str()) {
+        _ if !measured => "noExporter".into(),
+        Some("unsupportedDriver") => "unsupportedDriver".into(),
+        _ => Value::Null,
+    };
+    let window = readings.map_or(Value::Null, |r| number(r.get("windowMs")));
     let activity: Vec<Value> = snapshot
         .activity
         .iter()
@@ -181,7 +191,8 @@ fn view(snapshot: &Snapshot, id: &str, name: &str, admin: bool) -> Value {
             "name": name,
             "kind": "engine",
             "source": if measured { "agent" } else { "none" },
-            "reason": if measured { Value::Null } else { "noExporter".into() },
+            "reason": reason,
+            "windowMs": window,
             "devices": devices,
         }],
         "activity": activity,
@@ -233,4 +244,34 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     };
     let (id, name) = machine(app, admin).await;
     reply::json(StatusCode::OK, &view(&shared, &id, &name, admin), true)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test(start_paused = true)]
+    async fn one_read_is_shared_for_a_second() {
+        let live = Live::default();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let read = || async {
+            let loads = Arc::clone(&loads);
+            let shared = live.read.get(move || async move {
+                let n = loads.fetch_add(1, Ordering::SeqCst) + 1;
+                Arc::new(Snapshot {
+                    measured_at: n.to_string(),
+                    readings: None,
+                    activity: Vec::new(),
+                })
+            });
+            shared.await.unwrap().measured_at.clone()
+        };
+        assert_eq!(read().await, "1");
+        tokio::time::advance(Duration::from_millis(999)).await;
+        assert_eq!(read().await, "1");
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(read().await, "2");
+    }
 }

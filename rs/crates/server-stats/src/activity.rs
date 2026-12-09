@@ -1,15 +1,17 @@
 //! Engine Live: what each model on the llama.cpp router is doing right now.
 //!
 //! Reading this must not change what it reads. The engine's `/slots` wakes a sleeping model and
-//! restarts its idle-sleep timer, so a page that polled it would keep every model awake. `/metrics`
-//! does neither. So idle or busy comes from `/metrics`, and `/slots` is asked only of a model that
-//! is working on a request at that moment. A sleeping model is asked nothing. Both reads carry
-//! `autoload=false`, so neither loads a model.
+//! restarts its idle-sleep timer, so **it is never asked**: not even of a busy model, whose
+//! request may end between two reads. `/metrics` does neither. A sleeping model is asked
+//! nothing, and `autoload=false` keeps a read from loading a model.
 //!
-//! Only counts and states leave this module, never a slot's prompt or output.
+//! What `/metrics` can say: whether a request is being processed (`requests_processing`) and,
+//! from counters that move when a reply ends, the speed of replies finished since the previous
+//! read. It cannot say whether a running request is still reading its prompt or already writing
+//! (those counters only move when a phase ends), so a working model is `busy`, not guessed at.
 
 use crate::compose::Read;
-use crate::engine::{Engine, Kind};
+use crate::engine::{futures_join, Engine, Kind};
 use crate::js;
 use crate::metrics::parse_metrics;
 use prompt_framing::json::Value;
@@ -17,26 +19,28 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-const TIMEOUT: Duration = Duration::from_millis(1500);
+/// The whole read, every model together.
+pub const TOTAL: Duration = Duration::from_millis(2000);
 const MAX_MODELS: usize = 8;
-/// A token count older than this is not subtracted from, nor kept.
-const FRESH: Duration = Duration::from_secs(15);
-/// Two counts closer than this give no usable rate.
-const SPAN: Duration = Duration::from_millis(200);
+/// A token count older than this is not subtracted from.
+const FRESH: Duration = Duration::from_secs(5);
+/// How long the models of the last listing are still named when the router stops listing.
+const REMEMBER: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Idle,
-    Prompt,
-    Generating,
+    Busy,
+    /// The read failed or ran out of time. Never reported as idle.
+    Unknown,
 }
 
 impl State {
     pub fn as_str(self) -> &'static str {
         match self {
             State::Idle => "idle",
-            State::Prompt => "prompt",
-            State::Generating => "generating",
+            State::Busy => "busy",
+            State::Unknown => "unknown",
         }
     }
 }
@@ -45,34 +49,63 @@ impl State {
 pub struct Activity {
     pub model: String,
     pub state: State,
-    /// `None` until the same request has been seen twice.
+    /// Generation speed over the replies that finished since the previous read; `None` when none did.
     pub tokens_per_second: Option<f64>,
 }
 
-/// Generated tokens of one request: (model, slot, task).
-type Request = (String, u64, u64);
+impl Activity {
+    fn of(model: &str, state: State) -> Activity {
+        Activity {
+            model: model.to_owned(),
+            state,
+            tokens_per_second: None,
+        }
+    }
+}
 
-/// The token counts of earlier reads, which a rate is measured against.
+/// `tokens_predicted_total` and `tokens_predicted_seconds_total` of one read.
+#[derive(Clone, Copy)]
+struct Totals {
+    tokens: f64,
+    seconds: f64,
+    at: Instant,
+}
+
+/// What earlier reads saw: the counters a rate is measured against, and who was listed.
 #[derive(Default)]
 pub struct Meter {
-    seen: Mutex<HashMap<Request, (u64, Instant)>>,
+    totals: Mutex<HashMap<String, Totals>>,
+    listed: Mutex<Option<(Instant, Vec<String>)>>,
 }
 
 impl Meter {
-    /// Tokens per second of `request` since it was last seen, and remember this count.
-    fn rate(&self, request: Request, decoded: u64, now: Instant) -> Option<f64> {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.retain(|_, (_, at)| now.saturating_duration_since(*at) < FRESH);
-        let before = seen.get(&request).copied();
-        if before.is_none_or(|(_, at)| now.saturating_duration_since(at) >= SPAN) {
-            seen.insert(request, (decoded, now));
-        }
-        let (count, at) = before?;
-        let span = now.saturating_duration_since(at);
-        (span >= SPAN)
-            .then(|| decoded.checked_sub(count))
-            .flatten()
-            .map(|tokens| tokens as f64 / span.as_secs_f64())
+    fn rate(&self, model: &str, now: Option<Totals>) -> Option<f64> {
+        let mut totals = self.totals.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = match now {
+            Some(now) => totals.insert(model.to_owned(), now),
+            None => totals.remove(model),
+        };
+        let (before, now) = (before?, now?);
+        let tokens = now.tokens - before.tokens;
+        let seconds = now.seconds - before.seconds;
+        (now.at.saturating_duration_since(before.at) < FRESH && tokens > 0.0 && seconds > 0.0)
+            .then(|| (tokens / seconds * 10.0).round() / 10.0)
+    }
+
+    fn remember(&self, models: Vec<String>) {
+        *self.listed.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((Instant::now(), models));
+    }
+
+    /// The last listed models, as `unknown`.
+    fn unknown(&self) -> Vec<Activity> {
+        let listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        listed
+            .iter()
+            .filter(|(at, _)| at.elapsed() < REMEMBER)
+            .flat_map(|(_, models)| models)
+            .map(|model| Activity::of(model, State::Unknown))
+            .collect()
     }
 }
 
@@ -93,196 +126,100 @@ fn text(value: &Value) -> Option<String> {
     }
 }
 
-fn count(value: Option<&Value>) -> Option<u64> {
-    match value {
-        Some(Value::Num(n)) if n.is_finite() && *n >= 0.0 => Some(*n as u64),
-        _ => None,
-    }
-}
-
-/// `next_token.n_decoded`; the engine sends `next_token` as a one-element array or an object.
-fn decoded(slot: &Value) -> Option<u64> {
-    let next = match field(slot, "next_token")? {
-        Value::Arr(items) => items.first()?,
-        other => other,
-    };
-    count(field(next, "n_decoded"))
-}
-
-/// What a busy model's `/slots` answer says. `None` when it cannot say which phase it is in.
-fn phase(model: &str, slots: &Value, meter: &Meter, now: Instant) -> Option<Activity> {
-    let Value::Arr(slots) = slots else {
-        return None;
-    };
-    let (mut working, mut known, mut generating) = (false, false, false);
-    let mut rate: Option<f64> = None;
-    for slot in slots {
-        if field(slot, "is_processing") != Some(&Value::Bool(true)) {
-            continue;
-        }
-        working = true;
-        let Some(tokens) = decoded(slot) else {
-            continue;
-        };
-        known = true;
-        if tokens == 0 {
-            continue;
-        }
-        generating = true;
-        let (Some(id), Some(task)) = (count(field(slot, "id")), count(field(slot, "id_task")))
-        else {
-            continue;
-        };
-        if let Some(r) = meter.rate((model.to_owned(), id, task), tokens, now) {
-            rate = Some(rate.unwrap_or(0.0) + r);
-        }
-    }
-    let state = match (working, known, generating) {
-        // The request ended between the two reads.
-        (false, _, _) => State::Idle,
-        (true, false, _) => return None,
-        (true, true, false) => State::Prompt,
-        (true, true, true) => State::Generating,
-    };
-    Some(Activity {
-        model: model.to_owned(),
-        state,
-        tokens_per_second: rate.map(|r| (r * 10.0).round() / 10.0),
-    })
-}
-
 async fn ok_body(engine: &Engine, path: String) -> Option<Value> {
-    match engine.fetch(path, TIMEOUT).await {
+    match engine.fetch(path, TOTAL).await {
         Read::Done { ok: true, body } => Some(body),
         _ => None,
     }
 }
 
-async fn model(engine: &Engine, entry: &Value, meter: &Meter) -> Option<Activity> {
-    let id = field(entry, "id")?;
-    let name = text(id)?;
-    let status = text(field(field(entry, "status")?, "value")?)?;
-    let idle = || Activity {
-        model: name.clone(),
-        state: State::Idle,
-        tokens_per_second: None,
-    };
-    match status.as_str() {
-        "sleeping" => return Some(idle()),
-        "loaded" => {}
-        _ => return None,
-    }
+/// A loaded model's state from its counters; `None` when they cannot be read.
+async fn counters(engine: &Engine, id: &Value, name: &str, meter: &Meter) -> Option<Activity> {
     let query = js::encode_uri_component(Some(id)).ok()?;
-    let metrics = ok_body(engine, format!("/metrics?model={query}&autoload=false")).await?;
-    let metrics = parse_metrics(&js::to_string(Some(&metrics)).ok()?);
-    if *metrics.get("requests_processing")? == 0.0 {
-        return Some(idle());
-    }
-    let slots = ok_body(engine, format!("/slots?model={query}&autoload=false")).await?;
-    phase(&name, &slots, meter, Instant::now())
+    let body = ok_body(engine, format!("/metrics?model={query}&autoload=false")).await?;
+    let metrics = parse_metrics(&js::to_string(Some(&body)).ok()?);
+    let working = *metrics.get("requests_processing")? > 0.0;
+    let totals = metrics
+        .get("tokens_predicted_total")
+        .zip(metrics.get("tokens_predicted_seconds_total"))
+        .map(|(tokens, seconds)| Totals {
+            tokens: *tokens,
+            seconds: *seconds,
+            at: Instant::now(),
+        });
+    Some(Activity {
+        tokens_per_second: meter.rate(name, totals),
+        ..Activity::of(name, if working { State::Busy } else { State::Idle })
+    })
 }
 
-/// Every loaded or sleeping model's state. A model whose state cannot be read is left out, never
-/// reported idle. Empty for engines other than the llama.cpp router and when it does not answer.
+/// Every loaded or sleeping model's state, within [`TOTAL`]. A model whose read fails stays, as
+/// `unknown`; so do the last listed ones when the router stops listing. Empty for engines other
+/// than the llama.cpp router.
 pub async fn read(engine: &Engine, meter: &Meter) -> Vec<Activity> {
     if engine.kind() != Kind::LlamaCpp {
         return Vec::new();
     }
-    let Some(listing) = ok_body(engine, "/models".into()).await else {
-        return Vec::new();
+    let deadline = tokio::time::Instant::now() + TOTAL;
+    let listing = tokio::time::timeout_at(deadline, ok_body(engine, "/models".into()))
+        .await
+        .ok()
+        .flatten();
+    let Some(Value::Arr(entries)) = listing.as_ref().and_then(|l| field(l, "data")) else {
+        return meter.unknown();
     };
-    let Some(Value::Arr(entries)) = field(&listing, "data") else {
-        return Vec::new();
-    };
-    let loaded = entries.iter().filter(|entry| {
-        matches!(
-            field(entry, "status")
-                .and_then(|s| field(s, "value"))
-                .and_then(text)
-                .as_deref(),
-            Some("loaded" | "sleeping")
-        )
-    });
-    let mut out = Vec::new();
-    for entry in loaded.take(MAX_MODELS) {
-        out.extend(model(engine, entry, meter).await);
-    }
-    out
+    let models: Vec<(&Value, String, bool)> = entries
+        .iter()
+        .filter_map(|entry| {
+            let id = field(entry, "id")?;
+            let asleep = match text(field(field(entry, "status")?, "value")?)?.as_str() {
+                "sleeping" => true,
+                "loaded" => false,
+                _ => return None,
+            };
+            Some((id, text(id)?, asleep))
+        })
+        .take(MAX_MODELS)
+        .collect();
+    meter.remember(models.iter().map(|(_, name, _)| name.clone()).collect());
+    futures_join(models.iter().map(|(id, name, asleep)| async move {
+        if *asleep {
+            return Activity::of(name, State::Idle);
+        }
+        tokio::time::timeout_at(deadline, counters(engine, id, name, meter))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| Activity::of(name, State::Unknown))
+    }))
+    .await
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
-    fn slots(json: &str) -> Value {
-        js::body_of(json.as_bytes())
-    }
-
     #[test]
-    fn the_phase_and_rate_come_from_the_slot_counts() {
+    fn a_rate_is_only_measured_between_fresh_counts_that_moved() {
         let meter = Meter::default();
         let t0 = Instant::now();
-        let at = |seconds| t0 + Duration::from_secs(seconds);
-        let prompt = slots(
-            r#"[{"id":0,"id_task":7,"is_processing":true,"next_token":[{"n_decoded":0}]},
-                {"id":1,"is_processing":false}]"#,
-        );
-        let first = phase("qa", &prompt, &meter, t0).unwrap();
-        assert_eq!(
-            (first.state, first.tokens_per_second),
-            (State::Prompt, None)
-        );
-
-        let at_ten =
-            slots(r#"[{"id":0,"id_task":7,"is_processing":true,"next_token":[{"n_decoded":10}]}]"#);
-        let second = phase("qa", &at_ten, &meter, at(1)).unwrap();
-        assert_eq!(
-            (second.state, second.tokens_per_second),
-            (State::Generating, None)
-        );
-
-        // The object form, two seconds and 50 tokens later.
-        let at_sixty =
-            slots(r#"[{"id":0,"id_task":7,"is_processing":true,"next_token":{"n_decoded":60}}]"#);
-        let third = phase("qa", &at_sixty, &meter, at(3)).unwrap();
-        assert_eq!(third.tokens_per_second, Some(25.0));
-
-        // Another request in the same slot starts without a rate.
-        let other =
-            slots(r#"[{"id":0,"id_task":8,"is_processing":true,"next_token":[{"n_decoded":99}]}]"#);
-        assert_eq!(
-            phase("qa", &other, &meter, at(4))
-                .unwrap()
-                .tokens_per_second,
-            None
-        );
-    }
-
-    #[test]
-    fn an_unreadable_phase_is_not_called_idle() {
-        let meter = Meter::default();
-        let now = Instant::now();
-        assert_eq!(
-            phase(
-                "qa",
-                &slots(r#"[{"id":0,"is_processing":true}]"#),
-                &meter,
-                now
-            ),
-            None
-        );
-        assert_eq!(phase("qa", &slots(r#"{"error":"no"}"#), &meter, now), None);
-        assert_eq!(
-            phase(
-                "qa",
-                &slots(r#"[{"id":0,"is_processing":false}]"#),
-                &meter,
-                now
-            )
-            .unwrap()
-            .state,
-            State::Idle
-        );
+        let at = |tokens, seconds, after| {
+            Some(Totals {
+                tokens,
+                seconds,
+                at: t0 + Duration::from_secs(after),
+            })
+        };
+        assert_eq!(meter.rate("qa", at(100.0, 10.0, 0)), None);
+        assert_eq!(meter.rate("qa", at(150.0, 12.0, 2)), Some(25.0));
+        // Nothing finished.
+        assert_eq!(meter.rate("qa", at(150.0, 12.0, 3)), None);
+        // Too long since the previous read.
+        assert_eq!(meter.rate("qa", at(200.0, 14.0, 9)), None);
+        // The counters restarted with the model.
+        assert_eq!(meter.rate("qa", at(10.0, 1.0, 10)), None);
+        assert_eq!(meter.rate("qa", None), None);
+        assert_eq!(meter.rate("qa", at(60.0, 3.0, 11)), None);
     }
 }

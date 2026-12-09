@@ -1,7 +1,8 @@
 //! Engine Live: `GET /api/v1/devices`, live read-only readings of this machine's GPUs (the `xe`
 //! driver), CPU and memory. Only sysfs and procfs files are read; no Docker call, no exec, no
 //! extra mount or privilege. Nothing is estimated: a value that cannot be read is null.
-//! Usage and power are differences between two readings of a running counter.
+//! Usage and power are differences between two readings of a running counter, taken `windowMs`
+//! apart. Reading a suspended card would wake it, so a suspended card is not read.
 use serde_json::{json, Value};
 use std::{
     io::Read as _,
@@ -12,7 +13,11 @@ use std::{
 /// One answer serves every caller for this long.
 const CACHE: Duration = Duration::from_secs(1);
 /// An older reading is not subtracted from: its average would not describe "now".
-const FRESH: Duration = Duration::from_secs(15);
+const FRESH: Duration = Duration::from_secs(5);
+/// The longest one answer may take, waiting for another caller included.
+const BOUND: Duration = Duration::from_secs(2);
+/// GPU drivers that exist but are not read here.
+const UNREAD_DRIVERS: [&str; 4] = ["i915", "amdgpu", "nvidia", "nouveau"];
 /// The wait between the two readings when there is no recent one.
 const GAP: Duration = Duration::from_millis(250);
 const FILE_CAP: u64 = 64 * 1024;
@@ -52,6 +57,8 @@ struct Gpu {
 struct Sample {
     at: Instant,
     gpus: Vec<Gpu>,
+    /// A GPU is present whose driver is not read.
+    unread_gpu: bool,
     /// Busy and total CPU ticks.
     cpu: Option<(u64, u64)>,
     cpu_temp_c: Option<f64>,
@@ -68,6 +75,8 @@ struct State {
 pub struct Devices {
     roots: Roots,
     state: tokio::sync::Mutex<State>,
+    /// One blocking read at a time: a stuck sysfs file cannot pile up threads.
+    reading: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 impl Devices {
@@ -75,11 +84,17 @@ impl Devices {
         Self {
             roots,
             state: Default::default(),
+            reading: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 
-    /// `{"devices":[…]}`, or `None` when the readings could not be taken at all.
+    /// `{"windowMs":…,"devices":[…]}`, with `"reason":"unsupportedDriver"` when a GPU is left
+    /// out; `None` when the readings could not be taken in time.
     pub async fn get(&self) -> Option<Value> {
+        tokio::time::timeout(BOUND, self.answer()).await.ok()?
+    }
+
+    async fn answer(&self) -> Option<Value> {
         let mut state = self.state.lock().await;
         if let Some((at, answer)) = &state.answer {
             if at.elapsed() < CACHE {
@@ -103,7 +118,13 @@ impl Devices {
 
     async fn sample(&self) -> Option<Sample> {
         let roots = self.roots.clone();
-        tokio::task::spawn_blocking(move || read(&roots)).await.ok()
+        let permit = self.reading.clone().try_acquire_owned().ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            read(&roots)
+        })
+        .await
+        .ok()
     }
 }
 
@@ -130,22 +151,34 @@ fn labelled(hwmon: &Path, kind: &str, label: &str) -> Option<u64> {
     })
 }
 
-fn gpu(card: u32, dir: &Path) -> Option<Gpu> {
+fn driver(card: &Path) -> Option<String> {
+    let link = std::fs::read_link(card.join("device/driver")).ok()?;
+    Some(link.file_name()?.to_str()?.to_owned())
+}
+
+fn gpu(card: u32, dir: &Path) -> Gpu {
     let device = dir.join("device");
-    let driver = std::fs::read_link(device.join("driver")).ok()?;
-    if driver.file_name()? != "xe" {
-        return None;
-    }
     let integrated = std::fs::canonicalize(&device)
         .ok()
         .and_then(|p| p.file_name().map(|n| n == INTEGRATED_ADDRESS))
         .unwrap_or(false);
+    // Asked first: reading a suspended card's counters or sensors would wake it.
+    if text(&device.join("power/runtime_status")).as_deref() == Some("suspended") {
+        return Gpu {
+            card,
+            integrated,
+            idle_ms: None,
+            energy: None,
+            temp_c: None,
+            clock_mhz: None,
+        };
+    }
     let gt = device.join("tile0/gt0");
     let hwmon = std::fs::read_dir(device.join("hwmon"))
         .ok()
         .and_then(|entries| entries.flatten().map(|e| e.path()).min());
     let sensor = |kind: &str, label: &str| labelled(hwmon.as_deref()?, kind, label);
-    Some(Gpu {
+    Gpu {
         card,
         integrated,
         idle_ms: number(&gt.join("gtidle/idle_residency_ms")),
@@ -154,12 +187,13 @@ fn gpu(card: u32, dir: &Path) -> Option<Gpu> {
             .or_else(|| sensor("energy", "pkg").map(|uj| (uj, true))),
         temp_c: sensor("temp", "pkg").map(|m| m as f64 / 1000.0),
         clock_mhz: number(&gt.join("freq0/act_freq")),
-    })
+    }
 }
 
-fn gpus(drm: &Path) -> Vec<Gpu> {
+/// The `xe` cards, and whether another GPU driver's card was left out.
+fn gpus(drm: &Path) -> (Vec<Gpu>, bool) {
     let Ok(entries) = std::fs::read_dir(drm) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     // `card0`, not its connectors (`card0-DP-1`) or render nodes.
     let mut cards: Vec<u32> = entries
@@ -167,11 +201,16 @@ fn gpus(drm: &Path) -> Vec<Gpu> {
         .filter_map(|e| e.file_name().to_str()?.strip_prefix("card")?.parse().ok())
         .collect();
     cards.sort_unstable();
-    cards
-        .into_iter()
-        .take(MAX_CARDS)
-        .filter_map(|card| gpu(card, &drm.join(format!("card{card}"))))
-        .collect()
+    let (mut read, mut unread) = (Vec::new(), false);
+    for card in cards.into_iter().take(MAX_CARDS) {
+        let dir = drm.join(format!("card{card}"));
+        match driver(&dir).as_deref() {
+            Some("xe") => read.push(gpu(card, &dir)),
+            Some(other) => unread |= UNREAD_DRIVERS.contains(&other),
+            None => {}
+        }
+    }
+    (read, unread)
 }
 
 /// The first line of `/proc/stat`: busy is everything but idle and iowait. Guest time is already
@@ -217,9 +256,11 @@ fn memory(meminfo: &str) -> Option<(u64, u64)> {
 }
 
 fn read(roots: &Roots) -> Sample {
+    let (gpus, unread_gpu) = gpus(&roots.drm);
     Sample {
         at: Instant::now(),
-        gpus: gpus(&roots.drm),
+        gpus,
+        unread_gpu,
         cpu: text(&roots.stat).and_then(|s| cpu_ticks(&s)),
         cpu_temp_c: cpu_temp(&roots.hwmon),
         ram: text(&roots.meminfo).and_then(|s| memory(&s)),
@@ -294,7 +335,16 @@ fn view(before: &Sample, now: &Sample) -> Value {
         "memUsedBytes": now.ram.map(|r| r.0), "memTotalBytes": now.ram.map(|r| r.1),
         "tempC": null, "powerW": null, "clockMhz": null, "inference": null,
     }));
-    json!({ "devices": devices })
+    let mut answer = json!({
+        "windowMs": (seconds * 1000.0).round() as u64,
+        "devices": devices,
+    });
+    if now.unread_gpu {
+        if let Some(map) = answer.as_object_mut() {
+            map.insert("reason".into(), "unsupportedDriver".into());
+        }
+    }
+    answer
 }
 
 #[cfg(test)]
@@ -398,6 +448,9 @@ mod tests {
         let devices = answer["devices"].as_array().unwrap();
         let ids: Vec<&str> = devices.iter().map(|d| d["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["gpu0", "gpu1", "cpu", "ram"]);
+        assert_eq!(answer["windowMs"], 2000);
+        // The `ast` display card is not a GPU anyone would miss.
+        assert!(answer.get("reason").is_none());
         assert_eq!(
             devices[0],
             json!({"id":"gpu0","kind":"gpu","name":null,"utilPct":75.0,"memUsedBytes":null,
@@ -448,6 +501,33 @@ mod tests {
                 assert_eq!(device[field], Value::Null, "{device}");
             }
         }
+    }
+
+    #[test]
+    fn a_suspended_card_is_listed_but_not_read() {
+        let m = Machine::new();
+        let pci = m.xe(0, "0000:04:00.0", 5, 5, "card");
+        m.set(&format!("{pci}/power/runtime_status"), "suspended");
+        let before = read(&m.roots());
+        let mut now = read(&m.roots());
+        now.at = before.at + Duration::from_secs(1);
+        let gpu = view(&before, &now)["devices"][0].clone();
+        for field in ["utilPct", "tempC", "powerW", "clockMhz"] {
+            assert_eq!(gpu[field], Value::Null, "{field}: {gpu}");
+        }
+        assert!(now.gpus[0].idle_ms.is_none() && now.gpus[0].energy.is_none());
+        m.set(&format!("{pci}/power/runtime_status"), "active");
+        assert_eq!(read(&m.roots()).gpus[0].idle_ms, Some(5));
+    }
+
+    #[test]
+    fn a_gpu_with_another_driver_is_named_as_unsupported() {
+        let m = Machine::new();
+        m.card(0, "0000:00:02.0", "i915");
+        let before = read(&m.roots());
+        let answer = view(&before, &read(&m.roots()));
+        assert_eq!(answer["reason"], "unsupportedDriver");
+        assert_eq!(answer["devices"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]

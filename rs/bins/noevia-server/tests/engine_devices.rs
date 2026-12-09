@@ -10,9 +10,10 @@ const ROUTE: &str = "/api/engine/devices";
 
 fn manager(r: &Seen) -> (Duration, String) {
     match r.path.as_str() {
+        "/api/v1/host" => reply("200 OK", r#"{"hostname":"qa-real-host"}"#),
         "/api/v1/devices" => reply(
             "200 OK",
-            &json!({"devices": [
+            &json!({"windowMs": 2000, "devices": [
                 {"id": "gpu0", "kind": "gpu", "name": "Some Vendor Card", "utilPct": 75.5,
                  "memUsedBytes": null, "memTotalBytes": null, "tempC": 59, "powerW": 75.0,
                  "clockMhz": 2400, "inference": null, "pci": "0000:04:00.0"},
@@ -100,6 +101,7 @@ async fn an_administrator_sees_readings_and_what_each_model_is_doing() {
     assert_eq!(machine["kind"], "engine");
     assert_eq!(machine["source"], "agent");
     assert!(machine["reason"].is_null());
+    assert_eq!(machine["windowMs"], 2000);
     assert_eq!(
         machine["devices"],
         json!([
@@ -112,28 +114,22 @@ async fn an_administrator_sees_readings_and_what_each_model_is_doing() {
         ])
     );
     let state = |model: &str, state: &str| json!({"model": model, "machineId": "engine", "state": state, "tokensPerSecond": null});
-    // The model whose counters cannot be read is left out, not called idle.
+    // The model whose counters cannot be read stays, as unknown: never called idle.
     assert_eq!(
         body["activity"],
         json!([
-            state("qa-busy", "generating"),
+            state("qa-busy", "busy"),
             state("qa-idle", "idle"),
             state("qa-asleep", "idle"),
+            state("qa-mute", "unknown"),
         ])
     );
     let text = body.to_string();
     for private in ["synthetic private words", "Vendor", "0000:", "127.0.0.1"] {
         assert!(!text.contains(private), "{private}: {text}");
     }
-    // `/slots` wakes a model and restarts its idle timer: only the working one is asked.
-    let slots: Vec<String> = rig
-        .engine
-        .seen()
-        .into_iter()
-        .map(|s| s.path)
-        .filter(|p| p.starts_with("/slots"))
-        .collect();
-    assert_eq!(slots, ["/slots?model=qa-busy&autoload=false"]);
+    // `/slots` wakes a model and restarts its idle timer: never asked, busy or not.
+    assert_eq!(rig.engine.count("/slots"), 0);
     assert!(rig
         .engine
         .seen()
@@ -142,9 +138,10 @@ async fn an_administrator_sees_readings_and_what_each_model_is_doing() {
 }
 
 #[tokio::test]
-async fn callers_within_a_second_share_one_read_and_members_get_less() {
+async fn members_get_less_and_never_the_hosts_own_name() {
     let rig = rig(true).await;
-    assert_eq!(get(rig.front.addr, ROUTE, ADMIN).await.0, 200);
+    let admin = get(rig.front.addr, ROUTE, ADMIN).await.1;
+    assert_eq!(admin["machines"][0]["name"], "qa-real-host", "{admin}");
     let (status, body) = get(rig.front.addr, ROUTE, MEMBER).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
@@ -153,9 +150,89 @@ async fn callers_within_a_second_share_one_read_and_members_get_less() {
             "memTotalBytes": null, "inference": null})
     );
     assert_eq!(body["machines"][0]["name"], "qa-engine-box");
+    assert!(!body.to_string().contains("qa-real-host"), "{body}");
     assert_eq!(body["activity"][0]["machineId"], "engine");
-    assert_eq!(rig.manager.count("/api/v1/devices"), 1);
-    assert_eq!(rig.engine.count("/metrics?model=qa-busy"), 1);
+    assert_eq!(rig.engine.count("/slots"), 0);
+}
+
+/// Two models that each take most of the deadline are read side by side, one that takes longer
+/// than all of it is `unknown`, and the answer does not wait for it.
+#[tokio::test]
+async fn models_are_read_together_under_one_deadline() {
+    let rig = rig(true).await;
+    rig.engine.set(|r| {
+        let slow = |millis| {
+            (
+                Duration::from_millis(millis),
+                reply("200 OK", "llamacpp:requests_processing 0\n").1,
+            )
+        };
+        match r.path.as_str() {
+            "/models" => reply(
+                "200 OK",
+                &json!({"data": [
+                    {"id": "qa-a", "status": {"value": "loaded"}},
+                    {"id": "qa-b", "status": {"value": "loaded"}},
+                    {"id": "qa-stuck", "status": {"value": "loaded"}},
+                ]})
+                .to_string(),
+            ),
+            path if path.contains("qa-stuck") => slow(20_000),
+            _ => slow(1_200),
+        }
+    });
+    let started = std::time::Instant::now();
+    let (status, body) = get(rig.front.addr, ROUTE, ADMIN).await;
+    assert!(started.elapsed() < Duration::from_secs(10), "{body}");
+    assert_eq!(status, 200, "{body}");
+    let states: Vec<&str> = body["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["idle", "idle", "unknown"], "{body}");
+    assert_eq!(rig.engine.count("/slots"), 0);
+}
+
+#[tokio::test]
+async fn finished_replies_give_a_speed_and_a_silent_router_keeps_its_rows() {
+    let rig = rig(true).await;
+    let reads = std::sync::atomic::AtomicU32::new(0);
+    rig.engine.set(move |r| match r.path.as_str() {
+        "/models" if reads.load(std::sync::atomic::Ordering::SeqCst) < 2 => reply(
+            "200 OK",
+            &json!({"data": [{"id": "qa-a", "status": {"value": "loaded"}}]}).to_string(),
+        ),
+        "/metrics?model=qa-a&autoload=false" => {
+            let later = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+            let (tokens, seconds) = if later { (150, 12) } else { (100, 10) };
+            reply(
+                "200 OK",
+                &format!(
+                    "llamacpp:requests_processing 1\nllamacpp:tokens_predicted_total {tokens}\n\
+                     llamacpp:tokens_predicted_seconds_total {seconds}\n"
+                ),
+            )
+        }
+        _ => reply("500 Internal Server Error", "{}"),
+    });
+    let mut rows = Vec::new();
+    for round in 0..3 {
+        // Past the one-second shared answer.
+        if round > 0 {
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        }
+        rows.push(get(rig.front.addr, ROUTE, ADMIN).await.1["activity"].clone());
+    }
+    let row = |state: &str, speed: serde_json::Value| {
+        json!([{"model": "qa-a", "machineId": "engine", "state": state,
+            "tokensPerSecond": speed}])
+    };
+    assert_eq!(rows[0], row("busy", json!(null)));
+    assert_eq!(rows[1], row("busy", json!(25.0)));
+    assert_eq!(rows[2], row("unknown", json!(null)));
+    assert_eq!(rig.engine.count("/slots"), 0);
 }
 
 #[tokio::test]
