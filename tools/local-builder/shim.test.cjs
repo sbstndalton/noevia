@@ -1,0 +1,173 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { resolve } = require('node:path');
+const { once } = require('node:events');
+const { test } = require('node:test');
+const { repairToolArguments } = require('./lib/repair.cjs');
+const { denied } = require('./lib/guard.cjs');
+const { buildPack } = require('./lib/pack.cjs');
+const { createShim } = require('./shim.cjs');
+
+const samples = [
+  ['{"a":1,}', { a: 1 }], ['{"a":[1,2,]}', { a: [1, 2] }],
+  ["{'a':'b'}", { a: 'b' }], ["{'a':'it\\'s'}", { a: "it's" }],
+  ["{'a':'\"x\"'}", { a: '"x"' }], ["{'a':\"it's\"}", { a: "it's" }],
+  ['{"a":"b\nc"}', { a: 'b\nc' }], ['{"a":"b\tc"}', { a: 'b\tc' }],
+  ['{"a":"b\r\nc"}', { a: 'b\r\nc' }], ['{"a":[1}', { a: [1] }],
+  ['{"a":1', { a: 1 }], ['{"a":[1]', { a: [1] }], ['{"a":[1', null],
+  ['{"a":{"b":1}', { a: { b: 1 } }], ['{"a":[{"b":1]}', { a: [{ b: 1 }] }],
+  ['before {"a":1}', { a: 1 }], ['{"a":1} after', { a: 1 }],
+  ['Here it is: {"a":"{}"} done.', { a: '{}' }],
+  ['~~~json\n{"a":1}\n~~~', { a: 1 }],
+  [String.fromCharCode(96).repeat(3) + 'json\n{"a":1}\n' + String.fromCharCode(96).repeat(3), { a: 1 }],
+  ['{"a":null,', { a: null }], ['{"a":"a,}"}', { a: 'a,}' }],
+  ['{"a":', null], ['{"a":"cut', null], ['{"a":tru', null],
+  ['{"a":1} {"b":2}', null], ['{"a":{"b":2} broken}', null],
+  ['{"a":1]]}', null], ['[{"a":1}]', null], ['{"a":1,"b"}', null],
+  ['{"a":undefined}', null], ['{"a":1} trailing [2]', null],
+  ['{"a":1,"a":2,"b":}', null], ['{"a":1} {cut', null],
+  ['{"a":[}', { a: [] }], ['{"a":[,]}', null], ['{"a":1e999}', null], ['{"a":{]', null],
+];
+
+test('repairs only the supported damage to tool arguments', () => {
+  for (const [input, expected] of samples) {
+    const result = repairToolArguments(input);
+    if (expected === null) assert.equal(result.ok, false, input);
+    else assert.deepEqual(result, { ok: true, value: expected }, input);
+  }
+});
+
+test('denies protected paths and ambiguous or escaping paths', () => {
+  const protectedPaths = ['src/Auth.ts', 'src/credentials.cjs', 'core/code-sandbox/file',
+    'adapter/egress.py', 'rs/crates/render-engine/src/lib.rs', 'tools/inference_gate/file',
+    'tools/walls/model-gate.py', 'deploy/file', '.github/workflows/release.yml', 'release-cutover.md',
+    '.env.example', 'dir/session.pem', 'dir/id_ed25519.pub', '../escape', '/absolute', 'a\\auth\\file'];
+  assert.deepEqual(denied([...protectedPaths, 'src/author.ts', 'docs/notes.md']), protectedPaths);
+});
+
+test('pack keeps the task and drops lower-priority context within the ceiling', () => {
+  const input = { task: 'fix the fixture', files: [{ path: 'src/a.js', content: 'a'.repeat(800) }],
+    failingTest: 'failure output', tree: 't'.repeat(700) };
+  const pack = buildPack(input, { maxTokens: 100 });
+  assert.match(pack.text, /fix the fixture/);
+  assert.match(pack.text, /failure output/);
+  assert.match(pack.text, /Dropped.*tree.*src\/a.js/is);
+  assert.equal(pack.estimatedTokens, Math.ceil(pack.text.length / 2.5));
+  assert.ok(pack.estimatedTokens <= 100);
+  assert.match(buildPack(input, {}).text, /src\/a.js/);
+  assert.equal(buildPack(input, { maxTokens: 0 }).text, '');
+});
+
+async function start(server, t) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+test('shim clamps and filters requests, corrects invalid calls, and replays SSE', async t => {
+  const seen = [], logs = [];
+  const gate = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    seen.push([req.method, req.url, body && JSON.parse(body)]);
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'GET') return res.end('{"synthetic":true}');
+    const count = seen.filter(([method]) => method === 'POST').length;
+    if (count === 3) {
+      res.writeHead(503, { 'Retry-After': '12' });
+      return res.end('{"error":"paused"}');
+    }
+    const tool = { id: 'call_fixture', type: 'function', function: {
+      name: 'sample', arguments: count === 1 ? '{"a":' : "{'a':1,}",
+    } };
+    res.end(JSON.stringify({ id: 'fixture', choices: [{ index: 0, message: {
+      role: 'assistant', tool_calls: [tool],
+    }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 7, completion_tokens: 4 } }));
+  });
+  const upstream = await start(gate, t);
+  const base = await start(createShim({ upstream, cap: 20, log: line => logs.push(line) }), t);
+  const chat = fields => fetch(base + '/v1/chat/completions', { method: 'POST', body: JSON.stringify({
+    model: 'fixture-' + 7, messages: [{ role: 'user', content: 'synthetic prompt' }], ...fields,
+  }) });
+  const reply = await chat({ stream: true, max_tokens: 40, max_completion_tokens: 30, grammar: 'ignored',
+    unknown: true, chat_template_kwargs: { fixture: true } });
+  const frames = (await reply.text()).trim().split('\n\n').map(frame => frame.slice(6));
+  assert.equal(frames.pop(), '[DONE]');
+  assert.equal(JSON.parse(frames[0]).choices[0].delta.tool_calls[0].function.arguments, '{"a":1}');
+  assert.equal(JSON.parse(frames[1]).choices[0].finish_reason, 'tool_calls');
+  assert.equal(JSON.parse(frames[2]).usage.prompt_tokens, 7);
+  const request = seen[0][2];
+  assert.deepEqual(Object.keys(request).sort(),
+    ['chat_template_kwargs', 'max_completion_tokens', 'max_tokens', 'messages', 'model', 'stream']);
+  assert.equal(request.max_tokens, 20);
+  assert.equal(request.max_completion_tokens, 20);
+  assert.equal(request.stream, false);
+  assert.deepEqual(request.chat_template_kwargs, { fixture: true, enable_thinking: false });
+  assert.equal(seen[1][2].messages.length, 2);
+  assert.match(seen[1][2].messages[1].content, /parse error/i);
+  const paused = await chat({ chat_template_kwargs: { enable_thinking: true } });
+  assert.equal(paused.status, 503);
+  assert.equal(paused.headers.get('retry-after'), '12');
+  assert.equal(await paused.text(), '{"error":"paused"}');
+  assert.equal(seen[2][2].chat_template_kwargs.enable_thinking, true);
+  for (const path of ['/v1/models', '/activity']) {
+    assert.equal(await (await fetch(base + path)).text(), '{"synthetic":true}');
+  }
+  for (const path of ['/slots', '/llama/load', '/props', '/v1/chat/completions']) {
+    assert.equal((await fetch(base + path)).status, 404);
+  }
+  assert.equal((await fetch(base + '/activity', { method: 'POST' })).status, 404);
+  assert.deepEqual(seen.map(([method, path]) => method + ' ' + path),
+    [...Array(3).fill('POST /v1/chat/completions'), 'GET /v1/models', 'GET /activity']);
+  assert.doesNotMatch(JSON.stringify(logs), /synthetic prompt|call_fixture|ignored/);
+});
+
+test('shim surfaces a cut response without replaying or retrying it', async t => {
+  let calls = 0;
+  const gate = http.createServer((req, res) => {
+    calls++;
+    res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+    res.end('{"choices":[');
+  });
+  const upstream = await start(gate, t);
+  const base = await start(createShim({ upstream, log() {} }), t);
+  const reply = await fetch(base + '/v1/chat/completions', {
+    method: 'POST', body: '{"messages":[],"stream":true}',
+  });
+  assert.equal(reply.status, 502);
+  assert.equal(calls, 1);
+});
+
+test('Unix gate refusals pass through and invalid calls get only two corrections', async t => {
+  const dir = mkdtempSync('.shim-fixture-');
+  const socket = resolve(dir, 'gate');
+  let calls = 0;
+  const gate = http.createServer(async (req, res) => {
+    calls++;
+    for await (const _chunk of req) { /* drain the fake request */ }
+    if (calls <= 2) {
+      res.writeHead(calls === 1 ? 409 : 429, { 'Retry-After': '9' });
+      return res.end('refused');
+    }
+    res.end(JSON.stringify({ choices: [{ message: { tool_calls: [
+      { function: { arguments: '{"unfinished":' } },
+    ] } }] }));
+  });
+  gate.listen(socket);
+  await once(gate, 'listening');
+  t.after(() => gate.close(() => rmSync(dir, { recursive: true, force: true })));
+  const base = await start(createShim({ upstream: socket, log() {} }), t);
+  const chat = () => fetch(base + '/v1/chat/completions', { method: 'POST', body: '{"messages":[]}' });
+  for (const status of [409, 429]) {
+    const reply = await chat();
+    assert.equal(reply.status, status);
+    assert.equal(await reply.text(), 'refused');
+    assert.equal(reply.headers.get('retry-after'), '9');
+  }
+  assert.equal((await chat()).status, 422);
+  assert.equal(calls, 5);
+});
