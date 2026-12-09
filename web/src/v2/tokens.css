@@ -633,6 +633,8 @@
 @utility min-w-chart { min-width: 30rem; }
 @utility min-w-diagram { min-width: 31.25rem; }
 @utility accent-brand { accent-color: var(--accent); }
+@utility grid-cols-fact { grid-template-columns: minmax(0, 1fr) auto; }
+@utility grid-cols-now-anim { grid-template-columns: minmax(0, 1fr) minmax(0, 20rem); }
 @utility grid-cols-label-value { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
 /* A12: the mark's spark takes the season's colour (src/v2/lib/season.ts sets --logo-spark); without one it is the accent. */
 @utility fill-spark { fill: var(--logo-spark, var(--accent)); }

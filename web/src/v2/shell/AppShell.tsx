@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncE
 import { Cpu, FolderKanban, MoreHorizontal, Search, Settings, SlidersHorizontal, Users } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
-import { useIsMobile, useIsTablet } from '../lib/use-mobile';
+import { useIsMobile, useIsTablet, useIsWide } from '../lib/use-mobile';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { usePref } from '../lib/persist';
 import { TooltipProvider } from '../components/ui/tooltip';
@@ -24,6 +24,9 @@ import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
 import { ChatSurface } from '../surfaces/Chat';
+import { EngineAnimation } from '../surfaces/EngineAnimation';
+import { useDevicesStream } from '../data/engine-devices-stream';
+import { useFeature } from '../data/features';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { WORKSPACES, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
 
@@ -42,6 +45,7 @@ const DownloadsTray = lazyNamed(() => import('../components/DownloadsTray'), 'Do
 import { safeLocal } from '../../shared/safe-storage';
 import '../i18n/common';
 import '../i18n/shell';
+import '../i18n/engine';
 import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
 import { useSettingsHistory } from './settings-history';
@@ -101,6 +105,7 @@ export function AppShell() {
   }, []);
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
+  const isWide = useIsWide();
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const themeState = useTheme();
@@ -110,6 +115,13 @@ export function AppShell() {
   useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
+  // The live engine panel (owner order 2026-12-09): a side panel where there is room, remembered per person, on by default. It exists only when the server's
+  // Engine view is on, and not on the Engine page itself, which draws the same panel beside its own readings.
+  const [livePanel, setLivePanel] = usePref('livePanel', true);
+  const engineOn = useFeature('engineView').on;
+  const roomForPanel = isWide && !isMobile && !isTablet && engineOn;
+  const panelShown = roomForPanel && livePanel && surface !== 'engine' && !activeApp;
+  const devices = useDevicesStream(panelShown);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -237,6 +249,7 @@ export function AppShell() {
               rail={layout.rail}
               onToggle={() => (isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
               onSettings={() => setSettingsOpen(true)}
+              livePanel={roomForPanel ? { open: livePanel, onToggle: () => setLivePanel(!livePanel) } : undefined}
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -254,6 +267,11 @@ export function AppShell() {
             {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
             <Later fallback={null}><DownloadsTray /></Later>
           </main>
+          {panelShown && devices.available !== false && (
+            <aside data-live-panel aria-label={t('engine.anim.title')} className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto border-l border-border bg-surface p-4 print:hidden">
+              <EngineAnimation available={devices.available} reading={devices.reading} live={devices.live} />
+            </aside>
+          )}
           {isMobile && !keyboardOpen && (
             <nav aria-label={t('shell.nav.main')} className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
               {TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {

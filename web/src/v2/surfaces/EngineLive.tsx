@@ -18,6 +18,7 @@ import { fetchPlacement } from '../data/engine-placement';
 import { placementFor, type PlacementReading } from '../data/engine-placement-parse';
 import { ageUnit, ENGINE_IDS, heldByDevice, machinesById, readingAge, serverMachine, type DeviceMachine, type ModelActivity } from '../data/engine-devices-parse';
 import { EngineNow } from './EngineNow';
+import { EngineAnimation } from './EngineAnimation';
 import { DeviceSection, ServerCard } from './EngineDevices';
 import { ModelLayers } from './LayerStrip';
 import {
@@ -312,7 +313,11 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = NOW_INTERV
       <Summary stats={reading} failed={failedStats} series={series} budgetGib={budget.data?.budgetGib ?? null} intervals={intervals} />
       {failedStats && <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{stats.error}</p>}
       {stats.error !== '' && reading && <p className="text-xs text-fg-muted">{t('engine.live.stale')}</p>}
-      <EngineNow available={devices.data ? devices.data.available : null} loading={devices.error === ''} activity={activity} live={live} placementMissing={isAdmin && placement.data?.available === false} />
+      {/* The same live readings twice: as words and bars on the left, as the animation beside them (wide screens; below that it follows). */}
+      <div className="grid gap-4 lg:grid-cols-now-anim lg:items-start">
+        <EngineNow available={devices.data ? devices.data.available : null} loading={devices.error === ''} activity={activity} live={live} placementMissing={isAdmin && placement.data?.available === false} />
+        <EngineAnimation available={devices.data ? devices.data.available : null} reading={deviceReading} live={live} className="rounded-lg bg-surface p-3" />
+      </div>
       <section aria-labelledby="v2-live-machines" className="flex flex-col gap-3">
         <h2 id="v2-live-machines" className="text-sm font-medium text-fg">{t('engine.live.machines')}</h2>
         {deviceNote && <p data-devices-note className="text-xs text-fg-muted">{deviceNote}</p>}

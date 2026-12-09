@@ -2,8 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
-  SlidersHorizontal, Sparkles, SquarePen, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon,
-} from 'lucide-react';
+  SlidersHorizontal, Sparkles, SquarePen, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { Button } from '../components/ui/button';
@@ -37,6 +36,7 @@ import { surfaceVisible as placeVisible } from '../lib/unfinished-model';
 import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
+import '../i18n/engine';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { ShellContext } from './shell-context';
@@ -548,8 +548,8 @@ export function AccountRow({ collapsed, onSettings, gear = false }: { collapsed:
 }
 
 export function Rail({
-  surface, collapsed, rail, onToggle, onSettings,
-}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void }) {
+  surface, collapsed, rail, onToggle, onSettings, livePanel,
+}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; /** The live engine panel's switch (shown only where there is room for the panel). */ livePanel?: { open: boolean; onToggle: () => void } }) {
   const t = useT();
   return (
     <nav
@@ -566,6 +566,11 @@ export function Rail({
             <span className="flex-1 text-base font-medium tracking-tight">Noevia</span>
             <Button variant="ghost" size="icon-sm" aria-label={t('rail.searchChats')} data-rail-search title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search strokeWidth={1.75} /></Button>
           </>
+        )}
+        {livePanel && !collapsed && (
+          <Button variant="ghost" size="icon-sm" data-live-panel-toggle aria-pressed={livePanel.open} aria-label={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} title={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} onClick={livePanel.onToggle}>
+            <Activity strokeWidth={1.75} className={livePanel.open ? 'text-fg' : 'text-fg-muted'} />
+          </Button>
         )}
         <Button variant="ghost" size="icon-sm" aria-label={collapsed ? t('rail.expand') : t('rail.collapse')} onClick={onToggle}>
           {collapsed ? <PanelLeftOpen strokeWidth={1.75} /> : <PanelLeftClose strokeWidth={1.75} />}

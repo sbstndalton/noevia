@@ -9,10 +9,25 @@ async function startServer() {
   return createServer({ configFile: false, root: ROOT, server: { middlewareMode: true }, appType: 'custom', plugins: [(await import('@vitejs/plugin-react')).default()] });
 }
 
+// Hard guards so a runaway test can never take the host down: a memory cap for the whole test process (checked every second, unref'd so it never keeps the process alive)
+// and a deadline for each withDom body (shorter than the runner's 120 s --test-timeout, so the DOM is unmounted and timers cleared before the runner gives up).
+const RSS_CAP_MB = Number(process.env.NOEVIA_TEST_RSS_MB) || 3072;
+const BODY_DEADLINE_MS = Number(process.env.NOEVIA_TEST_BODY_MS) || 100000;
+let guard = null;
+function startMemoryGuard() {
+  if (guard) return;
+  guard = setInterval(() => {
+    const mb = Math.round(process.memoryUsage().rss / 1048576);
+    if (mb > RSS_CAP_MB) { process.stderr.write(`test memory guard: ${mb} MB resident is over the ${RSS_CAP_MB} MB cap; stopping this test process\n`); process.exit(1); }
+  }, 1000);
+  guard.unref();
+}
+
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 /** `handler(rel, method, body, requests)` returns a Response, a plain object (sent as JSON) or undefined (404). */
 async function withDom(server, { role = 'admin', hash = '#/chat', search = '', handler = () => undefined, language = 'en-GB' } = {}, fn) {
+  startMemoryGuard();
   const { JSDOM } = require('jsdom');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: `http://localhost/ui-v2.html${search}${hash}`, pretendToBeVisual: true });
   const w = dom.window;
@@ -79,12 +94,16 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
     el.dispatchEvent(new w.Event('input', { bubbles: true }));
   });
-  try { return await fn({ React, ssr, mount, settle, waitFor, q, qa, byText, click, setValue, text: () => w.document.body.textContent, requests, w, act }); }
-  finally {
+  let deadline;
+  try {
+    const stop = new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error(`withDom body ran longer than ${BODY_DEADLINE_MS} ms`)), BODY_DEADLINE_MS); });
+    return await Promise.race([fn({ React, ssr, mount, settle, waitFor, q, qa, byText, click, setValue, text: () => w.document.body.textContent, requests, w, act }), stop]);
+  } finally {
+    clearTimeout(deadline);
     await act(async () => { root.unmount(); });
     for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(global, k, d); else delete global[k]; }
     dom.window.close();
   }
 }
 
-module.exports = { startServer, withDom, json };
+module.exports = { startServer, withDom, json, RSS_CAP_MB, BODY_DEADLINE_MS };
