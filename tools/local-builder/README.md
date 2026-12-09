@@ -34,3 +34,31 @@ node tools/local-builder/loop.cjs --config "$CONFIG_JSON" --task "$TASK_JSON" --
 | 3 | Three red edit rounds or the completion budget reached. See `HANDBACK.md`. |
 | 4 | Protected path or oversized fix. |
 | 5 | An operation remained unjoined after the kill window. State is separate from the worktree. |
+
+## pi RPC transport
+
+The command uses the bundled pi client unless the driver supplies its own. The driver provides `setModels(models, options)` to write the rendered pi provider template and `open(options)` to start pi 0.87 in the code sandbox with the supplied args. Open returns writable input, readable output, and async `close(options)` to stop and join the process. Give the sandbox the mounted gate socket and a credential-free environment. Provide `kill(options)` to terminate the sandbox and join its exit even if open has not finished. Wire `reserveCorrection`, `reserveCompletion` and `onChatResponse` from `open(options)` into the shim. The client reads the completion and retry counts from those response headers and reports the total when the prompt settles or fails.
+
+## Dedicated gate installer
+
+Pass the two effective pause flags and the same watchdog heartbeat that the existing gate reads. The reviewed source, router origin, separate socket, daily cap, and unprivileged builder account are supplied by the operator. An upstream credential, if needed, comes from an existing root-only file.
+
+```sh
+bash tools/local-builder/install-builder-gate.sh check \
+  --gate-src "$GATE_SRC" --gate-sha256 "$GATE_SHA256" \
+  --socket "$GATE_SOCKET" --upstream "$ROUTER_ORIGIN" --daily-cap "$DAILY_REQUESTS" \
+  --pause-file "$PAUSE_FILE" --window-pause-file "$WINDOW_PAUSE_FILE" \
+  --heartbeat-file "$HEARTBEAT_FILE" --builder-user "$BUILDER_USER"
+```
+
+Preview prints the generated unit and the group membership command for the owner. With approval, run the same command with `sudo bash` and mode apply. The socket sits directly inside `/run/local-builder-gate` with mode `0660`. It is owned by the dedicated service user and group. Add only the builder's user to that group using the printed command.
+
+Run `sudo bash tools/local-builder/install-builder-gate.sh rollback` to remove this installation. The receipt records creation intent, file hashes, owners, groups, modes, and identity details. Apply and rollback serialize on a persistent installer.lock. A matching group can be removed if it has only supplementary members, which are listed with their gpasswd commands. Rollback preserves replacements and exits nonzero if it finds any. The shared pause files and optional upstream credential remain in place.
+
+Run the synthetic suite with `node --test tools/local-builder/*.test.cjs`. Fake systemd simulates startup and socket creation without executing the unit. The fixture verifies all `ExecStart` and `ExecStartPre` path arguments against the preview.
+
+## Pause files and the heartbeat
+
+The installer takes one `--pause-file`, one `--window-pause-file` and one `--heartbeat-file`, and passes the first two to the gate as `GATE_PAUSE_FILES`. Point them at the same files the agent gate uses. The host's yield watcher copies every pause source into the window file: the release pause, the offline flag, the gate-pause flag, and the daily no-work window. So all of those pauses are honoured through that one file, and the owner's own pause through the other.
+
+The gate only reads the heartbeat file's modification time (`stat`) and never writes it, so the unit needs no `ReadWritePaths` for it. The watcher keeps it fresh; if the watcher stops, the gate refuses work, which is the intended fail-closed behaviour. The builder gate therefore depends on that watcher running.
