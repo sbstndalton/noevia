@@ -262,7 +262,7 @@ async function* withIdleLimit(iterable, ms, onIdle = null) {
 }
 
 function createChatHandler({
-  stepSupervision = null, chatMachines = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, brainContext = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async ({ onCard } = {}) => { onCard?.(true); return true; }, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
+  stepSupervision = null, chatMachines = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async ({ onCard } = {}) => { onCard?.(true); return true; }, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
   // #1550: per request, whether a box Automatic may add is usable by this account (its Nextcloud connection, for one).
   automaticToolsReady = () => () => true,
   // Track R16 (R8 D19): the log-only count of what keeps turns from the native executor, names and counts only.
@@ -787,19 +787,7 @@ function createChatHandler({
     }
     const frameBlock = steering.frameBlock(chatFrame);
     if (frameBlock) sysParts.push(frameBlock);
-    // #742 (features.brainContext): linked chats' brain summaries, as untrusted data, from the user's own
-    // workspace and lists only. Flag off, no confirmed frame or no links: nothing is added.
-    let brainBlock = '';
-    if (chatFrame && brainContext && brainContext.enabled() === true) {
-      try {
-        brainBlock = require('./chat-brain.cjs').linkedBrainBlock({ enabled: true, frame: chatFrame, chatId: body.chatId, chats: brainContext.chats(), read: brainContext.read, maxChars: brainContext.maxChars() }) || '';
-        if (brainBlock) sysParts.push(brainBlock);
-      } catch { brainBlock = ''; /* fail open: no brain context */ }
-    }
     let sys = sysParts.join('\n\n');
-    // #815: the system text without the brain block. Brains may summarise Diary-derived chats, so they
-    // stay on this box: the routing check never weighs them and an off-box provider never gets them.
-    const sysWithoutBrain = brainBlock ? sysParts.filter((part) => part !== brainBlock).join('\n\n') : sys;
     let wire = sys ? [{ role: 'system', content: sys }, ...msgs] : msgs;
 
     // A dedicated vision pass: the vision model describes the project's images,
@@ -1003,7 +991,7 @@ function createChatHandler({
         if (settings.mode === 'cloud' && !hasCloud && !hardLocal && !flags.forceLocal) {
           return json(res, 409, { error: 'Cloud routing has no cloud provider and model yet. Choose them in Settings → Models & routing.' });
         }
-        const sentText = [sysWithoutBrain, ...msgs.map((m) => (typeof m.content === 'string' ? m.content : ''))].join('\n');
+        const sentText = [sys, ...msgs.map((m) => (typeof m.content === 'string' ? m.content : ''))].join('\n');
         // #1441: the router reads what the model gets, including a free chat's attached files, which ride
         // with the user's turn rather than the system message.
         // #1644: the server's date block (about 700 characters, no user data) is left out of what the router reads; it
@@ -1014,7 +1002,7 @@ function createChatHandler({
         // G1: the chat-frame block carries the user's own chat tags (chat-frame-steering.cjs), so it is NOT app text:
         // it stays out of `app` and counts as user content (its few app-written words only make the check stricter).
         const routerSystem = rm.splitSystemByAuthor(sysParts, {
-          skip: [brainBlock, timePart, excerptPart],
+          skip: [timePart, excerptPart],
           app: [],
           split: accountPart ? new Map([[accountPart, { app: accountStyleText, user: accountSettings.text }]]) : undefined,
         });
@@ -1084,13 +1072,6 @@ function createChatHandler({
     // ChatGPT connection is private to the account that made it and needs the feature flag.
     const egress = require('./provider-egress.cjs');
     let externalProvider = egress.isExternalProvider(provider);
-    // #815: linked chats' brains never reach an external provider or a cloud route; fail closed by
-    // dropping the block before anything below reads `sys` or `wire`. Local requests are unchanged.
-    if (brainBlock && offBoxTurn({ externalProvider, routeTarget, provider, DEFAULT_PROVIDER_ID })) {
-      sys = sysWithoutBrain;
-      wire = sys ? [{ role: 'system', content: sys }, ...msgs] : msgs;
-      brainBlock = '';
-    }
     // #1587: a provider off this box gets the day without the server's time-zone name (where the server is).
     if (offBoxTurn({ externalProvider, routeTarget, provider, DEFAULT_PROVIDER_ID })) {
       const zoneless = require('./current-time-part.cjs').systemPart(undefined, undefined, { zoneName: false });

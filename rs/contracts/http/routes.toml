@@ -66,6 +66,22 @@ owner = "rust"
 path = "/api/admin/quota-hub"
 owner = "rust"
 
+# The Brain (Logseq graph) status line and activity feed (bins/noevia-server brain_routes.rs): signed-in
+# accounts read their own graph's state; 405 for anything but GET. Node never had them.
+[[route]]
+path = "/api/brain/status"
+owner = "rust"
+
+[[route]]
+path = "/api/brain/activity"
+owner = "rust"
+
+# One page by name, any suffix (a namespace's "/" stays a separator, each segment percent-encoded): GET only,
+# the handler answers 405 for the rest.
+[[route]]
+path = "/api/brain/pages{*?}"
+owner = "rust"
+
 # Engine Live: the engine machine's device readings and model activity (bins/noevia-server
 # engine_devices_routes.rs): signed-in accounts, 404 while the engineView switch is off. Node never
 # had it.
