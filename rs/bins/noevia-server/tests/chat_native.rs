@@ -3895,7 +3895,10 @@ async fn graph_page_with(root: &Path, needle: &str, secs: u64) -> Option<PathBuf
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run by the_chat_graph_switch_drives_a_whole_turn, once per switch state"]
 async fn chat_graph_whole_turn_inner() {
-    let on = std::env::var("NOEVIA_FEATURE_BRAIN_CONTEXT").ok().as_deref() == Some("true");
+    let on = std::env::var("NOEVIA_FEATURE_BRAIN_CONTEXT")
+        .ok()
+        .as_deref()
+        == Some("true");
     engine_admission::authority::global()
         .node_session("qa-chat-graph-boot", 1)
         .unwrap();
@@ -3961,10 +3964,17 @@ async fn chat_graph_whole_turn_inner() {
         .find(|(r, _)| r == "system")
         .map(|(_, c)| c.clone())
         .unwrap_or_default();
-    assert_eq!(system.matches("BEGIN (untrusted data)").count(), 1, "{system}");
+    assert_eq!(
+        system.matches("BEGIN (untrusted data)").count(),
+        1,
+        "{system}"
+    );
     assert!(system.contains(GRAPH_CANARY), "{system}");
     assert!(system.contains("| "), "{system}");
-    assert!(system.contains("QA-USER-NOTE prefer heirloom varieties"), "{system}");
+    assert!(
+        system.contains("QA-USER-NOTE prefer heirloom varieties"),
+        "{system}"
+    );
     assert!(!system.contains("<|im_start|>"), "{system}");
     let begin = system.find("BEGIN (untrusted data)").unwrap();
     let end = system.rfind(" END =====").unwrap();

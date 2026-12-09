@@ -590,7 +590,14 @@ pub fn write_chat(
         None => None,
     };
     if let Some(p) = &listed.project {
-        crate::brain_routes::record(&user_dir, "write", "project", &p.name, Some(&page_name), now_ms);
+        crate::brain_routes::record(
+            &user_dir,
+            "write",
+            "project",
+            &p.name,
+            Some(&page_name),
+            now_ms,
+        );
     }
     Ok(Done {
         page: chat_out.page,

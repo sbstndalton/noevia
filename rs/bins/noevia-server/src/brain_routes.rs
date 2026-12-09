@@ -14,6 +14,7 @@ use crate::{chat_graph, identity, reply, App};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
+    response::IntoResponse,
 };
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
@@ -204,7 +205,11 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     })
     .await;
     let Ok((exists, s)) = found else {
-        return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "status unavailable", true);
+        return reply::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "status unavailable",
+            true,
+        );
     };
     let body = json!({
         "enabled": enabled,
@@ -257,6 +262,9 @@ mod tests {
         assert_eq!(more[0].from.as_deref(), Some("P1"));
         let long = "x".repeat(MAX_NAME + 50);
         record(b, "read", "link", &long, None, 9);
-        assert!(events_since(b, 0).0.iter().any(|e| e.page.len() == MAX_NAME));
+        assert!(events_since(b, 0)
+            .0
+            .iter()
+            .any(|e| e.page.len() == MAX_NAME));
     }
 }
