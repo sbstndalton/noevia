@@ -80,7 +80,7 @@ function replay(answer) {
     (usage ? frame({ choices: [], usage }) : '') + 'data: [DONE]\n\n';
 }
 
-function createShim({ upstream, cap = 2048, log = console.log } = {}) {
+function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection, reserveCompletion, onChatResponse } = {}) {
   if (!Number.isInteger(cap) || cap < 1 || cap > 2048) throw new Error('cap must be between 1 and 2048');
   const url = upstream?.startsWith('/') ? null : new URL(upstream);
   if (url && (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash)) {
@@ -96,6 +96,7 @@ function createShim({ upstream, cap = 2048, log = console.log } = {}) {
     const reply = (status, headers, body) => {
       if (req.method === 'POST' && req.url === CHAT) {
         const receipt = { 'x-local-builder-retries': String(retries), 'x-local-builder-completions': '1' };
+        onChatResponse?.(receipt);
         headers = { ...headers, ...receipt };
       }
       send(res, status, headers, body);
@@ -120,6 +121,7 @@ function createShim({ upstream, cap = 2048, log = console.log } = {}) {
         return fail(error instanceof RangeError ? 413 : 400, 'invalid request body');
       }
       if (!Array.isArray(input?.messages)) return fail(400, 'messages must be an array');
+      if (reserveCompletion && !await reserveCompletion()) return fail(429, 'completion budget exhausted');
       const body = Object.fromEntries(GATE_FIELDS.filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]));
       body.stream = false;
       for (const key of ['max_tokens', 'max_completion_tokens']) {
@@ -156,6 +158,7 @@ function createShim({ upstream, cap = 2048, log = console.log } = {}) {
           }, streaming ? replay(answer) : JSON.stringify(answer));
         }
         if (retries === 2) return fail(422, 'invalid tool arguments after correction');
+        if (!reserveCorrection) return fail(429, 'correction budget exhausted');
         try {
           const activity = await upstreamRequest(target, 'GET', '/activity', undefined, controller.signal);
           if (activity.status !== 200 || JSON.parse(activity.body)?.others_active !== false) {
@@ -164,6 +167,7 @@ function createShim({ upstream, cap = 2048, log = console.log } = {}) {
         } catch {
           return fail(503, 'upstream activity prevents correction');
         }
+        if (!await reserveCorrection()) return fail(429, 'correction budget exhausted');
         retries++;
         body.messages = [...input.messages, { role: 'user',
           content: 'Tool arguments had a JSON parse error: "' + error + '". Return one valid JSON object per tool call.' }];
@@ -193,4 +197,4 @@ if (require.main === module) {
     cap: Number(values.cap ?? process.env.BUILDER_TOKEN_CAP ?? 2048) }).listen(port, LOOPBACK);
 }
 
-module.exports = { createShim };
+module.exports = { createShim, upstreamRequest };
