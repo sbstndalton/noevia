@@ -22,8 +22,11 @@ Only generic stand-ins pass as a user name (`<user>`, `$USER`, `user`, `username
 `runner`, `root`, `example`, `ubuntu`, `www-data`, `shared`). Documentation ranges and loopback
 pass. Every file type is scanned, including lock files, source maps and binary content; very long
 lines are scanned in chunks; a file that cannot be inspected is an error, never a pass.
-Single-number address forms (a whole address written as one decimal, hex or octal integer) are out
-of scope.
+Out of scope: single-number address forms (a whole address as one decimal, hex or octal integer) and
+short dotted forms such as three-part addresses (version strings look the same). The marker check is
+a single-line lexer: a waiver-shaped comment inside a multi-line string or template literal is not
+recognised as a string, so keep waivers reviewable in the diff. `--tree` reads the HEAD commit's
+blobs, not the work tree.
 
 New file names are checked (added, copied or renamed files, empty ones included), not every edit
 to an old path. Known false positives are release strings such as `v1.2.3.4` with a private first
@@ -47,8 +50,8 @@ same lines again. Commit messages are checked at pre-push and in CI (not at pre-
 ## The private denylist
 
 The specific machine names of the owner's own network live in a file **outside every repo**:
-`~/.config/noevia/private-hosts.txt` (one name per line, `#` comments, matched case-insensitively
-as whole words). Nothing in this repo contains those names, not even tests.
+`~/.config/noevia/private-hosts.txt` (one name per line of plain printable ASCII, at least 3 characters, `#` comments, matched
+case-insensitively as whole words). Nothing in this repo contains those names, not even tests.
 Lookup order: `--denylist-file`, `$HOST_DENYLIST_FILE`, the default path above, then the
 `HOST_DENYLIST` environment variable (newline separated). An explicitly configured file that is
 missing, or any file or variable with no usable entries, is an error. A local run with no

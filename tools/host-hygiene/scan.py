@@ -87,7 +87,10 @@ def outside_string(text, pos):
             elif ch == quote:
                 quote = None
         elif ch in "\"'`":
-            quote = ch
+            if ch == "'" and i > 0 and text[i - 1].isalnum():
+                pass  # an apostrophe inside a word, not a string
+            else:
+                quote = ch
         i += 1
     return quote is None
 
@@ -191,9 +194,9 @@ def load_denylist(explicit, require):
         p = os.path.expanduser(path)
         if os.path.isfile(p):
             try:
-                with open(p, encoding="utf-8", errors="replace") as fh:
+                with open(p, encoding="utf-8") as fh:
                     lines = fh.read().splitlines()
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 die("cannot read the private denylist file")
             names = [s.strip() for s in lines if s.strip() and not s.strip().startswith("#")]
             if not names:
@@ -212,8 +215,8 @@ def load_denylist(explicit, require):
         sys.stderr.write("host-hygiene: WARNING no private denylist found; generic rules only\n")
         return None
     for n in names:
-        if len(n) < 3 or re.search(r"\s", n):
-            die("the private denylist has an entry that is too short or contains whitespace")
+        if len(n) < 3 or not re.fullmatch(r"[\x21-\x7e]+", n):
+            die("the private denylist has an entry that is too short or not plain printable ASCII")
     names.sort(key=len, reverse=True)
     return re.compile(
         r"(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_])" % "|".join(re.escape(n) for n in names),
@@ -304,8 +307,11 @@ class Git:
             proc.wait()
         finally:
             timer.cancel()
-            if proc.poll() is None:
-                _kill_group(proc)
+            _kill_group(proc)  # also when the leader already exited but a child holds the pipe
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
         if state["timed_out"]:
             die("git timed out")
         if proc.returncode != 0:
@@ -338,7 +344,7 @@ class Scanner:
         for m in HOST.finditer(line):
             tok = m.group(1)
             if not tok.lower().endswith((".ts.net", ".home.arpa")):
-                if line[m.end():m.end() + 1] in ("(", "["):
+                if line[m.end():m.end() + 1] == "(":
                     continue
             out.append(("local-hostname", tok))
         for m in HOMEP.finditer(line):
@@ -355,7 +361,7 @@ class Scanner:
         """Mask every match inside free text (paths, ref names) for safe printing."""
         found = sorted(self.hits(text), key=lambda h: -len(h[1]))
         for rule, tok in found:
-            text = text.replace(tok, mask(rule, tok))
+            text = re.sub(re.escape(tok), lambda _m, r=rule, t=tok: mask(r, t), text, flags=re.I)
         return text
 
     def scan_line(self, path, text, prev_marker, check=True):
@@ -444,7 +450,7 @@ def strip_prefix(p):
 def iter_diff(stream):
     """Yield events from a unified/combined diff stream (git diff or git log -p).
 
-    ("commit", sha)                   commit header from --format=commit:%h
+    ("commit", sha)                   commit header from --format=commit:%H
     ("line", path, lineno, text, is_added)   result-side line (context or added)
     A combined (merge) diff counts a line as added only if it is new relative to ALL parents.
     """
@@ -498,11 +504,13 @@ class Report:
     def add(self, where, rule, tok, commit=None):
         self.counts[rule] = self.counts.get(rule, 0) + 1
         shown = mask(rule, tok)
-        if self.reveal and rule != "denylist":
+        if self.scanner.deny is not None and self.scanner.deny.search(tok):
+            shown = "***"
+        elif self.reveal and rule != "denylist":
             deny = self.scanner.deny
             if deny is None or not deny.search(tok):
                 shown = tok
-        self.items.append((printable(self.scanner.redact(where)), rule, shown, commit))
+        self.items.append((printable(self.scanner.redact(where)), rule, shown, commit[:8] if commit else commit))
 
     def total(self):
         return sum(self.counts.values())
@@ -541,26 +549,42 @@ def consume(scanner, events, report, skip_globs=(), first_seen=None, policy_for=
                 report.add("%s:%d" % (path, lineno), rule, tok, commit)
 
 
-def scan_new_paths(git, scanner, report, args, first_seen=None, staged=False):
-    """New, copied or renamed path names, from NUL-delimited metadata (empty files included)."""
+def _names(git, *args):
+    out = git.run("diff-tree", "-z", "-r", "--name-only", "--no-commit-id", "--diff-filter=ACR", *args).stdout
+    return {t for t in out.decode("utf-8", errors="replace").split("\0") if t}
+
+
+def commit_new_paths(git, sha):
+    """Paths a commit introduces (added, copied, renamed); for a merge: new relative to EVERY parent."""
+    parents = git.text("rev-list", "--parents", "-n", "1", sha).split()[1:]
+    if not parents:
+        return _names(git, "--root", sha)
+    sets = [_names(git, par, sha) for par in parents]
+    return set.intersection(*sets)
+
+
+def scan_new_paths(git, scanner, report, args, first_seen=None, staged=False, per_commit=True):
+    """Names of new files, from NUL-delimited metadata (empty files included)."""
+    tokens = []
     if staged:
         out = git.run("diff", "--cached", "--name-only", "-z", "--diff-filter=ACR").stdout
         tokens = [(None, t) for t in out.decode("utf-8", errors="replace").split("\0") if t]
-    else:
+    elif per_commit:
+        for sha in git.text("rev-list", "--reverse", *args).split():
+            for path in sorted(commit_new_paths(git, sha)):
+                tokens.append((sha, path))
+    else:  # history report: one pass over all refs (a path that starts with a control byte may be mis-split)
         out = git.run("log", "--no-merges", "-z", "--name-only", "--diff-filter=ACR",
-                      "--format=%x01%h", *args).stdout.decode("utf-8", errors="replace")
-        tokens = []
+                      "--format=%x01%H", *args).stdout.decode("utf-8", errors="replace")
         commit = None
         for t in out.split("\0"):
             t = t.strip("\n")
             if not t:
                 continue
             if t.startswith("\x01"):
-                commit = t[1:]
-                rest = t[1:].split("\n", 1)
-                commit = rest[0]
-                if len(rest) > 1 and rest[1]:
-                    tokens.append((commit, rest[1]))
+                commit, _, rest = t[1:].partition("\n")
+                if rest:
+                    tokens.append((commit, rest))
                 continue
             tokens.append((commit, t))
     for commit, path in tokens:
@@ -574,7 +598,7 @@ def scan_new_paths(git, scanner, report, args, first_seen=None, staged=False):
 
 
 def scan_messages(git, scanner, report, log_args):
-    out = git.run("log", "-z", "--format=%h%n%B", *log_args).stdout.decode("utf-8", errors="replace")
+    out = git.run("log", "-z", "--format=%H%n%B", *log_args).stdout.decode("utf-8", errors="replace")
     for entry in out.split("\0"):
         entry = entry.strip("\n")
         if not entry:
@@ -616,11 +640,66 @@ def range_scan(git, deny, rng, reveal):
         return cache[sha]
 
     consume(scanner, iter_diff(git.stream(
-        ["log", "-p", "--cc", "--format=commit:%h", *DIFF_FLAGS, *rng])), report, policy_for=policy_for)
+        ["log", "-p", "--cc", "--format=commit:%H", *DIFF_FLAGS, *rng])), report, policy_for=policy_for)
     scanner.allow = []
     scan_new_paths(git, scanner, report, rng)
     scan_messages(git, scanner, report, rng)
     return report, scanner
+
+
+def iter_head_blobs(git, timeout=GIT_TIMEOUT):
+    """Yield (path, bytes) for every file and symlink of the HEAD tree, via one cat-file --batch."""
+    listing = git.run("ls-tree", "-r", "-z", "HEAD").stdout.decode("utf-8", errors="replace")
+    entries = []
+    for rec in listing.split("\0"):
+        if not rec:
+            continue
+        meta, _, path = rec.partition("\t")
+        mode, kind, sha = meta.split()[:3]
+        if kind == "blob" and mode != "160000":
+            entries.append((path, sha))
+    proc = subprocess.Popen(git._cmd(["cat-file", "--batch"]), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    state = {"timed_out": False}
+
+    def _kill():
+        state["timed_out"] = True
+        _kill_group(proc)
+
+    timer = threading.Timer(timeout, _kill)
+    timer.start()
+
+    def _feed():
+        try:
+            for _path, sha in entries:
+                proc.stdin.write((sha + "\n").encode())
+            proc.stdin.close()
+        except OSError:
+            pass
+
+    threading.Thread(target=_feed, daemon=True).start()
+    try:
+        for path, sha in entries:
+            header = proc.stdout.readline().split()
+            if len(header) != 3 or header[1] != b"blob":
+                die("cannot read a tracked file")
+            size = int(header[2])
+            if size > MAX_TREE_FILE:
+                die("a tracked file is too large to inspect")
+            data = proc.stdout.read(size)
+            proc.stdout.read(1)
+            if len(data) != size:
+                die("cannot read a tracked file")
+            yield path, data
+    finally:
+        timer.cancel()
+        _kill_group(proc)
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+    if state["timed_out"]:
+        die("git timed out")
 
 
 def valid_sha(s):
@@ -717,30 +796,11 @@ def main(argv=None):
             return 0
         report = merge_reports(reports)
     elif a.tree:
-        scanner = Scanner(deny, load_policy(git, "WORKTREE"))
+        scanner = Scanner(deny, load_policy(git, "HEAD"))
         report = Report(a.reveal, scanner)
-        listing = git.run("ls-files", "-z").stdout.decode("utf-8", errors="replace")
-        for rel in listing.split("\0"):
-            if not rel:
-                continue
+        for rel, data in iter_head_blobs(git):
             for rule, tok in scanner.hits(rel):
                 report.add("%s:path" % rel, rule, tok)
-            full = os.path.join(root, rel)
-            try:
-                if os.path.islink(full):
-                    data = os.readlink(full).encode("utf-8", errors="replace")
-                elif os.path.isfile(full):
-                    if os.path.getsize(full) > MAX_TREE_FILE:
-                        die("a tracked file is too large to inspect")
-                    with open(full, "rb") as fh:
-                        data = fh.read()
-                elif os.path.lexists(full):
-                    continue  # a directory (submodule)
-                else:
-                    # tracked but missing from the work tree: inspect the index blob instead
-                    data = git.run("show", ":" + rel).stdout
-            except OSError:
-                die("cannot read a tracked file")
             pm = None
             for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
                 found, pm = scanner.scan_line(rel, line, pm)
@@ -752,9 +812,9 @@ def main(argv=None):
         first_seen = {}
         consume(scanner, iter_diff(git.stream(
             ["log", "-p", "--unified=1", "--no-color", "--no-ext-diff", "--no-textconv",
-             "--format=commit:%h", "--branches", "--remotes", "--tags"], timeout=a.timeout)),
+             "--format=commit:%H", "--branches", "--remotes", "--tags"], timeout=a.timeout)),
             report, HISTORY_SKIP_GLOBS, first_seen)
-        scan_new_paths(git, scanner, report, ["--branches", "--remotes", "--tags"], first_seen)
+        scan_new_paths(git, scanner, report, ["--branches", "--remotes", "--tags"], first_seen, per_commit=False)
         for (rule, path, lineno, tok), commit in sorted(first_seen.items(), key=lambda kv: (kv[0][1], kv[0][2])):
             report.add("%s:%s" % (path, lineno if lineno else "path"), rule, tok, commit)
 

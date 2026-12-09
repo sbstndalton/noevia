@@ -32,16 +32,24 @@ install_one() {
     case "$first" in
       '#!'*)
         # allow only POSIX-style shells; anything else (fish, python, ...) is wired in by hand
-        interp=$(printf '%s' "$first" | sed 's/^#![[:space:]]*//' | awk '{print $1}')
-        interp=${interp##*/}
+        words=$(printf '%s' "$first" | sed 's/^#![[:space:]]*//')
+        set -- $words
+        interp=${1##*/}
+        shift
         if [ "$interp" = env ]; then
-          interp=$(printf '%s' "$first" | sed 's/^#![[:space:]]*//' | awk '{print $2}')
-          interp=${interp##*/}
+          interp=${1##*/}
+          shift || true
         fi
         case "$interp" in
           sh|bash|dash|zsh|ksh) ;;
           *) echo "host-hygiene: existing $name hook is not a POSIX shell script; wire $hooks/host-hygiene/scan.py into it by hand" >&2; rm -f "$tmp"; exit 1 ;;
         esac
+        for flag in "$@"; do
+          case "$flag" in
+            -e|-u|-eu|-ue) ;;
+            *) echo "host-hygiene: existing $name hook uses shell options ($flag) that could skip the guard; wire $hooks/host-hygiene/scan.py into it by hand" >&2; rm -f "$tmp"; exit 1 ;;
+          esac
+        done
         shebang=$first
         ;;
       *) shebang='#!/bin/sh' ;;

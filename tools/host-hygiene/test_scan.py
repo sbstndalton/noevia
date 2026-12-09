@@ -476,6 +476,7 @@ class GitTests(unittest.TestCase):
     # ---- allowlist, denylist, output ---------------------------------------
     def test_allowlist_errors_exit_2_without_echoing_the_line(self):
         self.write("tools/host-hygiene/allowlist.txt", "fixtures/*.json private-ipv4\n")
+        self.commit("bad allowlist")
         rc, _, err = self.run_scan("--tree")
         self.assertEqual(rc, 2)
         self.assertNotIn("fixtures", err)
@@ -586,6 +587,71 @@ class GitTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("fixtures/a.txt:1", out)
 
+    def test_tree_ignores_a_clean_work_tree_overlay(self):
+        self.write("fixtures/a.txt", "x " + ip(10, 0, 0, 1) + "\n")
+        self.commit("add")
+        self.write("fixtures/a.txt", "clean\n")
+        self.assertEqual(self.run_scan("--tree")[0], 1)
+
+    def test_merge_only_empty_path_and_control_byte_path(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.write("docs/" + dns("fixture", "lan"), "")
+        self.write("docs/\x01odd-name", "")
+        self.commit("side adds empty files")
+        rc, out, _ = self.run_scan("--diff", "main..side")
+        self.assertEqual(rc, 1)
+        self.assertIn("local-hostname", out)
+
+    def test_tag_named_like_a_short_sha_cannot_select_a_policy(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("fixtures/demo.json", '{"a": "%s"}\n' % ip(10, 0, 0, 1))
+        first = self.commit("add")
+        self.git("tag", first[:7], "HEAD", check=False)
+        self.write("tools/host-hygiene/allowlist.txt", "fixtures/*.json private-ipv4 recorded sample\n")
+        self.commit("waiver later")
+        self.git("tag", "-f", first[:7], "HEAD", check=False)
+        rc, _, _ = self.run_scan("--diff", "main..topic")
+        self.assertEqual(rc, 1)
+
+    def test_denylist_match_masks_other_rules_case_insensitively(self):
+        d = os.path.join(self.tmp.name, "d.txt")
+        with open(d, "w") as fh:
+            fh.write("Fd42\n")
+        self.write("a.txt", "x " + ":".join(["fd42", "", "1234"]) + "\n")
+        self.git("add", "-A")
+        r = subprocess.run([sys.executable, SCAN, "-C", self.repo, "--denylist-file", d, "--staged"],
+                           env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("fd42", r.stdout.lower())
+
+    def test_denylist_strict_decoding_and_grammar(self):
+        d = os.path.join(self.tmp.name, "bad.bin")
+        with open(d, "wb") as fh:
+            fh.write(b"fixture-\xff\n")
+        self.assertEqual(self.run_scan("--tree", "--denylist-file", d, deny=False)[0], 2)
+        with open(d, "wb") as fh:
+            fh.write("caf\u00e9-host\n".encode())
+        self.assertEqual(self.run_scan("--tree", "--denylist-file", d, deny=False)[0], 2)
+
+    def test_hostname_before_brackets_and_apostrophe_before_html_marker(self):
+        self.assertEqual(rules("Connect to " + dns("fixture", "lan") + "[1]"), ["local-hostname"])
+        a = ip(10, 0, 0, 1)
+        self.assertEqual(rules("Don't " + a + " <!-- @@ allow private-ipv4 -- doc example -->"), [])
+
+    def test_stream_close_kills_children_holding_the_pipe(self):
+        import time
+        fake = os.path.join(self.tmp.name, "fakegit2")
+        with open(fake, "w") as fh:
+            fh.write("#!/bin/sh\nsleep 6 &\necho first\n")
+        os.chmod(fake, 0o755)
+        g = scan.Git(self.repo)
+        g._cmd = lambda args: [fake]
+        t0 = time.time()
+        it = g.stream(["x"])
+        next(it)
+        it.close()
+        self.assertLess(time.time() - t0, 3)
+
     def test_control_characters_in_paths_are_escaped(self):
         s = scanner()
         rep_ = scan.Report(False, s)
@@ -673,6 +739,22 @@ class GitTests(unittest.TestCase):
             fh.write("echo no-shebang-hook-ran\n")
         self.install()
         self.assertIn("no-shebang-hook-ran", self.read_hook("pre-commit"))
+
+    def test_hook_installer_rejects_shell_options_that_could_skip_the_guard(self):
+        hook = os.path.join(self.repo, ".git/hooks/pre-commit")
+        with open(hook, "w") as fh:
+            fh.write("#!/bin/sh -n\necho hi\n")
+        os.makedirs(os.path.join(self.repo, "tools/host-hygiene"), exist_ok=True)
+        for name in ("scan.py", "install-hook.sh"):
+            with open(os.path.join(HERE, name)) as src, \
+                    open(os.path.join(self.repo, "tools/host-hygiene", name), "w") as dst:
+                dst.write(src.read())
+        r = subprocess.run(["sh", os.path.join(self.repo, "tools/host-hygiene/install-hook.sh")],
+                           env=self.env, cwd=self.repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        with open(hook, "w") as fh:
+            fh.write("#!/bin/sh -e\necho hi\n")
+        self.install()
 
     def test_pre_push_hook_replays_stdin_to_the_rest_of_the_hook(self):
         hook = os.path.join(self.repo, ".git/hooks/pre-push")
