@@ -87,6 +87,7 @@
 //! The writer is off unless [`SWITCH_ENV`] is `1`; the server's `chat_graph` module (slice 3)
 //! wires it into the chat flow.
 
+pub mod audit;
 mod date;
 mod doc;
 pub mod fs;
@@ -94,6 +95,7 @@ pub mod fs;
 mod locate_tests;
 pub mod names;
 pub mod reader;
+pub mod scope;
 mod text;
 
 use std::collections::{HashMap, HashSet};
