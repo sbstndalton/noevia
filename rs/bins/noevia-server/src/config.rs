@@ -109,6 +109,9 @@ pub struct Config {
     pub cli_sign_in: bool,
     /// The CLI runner's socket and key file (`NOEVIA_CLI_RUNNER_SOCKET`, `NOEVIA_CLI_RUNNER_KEY_FILE`).
     pub cli_runner: Option<crate::cli_provider_routes::RunnerPaths>,
+    /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
+    /// behind `/app/n8n/` (workspace_proxy.rs). Unset, the subpath is not proxied. A bad value refuses startup.
+    pub workspace_n8n: Option<crate::workspace_proxy::Target>,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
@@ -832,6 +835,13 @@ impl Config {
             get(CLI_RUNNER_SOCKET),
             get(CLI_RUNNER_KEY_FILE),
         );
+        let workspace_n8n = match get(crate::workspace_proxy::N8N_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => None,
+            Some(v) => Some(crate::workspace_proxy::Target::parse(&v)?),
+        };
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -860,6 +870,7 @@ impl Config {
             ai_slots,
             cli_sign_in,
             cli_runner,
+            workspace_n8n,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,
