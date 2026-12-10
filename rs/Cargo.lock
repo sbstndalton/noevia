@@ -2635,6 +2635,7 @@ name = "noevia-server"
 version = "0.1.0"
 dependencies = [
  "autoengine-link",
+ "autorouter",
  "autotune-plan",
  "autotune-runner",
  "autotune-start",

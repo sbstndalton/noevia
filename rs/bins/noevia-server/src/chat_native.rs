@@ -831,6 +831,7 @@ async fn drive_prepared(
     // decider's pick runs the turn instead; otherwise it is only read beside core's.
     crate::model_decider::apply(&app, user_dir.clone(), &frame, &mut p).await;
     crate::model_decider::spawn(&app, user_dir.clone(), &frame);
+    crate::autorouter_shadow::spawn(&app, &frame);
     if let Some(body) = shadow {
         crate::chat_prepare_shadow::spawn(Arc::clone(&app), user_dir.clone(), body, frame);
     }

@@ -129,6 +129,7 @@ pub mod mcp_routes;
 pub mod mcp_tools;
 pub mod model_assignments;
 pub mod model_assignments_native;
+pub mod autorouter_shadow;
 pub mod model_decider;
 pub mod model_downloads_native;
 pub mod model_downloads_read;
