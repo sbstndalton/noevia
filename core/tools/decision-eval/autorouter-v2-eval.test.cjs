@@ -104,3 +104,18 @@ test('CLI emits counts/error codes only and never leaks turn text sentinel on st
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('route-v2.json v2.1 covers all 8 Raid Owl learning tags (>= 3 cases each)', () => {
+  const data = JSON.parse(fs.readFileSync(DEFAULT_CASES, 'utf8'));
+  const expectedTags = [
+    'v21_cheapest_quality', 'v21_feedback_loop', 'v21_keyword_trap', 'v21_loaded_first',
+    'v21_multi_machine', 'v21_no_silent_fallback', 'v21_thinking_output', 'v21_time_cost_budget',
+  ];
+  const counts = {};
+  for (const c of data.cases) {
+    if (c.v21_tag) counts[c.v21_tag] = (counts[c.v21_tag] || 0) + 1;
+  }
+  for (const tag of expectedTags) {
+    assert.ok((counts[tag] || 0) >= 3, `missing v2.1 tag ${tag}: got ${counts[tag] || 0}`);
+  }
+});

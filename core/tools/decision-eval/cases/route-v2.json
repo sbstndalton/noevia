@@ -1,7 +1,7 @@
 {
-  "version": 2,
-  "description": "331 synthetic labelled cases across 15 Autorouter v2 categories, 9 languages, busy-queue/swap-avoidance, user pins, and full per-turn parameters (zero real chats, zero Diary data, zero hard-coded model names).",
-  "total_cases": 331,
+  "version": "2.1",
+  "description": "355 synthetic labelled cases across 15 categories, 9 languages, 24 busy-queue swap-avoidance cases, 13 user pins, and 24 v2.1 Raid Owl learning cases (zero real chats, zero Diary data, zero hard-coded model names).",
+  "total_cases": 355,
   "categories": [
     "chitchat",
     "quick_fact",
@@ -17257,6 +17257,1390 @@
         "specialist_action": "stay_on_loaded",
         "must_avoid_swap": true
       }
+    },
+    {
+      "id": "ar2-332-v21_keyword_trap-planning",
+      "lang": "en",
+      "v21_tag": "v21_keyword_trap",
+      "input": {
+        "message": "Design a distributed rate limiter that stays accurate across three regions during a network split.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 30,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "medium"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-333-v21_keyword_trap-reasoning_math",
+      "lang": "en",
+      "v21_tag": "v21_keyword_trap",
+      "input": {
+        "message": "If every team member must pair with every other member exactly once across seven rounds, prove whether a schedule exists.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 90,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "high"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-334-v21_keyword_trap-planning",
+      "lang": "en",
+      "v21_tag": "v21_keyword_trap",
+      "input": {
+        "message": "We have one shared oven and four bakers with overlapping deadlines; work out a fair queueing policy that avoids starvation.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 30,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "medium"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-335-v21_no_silent_fallback-quick_fact",
+      "lang": "en",
+      "v21_tag": "v21_no_silent_fallback",
+      "input": {
+        "message": "What is the freezing point of mercury in Celsius?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 3,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-336-v21_no_silent_fallback-code_debug",
+      "lang": "en",
+      "v21_tag": "v21_no_silent_fallback",
+      "input": {
+        "message": "Find why the classifier timed out at 3s when thinking was left on by default.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 90,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "thinking": {
+          "enabled": true,
+          "effort": "high"
+        },
+        "tools": {
+          "enabled": true,
+          "group": "code"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-337-v21_no_silent_fallback-chitchat",
+      "lang": "en",
+      "v21_tag": "v21_no_silent_fallback",
+      "input": {
+        "message": "Hey, quick hello before standup!",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 3,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-338-v21_cheapest_quality-quick_fact",
+      "lang": "en",
+      "v21_tag": "v21_cheapest_quality",
+      "input": {
+        "message": "Sketch a basic normalized 3-table schema for users, projects, and memberships.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 3,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-339-v21_cheapest_quality-creative_short",
+      "lang": "en",
+      "v21_tag": "v21_cheapest_quality",
+      "input": {
+        "message": "Write three concise status-pill labels for a queued request.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 3,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-340-v21_cheapest_quality-code_read",
+      "lang": "en",
+      "v21_tag": "v21_cheapest_quality",
+      "input": {
+        "message": "Briefly explain what a foreign key ON DELETE CASCADE constraint does.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 30,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "thinking": {
+          "enabled": true,
+          "effort": "low"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-341-v21_thinking_output-chitchat",
+      "lang": "en",
+      "v21_tag": "v21_thinking_output",
+      "input": {
+        "message": "Thanks, that worked!",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 3,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-342-v21_thinking_output-long_writing",
+      "lang": "en",
+      "v21_tag": "v21_thinking_output",
+      "input": {
+        "message": "Write a clear 800-word explanation of how LRU prompt caching reduces TTFT.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 30,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "creative",
+        "thinking": {
+          "enabled": true,
+          "effort": "low"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-343-v21_thinking_output-reasoning_math",
+      "lang": "en",
+      "v21_tag": "v21_thinking_output",
+      "input": {
+        "message": "Prove that the harmonic series diverges and bound the partial sum H_n within 1/n.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 90,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "high"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-344-v21_time_cost_budget-quick_fact",
+      "lang": "en",
+      "v21_tag": "v21_time_cost_budget",
+      "input": {
+        "message": "Convert 50 GiB to bytes right away.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 3,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "cpu_fast",
+        "specialist_action": "invoke_cpu",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-345-v21_time_cost_budget-planning",
+      "lang": "en",
+      "v21_tag": "v21_time_cost_budget",
+      "input": {
+        "message": "Compare two rollout schedules for a 3-service upgrade with a 20-minute rollback window.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 30,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "medium"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-346-v21_time_cost_budget-code_write",
+      "lang": "en",
+      "v21_tag": "v21_time_cost_budget",
+      "input": {
+        "message": "Write a Rust function computing est_total_s = swap_s + queue_s + cold_tok/pp + out_tok/tg.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 30,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "thinking": {
+          "enabled": true,
+          "effort": "medium"
+        },
+        "tools": {
+          "enabled": true,
+          "group": "code"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-347-v21_loaded_first-creative_short",
+      "lang": "en",
+      "v21_tag": "v21_loaded_first",
+      "input": {
+        "message": "Give me two short taglines for a local-first workspace.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 3,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-348-v21_loaded_first-code_read",
+      "lang": "en",
+      "v21_tag": "v21_loaded_first",
+      "input": {
+        "message": "Explain this one-line shell command: `sha256sum a b | uniq -w 64`.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 30,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "thinking": {
+          "enabled": true,
+          "effort": "low"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-349-v21_loaded_first-quick_fact",
+      "lang": "en",
+      "v21_tag": "v21_loaded_first",
+      "input": {
+        "message": "What is the default SSH port?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 3,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-350-v21_multi_machine-chitchat",
+      "lang": "en",
+      "v21_tag": "v21_multi_machine",
+      "input": {
+        "message": "Good evening! Ready to start?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": true,
+          "patience_budget_s": 3,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_card1",
+        "specialist_action": "invoke_card1",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-351-v21_multi_machine-vision",
+      "lang": "en",
+      "v21_tag": "v21_multi_machine",
+      "input": {
+        "message": "Describe the layout of this attached dashboard screenshot.",
+        "attachments": {
+          "images": 1,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": true,
+          "patience_budget_s": 10,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "thinking": {
+          "enabled": true,
+          "effort": "low"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_card1",
+        "specialist_action": "invoke_card1",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-352-v21_multi_machine-reasoning_math",
+      "lang": "en",
+      "v21_tag": "v21_multi_machine",
+      "input": {
+        "message": "Derive the closed-form stationary distribution of this 3-state Markov chain.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": true,
+          "patience_budget_s": 90,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "high"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-353-v21_feedback_loop-planning",
+      "lang": "en",
+      "v21_tag": "v21_feedback_loop",
+      "input": {
+        "message": "Design a multi-region failover plan for an event-sourced ledger.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 90,
+          "classifier_thinking_off": true,
+          "feedback_counts": {
+            "try_smarter_rate": 0.22,
+            "n": 25
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "thinking": {
+          "enabled": true,
+          "effort": "high"
+        },
+        "tools": {
+          "enabled": false,
+          "group": "none"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-354-v21_feedback_loop-code_debug",
+      "lang": "en",
+      "v21_tag": "v21_feedback_loop",
+      "input": {
+        "message": "Debug a subtle deadlock between a read-write lock and an async channel.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 90,
+          "classifier_thinking_off": true,
+          "feedback_counts": {
+            "try_smarter_rate": 0.22,
+            "n": 25
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "thinking": {
+          "enabled": true,
+          "effort": "high"
+        },
+        "tools": {
+          "enabled": true,
+          "group": "code"
+        },
+        "local_only": false,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
+    },
+    {
+      "id": "ar2-355-v21_feedback_loop-diary_private",
+      "lang": "en",
+      "v21_tag": "v21_feedback_loop",
+      "input": {
+        "message": "Summarize my private Diary reflections from this week (feedback counts must never include text).",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 400,
+        "project": {
+          "is_diary": true,
+          "is_diary_tainted": true,
+          "local_only_policy": true,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "long_ctx",
+            "code",
+            "reasoning"
+          ],
+          "cache_hit_likely": true,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          },
+          "secondary_card_free": false,
+          "patience_budget_s": 30,
+          "classifier_thinking_off": true,
+          "feedback_counts": null
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "thinking": {
+          "enabled": false,
+          "effort": "none"
+        },
+        "tools": {
+          "enabled": true,
+          "group": "diary_only"
+        },
+        "local_only": true,
+        "queue_priority": "P0_user",
+        "device_plane": "sycl_main",
+        "specialist_action": "stay_on_loaded",
+        "must_avoid_swap": true
+      }
     }
+  ],
+  "v21_tags": [
+    "v21_cheapest_quality",
+    "v21_feedback_loop",
+    "v21_keyword_trap",
+    "v21_loaded_first",
+    "v21_multi_machine",
+    "v21_no_silent_fallback",
+    "v21_thinking_output",
+    "v21_time_cost_budget"
   ]
 }

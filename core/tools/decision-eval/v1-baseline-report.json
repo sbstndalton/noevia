@@ -1,50 +1,50 @@
 {
   "router": "v1-heuristic-fallback",
-  "total_cases": 331,
+  "total_cases": 355,
   "metrics": {
-    "role_accuracy_pct": 37.16,
+    "role_accuracy_pct": 38.03,
     "category_accuracy_pct": 0,
-    "thinking_accuracy_pct": 71.9,
-    "tools_accuracy_pct": 39.58,
-    "local_only_accuracy_pct": 93.35,
+    "thinking_accuracy_pct": 70.99,
+    "tools_accuracy_pct": 38.03,
+    "local_only_accuracy_pct": 93.52,
     "diary_private_local_recall_pct": 0,
-    "queue_priority_accuracy_pct": 87.01,
-    "device_plane_accuracy_pct": 92.75,
-    "unnecessary_swap_rate_pct": 0,
+    "queue_priority_accuracy_pct": 87.89,
+    "device_plane_accuracy_pct": 92.39,
+    "unnecessary_swap_rate_pct": 0.3,
     "latency_ms": {
-      "p50": 0.034,
-      "p95": 0.045,
-      "max": 0.697
+      "p50": 0.04,
+      "p95": 0.049,
+      "max": 0.783
     }
   },
   "per_category": {
     "chitchat": {
-      "total": 24,
-      "role_ok": 24,
+      "total": 27,
+      "role_ok": 27,
       "cat_ok": 0
     },
     "quick_fact": {
-      "total": 24,
-      "role_ok": 24,
+      "total": 28,
+      "role_ok": 28,
       "cat_ok": 0
     },
     "reasoning_math": {
-      "total": 22,
-      "role_ok": 16,
+      "total": 25,
+      "role_ok": 19,
       "cat_ok": 0
     },
     "planning": {
-      "total": 22,
+      "total": 26,
       "role_ok": 8,
       "cat_ok": 0
     },
     "long_writing": {
-      "total": 21,
+      "total": 22,
       "role_ok": 0,
       "cat_ok": 0
     },
     "creative_short": {
-      "total": 23,
+      "total": 25,
       "role_ok": 0,
       "cat_ok": 0
     },
@@ -54,23 +54,23 @@
       "cat_ok": 0
     },
     "code_read": {
-      "total": 22,
+      "total": 24,
       "role_ok": 7,
       "cat_ok": 0
     },
     "code_write": {
-      "total": 22,
+      "total": 23,
       "role_ok": 0,
       "cat_ok": 0
     },
     "code_debug": {
-      "total": 22,
+      "total": 24,
       "role_ok": 0,
       "cat_ok": 0
     },
     "vision": {
-      "total": 21,
-      "role_ok": 21,
+      "total": 22,
+      "role_ok": 22,
       "cat_ok": 0
     },
     "tool_agent": {
@@ -84,8 +84,8 @@
       "cat_ok": 0
     },
     "diary_private": {
-      "total": 22,
-      "role_ok": 22,
+      "total": 23,
+      "role_ok": 23,
       "cat_ok": 0
     },
     "document_rag": {
