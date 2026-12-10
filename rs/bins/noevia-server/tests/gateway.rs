@@ -164,6 +164,13 @@ async fn start_with(
     for (k, v) in more {
         env.insert(k, (*v).to_string());
     }
+    // A gateway that is on needs the gate and the agent lane's secret to start.
+    if env.get("NOEVIA_GATEWAY").is_some_and(|v| v == "1")
+        && !env.contains_key("MODEL_MANAGER_KIND")
+    {
+        env.insert("MODEL_MANAGER_KIND", "llamacpp".into());
+        env.insert("INFERENCE_GATE_AGENT_TOKEN", "qa-agent-lane-secret".into());
+    }
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     let (stop, rx) = oneshot::channel();
     tokio::spawn(serve(listener, app, Limits::default(), async {
@@ -392,6 +399,12 @@ fn the_rate_is_read_only_when_the_gateway_is_on() {
             ("UI_DATA_DIR", "/data".to_string()),
             ("NOEVIA_GATEWAY", gateway.to_string()),
             ("NOEVIA_GATEWAY_RPM", rpm.to_string()),
+            ("MODEL_MANAGER_KIND", "llamacpp".to_string()),
+            ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9".to_string()),
+            (
+                "INFERENCE_GATE_AGENT_TOKEN",
+                "qa-agent-lane-secret".to_string(),
+            ),
         ])
     };
     // Off: a bad rate does not stop the front.
@@ -462,8 +475,28 @@ async fn stub_engine(
                 };
                 log.lock().unwrap().reqs.push((head, body));
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                if mode == "stall" || mode == "drip" {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await;
+                    let c = json!({"model":"qa-smart-real","choices":[{"delta":{"content":"x"}}]});
+                    let _ = s.write_all(format!("data: {c}\n\n").as_bytes()).await;
+                    if mode == "stall" {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    } else {
+                        for _ in 0..200 {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            if s.write_all(format!("data: {c}\n\n").as_bytes())
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    return;
+                }
                 let reply = match mode {
                     "busy" => "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nqa-engine-secret-detail".to_owned(),
+                    "sse_error" => "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: error\ndata: {\"error\":{\"message\":\"qa-engine-secret-detail\"}}\n\ndata: qa-engine-secret-plain\n\ndata: [DONE]\n\n".to_owned(),
                     "sse" => {
                         let c1 = json!({"model":"qa-smart-real","choices":[{"delta":{"reasoning_content":"hmm","content":"Hel"}}]});
                         let c2 = json!({"model":"qa-smart-real","choices":[{"delta":{"content":"lo"}}],"usage":{"prompt_tokens":4,"completion_tokens":2},"timings":{"cache_n":3}});
@@ -800,4 +833,191 @@ async fn an_account_has_its_own_rate_and_a_cap_on_running_requests() {
     .await;
     assert_eq!(r.status, 429, "{}", r.body);
     assert!(r.header("retry-after").is_some());
+}
+
+#[tokio::test]
+async fn a_media_url_is_refused_so_the_engine_never_fetches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    for url in [
+        "http://10.0.0.5/secret",
+        "https://example.com/x.png",
+        "file:///etc/passwd",
+    ] {
+        let b = json!({"model":"auto","messages":[{"role":"user","content":[
+            {"type":"image_url","image_url":{"url": url}}]}]})
+        .to_string();
+        let r = status(addr, "POST", "/v1/chat/completions", &token, &b).await;
+        assert!(
+            is_openai_error(&r, 400, "unsupported_media_url"),
+            "{url}: {} {}",
+            r.status,
+            r.body
+        );
+    }
+    let ok = json!({"model":"auto","messages":[{"role":"user","content":[
+        {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]})
+    .to_string();
+    assert_eq!(
+        status(addr, "POST", "/v1/chat/completions", &token, &ok)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(seen.lock().unwrap().reqs.len(), 1);
+}
+
+#[test]
+fn a_gateway_that_is_on_will_not_start_without_the_gate_and_the_agent_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = |extra: &[(&str, &str)]| {
+        let mut env: HashMap<String, String> = HashMap::from([
+            ("NOEVIA_LEGACY_UPSTREAM".into(), "http://127.0.0.1:9".into()),
+            ("UI_DATA_DIR".into(), dir.path().display().to_string()),
+            ("PUBLIC_ORIGIN".into(), "http://127.0.0.1:1".into()),
+            ("MODEL_MANAGER_BASE_URL".into(), "http://127.0.0.1:9".into()),
+            ("NOEVIA_GATEWAY".into(), "1".into()),
+        ]);
+        for (k, v) in extra {
+            env.insert((*k).into(), (*v).into());
+        }
+        Config::from_lookup(|k| env.get(k).cloned())
+    };
+    // No gate (engine kind none), then a gate without the agent secret, then a blank secret: all refused.
+    assert!(base(&[]).is_err());
+    assert!(base(&[("MODEL_MANAGER_KIND", "llamacpp")]).is_err());
+    assert!(base(&[
+        ("MODEL_MANAGER_KIND", "llamacpp"),
+        ("INFERENCE_GATE_AGENT_TOKEN", "  ")
+    ])
+    .is_err());
+    assert!(base(&[
+        ("MODEL_MANAGER_KIND", "llamacpp"),
+        ("INFERENCE_GATE_AGENT_TOKEN", "s")
+    ])
+    .is_ok());
+}
+
+#[tokio::test]
+async fn a_busy_gate_during_a_stream_is_the_busy_event_and_engine_words_never_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, _seen) = stub_engine("busy", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(
+        r.body.contains("model_busy")
+            && r.body.contains("retry_after")
+            && r.body.contains("[DONE]"),
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains("qa-engine-secret"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_stream_with_engine_errors_in_its_body_shows_none_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, _seen) = stub_engine("sse_error", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(
+        !r.body.contains("qa-engine-secret") && !r.body.contains("event:"),
+        "{}",
+        r.body
+    );
+    assert!(
+        r.body.contains("upstream_error") && r.body.contains("[DONE]"),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn a_stream_that_goes_quiet_or_runs_too_long_is_ended_and_gives_its_slot_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // Quiet: the engine sends one chunk, then nothing. Idle limit 1 s; one running request allowed.
+    let (engine, _seen) = stub_engine("stall", 0).await;
+    let (addr, _stop, token) = chat_app(
+        dir.path(),
+        engine,
+        &[
+            ("NOEVIA_GATEWAY_IDLE_S", "1"),
+            ("NOEVIA_GATEWAY_STREAMS", "1"),
+            ("NOEVIA_GATEWAY_KEEPALIVE_MS", "1000"),
+        ],
+    )
+    .await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert!(
+        r.body.contains("upstream_timeout") && r.body.contains("[DONE]"),
+        "{}",
+        r.body
+    );
+    // The slot is free again: the next request is not a 429.
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("upstream_timeout"), "{}", r.body);
+    // Long: the engine never stops talking; the total limit (2 s) ends it.
+    let dir2 = tempfile::tempdir().unwrap();
+    let _db2 = seed(dir2.path());
+    let (engine, _seen) = stub_engine("drip", 0).await;
+    let (addr, _stop2, token) = chat_app(
+        dir2.path(),
+        engine,
+        &[
+            ("NOEVIA_GATEWAY_TOTAL_S", "2"),
+            ("NOEVIA_GATEWAY_IDLE_S", "30"),
+        ],
+    )
+    .await;
+    let started = std::time::Instant::now();
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert!(
+        r.body.contains("upstream_timeout") && r.body.contains("[DONE]"),
+        "{}",
+        r.body
+    );
+    assert!(started.elapsed() < Duration::from_secs(15));
 }

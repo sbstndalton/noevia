@@ -292,6 +292,15 @@ pub fn default_chat_limits() -> (u64, u64, u32, u32) {
     )
 }
 
+/// `NOEVIA_GATEWAY_TOTAL_S` (a whole stream, 1..=7200, default 1800) and `NOEVIA_GATEWAY_IDLE_S` (silence from the
+/// engine, 1..=3600, default 120).
+pub fn parse_deadlines(get: &impl Fn(&str) -> Option<String>) -> Result<(u64, u64), String> {
+    Ok((
+        bounded(get, "NOEVIA_GATEWAY_TOTAL_S", 1800, 1, 7200)?,
+        bounded(get, "NOEVIA_GATEWAY_IDLE_S", 120, 1, 3600)?,
+    ))
+}
+
 fn bounded<T: std::str::FromStr + PartialOrd + Copy>(
     get: &impl Fn(&str) -> Option<String>,
     name: &str,

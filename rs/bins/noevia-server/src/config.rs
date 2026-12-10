@@ -126,6 +126,10 @@ pub struct Config {
     pub gateway_streams: u32,
     /// `NOEVIA_GATEWAY_ACCOUNT_RPM`: chat requests a minute per account, across all its tokens.
     pub gateway_account_rpm: u32,
+    /// `NOEVIA_GATEWAY_TOTAL_S`: longest one gateway chat may run, streamed or not.
+    pub gateway_total_s: u64,
+    /// `NOEVIA_GATEWAY_IDLE_S`: longest silence from the engine inside a stream.
+    pub gateway_idle_s: u64,
     /// `NOEVIA_FEATURE_CLI_SIGN_IN` (the `cliSignIn` flag, default off): `/api/cli-providers/*`
     /// (cli_provider_routes.rs); off, every method there is 404 after the session gate.
     pub cli_sign_in: bool,
@@ -876,6 +880,16 @@ impl Config {
             } else {
                 crate::gateway::default_chat_limits()
             };
+        let (gateway_total_s, gateway_idle_s) = if gateway {
+            crate::gateway::parse_deadlines(&get)?
+        } else {
+            (1800, 120)
+        };
+        // The gateway sends only on the agent lane, with that lane's own secret, to the inference gate (the
+        // router address the front already uses): without both it would reach the engine in the default class.
+        if gateway && !maint.gate.as_ref().is_some_and(|g| g.has_agent_token()) {
+            return Err("NOEVIA_GATEWAY=1 needs the inference gate (MODEL_MANAGER_KIND=llamacpp) and INFERENCE_GATE_AGENT_TOKEN".into());
+        }
         let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
             .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
             .unwrap_or(false);
@@ -922,6 +936,8 @@ impl Config {
             gateway_keepalive_ms,
             gateway_streams,
             gateway_account_rpm,
+            gateway_total_s,
+            gateway_idle_s,
             cli_sign_in,
             cli_runner,
             workspace_n8n,

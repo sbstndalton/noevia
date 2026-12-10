@@ -83,6 +83,27 @@ pub fn resolve(roles: &JValue, id: &str) -> Option<String> {
         .flatten()
 }
 
+/// Whether every URL in the messages is an inline `data:` URI. The engine fetches `http(s)://` and `file://`
+/// media URLs itself, so a caller must never be able to name one (SSRF): any string under a key `url` or ending
+/// in `_url`, at any depth, that does not start with `data:` makes the request invalid.
+pub fn media_is_inline(v: &Value) -> bool {
+    match v {
+        Value::Object(map) => map.iter().all(|(k, val)| {
+            if k == "url" || k.ends_with("_url") {
+                match val {
+                    Value::String(s) => s.trim_start().to_ascii_lowercase().starts_with("data:"),
+                    Value::Object(_) | Value::Array(_) => media_is_inline(val),
+                    _ => true,
+                }
+            } else {
+                media_is_inline(val)
+            }
+        }),
+        Value::Array(items) => items.iter().all(media_is_inline),
+        _ => true,
+    }
+}
+
 /// Checks `raw` and builds what goes to the gate.
 pub fn plan(roles: &JValue, raw: &[u8]) -> Result<Plan, Box<Response<Body>>> {
     if raw.len() > MAX_BODY {
@@ -111,6 +132,14 @@ pub fn plan(roles: &JValue, raw: &[u8]) -> Result<Plan, Box<Response<Body>>> {
             "invalid_messages",
             "`messages` must be a non-empty array.",
         )));
+    }
+    if let Some(messages) = input.get("messages") {
+        if !media_is_inline(messages) {
+            return Err(Box::new(bad(
+                "unsupported_media_url",
+                "Media must be sent inline as data: URIs; URLs are never fetched.",
+            )));
+        }
     }
     if input.get("n").is_some_and(|n| n.as_u64() != Some(1)) {
         return Err(Box::new(bad("unsupported_value", "Only n=1 is supported.")));
@@ -149,6 +178,11 @@ pub fn scrub(v: &mut Value, requested: &str) {
     if obj.contains_key("model") {
         obj.insert("model".into(), Value::String(requested.to_owned()));
     }
+    if obj.contains_key("error") {
+        // Whatever the engine said is never passed on.
+        *v = json!({"error": {"message": "The model did not answer.", "type": "server_error", "code": "upstream_error"}});
+        return;
+    }
     obj.remove("timings");
     obj.remove("system_fingerprint");
     if let Some(choices) = obj.get_mut("choices").and_then(Value::as_array_mut) {
@@ -163,22 +197,20 @@ pub fn scrub(v: &mut Value, requested: &str) {
     }
 }
 
-/// One complete SSE line from the engine, as the caller gets it.
-pub fn scrub_line(line: &str, requested: &str) -> String {
-    let Some(data) = line.strip_prefix("data:") else {
-        return line.to_owned();
-    };
-    let data = data.trim_start();
+/// One complete SSE line from the engine, as the caller gets it; `None` drops it. Only comments, blank lines
+/// (event ends), `data: [DONE]` and `data:` lines that are JSON pass; `event:`, `id:`, `retry:` and `data:`
+/// text that is not JSON are the engine's own and are dropped.
+pub fn scrub_line(line: &str, requested: &str) -> Option<String> {
+    if line.is_empty() || line.starts_with(':') {
+        return Some(line.to_owned());
+    }
+    let data = line.strip_prefix("data:")?.trim_start();
     if data == "[DONE]" {
-        return "data: [DONE]".to_owned();
+        return Some("data: [DONE]".to_owned());
     }
-    match serde_json::from_str::<Value>(data) {
-        Ok(mut v) => {
-            scrub(&mut v, requested);
-            format!("data: {v}")
-        }
-        Err(_) => line.to_owned(),
-    }
+    let mut v = serde_json::from_str::<Value>(data).ok()?;
+    scrub(&mut v, requested);
+    Some(format!("data: {v}"))
 }
 
 /// `(prompt, completion)` token counts in an answer or a stream's last chunk.
@@ -216,10 +248,21 @@ pub fn busy(retry_after: u64) -> Response<Body> {
     res
 }
 
+/// 503 `gateway_not_configured`: the gate refused our lane secret, or none is set.
+pub fn not_configured() -> Response<Body> {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "server_error",
+        "gateway_not_configured",
+        "The endpoint is not available right now.",
+    )
+}
+
 /// What an engine refusal becomes for the caller: no engine text, no model name.
 fn refused(status: u16) -> Response<Body> {
     match status {
         429 | 503 => busy(30),
+        401 | 403 => not_configured(),
         400..=499 => bad("upstream_rejected", "The model rejected the request."),
         _ => error(
             StatusCode::BAD_GATEWAY,
@@ -290,6 +333,10 @@ pub async fn chat(app: &Arc<App>, account: &str, roles: &JValue, raw: &Bytes) ->
     let Some(gate) = app.config.maint.gate.clone() else {
         return unavailable();
     };
+    // Never go out without the agent lane's own secret: the gate would serve the request in its default class.
+    if !gate.has_agent_token() {
+        return not_configured();
+    }
     let Some(slot) = acquire(&app.gateway.live, account, app.config.gateway_streams) else {
         return too_many_streams();
     };
@@ -357,8 +404,32 @@ async fn read_all(mut response: reqwest::Response) -> Option<Vec<u8>> {
     }
 }
 
+/// Longest a send to a caller that does not read may block before the stream is dropped.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest one SSE line (and so one buffered partial line) may be.
+const MAX_LINE: usize = 1024 * 1024;
+
+/// Sends `b` to the caller; `false` when the caller is gone or does not read within `limit`.
+async fn emit(tx: &tokio::sync::mpsc::Sender<Bytes>, b: Bytes, limit: Duration) -> bool {
+    matches!(tokio::time::timeout(limit, tx.send(b)).await, Ok(Ok(())))
+}
+
+/// The error event and the end of a stream that failed; every path out of the task goes through here or returns
+/// because the caller left.
+async fn finish_with(
+    tx: &tokio::sync::mpsc::Sender<Bytes>,
+    code: &str,
+    message: &str,
+    retry_after: Option<u64>,
+) {
+    let _ = emit(tx, error_event(code, message, retry_after), SEND_TIMEOUT).await;
+    let _ = emit(tx, Bytes::from_static(b"data: [DONE]\n\n"), SEND_TIMEOUT).await;
+}
+
 /// A streaming answer: the 200 and a `: keep-alive` comment every keep-alive period go out at once, so the caller
 /// does not time out while the request waits for a swap or the queue; then the engine's chunks follow, scrubbed.
+/// Three clocks end it: `max_wait` (until the engine answers), `idle` (silence from the engine) and `total` (the
+/// whole stream). The account slot and the gate's place are released on every exit: the task owns them.
 fn stream(
     app: &Arc<App>,
     gate: Arc<crate::model_maint::gate::Gate>,
@@ -369,27 +440,29 @@ fn stream(
 ) -> Response<Body> {
     let keepalive = Duration::from_millis(app.config.gateway_keepalive_ms);
     let max_wait = Duration::from_secs(app.config.gateway_max_wait_s);
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Bytes>(32);
+    let idle = Duration::from_secs(app.config.gateway_idle_s);
+    let total = Duration::from_secs(app.config.gateway_total_s);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(32);
     tokio::spawn(async move {
         let _slot = slot;
+        let end = tokio::time::Instant::now() + total;
+        let wait_end = tokio::time::Instant::now() + max_wait.min(total);
         let call = gate.chat_completions(plan.body.clone(), &ticket);
         tokio::pin!(call);
-        let deadline = tokio::time::Instant::now() + max_wait;
         let mut tick = tokio::time::interval(keepalive);
         tick.tick().await;
         let response = loop {
             tokio::select! {
                 r = &mut call => break r,
                 _ = tick.tick() => {
-                    if tx.send(Bytes::from_static(b": keep-alive\n\n")).await.is_err() {
-                        // The caller left: dropping the call frees its place in the queue.
+                    // The caller left or does not read: dropping the call frees its place in the queue.
+                    if !emit(&tx, Bytes::from_static(b": keep-alive\n\n"), SEND_TIMEOUT).await {
                         return;
                     }
                 }
-                _ = tokio::time::sleep_until(deadline) => {
+                _ = tokio::time::sleep_until(wait_end) => {
                     log_counts(true, 503, (None, None), started);
-                    let _ = tx.send(error_event("model_busy", "The model is busy; try again shortly.")).await;
-                    let _ = tx.send(Bytes::from_static(b"data: [DONE]\n\n")).await;
+                    finish_with(&tx, "model_busy", "The model is busy; try again shortly.", Some(30)).await;
                     return;
                 }
             }
@@ -397,37 +470,62 @@ fn stream(
         let mut response = match response {
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
-                log_counts(true, r.status().as_u16(), (None, None), started);
-                let _ = tx
-                    .send(error_event("upstream_error", "The model did not answer."))
-                    .await;
-                let _ = tx.send(Bytes::from_static(b"data: [DONE]\n\n")).await;
+                let status = r.status().as_u16();
+                log_counts(true, status, (None, None), started);
+                match status {
+                    429 | 503 => {
+                        finish_with(
+                            &tx,
+                            "model_busy",
+                            "The model is busy; try again shortly.",
+                            Some(30),
+                        )
+                        .await;
+                    }
+                    401 | 403 => {
+                        finish_with(
+                            &tx,
+                            "gateway_not_configured",
+                            "The endpoint is not available right now.",
+                            None,
+                        )
+                        .await;
+                    }
+                    _ => {
+                        finish_with(&tx, "upstream_error", "The model did not answer.", None).await
+                    }
+                }
                 return;
             }
             Err(_) => {
                 log_counts(true, 502, (None, None), started);
-                let _ = tx
-                    .send(error_event("upstream_error", "The model did not answer."))
-                    .await;
-                let _ = tx.send(Bytes::from_static(b"data: [DONE]\n\n")).await;
+                finish_with(&tx, "upstream_error", "The model did not answer.", None).await;
                 return;
             }
         };
         let mut pending: Vec<u8> = Vec::new();
         let mut usage = (None, None);
+        let mut last = tokio::time::Instant::now();
         loop {
+            let stop = (last + idle).min(end);
             let chunk = tokio::select! {
                 c = response.chunk() => c,
                 // Quiet while the model thinks: keep the caller's connection alive.
                 _ = tick.tick() => {
-                    if tx.send(Bytes::from_static(b": keep-alive\n\n")).await.is_err() {
+                    if !emit(&tx, Bytes::from_static(b": keep-alive\n\n"), SEND_TIMEOUT).await {
                         return;
                     }
                     continue;
                 }
+                _ = tokio::time::sleep_until(stop) => {
+                    log_counts(true, 504, usage, started);
+                    finish_with(&tx, "upstream_timeout", "The model stopped answering.", None).await;
+                    return;
+                }
             };
             match chunk {
                 Ok(Some(c)) => {
+                    last = tokio::time::Instant::now();
                     pending.extend_from_slice(&c);
                     while let Some(at) = pending.iter().position(|b| *b == b'\n') {
                         let line: Vec<u8> = pending.drain(..=at).collect();
@@ -441,36 +539,33 @@ fn stream(
                                 }
                             }
                         }
-                        let out = format!("{}\n", scrub_line(text, &plan.requested));
-                        if tx.send(Bytes::from(out)).await.is_err() {
-                            return;
+                        if let Some(out) = scrub_line(text, &plan.requested) {
+                            if !emit(&tx, Bytes::from(format!("{out}\n")), SEND_TIMEOUT).await {
+                                return;
+                            }
                         }
+                    }
+                    if pending.len() > MAX_LINE {
+                        log_counts(true, 502, usage, started);
+                        finish_with(&tx, "upstream_error", "The model did not answer.", None).await;
+                        return;
                     }
                 }
                 Ok(None) => break,
                 Err(_) => {
                     log_counts(true, 502, usage, started);
-                    let _ = tx
-                        .send(error_event(
-                            "upstream_error",
-                            "The model stopped answering.",
-                        ))
-                        .await;
-                    let _ = tx.send(Bytes::from_static(b"data: [DONE]\n\n")).await;
+                    finish_with(&tx, "upstream_error", "The model stopped answering.", None).await;
                     return;
                 }
             }
         }
         log_counts(true, 200, usage, started);
     });
-    let body = Body::from_stream(futures_util::stream::unfold(
-        rx_take(&mut rx),
-        |mut rx| async move {
-            rx.recv()
-                .await
-                .map(|b| (Ok::<Bytes, std::io::Error>(b), rx))
-        },
-    ));
+    let body = Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|b| (Ok::<Bytes, std::io::Error>(b), rx))
+    }));
     let mut res = Response::new(body);
     let h = res.headers_mut();
     h.insert(
@@ -482,15 +577,12 @@ fn stream(
     res
 }
 
-/// Moves the receiver out (a named step so the closure above owns it).
-fn rx_take(rx: &mut tokio::sync::mpsc::Receiver<Bytes>) -> tokio::sync::mpsc::Receiver<Bytes> {
-    let (_, empty) = tokio::sync::mpsc::channel(1);
-    std::mem::replace(rx, empty)
-}
-
-fn error_event(code: &str, message: &str) -> Bytes {
-    let v = json!({"error": {"message": message, "type": "server_error", "code": code}});
-    Bytes::from(format!("data: {v}\n\n"))
+fn error_event(code: &str, message: &str, retry_after: Option<u64>) -> Bytes {
+    let mut e = json!({"message": message, "type": "server_error", "code": code});
+    if let (Some(n), Some(o)) = (retry_after, e.as_object_mut()) {
+        o.insert("retry_after".into(), json!(n));
+    }
+    Bytes::from(format!("data: {}\n\n", json!({ "error": e })))
 }
 
 #[cfg(test)]
@@ -580,13 +672,33 @@ mod tests {
         let line = scrub_line(
             r#"data: {"model":"qa-smart-real","choices":[{"delta":{"reasoning_content":"x","content":"a"}}]}"#,
             "fast",
-        );
+        )
+        .unwrap();
         assert!(line.starts_with("data: "));
         assert!(!line.contains("qa-smart-real") && !line.contains("reasoning_content"));
         assert!(line.contains(r#""model":"fast""#) && line.contains(r#""content":"a""#));
-        assert_eq!(scrub_line("data: [DONE]", "x"), "data: [DONE]");
-        assert_eq!(scrub_line(": keep-alive", "x"), ": keep-alive");
-        assert_eq!(scrub_line("data: {broken", "x"), "data: {broken");
+        assert_eq!(
+            scrub_line("data: [DONE]", "x").as_deref(),
+            Some("data: [DONE]")
+        );
+        assert_eq!(
+            scrub_line(": keep-alive", "x").as_deref(),
+            Some(": keep-alive")
+        );
+        assert_eq!(scrub_line("", "x").as_deref(), Some(""));
+        // The engine's own words never pass: broken data, other SSE fields, error objects.
+        assert_eq!(scrub_line("data: {broken qa-engine-secret", "x"), None);
+        assert_eq!(scrub_line("event: error", "x"), None);
+        assert_eq!(scrub_line("id: 7", "x"), None);
+        let e = scrub_line(
+            r#"data: {"error":{"message":"qa-engine-secret","code":"x"}}"#,
+            "x",
+        )
+        .unwrap();
+        assert!(
+            !e.contains("qa-engine-secret") && e.contains("upstream_error"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -601,5 +713,44 @@ mod tests {
         assert!(acquire(&live, "qa-acct-1", 2).is_none());
         drop((b, c));
         assert!(acquire(&live, "qa-acct-1", 1).is_some());
+    }
+
+    #[test]
+    fn only_inline_media_is_accepted() {
+        let ok = json!([{"role":"user","content":[
+            {"type":"text","text":"see https://example.com/x.png"},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},
+            {"type":"input_audio","input_audio":{"data":"AAAA","format":"wav"}}]}]);
+        assert!(media_is_inline(&ok));
+        for bad_url in [
+            "http://10.0.0.5/secret",
+            "https://qa.example/x.png",
+            "file:///etc/passwd",
+            "ftp://x",
+            "//x",
+            " HTTP://x",
+        ] {
+            for shape in [
+                json!([{"role":"user","content":[{"type":"image_url","image_url":{"url": bad_url}}]}]),
+                json!([{"role":"user","content":[{"type":"audio_url","audio_url": bad_url}]}]),
+                json!([{"role":"user","content":[{"type":"video_url","video_url":{"url": bad_url}}]}]),
+                json!([{"role":"user","content":[{"type":"file","file":{"file_url": bad_url}}]}]),
+            ] {
+                assert!(!media_is_inline(&shape), "{shape}");
+                let e =
+                    plan(&roles(), &body(json!({"model":"auto","messages": shape}))).unwrap_err();
+                assert_eq!(e.status().as_u16(), 400);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_does_not_read_is_dropped_after_the_limit() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Bytes>(1);
+        assert!(emit(&tx, Bytes::from_static(b"a"), Duration::from_millis(20)).await);
+        // The channel is full and nobody reads: the send gives up instead of blocking the task.
+        assert!(!emit(&tx, Bytes::from_static(b"b"), Duration::from_millis(20)).await);
+        rx.close();
+        assert!(!emit(&tx, Bytes::from_static(b"c"), Duration::from_millis(20)).await);
     }
 }

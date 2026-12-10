@@ -171,6 +171,11 @@ impl Gate {
         self
     }
 
+    /// Whether the agent lane's own secret is set (a gateway request never goes out without it).
+    pub fn has_agent_token(&self) -> bool {
+        self.agent_token.is_some()
+    }
+
     /// The engine key sent as the bearer of [`Gate::chat_completions`]. Blank is none.
     #[must_use]
     pub fn with_api_key(mut self, key: Option<&str>) -> Self {
