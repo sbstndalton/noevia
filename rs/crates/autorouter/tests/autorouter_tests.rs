@@ -782,4 +782,17 @@ fn cold_tier_match_never_forces_single_turn_swap_over_loaded_capable_profile() {
     assert_eq!(plan.specialist_action, SpecialistAction::StayOnLoaded);
     assert_eq!(plan.target_profile_id.as_deref(), Some("loaded_general"));
     assert!(plan.audit.swap_avoided);
+
+    // Even when config sets batch_swap_min_items = 0, a single turn (0 or 1 items) must NEVER
+    // qualify as a batch or trigger HarnessSwapBatch over a loaded capable profile.
+    let mut zero_threshold_router = router;
+    zero_threshold_router.registry.batch_swap_min_items = 0;
+    for items in [0u16, 1u16] {
+        let mut single_req = req.clone();
+        single_req.runtime.batch_job_items = items;
+        let p = zero_threshold_router.route(&single_req, &s1, &queue, &policy, &mut metrics);
+        assert_eq!(p.specialist_action, SpecialistAction::StayOnLoaded);
+        assert_eq!(p.target_profile_id.as_deref(), Some("loaded_general"));
+        assert!(p.audit.swap_avoided);
+    }
 }

@@ -360,7 +360,8 @@ pub fn arbitrate_placement(
         .copied()
         .filter(|p| p.currently_loaded)
         .collect();
-    let batch_amortizes_swap = req.runtime.batch_job_items >= registry.batch_swap_min_items;
+    let min_batch = registry.batch_swap_min_items.max(2);
+    let batch_amortizes_swap = req.runtime.batch_job_items >= min_batch;
     let base_pool: &[&MachineProfile] = if !loaded_eligible.is_empty() && !batch_amortizes_swap {
         &loaded_eligible
     } else {
@@ -432,7 +433,7 @@ pub fn arbitrate_placement(
         } else if queue.p0_user > 0 || queue.swap_in_progress {
             // Defer swap while a P0 user turn is waiting or another swap is active.
             (SpecialistAction::DeferSwap, true)
-        } else if req.runtime.batch_job_items >= registry.batch_swap_min_items {
+        } else if req.runtime.batch_job_items >= min_batch {
             (SpecialistAction::HarnessSwapBatch, false)
         } else {
             (SpecialistAction::HarnessSwap, false)
