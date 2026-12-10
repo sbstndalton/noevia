@@ -303,7 +303,7 @@ test('a free chat still works as in PR A: no project section, Auto ticked, a pic
     await openList(d);
     assert.deepEqual(headings(d), []);
     assert.equal(group(d), null);
-    assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false']);
+    assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false', 'false', 'false'], 'Auto, the Fast and Smart role rows, then the models');
     await d.click(chatRow(d, 'Synthetic-Chat-B'));
     await d.settle(250);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-B', 'a free chat has no project: no "this chat" marker');
