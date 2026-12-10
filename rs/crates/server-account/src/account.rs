@@ -277,6 +277,9 @@ pub fn account(
         }
     }
     if p.starts_with("/api/admin/") {
+        if let Some(o) = crate::service_tokens::handle(acct, req, authn, now)? {
+            return Ok(Some(o));
+        }
         return admin(acct, req, authn, now);
     }
     Ok(None)

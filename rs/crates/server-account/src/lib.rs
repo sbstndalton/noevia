@@ -38,6 +38,7 @@ mod framing_preferences;
 mod open;
 pub mod operator;
 mod passkeys;
+mod service_tokens;
 mod sharing;
 mod users;
 pub mod vault_mirror;
@@ -347,6 +348,11 @@ impl Account {
             return Ok(Outcome::Pass);
         };
         let method = req.method.as_str();
+        // A service token reaches nothing but what its scopes allow (server-auth `service::allows`); the
+        // same 403 body as the front's own check, before any write check.
+        if server_auth::identity::service_denied(&authn, &req.path, method) {
+            return Ok(Reply::error(403, "forbidden").into());
+        }
         if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
             let origin_ok = self
                 .writer

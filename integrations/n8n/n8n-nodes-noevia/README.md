@@ -30,15 +30,49 @@ The compose file mounts this folder read-only at `/opt/noevia-n8n-nodes` in the 
 Create a "Noevia API" credential in n8n:
 
 - Base URL: `http://web:8021` (the in-compose web service). Use the app server address if n8n runs elsewhere.
-- Token: a Noevia device token.
+- Token: a Noevia **service token** (`nvs_...`), made by an administrator as described below.
 
 ### Creating the token
 
-Use the existing device token in Noevia Settings. Be aware that it is account-scoped, not a narrow scoped token: anyone holding it can do whatever that account can do in Noevia, not only the three operations this node allows. The node's limits stop this node from doing more, but they do not limit the token itself. Treat it like a password and keep it only in the n8n credential store. A narrower token has to wait until the server supports scoped tokens.
+The node uses a dedicated, revocable service token that can do exactly three things and nothing else. It is
+not a device token and not a sign-in: it cannot reach the admin area, the Diary, settings, projects, files,
+sign-in devices, providers or anything else.
+
+An administrator makes it from a signed-in browser session (the route refuses a device token, a service
+token and any other credential). In the Noevia web app, open the browser console on your Noevia address and
+run (or use any HTTP client that sends your session cookie and the `X-CSRF-Token` header):
+
+```js
+await (await fetch('/api/admin/service-tokens', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.cookie.match(/cowork_csrf=([^;]+)/)[1] },
+  body: JSON.stringify({ label: 'n8n', scopes: ['chat', 'agent', 'brain_read'], days: 90 }),
+})).json()
+```
+
+The answer has the token **once**: copy `token` into the n8n credential and nowhere else. It is never shown
+again and never appears in a list or a log.
+
+| Scope | Allows | Used by |
+| --- | --- | --- |
+| `chat` | `POST /api/chat` | Chat → Send Message |
+| `agent` | `POST /api/agents/runs` | Agent → Run Task |
+| `brain_read` | `GET /api/brain/pages/<name>` | Brain → Read Page |
+| `inference` | nothing yet (reserved for a future model gateway) | not this node |
+
+The node needs `chat`, `agent` and `brain_read`. A token with fewer scopes works for the operations it holds
+and gets a plain `403` for the others. Everything outside the scopes is refused with the same `403`, whatever
+the route. A chat turn made with the token can never open a Diary space.
+
+- **Limits.** At most 5 service tokens per account; `label` is 1 to 32 characters of `a-z`, `0-9` and `-`; `days` is at most 90 (the default).
+- **List.** `GET /api/admin/service-tokens` shows `id`, `label`, `scopes`, `createdAt`, `lastUsedAt` and `expiresAt` (never the token).
+- **Revoke.** `DELETE /api/admin/service-tokens/<id>` (same session and CSRF header). The very next call with the token is `401`.
+- **Rotate every 90 days.** Make a new token (a different label, or revoke the old one first), put it in the n8n credential, then revoke the old one. A token past its expiry answers `401`.
+- Calls made with the token count against the account that made it.
 
 ## Not covered
 
-- Scoped or short-lived tokens (not available on the server yet).
+- Scopes beyond the three above; the `inference` scope is reserved.
 - Chat history, attachments, file upload, tool approvals, stopping a turn, and streaming partial text into n8n (the node waits for the whole reply).
 - Agent kinds other than the daily brief, polling a run, cancelling or archiving a run.
 - Writing brain pages, searching the brain, listing pages.
@@ -48,6 +82,6 @@ Use the existing device token in Noevia Settings. Be aware that it is account-sc
 
 ## Requirements and known gaps (read before enabling)
 
-- The bearer token only works while the server switch **nativeClientAuth** is on (it is OFF by default) and the server trusts the proxy header. Until the owner turns it on, chat and agent calls return 401. The token is an account-wide device token, not a narrow scoped one. Revoke it in Settings to cut the node off.
-- **Brain → Read page** targets a route the server does not have yet (it returns 404 until one is added); it is isolated in one constant.
+- The service token is honoured whether or not the server switch **nativeClientAuth** is on (it only governs ordinary device tokens).
+- **Agent → Run task** needs the agents feed on the server (`NOEVIA_AGENTS_FEED=1`) and the account allowed by the administrator; otherwise the call is not answered by the server (it is refused with a 5xx or 401).
 - Agent → Run task supports only the daily brief, the one kind the server accepts.

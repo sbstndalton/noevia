@@ -45,6 +45,9 @@ const RELAYED = Symbol('noevia.chatTurnRelay');
 // is on, and strips any copy a client sent. Only then does handleChat read the body's `routing` / `model`
 // (chat-model-choice.cjs); without it the fields are ignored, exactly as before.
 const CHOICE_HEADER = 'x-noevia-chat-choice';
+// Set by the front on a relayed turn of a service token (an automation's scoped token): this turn gets no Diary tool,
+// whatever the account's own Diary setting says. Honoured only here, behind the per-start secret, and always removed.
+const SERVICE_HEADER = 'x-noevia-chat-service';
 
 const owned = (method, pathname) => method === 'POST' && pathname === PATH;
 
@@ -65,6 +68,11 @@ function relayedUser(req) {
 /** The wire this request's events are written on: 'ndjson' for a relayed turn whose front asked for it, else 'sse'. */
 function relayedWire(req) {
   return (req && req[RELAYED] && req[RELAYED].wire) || 'sse';
+}
+
+/** Whether the front marked this relayed turn as a service token's: the Diary is off for it. */
+function relayedService(req) {
+  return !!(req && req[RELAYED] && req[RELAYED].service);
 }
 
 /** Whether the front asked this relayed turn to honour the body's per-chat `routing` / `model`. */
@@ -93,11 +101,12 @@ function createTurnBridge({ secret, json }) {
     const kind = wire.wireOf(req.headers[wire.WIRE_HEADER]);
     // A chat's model choice belongs to a turn only: a relayed Cowork start never honours it (the header is still removed).
     const choice = pathname === TURN_PATH && req.headers[CHOICE_HEADER] === '1';
-    for (const name of [TOKEN_HEADER, USER_HEADER, RELAY_CLIENT_HEADER, RELAY_FORWARDED_HEADER, wire.WIRE_HEADER, CHOICE_HEADER]) delete req.headers[name];
+    const service = req.headers[SERVICE_HEADER] === '1';
+    for (const name of [TOKEN_HEADER, USER_HEADER, RELAY_CLIENT_HEADER, RELAY_FORWARDED_HEADER, wire.WIRE_HEADER, CHOICE_HEADER, SERVICE_HEADER]) delete req.headers[name];
     if (typeof client === 'string' && client) req.headers['x-noevia-client-ip'] = client;
     if (typeof forwarded === 'string' && forwarded) req.headers['x-forwarded-for'] = forwarded;
     req.url = PATH;
-    req[RELAYED] = { user, cowork: pathname === edge.COWORK_PATH, wire: kind, choice };
+    req[RELAYED] = { user, cowork: pathname === edge.COWORK_PATH, wire: kind, choice, service };
     return 'turn';
   }
   return { accept };
@@ -105,5 +114,5 @@ function createTurnBridge({ secret, json }) {
 
 module.exports = {
   OWNED_ROUTES, ROUTE_REFUSAL, PATH, TURN_PATH, TOKEN_HEADER, USER_HEADER, RELAY_CLIENT_HEADER, RELAY_FORWARDED_HEADER,
-  CHOICE_HEADER, owned, refuseOwned, relayedUser, relayedWire, relayedChoice, createTurnBridge,
+  CHOICE_HEADER, SERVICE_HEADER, owned, refuseOwned, relayedUser, relayedWire, relayedChoice, relayedService, createTurnBridge,
 };

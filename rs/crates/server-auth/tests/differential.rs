@@ -24,6 +24,7 @@ fn refusal_name(r: Result<server_auth::Identity, Refusal>) -> &'static str {
         Err(Refusal::Unauthorized) => "unauthorized",
         Err(Refusal::Csrf) => "csrf",
         Err(Refusal::BrowserOnly) => "browser_only",
+        Err(Refusal::ServiceScope) => "service_scope",
     }
 }
 

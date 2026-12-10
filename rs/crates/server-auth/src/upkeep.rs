@@ -62,12 +62,19 @@ impl Authenticator {
     ) -> Result<(Upkept, Option<String>), StoreError> {
         w.write(|tx| {
             let r = tx.reader();
+            // A service token is looked at whatever the nativeClientAuth switch says (identity.rs).
+            if let Some(raw) = request::service_bearer_token(creds) {
+                if request::has_session_cookie(creds) {
+                    return Ok((Upkept::Nothing, None));
+                }
+                return device_upkeep(tx, raw, now_ms, true);
+            }
             let bearer = request::bearer_token(creds);
             if !bearer.is_empty() && self.native_client_auth(&r)? {
                 if request::has_session_cookie(creds) {
                     return Ok((Upkept::Nothing, None));
                 }
-                return device_upkeep(tx, bearer, now_ms);
+                return device_upkeep(tx, bearer, now_ms, false);
             }
             let Some(raw) = creds.cookie("cowork_session").filter(|v| !v.is_empty()) else {
                 return Ok((Upkept::Nothing, None));
@@ -105,15 +112,18 @@ impl Authenticator {
 }
 
 /// device-auth.cjs `authenticate`'s touch.
+///
+/// `service_only`: the token is a service token, which counts only on a service grant.
 fn device_upkeep(
     tx: &server_store::WriteTx<'_>,
     raw: &str,
     now_ms: i64,
+    service_only: bool,
 ) -> Result<(Upkept, Option<String>), StoreError> {
     let r = tx.reader();
     let at = now_ms as f64;
     let row = r.row(
-        "SELECT t.kind, t.expires_at, g.id, g.user_id, g.expires_at, g.last_used_at
+        "SELECT t.kind, t.expires_at, g.id, g.user_id, g.expires_at, g.last_used_at, g.client_name
          FROM device_tokens t JOIN device_grants g ON g.id=t.grant_id WHERE t.token_hash=?1",
         [js::digest(raw)],
         |row| {
@@ -124,12 +134,20 @@ fn device_upkeep(
                 row.get::<_, Value>(3)?,
                 row.get::<_, Value>(4)?,
                 row.get::<_, Value>(5)?,
+                row.get::<_, Value>(6)?,
             ))
         },
     )?;
-    let Some((kind, token_expires, grant_id, user_id, grant_expires, last_used)) = row else {
+    let Some((kind, token_expires, grant_id, user_id, grant_expires, last_used, client_name)) = row
+    else {
         return Ok((Upkept::Nothing, None));
     };
+    if service_only
+        && !js::text(&client_name)
+            .is_some_and(|n| n.starts_with(crate::identity::SERVICE_CLIENT_PREFIX))
+    {
+        return Ok((Upkept::Nothing, None));
+    }
     if js::text(&kind) != Some("access")
         || !gt(js::number(&token_expires), at)
         || !gt(js::number(&grant_expires), at)

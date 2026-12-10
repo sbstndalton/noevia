@@ -63,8 +63,110 @@ fn sensitive(value: &str) -> Option<HeaderValue> {
     Some(v)
 }
 
+/// A service token's chat body that asks for the Diary: a space, project, journal or toolbox of it
+/// (every duplicate of a key is read, and a value that is not readable counts as asking), or Cowork.
+fn service_chat_refused(bytes: &[u8]) -> bool {
+    use js_json::raw;
+    let Some(raw::Top::Object(fields)) = raw::read(&String::from_utf8_lossy(bytes)) else {
+        return false; // not an object: the edge answers it
+    };
+    fn mentions_diary(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(s) => s.to_lowercase().contains("diary"),
+            serde_json::Value::Array(items) => items.iter().any(mentions_diary),
+            serde_json::Value::Object(map) => map.values().any(mentions_diary),
+            _ => false,
+        }
+    }
+    fields.iter().any(|f| {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&f.value) else {
+            return true;
+        };
+        if ["spaceId", "projectId", "turnToolboxes", "toolboxes"]
+            .iter()
+            .any(|k| raw::is_key(&f.key, k))
+        {
+            mentions_diary(&value)
+        } else if raw::is_key(&f.key, "diaryJournal") {
+            !value.is_null()
+        } else if raw::is_key(&f.key, "mode") {
+            value
+                .as_str()
+                .is_some_and(|m| m.eq_ignore_ascii_case("cowork"))
+        } else {
+            false
+        }
+    })
+}
+
+/// Core rust-chat-turn.cjs `SERVICE_HEADER`: set by this front, and only on a relayed turn of a service token.
+/// Core then offers that turn no Diary tool whatever the account's own Diary setting says (the identity this
+/// front authenticated has the Diary off; core reads the account's row). A client's copy is always removed.
+pub const SERVICE_HEADER: &str = "x-noevia-chat-service";
+
+/// How long a service token's chat body may take to arrive.
+const SERVICE_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A service token's turn, before it is served (even by the in-process executor): its own gate, then the
+/// body, which must not ask for the Diary. The body is handed on unchanged.
+async fn service_precheck(
+    app: &Arc<App>,
+    req: Request<Body>,
+    path: &str,
+) -> Result<Request<Body>, Box<Response<Body>>> {
+    let (parts, body) = req.into_parts();
+    let creds = identity::creds_of(&parts);
+    if server_auth::request::service_bearer_token(&creds).is_none() {
+        return Ok(Request::from_parts(parts, body));
+    }
+    let (layer, gate_path, now) = (
+        Arc::clone(&app.identity),
+        path.to_string(),
+        identity::now_ms(),
+    );
+    match tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, &gate_path, now)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(rejection)) => return Err(Box::new(rejection.into_response())),
+        Err(_) => return Err(Box::new(identity::Rejection::Unavailable.into_response())),
+    }
+    // The same size cap as the ordinary chat read below, and a stalled upload does not hold this task: the body
+    // must arrive within SERVICE_BODY_WAIT.
+    let read = match tokio::time::timeout(
+        SERVICE_BODY_WAIT,
+        crate::account_routes::read_body(body, STORED_HISTORY_BYTES as usize),
+    )
+    .await
+    {
+        Ok(read) => read,
+        Err(_) => {
+            return Err(Box::new(reply::error(
+                StatusCode::REQUEST_TIMEOUT,
+                "the request body did not arrive in time",
+                true,
+            )))
+        }
+    };
+    let bytes = match read {
+        Ok(b) if !b.over => b.bytes,
+        failed => {
+            return Err(Box::new(match chat_edge::unread(failed.is_ok()) {
+                chat_edge::Verdict::Refuse(status, text) => reply::json_text(status, text, true),
+                _ => unavailable(),
+            }))
+        }
+    };
+    if service_chat_refused(&bytes) {
+        return Err(Box::new(identity::forbidden()));
+    }
+    Ok(Request::from_parts(parts, Body::from(bytes)))
+}
+
 /// One POST to exactly [`PATH`] (WHATWG pathname `path`).
 pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String) -> Response<Body> {
+    let req = match service_precheck(app, req, &path).await {
+        Ok(req) => req,
+        Err(answer) => return *answer,
+    };
     // An assembled native backend has no Node to relay to: its own executor answers, as before.
     if app.proxy.is_in_process() {
         return app.proxy.forward(conn.peer, req).await;
@@ -351,6 +453,7 @@ async fn turn(
     let shadow =
         (native && crate::chat_prepare_shadow::wanted(app, &authn.user.id)).then(|| bytes.clone());
     crate::chat_native::strip_client_header(&mut parts.headers);
+    parts.headers.remove(SERVICE_HEADER);
     parts.headers.remove(header::TRANSFER_ENCODING);
     set_choice_header(&mut parts.headers, target, app.config.per_chat_model);
     // The wire is the front's to ask for: a turn gets NDJSON (chat_wire.rs), anything else nothing.
@@ -367,11 +470,14 @@ async fn turn(
         .headers
         .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
     let req = Request::from_parts(parts, Body::from(bytes));
-    let extra = [
+    let mut extra = vec![
         (crate::project_store::TOKEN_HEADER, token),
         (USER_HEADER, user),
         (chat_admission::LEASE_HEADER, lease_id),
     ];
+    if authn.is_service() {
+        extra.push((SERVICE_HEADER, HeaderValue::from_static("1")));
+    }
     // Review P2-1: a lease lost while Core works (Node ended it, or stopped hearing its renewals)
     // stops the call: Core no longer counts it, so maintenance may begin.
     // Track R8: the native executor's answer is core's NDJSON up to its hand-off, then the native turn's

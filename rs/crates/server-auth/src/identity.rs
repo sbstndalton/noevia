@@ -79,9 +79,31 @@ pub struct Identity {
     pub credential: Credential,
 }
 
+/// A device grant whose `client_name` starts with this is a service grant: the n8n node's dedicated,
+/// scoped credential (see [`service_allows`]). The restriction only narrows what a token can do, so it does
+/// not matter that a device-flow client could pick such a name.
+pub const SERVICE_CLIENT_PREFIX: &str = "service:";
+
 impl Identity {
     pub fn is_device(&self) -> bool {
         matches!(self.credential, Credential::Device { .. })
+    }
+
+    /// A service grant (`client_name` starting `service:`): it may only do what its scopes allow
+    /// ([`crate::service`]).
+    pub fn is_service(&self) -> bool {
+        matches!(&self.credential, Credential::Device { client_name, .. }
+            if client_name.starts_with(SERVICE_CLIENT_PREFIX))
+    }
+
+    /// The scopes of a service grant (empty when its name is malformed); `None` for any other credential.
+    pub fn service_scopes(&self) -> Option<Vec<crate::service::Scope>> {
+        match &self.credential {
+            Credential::Device { client_name, .. } => {
+                crate::service::parse_client_name(client_name).map(|n| n.scopes)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -185,6 +207,15 @@ impl Authenticator {
         creds: &Creds,
         now_ms: i64,
     ) -> Result<Option<Identity>, StoreError> {
+        // A service token (`nvs_…`) is honoured by its own check, whatever the nativeClientAuth switch
+        // says: its grant row exists and is unexpired. It never falls through to the session or legacy
+        // paths (fail closed), and a cookie beside it is ambiguous, so refused like a device token's.
+        if let Some(raw) = request::service_bearer_token(creds) {
+            if request::has_session_cookie(creds) {
+                return Ok(None);
+            }
+            return Ok(device(r, raw, now_ms)?.filter(Identity::is_service));
+        }
         let bearer = request::bearer_token(creds);
         if !bearer.is_empty() && self.native_client_auth(r)? {
             if request::has_session_cookie(creds) {
@@ -423,10 +454,14 @@ fn device(r: &Reader<'_>, raw: &str, now_ms: i64) -> Result<Option<Identity>, St
         return Ok(None);
     };
     // Node touches device_grants.last_used_at here (at most once a minute); read-only, it does not.
+    // A service grant never has the Diary: whatever the account's own setting, to every Rust route
+    // and tool offer its identity says the add-on is off.
+    let service = client_name.starts_with(SERVICE_CLIENT_PREFIX);
     Ok(Some(Identity {
         account_role: account.role,
         user: PublicUser {
             role: Role::Member,
+            diary_enabled: account.diary_enabled && !service,
             ..account
         },
         credential: Credential::Device {
@@ -486,6 +521,14 @@ pub fn browser_only_path(pathname: &str, method: &str) -> bool {
     })
 }
 
+/// A service identity asking for anything its scopes do not allow ([`crate::service::allows`]).
+pub fn service_denied(authn: &Identity, pathname: &str, method: &str) -> bool {
+    authn.is_service()
+        && !authn
+            .service_scopes()
+            .is_some_and(|scopes| crate::service::allows(&scopes, method, pathname))
+}
+
 /// `requestAuth.browserOnly(authn, pathname, method)`.
 pub fn browser_only(authn: &Identity, pathname: &str, method: &str) -> bool {
     authn.is_device() && browser_only_path(pathname, method)
@@ -536,6 +579,9 @@ pub enum Refusal {
     Csrf,
     /// 403 `{"error":"This needs a signed-in browser session.","code":"browser_session_required"}`.
     BrowserOnly,
+    /// 403 `{"error":"forbidden"}`: a service token outside its scopes ([`crate::service::allows`]).
+    /// One body for every denied route, with no detail.
+    ServiceScope,
 }
 
 impl Authenticator {
@@ -564,6 +610,10 @@ impl Authenticator {
             return Ok(Err(Refusal::Unauthorized));
         };
         let method = creds.method.as_str();
+        // First, so a denied route answers the same whatever the request carries.
+        if service_denied(&authn, pathname, method) {
+            return Ok(Err(Refusal::ServiceScope));
+        }
         if !matches!(method, "GET" | "HEAD" | "OPTIONS")
             && (!self.origin_valid(r, creds)?
                 || !self.csrf_valid(creds, &authn)

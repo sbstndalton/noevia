@@ -134,9 +134,9 @@ pub mod model_assignments_native;
 pub mod model_decider;
 pub mod model_downloads_native;
 pub mod model_downloads_read;
-pub mod model_library;
 pub mod model_facts_native;
 pub(crate) mod model_files_fit;
+pub mod model_library;
 pub mod workspace_proxy;
 /// Seams for the integration tests of noevia#3551 only.
 #[doc(hidden)]
@@ -1127,6 +1127,18 @@ async fn handle(
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
     mut req: Request<Body>,
 ) -> Response<Body> {
+    // A service token (the n8n node's) reaches only its three operations; first of all, so that HEAD
+    // below is still HEAD here, and so no route (the front's, Node's, a workspace) is ever reached.
+    // (The request's body is not `Sync`: only owned parts of it cross the await.)
+    match identity::service_scope_pre(&req) {
+        identity::Pre::Pass => {}
+        identity::Pre::Deny => return identity::forbidden(),
+        identity::Pre::Check(creds, path, method) => {
+            if let Some(refused) = identity::service_scope_check(&app, creds, path, method).await {
+                return refused;
+            }
+        }
+    }
     if req.method() == Method::HEAD
         && routes::head_is_get(req.uri().path())
         && identity::whatwg_pathname_of(req.uri())

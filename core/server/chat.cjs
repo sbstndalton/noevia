@@ -537,6 +537,8 @@ function createChatHandler({
     };
     const historyNote = (names) => `Earlier replies in this chat used ${names.length === 1 ? 'Skill' : 'Skills'} ${names.map((n) => JSON.stringify(n)).join(', ')}, which ${names.length === 1 ? 'is' : 'are'} now disabled or changed. ${names.length === 1 ? 'Its' : 'Their'} instructions were left out of this request.`;
     const chatUser = requestScope.getStore()?.authn?.user || null;
+    // A service token's turn (the front's marker, rust-chat-turn.cjs): no Diary box and no Diary tool call, whatever the account's setting.
+    const serviceTurn = require('./rust-chat-turn.cjs').relayedService(req);
     // The boxes resolved before anything Automatic adds (#1550): the defaults and the Project documents box.
     const automaticHead = [...DEFAULT_TOOLBOXES, require('./project-docs-default.cjs').BOX];
     // The toolbox ids this request carries, before the provider is known (the external-provider
@@ -558,7 +560,7 @@ function createChatHandler({
       }
       // Diary tools reach only accounts with the Diary add-on on, whether the project or the turn
       // asked for them (the same predicate the permitted catalogue uses to mark Diary unavailable).
-      if (!(chatUser && authService && typeof authService.diaryEnabled === 'function' && authService.diaryEnabled(chatUser.id))) { for (let k = selectedBoxes.length - 1; k >= 0; k--) if (selectedBoxes[k] === 'diary') selectedBoxes.splice(k, 1); }
+      if (serviceTurn || !(chatUser && authService && typeof authService.diaryEnabled === 'function' && authService.diaryEnabled(chatUser.id))) { for (let k = selectedBoxes.length - 1; k >= 0; k--) if (selectedBoxes[k] === 'diary') selectedBoxes.splice(k, 1); }
       // A sign-in server's tools reach only the accounts that signed in to it themselves.
       { const oauthIds = oauthServerIds(); for (let k = selectedBoxes.length - 1; k >= 0; k--) if (oauthIds.has(selectedBoxes[k]) && !accountReady(chatUser?.id, selectedBoxes[k])) selectedBoxes.splice(k, 1); }
       // #3492: a box on the Nextcloud MCP server reaches only an account whose own Nextcloud connection is usable
@@ -1384,7 +1386,7 @@ function createChatHandler({
     }
     if (routing.routed) console.log(`[tools] routed ${selectedBoxes.length} toolboxes to ${routing.ids.join(', ')}`);
     // A tool the account blocked is never offered, so the model cannot even ask for it.
-    const blocked = (name) => policyMode(chatUser?.id, name) === 'block' || (cloudUngranted() && toolModes.PRIVATE_CORE_TOOLS.has(name));
+    const blocked = (name) => (serviceTurn && /^diary[_-]/i.test(String(name || ''))) || policyMode(chatUser?.id, name) === 'block' || (cloudUngranted() && toolModes.PRIVATE_CORE_TOOLS.has(name));
     // The ids are already this request's selection (Automatic included), so resolve exactly them: resolveTools reads
     // an Automatic project's list as the default set and would otherwise drop connectors, turn boxes and additions.
     const asSelection = (ids) => ({ ...project, toolsMode: 'manual', toolboxes: ids });
