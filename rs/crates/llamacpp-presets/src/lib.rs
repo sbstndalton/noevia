@@ -25,6 +25,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod guard;
+
 use prompt_framing::json::{self, Value};
 use std::cmp::Ordering;
 

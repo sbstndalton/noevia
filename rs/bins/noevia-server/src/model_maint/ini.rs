@@ -375,6 +375,14 @@ impl Store {
         backup: bool,
         allowed: Option<WriteAllowed>,
     ) -> Result<(), IniError> {
+        // The guard: a text with a duplicate section or key, a malformed line or a key outside a section
+        // is never written, by whichever writer (the web writer or the model-loader).
+        if let Some(problems) = llamacpp_presets::guard::summary(&c.text) {
+            return Err(IniError::new(
+                422,
+                &format!("The presets file would be invalid, so nothing was written: {problems}"),
+            ));
+        }
         let store = self.clone();
         let base = c.base_revision.clone();
         let current = tokio::task::spawn_blocking(move || store.read())
@@ -524,7 +532,8 @@ impl Store {
                     .await
                 {
                     Ok(()) => return true,
-                    Err(e) if e.status == 409 => return false,
+                    // 409: someone else's edit stands. 422: the text we would put back is invalid; retrying never helps.
+                    Err(e) if e.status == 409 || e.status == 422 => return false,
                     // Transport, lost body and service failures all retain an owned resolver.
                     Err(_) => {}
                 }
@@ -918,6 +927,35 @@ mod tests {
             )
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), c.text);
+    }
+
+    #[tokio::test]
+    async fn a_text_with_a_duplicate_section_or_key_is_never_written() {
+        let d = tempfile::tempdir().unwrap();
+        let before = "[a]\nmodel = /models/a.gguf\n";
+        let (s, file) = store(d.path(), before);
+        let snap = s.snapshot().unwrap();
+        for text in [
+            "[a]\nmodel = /models/a.gguf\n[a]\nmodel = /models/b.gguf\n",
+            "[a]\nmodel = /models/a.gguf\nctx-size = 4096\nc = 8192\n",
+            "model = /models/a.gguf\n",
+        ] {
+            let c = Candidate {
+                base_revision: snap.revision.clone(),
+                text: text.into(),
+                before: snap.text.clone(),
+            };
+            let e = s.commit(&c, true).await.unwrap_err();
+            assert_eq!(e.status, 422, "{text}");
+            assert!(e.message.contains("nothing was written"), "{}", e.message);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        }
+        let backups = std::fs::read_dir(d.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("noevia-backup"))
+            .count();
+        assert_eq!(backups, 0, "a refused write leaves no recovery copy either");
     }
 
     #[tokio::test]

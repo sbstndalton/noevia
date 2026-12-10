@@ -72,6 +72,11 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
       const refusal = typeof model === 'string' ? await overBudget(model) : null;
       if (refusal) return { ok: false, status: 409, body: refusal.body };
     }
+    // Every reload noevia sends (preset apply, calibration and auto-tune recovery) passes the models.ini guard first.
+    if (String(path).includes('reload=1')) {
+      const bad = rawIniProblem();
+      if (bad) return { ok: false, status: 422, body: { error: `models.ini is invalid, nothing was reloaded: ${bad}` } };
+    }
     return rawRequest(path, options, timeout);
   }
   const post = (path, body, timeout = 120000, signal) => request(path, { method: 'POST', body: JSON.stringify(body), signal }, timeout);
@@ -134,7 +139,15 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // the next reload can be judged. No ticket, no reload: it answers as a failed reload.
   // `expectText`: the text a
   // reload that keeps loaded models was judged on; the file is re-read here and must still match.
+  // The raw file on disk (the parsed snapshot throws on a duplicate section): a reason it must not reach the router, or null.
+  function rawIniProblem() {
+    if(!presetPath)return null;
+    let buffer;try{const fs=require('node:fs');if(!fs.statSync(presetPath).isFile())return null;buffer=fs.readFileSync(presetPath);}catch{return null;}
+    let text;try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer);}catch{return 'the file is not valid UTF-8';}
+    return require('./models-ini-guard.cjs').summary(text);
+  }
   async function routerReload(timeout=120000,{expectText=null}={}) {
+    {const bad=rawIniProblem();if(bad)return {ok:false,status:422,body:{error:`models.ini is invalid, nothing was reloaded: ${bad}`}};}
     let before=null;try{before=presets?.snapshot().text??null;}catch{}
     if(expectText!==null&&before!==expectText)return {ok:false,status:409,refused:'file_changed',body:{}};
     let ticket;
@@ -387,6 +400,9 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // The body of a reload; the caller holds the gate.
   async function reloadHeld({unload=false}={}) {
     maintenance.assertCovered(PRESET_STEP_MS);
+    // The router would load a file with a duplicate section or key unpredictably: refuse before it is asked to reload.
+    {const bad=rawIniProblem();
+      if(bad)return {ok:false,status:422,body:{error:`models.ini is invalid, nothing was reloaded: ${bad}`}};}
     const {liveIds}=require('./preset-reload.cjs');
     const refuse=(ids,reason)=>({ok:false,status:409,body:{error:'A model is loaded. Unload it to apply the new settings.',loaded:ids,...(reason?{reason}:{})}});
     const listing=await rawModels();
@@ -412,6 +428,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     if(!kept.length)for(const id of loaded)await post('/models/unload',{model:id},60000).catch(()=>null);
     const result=await routerReload(120000,{expectText});
     if(result.refused)return refuse(kept,result.refused);
+    if(result.status===422&&!result.ok)return {ok:false,status:422,body:result.body};
     if(!result.ok)return {ok:false,status:502,body:{error:'The engine did not reload its settings. Check the Hardware tab.'}};
     return {ok:true,status:200,body:{reloaded:true,unloaded:kept.length?[]:loaded,...(kept.length?{kept}:{})}};
   }

@@ -1132,12 +1132,37 @@ pub fn models_ini_body(body: &Json) -> Result<(String, bool, Option<Fence>), Out
     match cfg::parse(&text) {
         Ok(_) => {}
         Err(ParseError::Duplicate(names)) => {
+            // The legacy message names the duplicated section; when that name is outside the charset it is never echoed.
+            let found = llamacpp_presets::guard::check(&text);
+            if found.iter().any(|p| p.what == "bad section name") {
+                return Err(detail(
+                    400,
+                    "models.ini would be invalid, nothing was written: a section name is not allowed",
+                ));
+            }
             return Err(detail(
                 400,
                 &ParseError::Duplicate(names).message().unwrap_or_default(),
-            ))
+            ));
         }
         Err(ParseError::Invalid) => return Err(detail(400, "models.ini text does not parse")),
+    }
+    // A duplicate key, which the legacy parse above folds (the last value wins) while the router's own reader may
+    // not: refused as noevia-server's writers refuse it. The editor's other legacy leniences stay as they were.
+    let dupes: Vec<String> = llamacpp_presets::guard::check(&text)
+        .into_iter()
+        .filter(|p| p.what.starts_with("duplicate key"))
+        .take(3)
+        .map(|p| format!("line {}: {}", p.line, p.what))
+        .collect();
+    if !dupes.is_empty() {
+        return Err(detail(
+            422,
+            &format!(
+                "models.ini would be invalid, nothing was written: {}",
+                dupes.join("; ")
+            ),
+        ));
     }
     let backup = !matches!(body.get("backup"), Some(Json::Bool(false)));
     let fence = match body.get("fence") {
