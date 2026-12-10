@@ -19,6 +19,7 @@ pub mod decider;
 pub mod route_table;
 pub mod telemetry;
 pub mod types;
+pub mod watchdog;
 
 use crate::cost_model::{
     arbitrate_placement, priority_for_caller, MachineRegistry, PlacementInput,
