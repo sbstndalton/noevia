@@ -20,6 +20,10 @@
 //!   unload to finish, and how long waiters are kept while the router is unreachable;
 //! - never loads a model itself: it only ever asks for an unload of an idle model. A sleeping
 //!   model is woken by the next request through the router, as before.
+//! - serves waiting work by class, `user > agent > background`, then by arrival ([`priority`]): a
+//!   running generation is never cancelled, a waiter older than the starvation limit is promoted one
+//!   class, and an optional per-model slot limit keeps extra requests in this queue instead of the
+//!   engine's own first-come queue.
 //!
 //! The scheduler is a plain state machine over a millisecond clock supplied by the caller. It does
 //! no I/O and holds no prompt content: only model ids, counts and times.
@@ -27,12 +31,15 @@
 pub mod classify;
 pub mod config;
 pub mod listing;
+pub mod priority;
 pub mod scheduler;
 
 pub use classify::{classify, Class};
 pub use config::{Config, ConfigError};
 pub use listing::{parse_listing, Listing, ModelRow, RowStatus};
+pub use priority::{valid_ticket, ArrivalMeta, Priority, QueuePolicy, MAX_TICKET_BYTES};
 pub use scheduler::{
     Action, Admission, Arrival, Counters, Grant, HoldEnd, HoldKey, HoldStatus, LeaseEnd, LeaseKey,
-    QueuedGroup, Refusal, Scheduler, Status, Ticket, UnloadOutcome, WaitKind, WaiterKey,
+    QueueStatus, QueuedGroup, Refusal, Scheduler, Status, Ticket, UnloadOutcome, WaitKind,
+    WaiterKey, WaiterStatus,
 };

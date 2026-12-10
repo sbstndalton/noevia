@@ -95,6 +95,7 @@ pub mod idle_unload_read;
 pub mod inapp_writes;
 pub mod inference_budget;
 pub mod inference_machines;
+pub mod inference_queue;
 pub mod js_pow;
 pub mod kiwix_tools;
 pub mod legacy_proxy;
@@ -711,6 +712,7 @@ pub const FEATURES: &[&str] = &[
     "rust-inference-machines",
     "rust-model-downloads-read",
     "rust-model-library",
+    "rust-inference-queue",
     "rust-autotune-resume",
     "rust-budget-watch-v3",
     #[cfg(feature = "rust-storage-reads")]
