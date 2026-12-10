@@ -53,7 +53,7 @@ pub fn check(text: &str) -> Vec<Problem> {
         let mut p = |what: String| out.push(Problem { line: n, what });
         if line
             .chars()
-            .any(|c| (c < ' ' && c != '\t') || c == '\x7f' || c == '\u{feff}')
+            .any(|c| (c < ' ' && c != '\t') || ('\x7f'..='\u{9f}').contains(&c) || c == '\u{feff}')
         {
             p("control character".to_owned());
             continue;
@@ -64,7 +64,7 @@ pub fn check(text: &str) -> Vec<Problem> {
         }
         if let Some(rest) = s.strip_prefix('[') {
             // `[name]`, then optionally a `#`/`;` comment (the editors accept one).
-            let Some((name, tail)) = rest.rsplit_once(']') else {
+            let Some((name, tail)) = rest.split_once(']') else {
                 p("unterminated section header".to_owned());
                 in_section = false;
                 continue;
@@ -192,6 +192,15 @@ mod tests {
         let t = "[env.TOKEN = synthetic-secret]\n[env.TOKEN = synthetic-secret]\n";
         let s = summary(t).unwrap();
         assert!(!s.contains("synthetic-secret"), "{s}");
+    }
+
+    #[test]
+    fn the_first_bracket_ends_the_name_and_c1_controls_are_refused() {
+        assert!(whats("[a] # see [example]\nmodel = x\n").is_empty());
+        assert_eq!(
+            whats("[a]\nmodel=\u{85}\n"),
+            vec![(2, "control character".to_owned())]
+        );
     }
 
     #[test]

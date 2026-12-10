@@ -11,11 +11,11 @@ function check(text){
   const out=[],sections=new Map();let keys=null,inSection=false,seenVersion=false;
   String(text).split('\n').forEach((raw,i)=>{
     const n=i+1,line=raw.endsWith('\r')?raw.slice(0,-1):raw;
-    if(/[\x00-\x08\x0a-\x1f\x7f\ufeff]/.test(line)){out.push([n,'control character']);return;}
+    if(/[\x00-\x08\x0a-\x1f\x7f-\x9f\ufeff]/.test(line)){out.push([n,'control character']);return;}
     const s=line.trim();
     if(!s||s[0]==='#'||s[0]===';')return;
     if(s[0]==='['){
-      const close=s.lastIndexOf(']'),tail=close>=0?s.slice(close+1).trim():null;
+      const close=s.indexOf(']'),tail=close>=0?s.slice(close+1).trim():null;
       if(tail===null||!(tail===''||tail[0]==='#'||tail[0]===';')){out.push([n,'unterminated section header']);inSection=false;return;}
       const name=s.slice(1,close).trim();
       keys=new Map();inSection=true;

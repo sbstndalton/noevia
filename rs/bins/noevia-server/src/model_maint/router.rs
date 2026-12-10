@@ -145,6 +145,34 @@ impl Router {
         extra: &[(HeaderName, HeaderValue)],
         timeout: Duration,
     ) -> Result<Reply, Fault> {
+        // Every preset reload (preset apply, calibration and autotune recovery, restores) ends here: a models.ini that
+        // would load unpredictably (duplicate section or key, malformed, not UTF-8) is never handed to the router.
+        if method == reqwest::Method::GET
+            && path.starts_with("/models")
+            && path.contains("reload=1")
+        {
+            if let Some(file) = self.budget_preset.clone() {
+                let bad = tokio::task::spawn_blocking(move || {
+                    let bytes = std::fs::read(file).ok()?;
+                    match String::from_utf8(bytes) {
+                        Ok(text) => llamacpp_presets::guard::summary(&text),
+                        Err(_) => Some("the file is not valid UTF-8".to_owned()),
+                    }
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(problems) = bad {
+                    return Ok(Reply {
+                        ok: false,
+                        status: 422,
+                        body: Some(serde_json::json!({
+                            "error": format!("The presets file is invalid, so the router was not reloaded: {problems}")
+                        })),
+                    });
+                }
+            }
+        }
         // All native maintenance loaders (including calibration) use this shared router.
         // A pending or recorded watchdog obligation fences admission even while Core is unavailable.
         if method == reqwest::Method::POST && path.split('?').next() == Some("/models/load") {

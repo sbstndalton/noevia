@@ -69,6 +69,15 @@ class Guard(unittest.TestCase):
         out = repr(whats("[env.TOKEN = synthetic-secret]\n[env.TOKEN = synthetic-secret]\n"))
         self.assertNotIn("synthetic-secret", out)
 
+    def test_first_bracket_and_c1_controls(self):
+        self.assertEqual(whats("[a] # see [example]\nmodel = x\n"), [])
+        self.assertEqual(whats("[a]\nmodel=\u0085\n"), [(2, "control character")])
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d, "cr.ini")
+            p.write_bytes(b"[a]\nmodel = x\r\r\n")
+            r = subprocess.run([sys.executable, str(TOOL), str(p)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1)
+
     def test_command_line_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:
             good, bad = pathlib.Path(d, "good.ini"), pathlib.Path(d, "bad.ini")

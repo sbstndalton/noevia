@@ -72,6 +72,11 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
       const refusal = typeof model === 'string' ? await overBudget(model) : null;
       if (refusal) return { ok: false, status: 409, body: refusal.body };
     }
+    // Every reload noevia sends (preset apply, calibration and auto-tune recovery) passes the models.ini guard first.
+    if (String(path).includes('reload=1')) {
+      const bad = rawIniProblem();
+      if (bad) return { ok: false, status: 422, body: { error: `models.ini is invalid, nothing was reloaded: ${bad}` } };
+    }
     return rawRequest(path, options, timeout);
   }
   const post = (path, body, timeout = 120000, signal) => request(path, { method: 'POST', body: JSON.stringify(body), signal }, timeout);
@@ -137,7 +142,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // The raw file on disk (the parsed snapshot throws on a duplicate section): a reason it must not reach the router, or null.
   function rawIniProblem() {
     if(!presetPath)return null;
-    let buffer;try{buffer=require('node:fs').readFileSync(presetPath);}catch{return null;}
+    let buffer;try{const fs=require('node:fs');if(!fs.statSync(presetPath).isFile())return null;buffer=fs.readFileSync(presetPath);}catch{return null;}
     let text;try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer);}catch{return 'the file is not valid UTF-8';}
     return require('./models-ini-guard.cjs').summary(text);
   }

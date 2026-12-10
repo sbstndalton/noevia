@@ -1725,6 +1725,10 @@ impl Maint {
         match result {
             Err("lease_lost") if node => message(503, &holding.coverage_error()),
             Err("lease_lost") => message(503, LEASE_LOST),
+            Err("file_invalid") => message(
+                422,
+                "The presets file is invalid, so the router was not reloaded.",
+            ),
             Err(why) => refuse(&kept, Some(why)),
             Ok(reply) if !reply.ok => message(502, NOT_RELOADED),
             Ok(_) => {

@@ -28,6 +28,10 @@ test('review cases: m alias, header comment, BOM, double CR, names never echoed'
   assert.deepEqual(check('[a]\nmodel = x\r\r\n'),[[2,'control character']]);
   assert.doesNotMatch(summary('[env.TOKEN = synthetic-secret]\n[env.TOKEN = synthetic-secret]\n'),/synthetic-secret/);
 });
+test('parity: first ] ends the name, C1 controls refused',()=>{
+  assert.deepEqual(check('[a] # see [example]\nmodel = x\n'),[]);
+  assert.deepEqual(check('[a]\nmodel=\u0085\n'),[[2,'control character']]);
+});
 test('summary names lines, never values',()=>{assert.equal(summary(GOOD),null);const s=summary('[a]\nmodel = /secret/path.gguf\n[a]\n');assert.match(s,/duplicate section \[a\]/);assert.doesNotMatch(s,/secret/);});
 test('the preset store refuses to write an unsound text and leaves the file and backups alone',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ini-guard-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

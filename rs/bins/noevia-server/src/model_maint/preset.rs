@@ -580,6 +580,10 @@ impl Maint {
         let (Some(router), Some(ini)) = (self.router.as_ref(), self.ini.clone()) else {
             return Recovered::Unconfirmed;
         };
+        // The text to put back is itself invalid (the guard refuses to write it): retrying never helps.
+        if llamacpp_presets::guard::summary(&restore.text).is_some() {
+            return Recovered::Unconfirmed;
+        }
         let ticket = self.authority.recovery_ticket();
         let Ok(hold) = self.acquire_recovery(RECOVERY_REASON, RECOVERY_LEASE).await else {
             return if self.still_ours(restore).await {

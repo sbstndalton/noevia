@@ -54,14 +54,14 @@ def check(text):
     seen_version = False
     for n, raw in enumerate(text.split("\n"), 1):
         line = raw[:-1] if raw.endswith("\r") else raw
-        if any(ord(c) < 32 and c != "\t" for c in line) or "\x7f" in line or "\ufeff" in line:
+        if any(ord(c) < 32 and c != "\t" for c in line) or any(0x7f <= ord(c) <= 0x9f for c in line) or "\ufeff" in line:
             problems.append((n, "control character"))
             continue
         s = line.strip()
         if not s or s[0] in "#;":
             continue
         if s[0] == "[":
-            close = s.rfind("]")
+            close = s.find("]")
             tail = s[close + 1:].strip() if close >= 0 else None
             if tail is None or not (tail == "" or tail[0] in "#;"):
                 problems.append((n, "unterminated section header"))
@@ -110,7 +110,7 @@ def main(argv):
     bad = False
     for path in argv[1:]:
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8", newline="") as f:
                 text = f.read()
         except (OSError, UnicodeDecodeError) as e:
             print("%s: unreadable (%s)" % (path, type(e).__name__))
