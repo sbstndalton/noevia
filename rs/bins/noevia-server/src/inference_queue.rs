@@ -6,8 +6,11 @@
 //! (`GET /internal/queue?ticket=<id>`) and puts a `queue` event on the turn's own stream, so a person
 //! sees "waiting, 2nd in line" instead of silence:
 //!
-//! `{"type":"queue","state":"queued"|"swapping","position":N,"etaS":E|null,"model":"<name>"|null,
-//!   "reason":"busy"|"swap"|null,"lane":"user"|"agent"|"background"}`
+//! `{"type":"queue","state":"queued"|"swapping"|"prefill","position":N,"etaS":E|null,
+//!   "model":"<name>"|null,"reason":"busy"|"swap"|null,"lane":"user"|"agent"|"background"}`
+//!
+//! `prefill` (position 0, reason null) follows once the gate admitted the turn: the model loads and
+//! reads the prompt, no answer yet. It lasts until the first answer token.
 //!
 //! An event goes out only while the turn is not yet running, only when its state, position or
 //! estimate changed, and never after the first token. A gate that has no such route (404), does not
@@ -21,7 +24,6 @@
 use chat_turn::js;
 use js_json::JValue;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const PATH: &str = "/api/inference/queue";
 
@@ -56,10 +58,18 @@ tokio::task_local! {
     pub static QUEUED: Queued;
 }
 
-/// A new opaque ticket id: 1 to 64 characters of `[A-Za-z0-9_-]`.
-pub fn new_ticket(now_ms: u64) -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    format!("q{now_ms}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+/// A new opaque, unguessable ticket id: `q` and 128 random bits in hex (33 characters of
+/// `[0-9a-f]`). Nobody who has not seen it can name it.
+pub fn new_ticket() -> String {
+    use rand_core::{OsRng, RngCore};
+    let mut raw = [0u8; 16];
+    OsRng.fill_bytes(&mut raw);
+    let mut out = String::with_capacity(33);
+    out.push('q');
+    for b in raw {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
 }
 
 /// What the gate says about one request it holds.
@@ -83,7 +93,8 @@ pub fn parse_ticket(answer: &Value) -> Option<TicketState> {
     })
 }
 
-/// The stream event for a request in the gate's queue: `None` once it is past waiting (`prefill`).
+/// The stream event for a request the gate tracks: `queued` while it waits, `swapping` while its model
+/// loads, `prefill` once it is admitted and reads the prompt. `None` for any other gate state.
 pub fn queue_event(state: &TicketState, lane: Lane, model: Option<&str>) -> Option<JValue> {
     // `prefill`: admitted and reading the prompt, the answer has not started.
     let (name, reason) = match state.state.as_str() {
@@ -280,8 +291,8 @@ mod tests {
 
     #[test]
     fn tickets_are_valid_gate_ids_and_distinct() {
-        let a = new_ticket(1_700_000_000_000);
-        let b = new_ticket(1_700_000_000_000);
+        let a = new_ticket();
+        let b = new_ticket();
         assert_ne!(a, b);
         for t in [&a, &b] {
             assert!((1..=64).contains(&t.len()));

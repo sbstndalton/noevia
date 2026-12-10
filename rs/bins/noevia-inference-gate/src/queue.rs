@@ -44,36 +44,27 @@ fn token_matches(given: &str, token: &str) -> bool {
     a.as_slice().ct_eq(b.as_slice()).into()
 }
 
-/// The class a request is served as. A word that is not exactly one of the three, a repeated
-/// header, or a lane without its credential, is `default`. A lane is never granted without a
-/// credential: `user` needs the user token, `agent` the agent token (or the user token), and a lane
-/// whose token is not configured cannot be asked for at all. `background` is always allowed.
+/// The class a request is served as: what it asks for (`default` when it names none, or names
+/// something that is not exactly one class word), never more than its credential allows. The user
+/// token allows `user`, the agent token `agent`; a request without a credential, with a wrong one,
+/// or for a lane whose token is not configured is `background`, whatever it asks for and whatever
+/// the default class is. Two class or two token headers are ambiguous: the default class, still
+/// capped by the credential.
 pub(crate) fn class_of(
     headers: &HeaderMap,
     default: Priority,
     user_token: Option<&str>,
     agent_token: Option<&str>,
 ) -> Priority {
-    let Some(asked) = single(headers, CLASS_HEADER).and_then(Priority::parse) else {
-        return default;
+    let ceiling = match single(headers, CLASS_TOKEN_HEADER) {
+        Some(given) if user_token.is_some_and(|t| token_matches(given, t)) => Priority::User,
+        Some(given) if agent_token.is_some_and(|t| token_matches(given, t)) => Priority::Agent,
+        _ => return Priority::Background,
     };
-    if asked == Priority::Background {
-        return asked;
-    }
-    let Some(given) = single(headers, CLASS_TOKEN_HEADER) else {
-        return default;
-    };
-    let is_user = user_token.is_some_and(|t| token_matches(given, t));
-    let is_agent = agent_token.is_some_and(|t| token_matches(given, t));
-    let allowed = match asked {
-        Priority::User => is_user,
-        _ => is_user || is_agent,
-    };
-    if allowed {
-        asked
-    } else {
-        default
-    }
+    let asked = single(headers, CLASS_HEADER)
+        .and_then(Priority::parse)
+        .unwrap_or(default);
+    asked.min(ceiling)
 }
 
 /// The ticket a request carries, when it is a valid one (an invalid one is ignored).
@@ -81,6 +72,51 @@ pub(crate) fn ticket_of(headers: &HeaderMap) -> Option<String> {
     single(headers, TICKET_HEADER)
         .filter(|t| valid_ticket(t))
         .map(str::to_owned)
+}
+
+/// Whether a chunk of the router's answer carries a real answer token: a non-empty `content`,
+/// `reasoning_content`, `reasoning` or `text` string. A role-only first chunk, an empty delta, a
+/// comment or `[DONE]` is not one. Chunks are read as they arrive, so a token split across two
+/// chunks counts when its text starts in the second.
+pub(crate) fn has_token(chunk: &[u8]) -> bool {
+    const KEYS: [&[u8]; 4] = [
+        b"\"content\":\"",
+        b"\"reasoning_content\":\"",
+        b"\"reasoning\":\"",
+        b"\"text\":\"",
+    ];
+    KEYS.iter().any(|key| {
+        chunk
+            .windows(key.len())
+            .enumerate()
+            .any(|(at, w)| w == *key && chunk.get(at + key.len()).is_some_and(|b| *b != b'\"'))
+    })
+}
+
+/// A ticket is claimed by one request. It is kept only when nothing known uses it yet (a request
+/// that waits, holds a lease or is in its prefill), and, for a generation under a lease, only when
+/// it is the ticket of the request that took that lease: a different caller cannot read or
+/// disturb another's ticket.
+pub(crate) fn claim_ticket(
+    gate: &Gate,
+    lease: Option<inference_admission::LeaseKey>,
+    mut meta: ArrivalMeta,
+) -> ArrivalMeta {
+    let Some(ticket) = meta.ticket.clone() else {
+        return meta;
+    };
+    let inner = gate.lock();
+    let ok = match lease {
+        Some(lease) => {
+            inner.sched.lease_ticket(lease) == Some(ticket.as_str())
+                && !inner.prefill.contains(&ticket)
+        }
+        None => !inner.prefill.contains(&ticket) && !inner.sched.ticket_in_use(&ticket),
+    };
+    if !ok {
+        meta.ticket = None;
+    }
+    meta
 }
 
 /// Class and ticket of a request.
@@ -110,8 +146,29 @@ fn ticket_param(query: Option<&str>) -> Option<&str> {
         .find_map(|pair| pair.strip_prefix("ticket="))
 }
 
+/// Who may read the queue: the holder of the gate's admin (service) token when one is set,
+/// otherwise only a gate that listens on loopback. Counts and positions are not for anyone who
+/// can merely reach the port.
+fn may_read(gate: &Gate, headers: &HeaderMap) -> bool {
+    if gate.cfg.admin_token.is_some() {
+        gate.admin(headers)
+    } else {
+        gate.cfg.listen.ip().is_loopback()
+    }
+}
+
 /// `GET /internal/queue[?ticket=<id>]`.
-pub(crate) fn queue_endpoint(gate: &Arc<Gate>, query: Option<&str>) -> Response {
+pub(crate) fn queue_endpoint(
+    gate: &Arc<Gate>,
+    headers: &HeaderMap,
+    query: Option<&str>,
+) -> Response {
+    if !may_read(gate, headers) {
+        return respond::json(
+            403,
+            &serde_json::json!({ "error": { "code": "admin_required", "message": "The queue needs the gate's service token.", "type": "gate_error", "retryable": false } }),
+        );
+    }
     let now = gate.now();
     let updated_at = unix_ms();
     let inner = gate.lock();
@@ -176,7 +233,7 @@ fn unix_ms() -> u64 {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
@@ -192,111 +249,194 @@ mod tests {
         h
     }
 
+    const U: Option<&str> = Some("user-token");
+    const A: Option<&str> = Some("agent-token");
+
+    fn ask(class: Option<&str>, token: Option<&str>, default: Priority) -> Priority {
+        let mut pairs = Vec::new();
+        if let Some(c) = class {
+            pairs.push((CLASS_HEADER, c));
+        }
+        if let Some(t) = token {
+            pairs.push((CLASS_TOKEN_HEADER, t));
+        }
+        class_of(&headers(&pairs), default, U, A)
+    }
+
     #[test]
     fn class_words_are_exact_and_case_insensitive() {
         let bg = Priority::Background;
-        assert_eq!(class_of(&headers(&[]), bg, None, None), bg);
-        assert_eq!(
-            class_of(&headers(&[(CLASS_HEADER, "user")]), bg, None, None),
-            bg
-        );
-        assert_eq!(
-            class_of(&headers(&[(CLASS_HEADER, "AGENT")]), bg, None, None),
-            bg
-        );
+        assert_eq!(ask(Some("user"), Some("user-token"), bg), Priority::User);
+        assert_eq!(ask(Some("USER"), Some("user-token"), bg), Priority::User);
+        assert_eq!(ask(Some("AGENT"), Some("user-token"), bg), Priority::Agent);
+        // Not exactly a class word: the default (here agent), capped by the credential.
         for bad in ["", "admin", "user ", " user", "users", "user,agent"] {
             assert_eq!(
-                class_of(&headers(&[(CLASS_HEADER, bad)]), bg, None, None),
-                bg,
+                ask(Some(bad), Some("user-token"), Priority::Agent),
+                Priority::Agent,
                 "{bad:?}"
             );
         }
         // Two class headers are ambiguous: the default.
-        assert_eq!(
-            class_of(
-                &headers(&[(CLASS_HEADER, "user"), (CLASS_HEADER, "user")]),
-                bg,
-                None,
-                None
-            ),
-            bg
-        );
+        let twice = headers(&[
+            (CLASS_HEADER, "user"),
+            (CLASS_HEADER, "user"),
+            (CLASS_TOKEN_HEADER, "user-token"),
+        ]);
+        assert_eq!(class_of(&twice, Priority::Agent, U, A), Priority::Agent);
     }
 
     #[test]
-    fn the_default_class_applies_when_nothing_valid_is_asked() {
-        assert_eq!(
-            class_of(&headers(&[]), Priority::Agent, None, None),
-            Priority::Agent
-        );
-        assert_eq!(
-            class_of(
-                &headers(&[(CLASS_HEADER, "nonsense")]),
-                Priority::Agent,
-                None,
-                None
-            ),
-            Priority::Agent
-        );
+    fn unauthenticated_is_background_whatever_the_default_class_is() {
+        for default in [Priority::Background, Priority::Agent, Priority::User] {
+            assert_eq!(ask(None, None, default), Priority::Background);
+            assert_eq!(ask(Some("user"), None, default), Priority::Background);
+            assert_eq!(
+                ask(Some("agent"), Some("nope"), default),
+                Priority::Background
+            );
+            // No tokens configured at all: nobody is authenticated.
+            let h = headers(&[(CLASS_HEADER, "user"), (CLASS_TOKEN_HEADER, "user-token")]);
+            assert_eq!(class_of(&h, default, None, None), Priority::Background);
+        }
     }
 
     #[test]
     fn lanes_are_bound_to_their_credential() {
         let bg = Priority::Background;
-        let (user, agent) = (Some("user-token"), Some("agent-token"));
-        let ask = |class: &str, token: Option<&str>, u, a| {
-            let mut pairs = vec![(CLASS_HEADER, class)];
-            if let Some(t) = token {
-                pairs.push((CLASS_TOKEN_HEADER, t));
-            }
-            class_of(&headers(&pairs), bg, u, a)
-        };
-        // No credential, a wrong one: the default.
-        assert_eq!(ask("user", None, user, agent), bg);
-        assert_eq!(ask("user", Some("nope"), user, agent), bg);
-        assert_eq!(ask("agent", None, user, agent), bg);
-        // Each lane with its own credential; the user token may also ask for agent.
-        assert_eq!(ask("user", Some("user-token"), user, agent), Priority::User);
+        assert_eq!(ask(Some("user"), Some("user-token"), bg), Priority::User);
+        assert_eq!(ask(Some("agent"), Some("agent-token"), bg), Priority::Agent);
+        assert_eq!(ask(Some("agent"), Some("user-token"), bg), Priority::Agent);
+        // The agent credential never reaches the user lane: it is capped at agent.
+        assert_eq!(ask(Some("user"), Some("agent-token"), bg), Priority::Agent);
+        // No class word: the default, capped by the credential.
         assert_eq!(
-            ask("agent", Some("agent-token"), user, agent),
+            ask(None, Some("user-token"), Priority::User),
+            Priority::User
+        );
+        assert_eq!(
+            ask(None, Some("agent-token"), Priority::User),
             Priority::Agent
         );
+        assert_eq!(ask(None, Some("user-token"), bg), bg);
+        // A lane without a configured token cannot be reached with any value.
+        let h = headers(&[(CLASS_HEADER, "user"), (CLASS_TOKEN_HEADER, "user-token")]);
+        assert_eq!(class_of(&h, bg, None, A), bg);
+        // Background asked for needs nothing but a credential and changes nothing.
         assert_eq!(
-            ask("agent", Some("user-token"), user, agent),
-            Priority::Agent
-        );
-        // The agent credential never enters the user lane.
-        assert_eq!(ask("user", Some("agent-token"), user, agent), bg);
-        // A lane without a configured token cannot be asked for, with any value.
-        assert_eq!(ask("user", Some("user-token"), None, agent), bg);
-        assert_eq!(ask("agent", Some("agent-token"), user, None), bg);
-        assert_eq!(ask("user", Some("anything"), None, None), bg);
-        // Background needs nothing, and a token alone changes nothing.
-        assert_eq!(
-            class_of(
-                &headers(&[(CLASS_HEADER, "background")]),
-                Priority::Agent,
-                user,
-                agent
-            ),
-            Priority::Background
-        );
-        assert_eq!(
-            class_of(
-                &headers(&[(CLASS_TOKEN_HEADER, "user-token")]),
-                bg,
-                user,
-                agent
-            ),
+            ask(Some("background"), Some("user-token"), Priority::User),
             bg
         );
-        // Two token headers are ambiguous.
+        // Two token headers are ambiguous: unauthenticated.
         let twice = headers(&[
             (CLASS_HEADER, "user"),
             (CLASS_TOKEN_HEADER, "user-token"),
             (CLASS_TOKEN_HEADER, "user-token"),
         ]);
-        assert_eq!(class_of(&twice, bg, user, agent), bg);
+        assert_eq!(class_of(&twice, bg, U, A), bg);
+    }
+
+    #[test]
+    fn only_a_real_answer_token_ends_the_prefill() {
+        for yes in [
+            r#"data: {"choices":[{"delta":{"content":"Hi"}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_content":"hm"}}]}"#,
+            r#"{"choices":[{"message":{"content":"All of it"}}]}"#,
+        ] {
+            assert!(has_token(yes.as_bytes()), "{yes}");
+        }
+        for no in [
+            r#"data: {"choices":[{"delta":{"role":"assistant","content":""}}]}"#,
+            r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#,
+            ": keep-alive\n\n",
+            "data: [DONE]",
+            "",
+        ] {
+            assert!(!has_token(no.as_bytes()), "{no}");
+        }
+    }
+
+    fn a_gate() -> Arc<Gate> {
+        Gate::new(crate::GateConfig::defaults(
+            "127.0.0.1:0".parse().unwrap(),
+            "http://127.0.0.1:1".into(),
+        ))
+    }
+
+    fn with_ticket(t: &str) -> ArrivalMeta {
+        ArrivalMeta {
+            class: Priority::Background,
+            ticket: Some(t.to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_ticket_belongs_to_the_request_that_took_it() {
+        use inference_admission::{Admission, Arrival, WaitKind};
+        let gate = a_gate();
+        let lease = gate.with(|inner, now| {
+            match inner.sched.arrive_meta(
+                now,
+                "m",
+                WaitKind::Lease,
+                None,
+                1_000,
+                None,
+                with_ticket("t-a"),
+            ) {
+                Arrival::Admitted(Admission::Lease(k)) => k,
+                other => panic!("expected a lease, got {other:?}"),
+            }
+        });
+        // The generation under that lease may name the lease's ticket, and no other.
+        assert_eq!(
+            claim_ticket(&gate, Some(lease), with_ticket("t-a"))
+                .ticket
+                .as_deref(),
+            Some("t-a")
+        );
+        assert_eq!(
+            claim_ticket(&gate, Some(lease), with_ticket("t-b")).ticket,
+            None
+        );
+        assert_eq!(
+            claim_ticket(&gate, Some(lease), ArrivalMeta::default()).ticket,
+            None
+        );
+        // A request without a lease cannot take a ticket that a lease holds.
+        assert_eq!(claim_ticket(&gate, None, with_ticket("t-a")).ticket, None);
+        // A fresh ticket passes, until it is in its prefill.
+        assert_eq!(
+            claim_ticket(&gate, None, with_ticket("t-c"))
+                .ticket
+                .as_deref(),
+            Some("t-c")
+        );
+        gate.lock().prefill.insert("t-c".into());
+        assert_eq!(claim_ticket(&gate, None, with_ticket("t-c")).ticket, None);
+        assert_eq!(
+            claim_ticket(&gate, Some(lease), with_ticket("t-c")).ticket,
+            None
+        );
+        // A lease of another caller is not reachable with this ticket either.
+        let other = gate.with(|inner, now| {
+            match inner.sched.arrive_meta(
+                now,
+                "m",
+                WaitKind::Lease,
+                None,
+                1_000,
+                None,
+                with_ticket("t-z"),
+            ) {
+                Arrival::Admitted(Admission::Lease(k)) => k,
+                other => panic!("expected a lease, got {other:?}"),
+            }
+        });
+        assert_eq!(
+            claim_ticket(&gate, Some(other), with_ticket("t-a")).ticket,
+            None
+        );
     }
 
     #[test]

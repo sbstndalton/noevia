@@ -280,6 +280,11 @@ struct Lease {
     active: u32,
     last: u64,
     created: u64,
+    /// The class the lease was granted in: a background lease gives way to a person who waits.
+    class: Priority,
+    /// The ticket of the request that took the lease: generations under it may carry that ticket
+    /// and no other.
+    ticket: Option<String>,
     /// Whether this lease's model was resident at grant time, observed resident in a subsequent
     /// listing, or already finished a request under this lease (noevia#3027). A fresh listing
     /// showing a once-resident leased model non-resident means the router dropped it, so the lease
@@ -662,6 +667,23 @@ impl Scheduler {
         keys
     }
 
+    /// The ticket the request that took `lease` named, if any.
+    pub fn lease_ticket(&self, lease: LeaseKey) -> Option<&str> {
+        self.leases.get(&lease)?.ticket.as_deref()
+    }
+
+    /// Whether `ticket` names a request the scheduler knows now: one that waits or one that holds
+    /// a lease.
+    pub fn ticket_in_use(&self, ticket: &str) -> bool {
+        self.waiters
+            .values()
+            .any(|w| w.ticket.as_deref() == Some(ticket))
+            || self
+                .leases
+                .values()
+                .any(|l| l.ticket.as_deref() == Some(ticket))
+    }
+
     /// Waiters that are people (the `user` class as they arrived, before any aging).
     pub fn user_waiting(&self) -> usize {
         self.waiters
@@ -670,11 +692,24 @@ impl Scheduler {
             .count()
     }
 
-    /// Slots `model` uses: its leases and its requests that run without one.
+    /// Slots `model` uses: one per generation that is running (leased or not, and whether or not
+    /// its lease still exists: a lease released or expired under a running generation does not free
+    /// its slot), one per lease between generations, and one per detached session generation the
+    /// router may still be running for a resume. A slot is free only when what held it has ended.
     fn slot_use(&self, model: &str) -> usize {
-        let leases = self.leases.values().filter(|l| l.model == model).count();
-        let free = self.unleased.get(model).copied().unwrap_or(0);
-        leases.saturating_add(usize::try_from(free).unwrap_or(usize::MAX))
+        let running =
+            usize::try_from(self.in_flight.get(model).copied().unwrap_or(0)).unwrap_or(usize::MAX);
+        let idle_leases = self
+            .leases
+            .values()
+            .filter(|l| l.model == model && l.active == 0)
+            .count();
+        let detached = self
+            .session_holds
+            .values()
+            .filter(|h| h.model == model && self.clock < h.until)
+            .count();
+        running.saturating_add(idle_leases).saturating_add(detached)
     }
 
     /// `model` is an id (callers canonicalise first).
@@ -815,6 +850,17 @@ impl Scheduler {
                 self.end_leases(|k, _| k == key, LeaseEnd::Forced);
                 return self.refuse(Refusal::LeaseUnknown);
             }
+            // A background lease gives way to a person who waits: its next generation is refused
+            // (retryable) rather than riding along on the lease it already holds.
+            if self
+                .leases
+                .get(&key)
+                .is_some_and(|l| l.class == Priority::Background)
+                && !self.exempt(model)
+                && self.user_waiting() > 0
+            {
+                return self.refuse(Refusal::EngineBusy);
+            }
             // With a slot limit a lease is one slot: its generations run one at a time.
             if self.policy.slots > 0
                 && !self.exempt(model)
@@ -849,7 +895,7 @@ impl Scheduler {
         if self.exempt(model) {
             return match kind {
                 WaitKind::Request => self.admit_request(model, None),
-                WaitKind::Lease => self.admit_lease(now, model),
+                WaitKind::Lease => self.admit_lease(now, model, meta.class, meta.ticket.clone()),
             };
         }
         if self.stuck() {
@@ -862,7 +908,7 @@ impl Scheduler {
             self.holder = Some(model.to_owned());
             return match kind {
                 WaitKind::Request => self.admit_request(model, None),
-                WaitKind::Lease => self.admit_lease(now, model),
+                WaitKind::Lease => self.admit_lease(now, model, meta.class, meta.ticket.clone()),
             };
         }
         if self.waiters.len() >= self.cfg.max_waiters
@@ -940,6 +986,27 @@ impl Scheduler {
         max_wait_ms: u64,
         hold_key: Option<HoldKey>,
     ) -> Arrival {
+        self.arrive_without_autoload_meta(
+            now,
+            model,
+            lease,
+            max_wait_ms,
+            hold_key,
+            &ArrivalMeta::default(),
+        )
+    }
+
+    /// [`Scheduler::arrive_without_autoload_by`] for a request with a class: a background one gives
+    /// way to a person who waits, like every other path.
+    pub fn arrive_without_autoload_meta(
+        &mut self,
+        now: u64,
+        model: &str,
+        lease: Option<LeaseKey>,
+        max_wait_ms: u64,
+        hold_key: Option<HoldKey>,
+        meta: &ArrivalMeta,
+    ) -> Arrival {
         // The hold the request names counts only while it is the one held now.
         let by_hold = self.is_holder(hold_key);
         let id = self.canon(model);
@@ -961,6 +1028,9 @@ impl Scheduler {
             return self.refuse(Refusal::EngineUnavailable);
         }
         if self.in_maintenance() || self.switch_model() == Some(id.as_str()) {
+            return self.refuse(Refusal::EngineBusy);
+        }
+        if meta.class == Priority::Background && !self.exempt(&id) && self.user_waiting() > 0 {
             return self.refuse(Refusal::EngineBusy);
         }
         // A request that loads nothing still takes a slot on a model with a slot limit.
@@ -1022,16 +1092,28 @@ impl Scheduler {
         }))
     }
 
-    fn admit_lease(&mut self, now: u64, model: &str) -> Arrival {
+    fn admit_lease(
+        &mut self,
+        now: u64,
+        model: &str,
+        class: Priority,
+        ticket: Option<String>,
+    ) -> Arrival {
         if self.leases.len() >= self.cfg.max_leases {
             return self.refuse(Refusal::QueueFull);
         }
-        let key = self.create_lease(now, model);
+        let key = self.create_lease(now, model, class, ticket);
         self.counters.admitted += 1;
         Arrival::Admitted(Admission::Lease(key))
     }
 
-    fn create_lease(&mut self, now: u64, model: &str) -> LeaseKey {
+    fn create_lease(
+        &mut self,
+        now: u64,
+        model: &str,
+        class: Priority,
+        ticket: Option<String>,
+    ) -> LeaseKey {
         self.touch(model);
         let seen_resident = self
             .listing
@@ -1046,6 +1128,8 @@ impl Scheduler {
                 active: 0,
                 last: now,
                 created: now,
+                class,
+                ticket,
                 seen_resident,
             },
         );
@@ -1813,7 +1897,12 @@ impl Scheduler {
                         });
                         continue;
                     }
-                    Grant::Lease(self.create_lease(now, &waiter.model))
+                    Grant::Lease(self.create_lease(
+                        now,
+                        &waiter.model,
+                        waiter.class,
+                        waiter.ticket.clone(),
+                    ))
                 }
             };
             self.counters.granted += 1;

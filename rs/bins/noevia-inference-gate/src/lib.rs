@@ -997,7 +997,7 @@ async fn handle(State(gate): State<Arc<Gate>>, request: Request) -> Response {
         return leases::gate_endpoint(gate, request).await;
     }
     if path == "/internal/queue" && request.method() == Method::GET {
-        return queue::queue_endpoint(&gate, request.uri().query());
+        return queue::queue_endpoint(&gate, request.headers(), request.uri().query());
     }
     forward::proxy(gate, request).await
 }
@@ -1054,7 +1054,7 @@ pub(crate) async fn admit_request(
             } else {
                 inner
                     .sched
-                    .arrive_without_autoload_by(now, model, lease, left, by_hold)
+                    .arrive_without_autoload_meta(now, model, lease, left, by_hold, &meta)
             };
             let mut queued_bytes = None;
             // The current hold's own requests are not counted against the queued share: other

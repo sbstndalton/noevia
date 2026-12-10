@@ -197,14 +197,16 @@ impl Gate {
     /// One read of a gate route that answers JSON: the body of a 200, `None` for anything else (no
     /// such route, an error, no answer, an oversized or non-JSON body).
     async fn read_json(&self, path_and_query: &str) -> Option<Value> {
-        let mut res = self
+        let mut request = self
             .client
             .get(format!("{}{path_and_query}", self.base))
             .header(CLIENT_HEADER, "front")
-            .timeout(CALL_TIMEOUT)
-            .send()
-            .await
-            .ok()?;
+            .timeout(CALL_TIMEOUT);
+        // The queue routes want the gate's service token.
+        if let Some((name, value)) = self.admin_header() {
+            request = request.header(name, value);
+        }
+        let mut res = request.send().await.ok()?;
         if res.status().as_u16() != 200 {
             return None;
         }

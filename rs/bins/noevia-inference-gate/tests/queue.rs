@@ -131,7 +131,9 @@ async fn a_class_header_without_the_right_token_counts_as_the_default() {
     for (token, honoured) in [
         (None, false),
         (Some("wrong"), false),
-        (Some(AGENT_SECRET), false),
+        // The agent credential asking for user is served as agent: still ahead of background
+        // (its lane is checked in the test that reads the queue).
+        (Some(AGENT_SECRET), true),
         (Some(USER_SECRET), true),
     ] {
         let (_running, queued, late) = flood_then(&gate, (Some("user"), token)).await;
@@ -143,15 +145,37 @@ async fn a_class_header_without_the_right_token_counts_as_the_default() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_agent_credential_cannot_enter_the_user_lane_and_no_token_means_no_lane() {
-    // Lanes are bound to credentials: the agent token is never a user token.
+    // Lanes are bound to credentials: the agent token asking for the user lane is served as agent,
+    // and no person is ever counted for it.
     let (_router, gate) = setup().await;
     let gate = Arc::new(gate);
-    let (_running, queued, late) = flood_then(&gate, (Some("user"), Some(AGENT_SECRET))).await;
-    for q in queued {
-        assert!(
-            late > q,
-            "agent credential asked for the user lane: default class"
-        );
+    let running = spawn_chat(&gate, None, None, None, 20);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let asked = spawn_chat(&gate, Some("user"), Some(AGENT_SECRET), Some("t-asked"), 2);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let q = json_of(
+        client()
+            .get(gate.url("/internal/queue"))
+            .header("x-noevia-gate-admin", ADMIN)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(q["waiting"], 1, "{q}");
+    assert_eq!(q["userWaiting"], 0, "not a person: {q}");
+    let t = json_of(
+        client()
+            .get(gate.url("/internal/queue?ticket=t-asked"))
+            .header("x-noevia-gate-admin", ADMIN)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(t["lane"], "agent", "{t}");
+    for chat in [running, asked] {
+        assert_eq!(chat.await.unwrap().0, 200);
     }
     // With no token configured for a lane, no header can raise a request into it.
     let (_router, gate) = setup_with(None, None).await;
@@ -161,6 +185,26 @@ async fn the_agent_credential_cannot_enter_the_user_lane_and_no_token_means_no_l
         for q in queued {
             assert!(late > q, "token {token:?}");
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_queue_routes_need_the_admin_token() {
+    let (_router, gate) = setup().await;
+    for path in [
+        "/internal/queue",
+        "/gate/v1/queue",
+        "/internal/queue?ticket=t-1",
+    ] {
+        let none = client().get(gate.url(path)).send().await.unwrap();
+        assert_eq!(none.status().as_u16(), 403, "{path}");
+        let wrong = client()
+            .get(gate.url(path))
+            .header("x-noevia-gate-admin", "not-the-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status().as_u16(), 403, "{path}");
     }
 }
 
@@ -176,7 +220,12 @@ async fn the_queue_endpoint_counts_every_lane_and_reads_one_ticket() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     for path in ["/internal/queue", "/gate/v1/queue"] {
-        let r = client().get(gate.url(path)).send().await.unwrap();
+        let r = client()
+            .get(gate.url(path))
+            .header("x-noevia-gate-admin", ADMIN)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status().as_u16(), 200);
         let q = json_of(r).await;
         assert_eq!(q["waiting"], 2, "{q}");
@@ -194,7 +243,14 @@ async fn the_queue_endpoint_counts_every_lane_and_reads_one_ticket() {
     }
     let one = |ticket: &'static str| {
         let url = gate.url(&format!("/internal/queue?ticket={ticket}"));
-        async move { client().get(url).send().await.unwrap() }
+        async move {
+            client()
+                .get(url)
+                .header("x-noevia-gate-admin", ADMIN)
+                .send()
+                .await
+                .unwrap()
+        }
     };
     let r = one("t-agent").await;
     assert_eq!(r.status().as_u16(), 200);
@@ -216,6 +272,7 @@ async fn the_queue_endpoint_counts_every_lane_and_reads_one_ticket() {
     let q = json_of(
         client()
             .get(gate.url("/internal/queue"))
+            .header("x-noevia-gate-admin", ADMIN)
             .send()
             .await
             .unwrap(),
@@ -247,6 +304,7 @@ async fn a_finished_request_gives_the_next_estimate_some_data() {
     let q = json_of(
         client()
             .get(gate.url("/internal/queue?ticket=t-wait"))
+            .header("x-noevia-gate-admin", ADMIN)
             .send()
             .await
             .unwrap(),

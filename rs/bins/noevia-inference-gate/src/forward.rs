@@ -98,7 +98,11 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 Ok(wait) => wait,
                 Err(refusal) => return refuse(&gate, refusal),
             };
-            let meta = crate::queue::meta_of(&gate, &parts.headers);
+            let meta = crate::queue::claim_ticket(
+                &gate,
+                lease,
+                crate::queue::meta_of(&gate, &parts.headers),
+            );
             match admit_request(
                 &gate, &model, autoload, lease, max_wait, body_kib, by_hold, meta,
             )
@@ -453,7 +457,6 @@ fn respond_with(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.trim_start().starts_with("text/event-stream"));
     let guard = guard.map(|mut guard| {
-        guard.mark_streaming();
         // Only the session's own event stream reaching its end means the generation ended; an
         // error answer (offset lost, model loading, not found) is a complete body too.
         if !(up_parts.status.is_success() && event_stream) {
@@ -464,6 +467,7 @@ fn respond_with(
     let body = match guard {
         Some(guard) => Body::new(GuardedBody {
             inner: up_body,
+            marked: false,
             guard: Some(guard),
         }),
         None => Body::new(up_body),
@@ -486,6 +490,8 @@ fn respond_with(
 /// (the client went away, which also closes the router connection and stops the generation).
 struct GuardedBody {
     inner: Incoming,
+    /// The first real answer token went by: the request is out of its prefill.
+    marked: bool,
     guard: Option<InflightGuard>,
 }
 
@@ -498,6 +504,16 @@ impl HttpBody for GuardedBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
         let poll = Pin::new(&mut self.inner).poll_frame(cx);
+        if !self.marked {
+            if let Poll::Ready(Some(Ok(frame))) = &poll {
+                if frame.data_ref().is_some_and(|d| crate::queue::has_token(d)) {
+                    self.marked = true;
+                    if let Some(guard) = self.guard.as_mut() {
+                        guard.mark_streaming();
+                    }
+                }
+            }
+        }
         match &poll {
             Poll::Ready(None) => {
                 if let Some(mut guard) = self.guard.take() {

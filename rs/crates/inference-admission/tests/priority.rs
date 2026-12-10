@@ -608,3 +608,224 @@ fn background_work_rides_along_when_no_person_waits() {
     assert_eq!(s.queue_status(11).user_waiting, 0);
     let _bg = admitted(arrive(&mut s, 30, CODE, Priority::Background, ""));
 }
+
+/// A lease with a generation running on it (slots = 1): returns the lease and the generation.
+fn leased_generation(s: &mut Scheduler) -> (inference_admission::LeaseKey, Ticket) {
+    let lease = match s.arrive_meta(
+        0,
+        CODE,
+        WaitKind::Lease,
+        None,
+        50_000,
+        None,
+        meta(Priority::User, ""),
+    ) {
+        Arrival::Admitted(Admission::Lease(key)) => key,
+        other => panic!("expected a lease, got {other:?}"),
+    };
+    let generation = match s.arrive_meta(
+        1,
+        CODE,
+        WaitKind::Request,
+        Some(lease),
+        50_000,
+        None,
+        meta(Priority::User, ""),
+    ) {
+        Arrival::Admitted(Admission::Request(t)) => t,
+        other => panic!("expected admitted, got {other:?}"),
+    };
+    (lease, generation)
+}
+
+#[test]
+fn a_released_lease_does_not_free_the_slot_of_its_running_generation() {
+    let mut s = one_slot();
+    let (lease, generation) = leased_generation(&mut s);
+    assert!(s.release_lease(lease));
+    let second = arrive(&mut s, 5, CODE, Priority::User, "");
+    assert!(
+        matches!(second, Arrival::Queued { .. }),
+        "must wait: {second:?}"
+    );
+    assert!(granted(&s.poll(6)).is_empty());
+    s.finish(10, &generation);
+    assert_eq!(
+        granted(&s.poll(11)).len(),
+        1,
+        "served once the generation ended"
+    );
+}
+
+#[test]
+fn an_expired_lease_does_not_free_the_slot_of_its_running_generation() {
+    let mut s = one_slot();
+    let (_lease, generation) = leased_generation(&mut s);
+    // Past the hard limit the lease ends while the generation still runs.
+    let ended = s.poll(6_000);
+    assert!(
+        ended.iter().any(|a| matches!(a, Action::LeaseEnded { .. })),
+        "{ended:?}"
+    );
+    let second = arrive(&mut s, 6_001, CODE, Priority::User, "");
+    assert!(
+        matches!(second, Arrival::Queued { .. }),
+        "must wait: {second:?}"
+    );
+    assert!(granted(&s.poll(6_002)).is_empty());
+    s.finish(6_100, &generation);
+    assert_eq!(granted(&s.poll(6_101)).len(), 1);
+}
+
+#[test]
+fn a_disconnect_mid_stream_keeps_the_slot_while_the_router_may_still_generate() {
+    let mut s = one_slot();
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::User, ""));
+    // The client leaves a resumable generation: the gate ends the request and holds the session.
+    s.finish(10, &running);
+    s.hold_session(10, "conv-1", CODE);
+    let second = arrive(&mut s, 20, CODE, Priority::User, "");
+    assert!(
+        matches!(second, Arrival::Queued { .. }),
+        "must wait: {second:?}"
+    );
+    assert!(granted(&s.poll(30)).is_empty());
+    // The generation ends (an explicit stop or a lookup answer): the slot is free.
+    assert!(s.release_session("conv-1"));
+    assert_eq!(granted(&s.poll(40)).len(), 1);
+}
+
+#[test]
+fn a_session_hold_that_runs_out_frees_its_slot() {
+    let mut s = one_slot();
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::User, ""));
+    s.finish(10, &running);
+    s.hold_session(10, "conv-1", CODE);
+    let second = arrive(&mut s, 20, CODE, Priority::User, "");
+    assert!(matches!(second, Arrival::Queued { .. }));
+    // session_hold_ms is 3_000 in this config.
+    assert_eq!(granted(&s.poll(3_100)).len(), 1);
+}
+
+#[test]
+fn background_leases_and_unleased_resident_reads_give_way_to_a_waiting_person() {
+    let mut s = with_loaded(CODE);
+    let lease = match s.arrive_meta(
+        0,
+        CODE,
+        WaitKind::Lease,
+        None,
+        50_000,
+        None,
+        meta(Priority::Background, ""),
+    ) {
+        Arrival::Admitted(Admission::Lease(key)) => key,
+        other => panic!("expected a lease, got {other:?}"),
+    };
+    let agent_lease = match s.arrive_meta(
+        0,
+        CODE,
+        WaitKind::Lease,
+        None,
+        50_000,
+        None,
+        meta(Priority::Agent, ""),
+    ) {
+        Arrival::Admitted(Admission::Lease(key)) => key,
+        other => panic!("expected a lease, got {other:?}"),
+    };
+    // Nobody waits: both run.
+    let g = admitted_lease_request(&mut s, 1, lease);
+    s.finish(2, &g);
+    // A person waits for another model.
+    let _person = queued(arrive(&mut s, 10, SMART, Priority::User, ""));
+    let refused = s.arrive_meta(
+        11,
+        CODE,
+        WaitKind::Request,
+        Some(lease),
+        50_000,
+        None,
+        meta(Priority::Background, ""),
+    );
+    assert!(
+        matches!(refused, Arrival::Refused(_)),
+        "background lease: {refused:?}"
+    );
+    // An agent lease is not background: unchanged.
+    let _ = admitted_lease_request(&mut s, 12, agent_lease);
+    // The unleased resident read of a background caller is refused as well; an agent is is not.
+    let read = s.arrive_without_autoload_meta(
+        13,
+        CODE,
+        None,
+        50_000,
+        None,
+        &meta(Priority::Background, ""),
+    );
+    assert!(
+        matches!(read, Arrival::Refused(_)),
+        "background read: {read:?}"
+    );
+    let read =
+        s.arrive_without_autoload_meta(14, CODE, None, 50_000, None, &meta(Priority::Agent, ""));
+    assert!(matches!(read, Arrival::Admitted(_)), "agent read: {read:?}");
+}
+
+fn admitted_lease_request(
+    s: &mut Scheduler,
+    now: u64,
+    lease: inference_admission::LeaseKey,
+) -> Ticket {
+    match s.arrive_meta(
+        now,
+        CODE,
+        WaitKind::Request,
+        Some(lease),
+        50_000,
+        None,
+        meta(Priority::Agent, ""),
+    ) {
+        Arrival::Admitted(Admission::Request(t)) => t,
+        other => panic!("expected admitted, got {other:?}"),
+    }
+}
+
+#[test]
+fn background_is_granted_before_its_own_wait_limit_when_aging_is_under_half_of_it() {
+    // The request below waits at most 50 s; aging 10 s reaches the user class at 20 s. Fresh user
+    // requests arrive all the time, so background is never first by class.
+    let mut s = one_slot();
+    s.set_policy(QueuePolicy {
+        slots: 1,
+        max_background_wait_ms: 10_000,
+    });
+    let mut running = admitted(arrive(&mut s, 0, CODE, Priority::User, ""));
+    let bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
+    let mut now = 10;
+    let mut served = None;
+    while now < 49_000 {
+        let _ = queued(arrive(&mut s, now, CODE, Priority::User, ""));
+        now += 500;
+        s.finish(now, &running);
+        let actions = s.poll(now + 1);
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, Action::Rejected { waiter, .. } if *waiter == bg)),
+            "background timed out at {now}"
+        );
+        let (key, ticket) = granted(&actions)[0].clone();
+        if key == bg {
+            served = Some(now);
+            break;
+        }
+        running = ticket;
+        now += 1;
+    }
+    let at = served.expect("background was granted");
+    assert!(
+        at <= 21_000,
+        "granted soon after twice the aging limit, at {at}"
+    );
+}

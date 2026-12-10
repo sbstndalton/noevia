@@ -2069,9 +2069,7 @@ impl Host for FrontHost {
         // gate's queue the turn's stream reports its place (`queue` events, inference_queue.rs).
         let queued = crate::inference_queue::Queued {
             lane,
-            ticket: crate::inference_queue::new_ticket(
-                u64::try_from(crate::identity::now_ms()).unwrap_or(0),
-            ),
+            ticket: crate::inference_queue::new_ticket(),
         };
         let entered = tokio::select! {
             r = crate::inference_queue::QUEUED.scope(

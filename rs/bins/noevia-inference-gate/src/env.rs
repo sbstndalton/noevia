@@ -112,6 +112,13 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
     };
     let user_token = lane_token("INFERENCE_GATE_USER_TOKEN")?;
     let agent_token = lane_token("INFERENCE_GATE_AGENT_TOKEN")?;
+    // One secret for both lanes would let an agent claim the user lane.
+    if user_token.is_some() && user_token == agent_token {
+        return Err(
+            "INFERENCE_GATE_USER_TOKEN and INFERENCE_GATE_AGENT_TOKEN must be different secrets"
+                .into(),
+        );
+    }
     let slots = match read("INFERENCE_GATE_SLOTS") {
         None => 0,
         Some(v) => v
@@ -120,10 +127,23 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
             .filter(|n| *n <= 64)
             .ok_or("INFERENCE_GATE_SLOTS must be a whole number from 0 (no limit) to 64")?,
     };
+    // A waiter is promoted one class per this long, so background reaches the user class after
+    // twice it: that must come before the wait limit ends it, or background could starve forever.
+    let aging_default = (admission.max_wait_ms / 1000 / 4).max(1);
+    let max_background_wait_ms = seconds(
+        "INFERENCE_GATE_MAX_BACKGROUND_WAIT_S",
+        aging_default,
+        86_400,
+    )? * 1000;
+    if max_background_wait_ms.saturating_mul(2) >= admission.max_wait_ms {
+        return Err(
+            "INFERENCE_GATE_MAX_BACKGROUND_WAIT_S must be less than half of GATE_MAX_WAIT_SECONDS"
+                .into(),
+        );
+    }
     let policy = QueuePolicy {
         slots,
-        max_background_wait_ms: seconds("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", 600, 86_400)?
-            * 1000,
+        max_background_wait_ms,
     };
     Ok(GateConfig {
         listen,
@@ -189,7 +209,23 @@ mod tests {
         assert_eq!(c.default_class, Priority::Background);
         assert!(c.user_token.is_none() && c.agent_token.is_none());
         assert_eq!(c.policy.slots, 0, "no slot limit: as before");
-        assert_eq!(c.policy.max_background_wait_ms, 600_000);
+        assert_eq!(
+            c.policy.max_background_wait_ms, 150_000,
+            "a quarter of the 600 s wait limit"
+        );
+    }
+
+    #[test]
+    fn the_two_lane_tokens_must_differ() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_USER_TOKEN", "same-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "same-secret"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("different"), "{err}");
+        assert!(!err.contains("same-secret"), "{err}");
     }
 
     #[test]
@@ -215,6 +251,8 @@ mod tests {
             ("INFERENCE_GATE_SLOTS", "65"),
             ("INFERENCE_GATE_SLOTS", "-1"),
             ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "abc"),
+            // Aging must come before the wait limit (600 s by default): twice 300 s is not less.
+            ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "300"),
             ("INFERENCE_GATE_USER_TOKEN", "has space"),
             ("INFERENCE_GATE_AGENT_TOKEN", "has space"),
         ] {
