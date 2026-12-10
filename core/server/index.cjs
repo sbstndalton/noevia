@@ -1321,9 +1321,11 @@ async function handleRequestInner(req, res) {
   if (require('./rust-chat-search.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-chat-export.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   await readyFeatures();
-  const preAuth = requestAuth.authenticate(req);
+  const chatTurn = require('./rust-chat-turn.cjs');
+  const relayUser = chatTurn.relayedUser(req);
+  // A service token's turn ('nvs_') is authenticated by the front, which Node cannot re-check: it takes the front's user.
+  const preAuth = requestAuth.authenticate(req) || (relayUser && chatTurn.relayedService(req) ? requestAuth.serviceIdentity(relayUser) : null);
   // A relayed turn's credentials must still be those of the user the front authenticated, or it is signed out.
-  const relayUser = require('./rust-chat-turn.cjs').relayedUser(req);
   if (relayUser && (!preAuth || preAuth.user.id !== relayUser)) return unauthorized(res);
   // accountRole: a device token acts as a member, but its account's workspace is the same one.
   const workspace = preAuth ? workspaceStore.get(preAuth.user.id, {
