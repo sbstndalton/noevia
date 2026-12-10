@@ -43,7 +43,7 @@ async function openPicker(d, picks, { pane = true, choice = null } = {}) {
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   const { AiAvailabilityOverride } = await d.ssr('/src/v2/data/ai-availability.tsx');
   const tree = d.React.createElement(ModelPicker, { chatModel: { choice, onChoose: (c) => picks.push(c) } });
-  await d.mount(d.React.createElement(WorkspaceProvider, null, pane ? d.React.createElement(AiAvailabilityOverride, { value: true }, tree) : tree));
+  await d.mount(d.React.createElement(WorkspaceProvider, null, pane ? d.React.createElement(AiAvailabilityOverride, { value: { available: true, settled: true } }, tree) : tree));
   await d.settle(200);
   await d.click(d.q('button[aria-label^="Model"]'));
   await d.waitFor(() => d.q('[data-slot="popover-content"] [role="menuitemradio"]'), { what: 'the model list' });
