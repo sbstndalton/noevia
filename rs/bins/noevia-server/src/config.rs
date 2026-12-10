@@ -78,6 +78,8 @@ pub struct Config {
     /// eagerly at server startup and include `Retry-After: 3` on pending-revocation 503 responses.
     /// Strict: unset, empty or `0` off; `1` on; else no start.
     pub node_presence_eager: bool,
+    /// The model library read (`GET /api/model-library`): the roots and the scan cache.
+    pub model_library: crate::model_library::Handle,
     /// Brain v2 (`NOEVIA_MEMORY_V2`, strict, off by default): per-project brain folders and the memory policy gate.
     pub memory_v2: bool,
     /// NOEVIA_RUST_FRAMING_SUGGEST=1 (Node-off area A, sbstndalton/noevia#3518): POST
@@ -743,6 +745,7 @@ impl Config {
             crate::node_presence::EAGER_SWITCH,
             get(crate::node_presence::EAGER_SWITCH).as_deref(),
         )?;
+        let model_library = crate::model_library::Handle::from_lookup(&get);
         let memory_v2 = crate::node_presence::parse_strict(
             crate::chat_graph::MEMORY_V2_SWITCH,
             get(crate::chat_graph::MEMORY_V2_SWITCH).as_deref(),
@@ -914,6 +917,7 @@ impl Config {
             chat_grants,
             embedding_owner,
             node_presence_eager,
+            model_library,
             memory_v2,
             framing_suggest_native,
             node_presence,
