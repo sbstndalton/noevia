@@ -3,6 +3,7 @@
 
 use crate::config::Config;
 use crate::listing::Listing;
+use crate::priority::{ArrivalMeta, Priority, QueuePolicy};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -262,6 +263,8 @@ struct Waiter {
     kind: WaitKind,
     arrived: u64,
     deadline: u64,
+    class: Priority,
+    ticket: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -377,6 +380,27 @@ pub struct Counters {
     pub finish_without_admission: u64,
 }
 
+/// What one waiting request is told (see [`Scheduler::waiter_status`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaiterStatus {
+    /// `queued`, or `switching` while the model it needs is being swapped in.
+    pub state: &'static str,
+    /// 1 is next, counting every waiter ahead of it in service order, whatever its class.
+    pub position: usize,
+    pub eta_ms: Option<u64>,
+    /// The class the request came in as.
+    pub lane: Priority,
+}
+
+/// The queue as a whole (see [`Scheduler::queue_status`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueStatus {
+    pub waiting: usize,
+    pub running: usize,
+    pub swapping: bool,
+    pub eta_ms: Option<u64>,
+}
+
 /// A queued group, as reported.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct QueuedGroup {
@@ -432,7 +456,19 @@ pub struct Scheduler {
     hold: Option<Hold>,
     actions: Vec<Action>,
     counters: Counters,
+    policy: QueuePolicy,
+    /// Requests running on a model without a lease (leases count on their own).
+    unleased: BTreeMap<String, u32>,
+    /// Recent service times (ms) of completed requests, per class, newest last.
+    service: BTreeMap<Priority, VecDeque<u64>>,
+    /// How long the last model switch took (ms), as far as the scheduler's clock could tell.
+    swap_ms: Option<u64>,
+    /// The latest `now` any call carried.
+    clock: u64,
 }
+
+/// Completed requests kept per class for the service-time average.
+const SERVICE_SAMPLES: usize = 16;
 
 impl Scheduler {
     /// A scheduler with nothing known about the engine yet.
@@ -460,7 +496,21 @@ impl Scheduler {
             hold: None,
             actions: Vec::new(),
             counters: Counters::default(),
+            policy: QueuePolicy::default(),
+            unleased: BTreeMap::new(),
+            service: BTreeMap::new(),
+            swap_ms: None,
+            clock: 0,
         }
+    }
+
+    /// Sets how waiting work is ordered and how many requests run at once on the resident model.
+    pub fn set_policy(&mut self, policy: QueuePolicy) {
+        self.policy = policy;
+    }
+
+    pub fn policy(&self) -> QueuePolicy {
+        self.policy
     }
 
     pub fn config(&self) -> &Config {
@@ -550,15 +600,79 @@ impl Scheduler {
 
     /// The models of the queued groups, front first.
     pub fn queued_models(&self) -> Vec<String> {
-        self.queue.iter().map(|g| g.model.clone()).collect()
+        self.group_order(self.clock)
+            .into_iter()
+            .filter_map(|i| self.queue.get(i).map(|g| g.model.clone()))
+            .collect()
     }
 
-    /// A waiter's 1-based group position, or `None` when it no longer waits.
+    /// A waiter's 1-based group position (groups in service order: best class first, then
+    /// arrival), or `None` when it no longer waits.
     pub fn position(&self, waiter: WaiterKey) -> Option<usize> {
-        self.queue
+        let at = self
+            .queue
             .iter()
-            .position(|g| g.waiters.contains(&waiter))
+            .position(|g| g.waiters.contains(&waiter))?;
+        self.group_order(self.clock)
+            .iter()
+            .position(|i| *i == at)
             .map(|i| i + 1)
+    }
+
+    /// The class a waiter is served as at `now`: its own, or one up once it waited past the
+    /// starvation limit.
+    fn effective(&self, waiter: &Waiter, now: u64) -> Priority {
+        if now.saturating_sub(waiter.arrived) >= self.policy.max_background_wait_ms {
+            waiter.class.promoted()
+        } else {
+            waiter.class
+        }
+    }
+
+    /// The best class among a group's waiters.
+    fn group_class(&self, group: &Group, now: u64) -> Priority {
+        group
+            .waiters
+            .iter()
+            .filter_map(|k| self.waiters.get(k))
+            .map(|w| self.effective(w, now))
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// Indices into the queue, in the order the groups are served: best class first, then the
+    /// group that has been queued longest (its place in the queue).
+    fn group_order(&self, now: u64) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.queue.len()).collect();
+        order.sort_by_key(|i| {
+            let class = self
+                .queue
+                .get(*i)
+                .map_or(Priority::Background, |g| self.group_class(g, now));
+            (std::cmp::Reverse(class), *i)
+        });
+        order
+    }
+
+    /// A group's waiters in the order they are admitted: best class first, arrival order within a
+    /// class.
+    fn group_waiters(&self, group: &Group, now: u64) -> Vec<WaiterKey> {
+        let mut keys: Vec<WaiterKey> = group.waiters.clone();
+        keys.sort_by_key(|k| {
+            let class = self
+                .waiters
+                .get(k)
+                .map_or(Priority::Background, |w| self.effective(w, now));
+            std::cmp::Reverse(class)
+        });
+        keys
+    }
+
+    /// Slots `model` uses: its leases and its requests that run without one.
+    fn slot_use(&self, model: &str) -> usize {
+        let leases = self.leases.values().filter(|l| l.model == model).count();
+        let free = self.unleased.get(model).copied().unwrap_or(0);
+        leases.saturating_add(usize::try_from(free).unwrap_or(usize::MAX))
     }
 
     /// `model` is an id (callers canonicalise first).
@@ -648,6 +762,32 @@ impl Scheduler {
         max_wait_ms: u64,
         hold_key: Option<HoldKey>,
     ) -> Arrival {
+        self.arrive_meta(
+            now,
+            model,
+            kind,
+            lease,
+            max_wait_ms,
+            hold_key,
+            ArrivalMeta::default(),
+        )
+    }
+
+    /// [`Scheduler::arrive_by`] for a request with a class and an optional ticket id. Which waiter
+    /// goes next when the slot frees is decided by class first, arrival second (see
+    /// [`Scheduler::set_policy`]); a request that runs at once is never held back by its class.
+    #[allow(clippy::too_many_arguments)]
+    pub fn arrive_meta(
+        &mut self,
+        now: u64,
+        model: &str,
+        kind: WaitKind,
+        lease: Option<LeaseKey>,
+        max_wait_ms: u64,
+        hold_key: Option<HoldKey>,
+        meta: ArrivalMeta,
+    ) -> Arrival {
+        self.clock = self.clock.max(now);
         // The hold the request names counts only while it is the one held now.
         let by_hold = self.is_holder(hold_key);
         self.counters.arrivals += 1;
@@ -727,14 +867,15 @@ impl Scheduler {
                 kind,
                 arrived: now,
                 deadline: now.saturating_add(wait),
+                class: meta.class,
+                ticket: meta.ticket,
             },
         );
-        let position = match self.queue.iter().position(|g| g.model == model) {
+        match self.queue.iter().position(|g| g.model == model) {
             Some(index) => {
                 if let Some(group) = self.queue.get_mut(index) {
                     group.waiters.push(key);
                 }
-                index + 1
             }
             None => {
                 self.queue.push_back(Group {
@@ -742,9 +883,9 @@ impl Scheduler {
                     first: now,
                     waiters: vec![key],
                 });
-                self.queue.len()
             }
-        };
+        }
+        let position = self.position(key).unwrap_or(self.queue.len());
         self.counters.queued += 1;
         Arrival::Queued {
             waiter: key,
@@ -829,6 +970,14 @@ impl Scheduler {
         match self.holder.as_deref() {
             None => self.queue.is_empty(),
             Some(holder) if holder == model => {
+                // With a slot limit, a full model keeps new work in the gate's priority queue, and
+                // work already queued for the model goes first (it is ordered by class there).
+                if self.policy.slots > 0
+                    && (self.slot_use(holder) >= self.policy.slots
+                        || self.queue.iter().any(|g| g.model == holder))
+                {
+                    return false;
+                }
                 let others_wait = self.queue.iter().any(|g| g.model != holder);
                 // Work in flight, a live lease or the residency grace keeps the holder's next
                 // calls riding along until the fair hold has passed.
@@ -846,6 +995,9 @@ impl Scheduler {
     fn admit_request(&mut self, model: &str, lease: Option<LeaseKey>) -> Arrival {
         self.touch(model);
         *self.in_flight.entry(model.to_owned()).or_insert(0) += 1;
+        if lease.is_none() {
+            *self.unleased.entry(model.to_owned()).or_insert(0) += 1;
+        }
         self.counters.admitted += 1;
         Arrival::Admitted(Admission::Request(Ticket {
             model: model.to_owned(),
@@ -888,6 +1040,7 @@ impl Scheduler {
     /// An admitted request ended (completed, failed or its client went away). A request without
     /// a lease leaves its model the residency grace.
     pub fn finish(&mut self, now: u64, ticket: &Ticket) {
+        self.clock = self.clock.max(now);
         match self.in_flight.get_mut(&ticket.model) {
             Some(count) if *count > 0 => {
                 *count -= 1;
@@ -898,6 +1051,14 @@ impl Scheduler {
             _ => {
                 self.counters.finish_without_admission += 1;
                 return;
+            }
+        }
+        if ticket.lease.is_none() {
+            if let Some(count) = self.unleased.get_mut(&ticket.model) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.unleased.remove(&ticket.model);
+                }
             }
         }
         self.touch(&ticket.model);
@@ -1036,6 +1197,7 @@ impl Scheduler {
         }
         self.touch(&id);
         *self.in_flight.entry(id.clone()).or_insert(0) += 1;
+        *self.unleased.entry(id.clone()).or_insert(0) += 1;
         Some(Ticket {
             model: id,
             lease: None,
@@ -1124,6 +1286,9 @@ impl Scheduler {
             let gone = ticket > self.switch_epoch
                 && !listing.status_of(&model).is_some_and(|s| s.resident());
             if gone {
+                if let Switch::Unloading { since, .. } = &self.switch {
+                    self.swap_ms = Some(self.clock.saturating_sub(*since));
+                }
                 self.switch = Switch::Idle;
                 if self.holder.as_deref() == Some(model.as_str()) && !self.active(&model) {
                     self.holder = None;
@@ -1431,6 +1596,7 @@ impl Scheduler {
     /// holder is idle and another model waits, asks for its unload or grants the next group.
     /// Returns the actions for the caller.
     pub fn poll(&mut self, now: u64) -> Vec<Action> {
+        self.clock = self.clock.max(now);
         self.session_holds.retain(|_, h| now < h.until);
         if let Some(hold) = self
             .hold
@@ -1550,12 +1716,15 @@ impl Scheduler {
     }
 
     fn advance_queue(&mut self, now: u64) {
-        let Some(front) = self.queue.front().map(|g| g.model.clone()) else {
+        let Some(index) = self.group_order(now).first().copied() else {
+            return;
+        };
+        let Some(front) = self.queue.get(index).map(|g| g.model.clone()) else {
             return;
         };
         match self.holder.clone() {
-            None => self.grant_front(now),
-            Some(holder) if holder == front => self.grant_front(now),
+            None => self.grant_group(now, index),
+            Some(holder) if holder == front => self.grant_group(now, index),
             Some(holder) => {
                 if self.active(&holder)
                     || self.in_grace(&holder, now)
@@ -1575,13 +1744,35 @@ impl Scheduler {
         }
     }
 
-    fn grant_front(&mut self, now: u64) {
-        let Some(group) = self.queue.pop_front() else {
+    fn grant_group(&mut self, now: u64, index: usize) {
+        let Some(group) = self.queue.get(index).cloned() else {
             return;
         };
         self.holder = Some(group.model.clone());
         self.touch(&group.model);
-        for key in group.waiters {
+        // With a slot limit only as many waiters as there are free slots go; the best class first.
+        let mut free = if self.policy.slots == 0 {
+            usize::MAX
+        } else {
+            self.policy
+                .slots
+                .saturating_sub(self.slot_use(&group.model))
+        };
+        let mut served: Vec<WaiterKey> = Vec::new();
+        for key in self.group_waiters(&group, now) {
+            if free == 0 {
+                break;
+            }
+            served.push(key);
+            free = free.saturating_sub(1);
+        }
+        if let Some(g) = self.queue.get_mut(index) {
+            g.waiters.retain(|k| !served.contains(k));
+        }
+        if self.queue.get(index).is_some_and(|g| g.waiters.is_empty()) {
+            let _ = self.queue.remove(index);
+        }
+        for key in served {
             let Some(waiter) = self.waiters.remove(&key) else {
                 continue;
             };
@@ -1589,6 +1780,7 @@ impl Scheduler {
             let grant = match waiter.kind {
                 WaitKind::Request => {
                     *self.in_flight.entry(waiter.model.clone()).or_insert(0) += 1;
+                    *self.unleased.entry(waiter.model.clone()).or_insert(0) += 1;
                     Grant::Request(Ticket {
                         model: waiter.model.clone(),
                         lease: None,
@@ -1640,6 +1832,120 @@ impl Scheduler {
         let keys: Vec<WaiterKey> = self.waiters.keys().copied().collect();
         for key in keys {
             self.reject(now, key, refusal);
+        }
+    }
+
+    /// A request of `class` ran for `service_ms` from admission to the end of its answer: it feeds
+    /// the wait estimates (the last [`SERVICE_SAMPLES`] per class).
+    pub fn record_service(&mut self, class: Priority, service_ms: u64) {
+        let samples = self.service.entry(class).or_default();
+        samples.push_back(service_ms);
+        while samples.len() > SERVICE_SAMPLES {
+            samples.pop_front();
+        }
+    }
+
+    /// The mean service time of `class`, if any request of it completed.
+    fn average_ms(&self, class: Priority) -> Option<u64> {
+        let samples = self.service.get(&class).filter(|s| !s.is_empty())?;
+        let sum: u64 = samples.iter().fold(0, |a, b| a.saturating_add(*b));
+        sum.checked_div(u64::try_from(samples.len()).ok()?)
+    }
+
+    /// The mean service time over every class.
+    fn average_any_ms(&self) -> Option<u64> {
+        let (sum, count) = self
+            .service
+            .values()
+            .flatten()
+            .fold((0_u64, 0_u64), |(s, c), v| (s.saturating_add(*v), c + 1));
+        sum.checked_div(count)
+    }
+
+    /// Chat requests running now (embedding and other exempt models excluded).
+    fn running(&self) -> usize {
+        self.in_flight
+            .iter()
+            .filter(|(model, _)| !self.exempt(model))
+            .map(|(_, n)| usize::try_from(*n).unwrap_or(usize::MAX))
+            .fold(0, usize::saturating_add)
+    }
+
+    /// Every waiter in the order it will be served (group order, then class and arrival within
+    /// the group).
+    fn service_order(&self, now: u64) -> Vec<WaiterKey> {
+        let mut order = Vec::new();
+        for index in self.group_order(now) {
+            if let Some(group) = self.queue.get(index) {
+                order.extend(self.group_waiters(group, now));
+            }
+        }
+        order
+    }
+
+    /// Milliseconds until the waiter at `at` in `order` starts, estimated from the recent service
+    /// times; `None` when an estimate it needs has no data yet. The running work counts for one
+    /// average request, each waiter ahead for the average of its class (waiters of the same model
+    /// run beside each other when there is no slot limit), and a model switch for the last one
+    /// measured.
+    fn eta_at(&self, order: &[WaiterKey], at: usize) -> Option<u64> {
+        let me = order.get(at).and_then(|k| self.waiters.get(k))?;
+        let mut total: u64 = 0;
+        let resident = self.holder.as_deref() == Some(me.model.as_str());
+        let full = self.policy.slots > 0 && self.slot_use(&me.model) >= self.policy.slots;
+        if self.running() > 0 && (!resident || full) {
+            total = total.saturating_add(self.average_any_ms()?);
+        }
+        if !resident && self.holder.is_some() {
+            total = total.saturating_add(self.swap_ms.unwrap_or(0));
+        }
+        for key in order.get(..at)? {
+            let Some(ahead) = self.waiters.get(key) else {
+                continue;
+            };
+            if self.policy.slots == 0 && ahead.model == me.model {
+                continue;
+            }
+            total = total.saturating_add(
+                self.average_ms(ahead.class)
+                    .or_else(|| self.average_any_ms())?,
+            );
+        }
+        Some(total)
+    }
+
+    /// What the request carrying `ticket` can be told while it waits, or `None` when no waiter has
+    /// that ticket (it is running, done or never queued).
+    pub fn waiter_status(&self, now: u64, ticket: &str) -> Option<WaiterStatus> {
+        let order = self.service_order(now);
+        let at = order.iter().position(|k| {
+            self.waiters
+                .get(k)
+                .is_some_and(|w| w.ticket.as_deref() == Some(ticket))
+        })?;
+        let waiter = order.get(at).and_then(|k| self.waiters.get(k))?;
+        let swapping = matches!(self.switch, Switch::Unloading { .. })
+            && self.holder.as_deref() != Some(waiter.model.as_str());
+        Some(WaiterStatus {
+            state: if swapping { "switching" } else { "queued" },
+            position: at + 1,
+            eta_ms: self.eta_at(&order, at),
+            lane: waiter.class,
+        })
+    }
+
+    /// Counts for every lane, and the estimate for the last waiter to start. Nothing about models
+    /// or about whose requests they are.
+    pub fn queue_status(&self, now: u64) -> QueueStatus {
+        let order = self.service_order(now);
+        QueueStatus {
+            waiting: order.len(),
+            running: self.running(),
+            swapping: matches!(self.switch, Switch::Unloading { .. }),
+            eta_ms: order
+                .len()
+                .checked_sub(1)
+                .and_then(|at| self.eta_at(&order, at)),
         }
     }
 

@@ -41,7 +41,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -1010,6 +1010,7 @@ async fn drive_prepared(
         approved_at: AtomicI64::new(0),
         egress,
         detach: detach.clone(),
+        first_token: AtomicBool::new(false),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1508,6 +1509,8 @@ pub(crate) struct FrontHost {
     egress: bool,
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
     detach: Option<Arc<crate::chat_detach::Detach>>,
+    /// The turn's first answer token (`delta`, `reasoning` or `token` event) went out: no queue event follows.
+    first_token: AtomicBool,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -1622,6 +1625,31 @@ fn engine_headers(
 }
 
 impl FrontHost {
+    /// While the turn waits for the gate to admit it: reads its place in the gate's queue about once a second
+    /// and puts a `queue` event on the turn's stream when it changed. Never after the first token, never when
+    /// the gate has no such route or says nothing is queued. Runs until it is dropped.
+    async fn watch_queue(&self, queued: &crate::inference_queue::Queued, model: &str) {
+        let Some(gate) = self.app.config.maint.gate.clone() else {
+            return std::future::pending::<()>().await;
+        };
+        let mut reporter = crate::inference_queue::Reporter::default();
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if self.first_token.load(Ordering::Acquire) {
+                continue;
+            }
+            let answer = gate
+                .queue_ticket(&queued.ticket)
+                .await
+                .as_ref()
+                .and_then(crate::inference_queue::parse_ticket);
+            let sent = self.first_token.load(Ordering::Acquire);
+            if let Some(event) = reporter.offer(answer, queued.lane, Some(model), sent) {
+                Host::emit(self, &event);
+            }
+        }
+    }
+
     /// One engine request; its `x-noevia-lease` is the turn's current lease (a renewed one replaces
     /// the value the turn put in). Also answers the lease value this request actually carried, which is
     /// the one a `lease_unknown` refusal is about (sbstndalton/noevia-rs#609 review: after a renewal
@@ -1928,6 +1956,12 @@ impl Host for FrontHost {
             journal.event(event);
         }
         self.observe(event, left);
+        if matches!(
+            event.get("type").as_str(),
+            Some("delta" | "reasoning" | "token")
+        ) {
+            self.first_token.store(true, Ordering::Release);
+        }
         if event.get("type").as_str() == Some("tool_pending") {
             if let Some(id) = event.get("id").as_str() {
                 self.approvals.show(&self.user, id, event);
@@ -1976,6 +2010,13 @@ impl Host for FrontHost {
     async fn lease(&self, model: &str) -> Result<Option<Vec<(String, String)>>, GateRefusal> {
         // A card answered after the client left runs its one call, never another model round (#2936).
         self.end_hold();
+        // The turn's first lease is a person waiting for their answer; a lease taken again in the middle of
+        // the turn (a renewal after a tool round) is the turn's continuation, an agent request.
+        let lane = if self.lease_model.lock().is_ok_and(|m| m.is_some()) {
+            crate::inference_queue::Lane::Agent
+        } else {
+            crate::inference_queue::Lane::User
+        };
         if let Ok(mut m) = self.lease_model.lock() {
             *m = Some(model.to_owned());
         }
@@ -1994,8 +2035,28 @@ impl Host for FrontHost {
         }
         let admission = self.app.config.research.admission();
         let cancel = model_stream::Cancel::new();
+        // The lease request names its class and a ticket to the inference gate, and while it waits in the
+        // gate's queue the turn's stream reports its place (`queue` events, inference_queue.rs).
+        let queued = crate::inference_queue::Queued {
+            lane,
+            ticket: crate::inference_queue::new_ticket(
+                u64::try_from(crate::identity::now_ms()).unwrap_or(0),
+            ),
+        };
         let entered = tokio::select! {
-            r = admission.enter(engine_admission::Ask::Engine { model }, &cancel) => r,
+            r = crate::inference_queue::QUEUED.scope(
+                queued.clone(),
+                admission.enter(engine_admission::Ask::Engine { model }, &cancel),
+            ) => r,
+            () = self.watch_queue(&queued, model) => {
+                // The watcher never ends on its own; this keeps the select total.
+                cancel.cancel();
+                return Err(GateRefusal {
+                    text: "The queue watcher ended.".into(),
+                    code: None,
+                    retryable: Some(true),
+                });
+            }
             () = closed(&self.tx) => {
                 // The client left while the turn waited for the model: it takes nothing (Node's turn
                 // signal ends its wait the same way).
@@ -3958,6 +4019,7 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress: false,
             detach: None,
+            first_token: AtomicBool::new(false),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -4135,6 +4197,7 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress,
             detach: None,
+            first_token: AtomicBool::new(false),
         };
         (host, rx)
     }

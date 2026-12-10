@@ -726,6 +726,13 @@ path = "/api/model-library"
 owner = "rust"
 methods = ["GET"]
 
+# The inference gate's queue as global counts (waiting, running, swapping, etaS, updatedAt), any signed-in
+# user (bins/noevia-server inference_queue.rs). New path: Node has no route for it.
+[[route]]
+path = "/api/inference/queue"
+owner = "rust"
+methods = ["GET"]
+
 # sbstndalton/noevia#2189: the read-only sizing reads, the front's (bins/noevia-server
 # model_sizing.rs); Node refuses the GET (core rust-model-sizing.cjs). Other methods stay Node's.
 [[route]]

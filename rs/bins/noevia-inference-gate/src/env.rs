@@ -2,7 +2,7 @@
 //! invalid one is an error naming the variable (never its value, which may be a secret).
 
 use crate::GateConfig;
-use inference_admission::Config;
+use inference_admission::{Config, Priority, QueuePolicy};
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -94,6 +94,35 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
                 .into(),
         );
     }
+    let default_class = match read("INFERENCE_GATE_DEFAULT_CLASS") {
+        None => Priority::Background,
+        Some(word) => Priority::parse(&word)
+            .ok_or("INFERENCE_GATE_DEFAULT_CLASS must be exactly user, agent or background")?,
+    };
+    let class_token = match read("INFERENCE_GATE_CLASS_TOKEN") {
+        None => None,
+        Some(token) => {
+            if token.len() > 256 || !token.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+                return Err(
+                    "INFERENCE_GATE_CLASS_TOKEN must be 1 to 256 printable characters".into(),
+                );
+            }
+            Some(token)
+        }
+    };
+    let slots = match read("INFERENCE_GATE_SLOTS") {
+        None => 0,
+        Some(v) => v
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n <= 64)
+            .ok_or("INFERENCE_GATE_SLOTS must be a whole number from 0 (no limit) to 64")?,
+    };
+    let policy = QueuePolicy {
+        slots,
+        max_background_wait_ms: seconds("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", 600, 86_400)?
+            * 1000,
+    };
     Ok(GateConfig {
         listen,
         upstream,
@@ -116,6 +145,9 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         )?),
         max_connections: usize::try_from(count("GATE_MAX_CONNECTIONS", 512, 100_000)?)
             .unwrap_or(512),
+        default_class,
+        class_token,
+        policy,
         ..GateConfig::defaults(listen, String::new())
     })
 }
@@ -146,6 +178,44 @@ mod tests {
         assert_eq!(c.admission.session_hold_ms, 120_000);
         assert_eq!(c.max_connections, 512);
         assert_eq!(c.header_read_timeout, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn queue_settings_default_to_the_old_behaviour() {
+        let c = from_env(env(&[("GATE_UPSTREAM", "http://router:8080")])).unwrap();
+        assert_eq!(c.default_class, Priority::Background);
+        assert!(c.class_token.is_none());
+        assert_eq!(c.policy.slots, 0, "no slot limit: as before");
+        assert_eq!(c.policy.max_background_wait_ms, 600_000);
+    }
+
+    #[test]
+    fn queue_settings_are_read_and_strict() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let c = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_DEFAULT_CLASS", "Agent"),
+            ("INFERENCE_GATE_CLASS_TOKEN", "a-shared-secret"),
+            ("INFERENCE_GATE_SLOTS", "2"),
+            ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "30"),
+        ]))
+        .unwrap();
+        assert_eq!(c.default_class, Priority::Agent);
+        assert_eq!(c.class_token.as_deref(), Some("a-shared-secret"));
+        assert_eq!(c.policy.slots, 2);
+        assert_eq!(c.policy.max_background_wait_ms, 30_000);
+        for bad in [
+            ("INFERENCE_GATE_DEFAULT_CLASS", "admin"),
+            ("INFERENCE_GATE_DEFAULT_CLASS", "user,agent"),
+            ("INFERENCE_GATE_SLOTS", "65"),
+            ("INFERENCE_GATE_SLOTS", "-1"),
+            ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "abc"),
+            ("INFERENCE_GATE_CLASS_TOKEN", "has space"),
+        ] {
+            let err = from_env(env(&[base, bad])).unwrap_err();
+            assert!(err.contains(bad.0), "{err}");
+            assert!(!err.contains(bad.1), "{err}");
+        }
     }
 
     #[test]

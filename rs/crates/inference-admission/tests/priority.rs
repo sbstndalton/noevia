@@ -1,0 +1,446 @@
+//! The priority queue of the scheduler: classes, per-model slots, the starvation guard, the queue
+//! status. Model ids are synthetic route names.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use inference_admission::{
+    Action, Admission, Arrival, ArrivalMeta, Config, Grant, Listing, ModelRow, Priority,
+    QueuePolicy, RowStatus, Scheduler, Ticket, UnloadOutcome, WaitKind, WaiterKey,
+};
+
+const CODE: &str = "route-code";
+const SMART: &str = "route-smart";
+const THIRD: &str = "route-third";
+
+fn cfg() -> Config {
+    Config {
+        exempt: std::collections::BTreeSet::new(),
+        max_waiters: 64,
+        max_leases: 4,
+        max_wait_ms: 100_000,
+        fair_hold_ms: 1_000,
+        residency_grace_ms: 200,
+        lease_idle_ms: 500,
+        lease_hard_ms: 5_000,
+        unload_timeout_ms: 2_000,
+        router_down_grace_ms: 300,
+        session_hold_ms: 3_000,
+    }
+}
+
+fn listing(rows: &[(&str, RowStatus)]) -> Listing {
+    Listing {
+        rows: rows
+            .iter()
+            .map(|(id, status)| ModelRow {
+                id: (*id).to_owned(),
+                status: *status,
+                small: false,
+                aliases: Vec::new(),
+            })
+            .collect(),
+    }
+}
+
+fn with_loaded(model: &str) -> Scheduler {
+    let mut s = Scheduler::new(cfg());
+    s.observe(listing(&[(model, RowStatus::Loaded)]));
+    s
+}
+
+fn one_slot() -> Scheduler {
+    let mut s = with_loaded(CODE);
+    s.set_policy(QueuePolicy {
+        slots: 1,
+        max_background_wait_ms: 600_000,
+    });
+    s
+}
+
+fn meta(class: Priority, ticket: &str) -> ArrivalMeta {
+    ArrivalMeta {
+        class,
+        ticket: (!ticket.is_empty()).then(|| ticket.to_owned()),
+    }
+}
+
+fn arrive(s: &mut Scheduler, now: u64, model: &str, class: Priority, ticket: &str) -> Arrival {
+    s.arrive_meta(
+        now,
+        model,
+        WaitKind::Request,
+        None,
+        50_000,
+        None,
+        meta(class, ticket),
+    )
+}
+
+fn admitted(arrival: Arrival) -> Ticket {
+    match arrival {
+        Arrival::Admitted(Admission::Request(ticket)) => ticket,
+        other => panic!("expected an admitted request, got {other:?}"),
+    }
+}
+
+fn queued(arrival: Arrival) -> WaiterKey {
+    match arrival {
+        Arrival::Queued { waiter, .. } => waiter,
+        other => panic!("expected a queued waiter, got {other:?}"),
+    }
+}
+
+fn granted(actions: &[Action]) -> Vec<(WaiterKey, Ticket)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Granted {
+                waiter,
+                grant: Grant::Request(ticket),
+                ..
+            } => Some((*waiter, ticket.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn unloads(actions: &[Action]) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Unload { model } => Some(model.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_user_request_is_served_next_behind_a_flood_of_background_work() {
+    let mut s = one_slot();
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Background, ""));
+    let flood: Vec<WaiterKey> = (1..=20)
+        .map(|i| queued(arrive(&mut s, i, CODE, Priority::Background, "")))
+        .collect();
+    let user = queued(arrive(&mut s, 30, CODE, Priority::User, ""));
+    // The running generation is left alone: nothing is granted, unloaded or refused meanwhile.
+    assert!(s.poll(40).is_empty());
+    assert_eq!(s.in_flight(CODE), 1);
+    s.finish(50, &running);
+    let g = granted(&s.poll(51));
+    assert_eq!(g.len(), 1, "one slot, one grant");
+    assert_eq!(
+        g[0].0, user,
+        "the user request is next, not behind background"
+    );
+    // Then the flood, first come first served.
+    s.finish(60, &g[0].1);
+    let g = granted(&s.poll(61));
+    assert_eq!(g[0].0, flood[0]);
+}
+
+#[test]
+fn agent_beats_background_and_user_beats_agent() {
+    let mut s = one_slot();
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Background, ""));
+    let bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
+    let agent = queued(arrive(&mut s, 2, CODE, Priority::Agent, ""));
+    let user = queued(arrive(&mut s, 3, CODE, Priority::User, ""));
+    s.finish(10, &running);
+    let mut order = Vec::new();
+    let mut now = 11;
+    loop {
+        let g = granted(&s.poll(now));
+        let Some((key, ticket)) = g.first().cloned() else {
+            break;
+        };
+        order.push(key);
+        s.finish(now + 1, &ticket);
+        now += 2;
+    }
+    assert_eq!(order, vec![user, agent, bg]);
+}
+
+#[test]
+fn first_come_first_served_within_a_class() {
+    let mut s = one_slot();
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
+    let first = queued(arrive(&mut s, 1, CODE, Priority::Agent, ""));
+    let second = queued(arrive(&mut s, 2, CODE, Priority::Agent, ""));
+    let third = queued(arrive(&mut s, 3, CODE, Priority::Agent, ""));
+    s.finish(5, &running);
+    let mut order = Vec::new();
+    let mut now = 6;
+    while let Some((key, ticket)) = granted(&s.poll(now)).first().cloned() {
+        order.push(key);
+        s.finish(now + 1, &ticket);
+        now += 2;
+    }
+    assert_eq!(order, vec![first, second, third]);
+}
+
+#[test]
+fn an_old_background_waiter_is_promoted_one_class() {
+    let mut s = one_slot();
+    s.set_policy(QueuePolicy {
+        slots: 1,
+        max_background_wait_ms: 1_000,
+    });
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
+    let bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
+    let agent = queued(arrive(&mut s, 800, CODE, Priority::Agent, ""));
+    // Not yet old: the agent would go first.
+    let mut young = s.clone();
+    young.finish(900, &running);
+    assert_eq!(granted(&young.poll(901))[0].0, agent);
+    // Past the limit the background waiter counts as an agent request, and it came first.
+    s.finish(1_200, &running);
+    assert_eq!(granted(&s.poll(1_201))[0].0, bg);
+}
+
+#[test]
+fn promotion_never_lifts_background_over_a_user() {
+    let mut s = one_slot();
+    s.set_policy(QueuePolicy {
+        slots: 1,
+        max_background_wait_ms: 1_000,
+    });
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
+    let _bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
+    let user = queued(arrive(&mut s, 1_500, CODE, Priority::User, ""));
+    s.finish(2_000, &running);
+    assert_eq!(granted(&s.poll(2_001))[0].0, user);
+}
+
+#[test]
+fn a_running_generation_is_never_cancelled_by_better_work() {
+    let mut s = one_slot();
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Background, ""));
+    queued(arrive(&mut s, 1, CODE, Priority::User, ""));
+    queued(arrive(&mut s, 2, SMART, Priority::User, ""));
+    for now in (10..5_000).step_by(100) {
+        let actions = s.poll(now);
+        assert!(unloads(&actions).is_empty(), "no unload while it runs");
+        assert!(granted(&actions).is_empty());
+        assert!(actions
+            .iter()
+            .all(|a| !matches!(a, Action::Rejected { .. })));
+    }
+    assert_eq!(s.in_flight(CODE), 1);
+    assert_eq!(s.holder(), Some(CODE));
+    let _ = running;
+}
+
+#[test]
+fn the_best_class_picks_the_next_model_group() {
+    // CODE runs. SMART's request came first (background); THIRD's came later (user).
+    let mut s = with_loaded(CODE);
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Background, ""));
+    let smart = queued(arrive(&mut s, 10, SMART, Priority::Background, ""));
+    let third = queued(arrive(&mut s, 20, THIRD, Priority::User, ""));
+    assert_eq!(s.position(third), Some(1));
+    assert_eq!(s.position(smart), Some(2));
+    assert_eq!(s.queued_models(), vec![THIRD.to_owned(), SMART.to_owned()]);
+    s.finish(100, &running);
+    assert_eq!(unloads(&s.poll(400)), vec![CODE.to_owned()]);
+    s.unload_result(401, CODE, UnloadOutcome::NotRunning);
+    let g = granted(&s.poll(402));
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].0, third);
+    assert_eq!(s.holder(), Some(THIRD));
+}
+
+#[test]
+fn a_whole_group_is_still_served_at_once_best_class_first() {
+    let mut s = with_loaded(CODE);
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
+    let a = queued(arrive(&mut s, 10, SMART, Priority::Background, ""));
+    let b = queued(arrive(&mut s, 11, SMART, Priority::User, ""));
+    let c = queued(arrive(&mut s, 12, SMART, Priority::Background, ""));
+    s.finish(100, &running);
+    assert_eq!(unloads(&s.poll(400)), vec![CODE.to_owned()]);
+    s.unload_result(401, CODE, UnloadOutcome::NotRunning);
+    let order: Vec<WaiterKey> = granted(&s.poll(402)).into_iter().map(|g| g.0).collect();
+    assert_eq!(order, vec![b, a, c]);
+}
+
+/// The behaviour from before the priority queue, with every request in the default class and the
+/// default policy (no slot limit): the old tests' expectations, unchanged.
+#[test]
+fn default_classes_and_policy_reproduce_the_first_come_order() {
+    let mut s = with_loaded(CODE);
+    assert_eq!(s.policy(), QueuePolicy::default());
+    // The holder rides along while nothing else waits, however many requests (no slot limit).
+    let a = admitted(arrive(&mut s, 0, CODE, Priority::Background, ""));
+    admitted(arrive(&mut s, 1, CODE, Priority::Background, ""));
+    admitted(arrive(&mut s, 2, CODE, Priority::Background, ""));
+    assert_eq!(s.in_flight(CODE), 3);
+    // Other models queue in first-come groups.
+    let smart1 = queued(arrive(&mut s, 10, SMART, Priority::Background, ""));
+    let third = queued(arrive(&mut s, 20, THIRD, Priority::Background, ""));
+    let smart2 = queued(arrive(&mut s, 30, SMART, Priority::Background, ""));
+    assert_eq!(s.position(smart1), Some(1));
+    assert_eq!(s.position(third), Some(2));
+    assert_eq!(s.position(smart2), Some(1));
+    assert_eq!(s.queued_models(), vec![SMART.to_owned(), THIRD.to_owned()]);
+    // Within the fair hold the busy holder still takes new work; after it, work queues behind.
+    admitted(arrive(&mut s, 500, CODE, Priority::Background, ""));
+    let late = queued(arrive(&mut s, 1_200, CODE, Priority::Background, ""));
+    assert_eq!(s.position(late), Some(3));
+    let _ = a;
+}
+
+#[test]
+fn the_default_class_with_the_old_entry_point_is_the_same_as_an_explicit_background() {
+    // `arrive_by` (the old call) and `arrive_meta` with the default meta behave the same.
+    let run = |explicit: bool| {
+        let mut s = with_loaded(CODE);
+        let mut trace = Vec::new();
+        for (i, model) in [CODE, SMART, CODE, THIRD, SMART].into_iter().enumerate() {
+            let now = u64::try_from(i).unwrap() * 10;
+            let arrival = if explicit {
+                s.arrive_meta(
+                    now,
+                    model,
+                    WaitKind::Request,
+                    None,
+                    50_000,
+                    None,
+                    ArrivalMeta::default(),
+                )
+            } else {
+                s.arrive_by(now, model, WaitKind::Request, None, 50_000, None)
+            };
+            trace.push(format!("{arrival:?}"));
+        }
+        trace.push(format!("{:?}", s.queued_models()));
+        trace.push(format!("{:?}", s.poll(100)));
+        trace
+    };
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn a_full_model_keeps_extra_requests_in_the_gate_queue() {
+    let mut s = one_slot();
+    let a = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
+    // The second does not run at once even though the model is resident and nothing else waits.
+    let b = queued(arrive(&mut s, 1, CODE, Priority::Agent, ""));
+    assert_eq!(s.in_flight(CODE), 1);
+    s.finish(5, &a);
+    let g = granted(&s.poll(6));
+    assert_eq!(g[0].0, b);
+    // A request that arrives while one is queued waits behind it rather than jumping ahead.
+    let c = queued(arrive(&mut s, 7, CODE, Priority::Agent, ""));
+    assert_eq!(s.in_flight(CODE), 1);
+    s.finish(8, &g[0].1);
+    assert_eq!(granted(&s.poll(9))[0].0, c);
+}
+
+#[test]
+fn two_slots_run_two_at_once() {
+    let mut s = with_loaded(CODE);
+    s.set_policy(QueuePolicy {
+        slots: 2,
+        max_background_wait_ms: 600_000,
+    });
+    let a = admitted(arrive(&mut s, 0, CODE, Priority::Background, ""));
+    let _b = admitted(arrive(&mut s, 1, CODE, Priority::Background, ""));
+    let c = queued(arrive(&mut s, 2, CODE, Priority::User, ""));
+    assert_eq!(s.in_flight(CODE), 2);
+    s.finish(5, &a);
+    assert_eq!(granted(&s.poll(6))[0].0, c);
+}
+
+#[test]
+fn status_counts_every_lane_and_positions_follow_the_service_order() {
+    let mut s = one_slot();
+    let _running = admitted(arrive(&mut s, 0, CODE, Priority::Background, "run"));
+    queued(arrive(&mut s, 1, CODE, Priority::Background, "bg1"));
+    queued(arrive(&mut s, 2, CODE, Priority::Agent, "ag1"));
+    queued(arrive(&mut s, 3, CODE, Priority::Background, "bg2"));
+    queued(arrive(&mut s, 4, CODE, Priority::User, "us1"));
+    let global = s.queue_status(10);
+    assert_eq!(global.waiting, 4);
+    assert_eq!(global.running, 1);
+    assert!(!global.swapping);
+    assert_eq!(global.eta_ms, None, "no completed request yet");
+    for (ticket, position, lane) in [
+        ("us1", 1, Priority::User),
+        ("ag1", 2, Priority::Agent),
+        ("bg1", 3, Priority::Background),
+        ("bg2", 4, Priority::Background),
+    ] {
+        let w = s.waiter_status(10, ticket).unwrap();
+        assert_eq!((w.position, w.lane, w.state), (position, lane, "queued"));
+        assert_eq!(w.eta_ms, None);
+    }
+    // The running request has no waiter status; neither has an unknown ticket.
+    assert!(s.waiter_status(10, "run").is_none());
+    assert!(s.waiter_status(10, "nobody").is_none());
+}
+
+#[test]
+fn eta_comes_from_recent_service_times_per_class() {
+    let mut s = one_slot();
+    let _running = admitted(arrive(&mut s, 0, CODE, Priority::Background, ""));
+    queued(arrive(&mut s, 1, CODE, Priority::Background, "bg"));
+    queued(arrive(&mut s, 2, CODE, Priority::Agent, "ag"));
+    queued(arrive(&mut s, 3, CODE, Priority::User, "us"));
+    s.record_service(Priority::User, 1_000);
+    s.record_service(Priority::User, 3_000);
+    s.record_service(Priority::Agent, 10_000);
+    // user: the running request ends first (about an average one, 14000/3 ms), then it starts.
+    let any = (1_000 + 3_000 + 10_000) / 3;
+    assert_eq!(s.waiter_status(10, "us").unwrap().eta_ms, Some(any));
+    // agent: the running request, then the user request ahead of it (average 2000).
+    assert_eq!(s.waiter_status(10, "ag").unwrap().eta_ms, Some(any + 2_000));
+    // background: running, user (2000), agent (10000); it has no data of its own but is not
+    // ahead of anyone, so none is needed.
+    assert_eq!(
+        s.waiter_status(10, "bg").unwrap().eta_ms,
+        Some(any + 2_000 + 10_000)
+    );
+    assert_eq!(s.queue_status(10).eta_ms, Some(any + 12_000));
+    // Only the last 16 samples per class are kept.
+    for _ in 0..40 {
+        s.record_service(Priority::User, 500);
+    }
+    let any = (16 * 500 + 10_000) / 17;
+    assert_eq!(s.waiter_status(10, "ag").unwrap().eta_ms, Some(any + 500));
+}
+
+#[test]
+fn a_waiter_whose_model_is_being_swapped_in_is_switching() {
+    let mut s = with_loaded(CODE);
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Background, ""));
+    queued(arrive(&mut s, 1, SMART, Priority::User, "us"));
+    assert_eq!(s.waiter_status(2, "us").unwrap().state, "queued");
+    s.finish(10, &running);
+    assert_eq!(unloads(&s.poll(400)), vec![CODE.to_owned()]);
+    assert!(s.queue_status(401).swapping);
+    assert_eq!(s.waiter_status(401, "us").unwrap().state, "switching");
+}
+
+#[test]
+fn a_switch_time_is_part_of_the_estimate_once_one_was_measured() {
+    let mut s = with_loaded(CODE);
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::User, ""));
+    s.record_service(Priority::User, 1_000);
+    s.finish(10, &running);
+    queued(arrive(&mut s, 11, SMART, Priority::User, "first"));
+    assert_eq!(unloads(&s.poll(400)), vec![CODE.to_owned()]);
+    s.unload_result(401, CODE, UnloadOutcome::Accepted);
+    s.poll(1_900);
+    s.observe(listing(&[(CODE, RowStatus::Unloaded)]));
+    let g = granted(&s.poll(2_000));
+    assert_eq!(g.len(), 1);
+    // The next model change estimates a swap of the measured length (about 1.5 s).
+    s.finish(2_100, &g[0].1);
+    queued(arrive(&mut s, 2_200, THIRD, Priority::User, "next"));
+    let eta = s.waiter_status(2_300, "next").unwrap().eta_ms.unwrap();
+    assert!(eta >= 1_000, "{eta}");
+}

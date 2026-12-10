@@ -11,7 +11,9 @@ use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
 use http_body_util::BodyExt;
-use inference_admission::{Admission, Arrival, Grant, HoldKey, LeaseKey, Refusal, WaitKind};
+use inference_admission::{
+    Admission, Arrival, ArrivalMeta, Grant, HoldKey, LeaseKey, Refusal, WaitKind,
+};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,6 +54,9 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
                     },
                 }),
             )
+        }
+        (Method::GET, "/gate/v1/queue") => {
+            crate::queue::queue_endpoint(&gate, request.uri().query())
         }
         (Method::GET, "/gate/v1/metrics") => metrics(&gate),
         (Method::POST, "/gate/v1/leases") => acquire(gate, request).await,
@@ -153,7 +158,8 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
         Ok(by_hold) => by_hold,
         Err(refusal) => return respond::refusal(refusal),
     };
-    let (arrival, rx) = arrive_lease(&gate, &model, max_wait, by_hold);
+    let meta = crate::queue::meta_of(&gate, &headers);
+    let (arrival, rx) = arrive_lease(&gate, &model, max_wait, by_hold, meta.clone());
     match arrival {
         // Another client holds the engine for maintenance: the stream reports the wait (as a
         // queue position of 1) until the hold ends, then asks again.
@@ -174,7 +180,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
             );
             let (tx, events) = mpsc::channel::<Bytes>(4);
             tokio::spawn(lease_after_hold(
-                gate, tx, model, holder, max_wait, by_hold, waiting,
+                gate, tx, model, holder, max_wait, by_hold, meta, waiting,
             ));
             stream_response(events)
         }
@@ -188,11 +194,13 @@ fn arrive_lease(
     model: &str,
     max_wait: u64,
     by_hold: Option<HoldKey>,
+    meta: ArrivalMeta,
 ) -> (Arrival, Option<oneshot::Receiver<Outcome>>) {
     gate.with(|inner, now| {
-        let arrival = inner
-            .sched
-            .arrive_by(now, model, WaitKind::Lease, None, max_wait, by_hold);
+        let arrival =
+            inner
+                .sched
+                .arrive_meta(now, model, WaitKind::Lease, None, max_wait, by_hold, meta);
         let rx = match &arrival {
             Arrival::Queued { waiter, .. } => {
                 let (tx, rx) = oneshot::channel();
@@ -322,6 +330,7 @@ async fn wait_for_lease(
 /// A lease request that arrived while another client held the engine for maintenance: reports
 /// `queued` (position 1) every few seconds until the hold ends, then arrives again (it may be
 /// granted, queue for its model, or be refused); `maintenance_held` once `max_wait` has passed.
+#[allow(clippy::too_many_arguments)]
 async fn lease_after_hold(
     gate: Arc<Gate>,
     tx: mpsc::Sender<Bytes>,
@@ -329,6 +338,7 @@ async fn lease_after_hold(
     holder: String,
     max_wait: u64,
     by_hold: Option<HoldKey>,
+    meta: ArrivalMeta,
     waiting: HoldWaiter,
 ) {
     // Counted as a waiter while it waits out the hold (dropped before it arrives again).
@@ -367,7 +377,7 @@ async fn lease_after_hold(
         let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let left_ms = max_wait.saturating_sub(waited).max(1);
         drop(waiting.take());
-        let (arrival, rx) = arrive_lease(&gate, &model, left_ms, by_hold);
+        let (arrival, rx) = arrive_lease(&gate, &model, left_ms, by_hold, meta.clone());
         match arrival {
             // Taken again at once by another holder: keep waiting, counted again.
             Arrival::Refused(Refusal::MaintenanceHeld) => {

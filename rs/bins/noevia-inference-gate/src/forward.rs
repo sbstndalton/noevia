@@ -41,6 +41,9 @@ const GATE_HEADERS: &[&str] = &[
     "x-noevia-max-wait-ms",
     "x-noevia-client",
     "x-noevia-gate-admin",
+    "x-noevia-class",
+    "x-noevia-class-token",
+    "x-noevia-ticket",
 ];
 
 enum Outgoing {
@@ -95,7 +98,12 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 Ok(wait) => wait,
                 Err(refusal) => return refuse(&gate, refusal),
             };
-            match admit_request(&gate, &model, autoload, lease, max_wait, body_kib, by_hold).await {
+            let meta = crate::queue::meta_of(&gate, &parts.headers);
+            match admit_request(
+                &gate, &model, autoload, lease, max_wait, body_kib, by_hold, meta,
+            )
+            .await
+            {
                 Ok(Some(mut guard)) => {
                     // A session request: the router maps its conversation id to the model and
                     // may keep generating for a resume after the client leaves.
@@ -445,6 +453,7 @@ fn respond_with(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.trim_start().starts_with("text/event-stream"));
     let guard = guard.map(|mut guard| {
+        guard.mark_streaming();
         // Only the session's own event stream reaching its end means the generation ended; an
         // error answer (offset lost, model loading, not found) is a complete body too.
         if !(up_parts.status.is_success() && event_stream) {
