@@ -12,29 +12,6 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const row = (name, extra = {}) => ({ name, sizeGB: 4.2, loaded: false, labels: [], maxContext: 32768, suggested: false, ...extra });
-const MODELS = [row('synth-fast-model', { sizeGB: 2 }), row('synth-smart-model', { sizeGB: 18 }), row('synth-code-model', { sizeGB: 9 })];
-function world(roles) {
-  return (rel, method) => {
-    if (rel === '/api/models/installed') return MODELS;
-    if (rel.split('?')[0] === '/api/reasoning-settings') return { default: 'default', effort: 'default', mode: 'real', admin: true };
-    if (rel === '/api/providers') return { providers: [] };
-    if (rel === '/api/auto-roles') return { configured: true, roles, machineModels: [] };
-    return method === 'GET' ? undefined : { ok: true };
-  };
-}
-async function openPicker(d, picks, choice = null) {
-  (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
-  (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
-  const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
-  const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
-  await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ModelPicker, { chatModel: { choice, onChoose: (c) => picks.push(c) } })));
-  await d.settle(150);
-  await d.click(d.q('button[aria-label^="Model"]'));
-  await d.waitFor(() => d.q('[data-slot="popover-content"] [role="menuitemradio"]'), { what: 'the model list' });
-  await d.settle(150);
-}
-
 const PROVIDERS = [
   { id: 'synth-cloud', label: 'Synth Cloud', driver: 'openai', enabled: true },
   { id: 'synth-engine', label: 'Local engine', driver: 'noevia-engine', enabled: true, isDefault: true },
