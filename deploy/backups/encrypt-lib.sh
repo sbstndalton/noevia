@@ -108,7 +108,9 @@ crypt_hdr_len() {
   [ "$(head -c 22 "$f" 2>/dev/null | od -An -c | tr -d ' \n')" = 'age-encryption.org/v1\n' ] || return 1
   off=$(head -c 65536 "$f" | LC_ALL=C grep -a -b -m1 '^--- ' | cut -d: -f1)
   [[ "$off" =~ ^[0-9]+$ ]] || return 1
-  mac=$(head -c 65536 "$f" | tail -c +"$((off + 1))" | LC_ALL=C head -n 1 | wc -c)
+  # The MAC line is the first '--- ' line, the same line the offset above came from: count its bytes (and its newline)
+  # straight from grep. No `tail -c +N`: the backup host's tail rejected it reading a pipe (2026-12-10 apply stopped).
+  mac=$(head -c 65536 "$f" | LC_ALL=C grep -a -m1 '^--- ' | wc -c)
   [ "$mac" = 48 ] || return 1
   st=$(head -c "$off" "$f" | LC_ALL=C grep -a -c '^-> mlkem768x25519 ' || true)
   [ "${st:-0}" -ge 1 ] || return 1
