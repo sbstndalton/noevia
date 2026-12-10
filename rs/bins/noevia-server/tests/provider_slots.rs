@@ -313,7 +313,7 @@ async fn the_ai_slots_flag_is_published_and_needs_ai_providers() {
 }
 
 #[tokio::test]
-async fn the_ai_pane_flag_is_published_default_off_and_needs_ai_providers() {
+async fn the_ai_pane_flag_is_published_default_off_and_only_with_ai_providers() {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
     let on = front_with(dir.path(), true, false, &[("NOEVIA_FEATURE_AI_PANE", "1")]).await;
@@ -331,9 +331,22 @@ async fn the_ai_pane_flag_is_published_default_off_and_needs_ai_providers() {
     let addr: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
     let mut env = env_map(dir.path(), addr, false, false);
     env.insert("NOEVIA_FEATURE_AI_PANE", "1".to_string());
-    let refused = Config::from_lookup(|k| env.get(k).cloned()).err().unwrap();
-    assert!(refused.contains("NOEVIA_FEATURE_AI_PANE"), "{refused}");
-    env.insert("NOEVIA_FEATURE_AI_PANE", "yes".to_string());
+    // Without aiProviders the front still starts (a rollback must not be an outage); the flag publishes off.
+    assert!(Config::from_lookup(|k| env.get(k).cloned()).is_ok());
+    let dir3 = tempfile::tempdir().unwrap();
+    seed(dir3.path());
+    let alone = front_with(
+        dir3.path(),
+        false,
+        false,
+        &[("NOEVIA_FEATURE_AI_PANE", "1")],
+    )
+    .await;
+    assert_ne!(
+        get(&alone, "/api/features", ADMIN).await.body["flags"]["aiPane"],
+        true
+    );
+    env.insert("NOEVIA_FEATURE_AI_PANE", "maybe".to_string());
     let bad = Config::from_lookup(|k| env.get(k).cloned()).err().unwrap();
     assert!(bad.contains("NOEVIA_FEATURE_AI_PANE"), "{bad}");
 }

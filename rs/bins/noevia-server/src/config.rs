@@ -117,7 +117,7 @@ pub struct Config {
     /// `aiProviders`, which gates `/api/providers/slots*`.
     pub ai_slots: bool,
     /// `NOEVIA_FEATURE_AI_PANE` (the `aiPane` flag, default off): published as `flags.aiPane` only. The web client
-    /// shows the single AI surface when `aiPane` and `aiProviders` are both on; the server refuses `aiPane` without `aiProviders`.
+    /// shows the single AI surface when `aiPane` and `aiProviders` are both on; the server publishes `aiPane && aiProviders` and only warns when `aiPane` is on without `aiProviders`.
     pub ai_pane: bool,
     /// `NOEVIA_GATEWAY` (default off): the inbound OpenAI-compatible `/v1/*` gateway (gateway.rs).
     pub gateway: bool,
@@ -915,8 +915,9 @@ impl Config {
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
+        // Not an error: rolling aiProviders back must never stop the front from starting. The flag then publishes off.
         if ai_pane && !ai_providers {
-            return Err(format!("{AI_PANE}=1 requires {AI_PROVIDERS}=1"));
+            eprintln!("{AI_PANE}=1 without {AI_PROVIDERS}=1: the aiPane flag is published off");
         }
         let provider_status_interval_secs = match get(PROVIDER_STATUS_INTERVAL_SECS)
             .map(|v| v.trim().to_owned())

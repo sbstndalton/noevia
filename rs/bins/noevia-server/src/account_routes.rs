@@ -270,7 +270,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::with_flag_named(
-                app.config.ai_pane,
+                app.config.ai_pane && app.config.ai_providers,
                 &request.method,
                 &request.path,
                 "aiPane",
