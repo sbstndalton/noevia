@@ -1866,6 +1866,30 @@ impl Scheduler {
     }
 
     fn advance_queue(&mut self, now: u64) {
+        // A lease waiter that cannot be granted (the lease cap is full) is refused before it picks the front
+        // group: a group chosen for a waiter that is then refused would serve its younger waiters ahead of an
+        // older waiter of another model.
+        while let Some(key) = self.unservable_front(now) {
+            self.reject(now, key, Refusal::QueueFull);
+        }
+        self.advance_front(now);
+    }
+
+    /// The best waiter of the front group when this poll would serve that group, it asks for a lease and the
+    /// lease cap is reached: the waiter [`Self::grant_group`] would refuse.
+    fn unservable_front(&self, now: u64) -> Option<WaiterKey> {
+        let index = self.group_order(now).first().copied()?;
+        let group = self.queue.get(index)?;
+        if self.holder.as_deref().is_some_and(|h| h != group.model) {
+            return None;
+        }
+        let key = self.group_waiters(group, now).first().copied()?;
+        let waiter = self.waiters.get(&key)?;
+        (matches!(waiter.kind, WaitKind::Lease) && self.leases.len() >= self.cfg.max_leases)
+            .then_some(key)
+    }
+
+    fn advance_front(&mut self, now: u64) {
         let Some(index) = self.group_order(now).first().copied() else {
             return;
         };
