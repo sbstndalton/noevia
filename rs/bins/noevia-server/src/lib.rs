@@ -26,6 +26,7 @@ pub mod browser_routes;
 pub mod calibration_cancel_routes;
 pub mod calibration_routes;
 pub mod chat_activity;
+pub mod gateway;
 // sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
 pub mod bearer;
 pub mod chat_admission;
@@ -1130,6 +1131,17 @@ async fn handle(
     // A service token (the n8n node's) reaches only its three operations; first of all, so that HEAD
     // below is still HEAD here, and so no route (the front's, Node's, a workspace) is ever reached.
     // (The request's body is not `Sync`: only owned parts of it cross the await.)
+    // The inbound OpenAI-compatible gateway (`NOEVIA_GATEWAY=1`) does its own bearer check, ahead of the
+    // service-scope gate, which would 403 a token outside its three operations.
+    if gateway::owns(&app, req.uri().path()) {
+        let (method, path, bearer) = (
+            req.method().clone(),
+            req.uri().path().to_owned(),
+            gateway::bearer_of(&req),
+        );
+        drop(req);
+        return gateway::serve(&app, method, path, bearer).await;
+    }
     match identity::service_scope_pre(&req) {
         identity::Pre::Pass => {}
         identity::Pre::Deny => return identity::forbidden(),

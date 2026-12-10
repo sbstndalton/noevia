@@ -114,6 +114,10 @@ pub struct Config {
     /// 9-slot configuration. Parsed and published as `flags.aiSlots` only (9-slot PR1); needs
     /// `aiProviders`, which gates `/api/providers/slots*`.
     pub ai_slots: bool,
+    /// `NOEVIA_GATEWAY` (default off): the inbound OpenAI-compatible `/v1/*` gateway (gateway.rs).
+    pub gateway: bool,
+    /// `NOEVIA_GATEWAY_RPM`: requests a minute per service token (gateway.rs).
+    pub gateway_rpm: u32,
     /// `NOEVIA_FEATURE_CLI_SIGN_IN` (the `cliSignIn` flag, default off): `/api/cli-providers/*`
     /// (cli_provider_routes.rs); off, every method there is 404 after the session gate.
     pub cli_sign_in: bool,
@@ -851,6 +855,8 @@ impl Config {
         let ai_slots = server_features::parse_env(get(AI_SLOTS).as_deref())
             .map_err(|e| format!("{AI_SLOTS}: {e}"))?
             .unwrap_or(false);
+        let gateway = crate::gateway::parse_switch(get(crate::gateway::SWITCH).as_deref())?;
+        let gateway_rpm = crate::gateway::parse_rpm(get(crate::gateway::RPM).as_deref())?;
         let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
             .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
             .unwrap_or(false);
@@ -891,6 +897,8 @@ impl Config {
             per_chat_model,
             ai_providers,
             ai_slots,
+            gateway,
+            gateway_rpm,
             cli_sign_in,
             cli_runner,
             workspace_n8n,
