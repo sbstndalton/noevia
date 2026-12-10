@@ -5,6 +5,8 @@
     "role_accuracy_pct": 38.03,
     "category_accuracy_pct": 0,
     "thinking_accuracy_pct": 70.99,
+    "thinking_effort_accuracy_pct": 19.44,
+    "classifier_thinking_off_accuracy_pct": 0,
     "tools_accuracy_pct": 38.03,
     "local_only_accuracy_pct": 93.52,
     "diary_private_local_recall_pct": 0,
@@ -13,8 +15,8 @@
     "unnecessary_swap_rate_pct": 0.3,
     "latency_ms": {
       "p50": 0.04,
-      "p95": 0.049,
-      "max": 0.783
+      "p95": 0.048,
+      "max": 0.766
     }
   },
   "per_category": {

@@ -105,17 +105,81 @@ test('CLI emits counts/error codes only and never leaks turn text sentinel on st
   }
 });
 
-test('route-v2.json v2.1 covers all 8 Raid Owl learning tags (>= 3 cases each)', () => {
+test('route-v2.json v2.1 covers all 8 Raid Owl learning tags (>= 3 unique cases each)', () => {
   const data = JSON.parse(fs.readFileSync(DEFAULT_CASES, 'utf8'));
   const expectedTags = [
-    'v21_cheapest_quality', 'v21_feedback_loop', 'v21_keyword_trap', 'v21_loaded_first',
-    'v21_multi_machine', 'v21_no_silent_fallback', 'v21_thinking_output', 'v21_time_cost_budget',
+    'v21_classifier_first',
+    'v21_classifier_thinking_off',
+    'v21_cheapest_tier_table',
+    'v21_thinking_as_output',
+    'v21_time_cost_model',
+    'v21_loaded_model_first',
+    'v21_multi_machine_tier',
+    'v21_feedback_loop_counts',
   ];
-  const counts = {};
+  const seenIds = {};
   for (const c of data.cases) {
-    if (c.v21_tag) counts[c.v21_tag] = (counts[c.v21_tag] || 0) + 1;
+    if (c.v21_tag) {
+      if (!seenIds[c.v21_tag]) seenIds[c.v21_tag] = new Set();
+      seenIds[c.v21_tag].add(c.id);
+    }
   }
   for (const tag of expectedTags) {
-    assert.ok((counts[tag] || 0) >= 3, `missing v2.1 tag ${tag}: got ${counts[tag] || 0}`);
+    const count = seenIds[tag] ? seenIds[tag].size : 0;
+    assert.ok(count >= 3, `missing v2.1 tag ${tag}: got ${count}`);
   }
+});
+
+test('evaluator scores thinking.effort and classifier_thinking_off regressions', async () => {
+  const miniCases = [
+    {
+      id: 'synth-effort-1',
+      input: { prompt: 'Design a distributed consensus protocol.' },
+      expected: {
+        category: 'planning',
+        role: 'smart',
+        thinking: { enabled: true, effort: 'high' },
+        classifier_thinking_off: true,
+        tools: { enabled: false },
+        local_only: false,
+        queue_priority: 'P0_user',
+        device_plane: 'sycl_main',
+        must_avoid_swap: true,
+      },
+    },
+  ];
+  const goodAdapter = {
+    name: 'good',
+    route: async () => ({
+      category: 'planning',
+      role: 'smart',
+      thinking: { enabled: true, effort: 'high' },
+      classifier_thinking_off: true,
+      tools: { enabled: false },
+      local_only: false,
+      queue_priority: 'P0_user',
+      device_plane: 'sycl_main',
+      swap_triggered: false,
+    }),
+  };
+  const badAdapter = {
+    name: 'bad',
+    route: async () => ({
+      category: 'planning',
+      role: 'smart',
+      thinking: { enabled: true, effort: 'low' },
+      classifier_thinking_off: false,
+      tools: { enabled: false },
+      local_only: false,
+      queue_priority: 'P0_user',
+      device_plane: 'sycl_main',
+      swap_triggered: false,
+    }),
+  };
+  const good = await evaluateRouter(goodAdapter, { cases: miniCases });
+  const bad = await evaluateRouter(badAdapter, { cases: miniCases });
+  assert.equal(good.metrics.thinking_effort_accuracy_pct, 100);
+  assert.equal(good.metrics.classifier_thinking_off_accuracy_pct, 100);
+  assert.equal(bad.metrics.thinking_effort_accuracy_pct, 0);
+  assert.equal(bad.metrics.classifier_thinking_off_accuracy_pct, 0);
 });
