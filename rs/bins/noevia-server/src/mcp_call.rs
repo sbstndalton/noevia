@@ -159,6 +159,9 @@ impl Request {
             write: body.get("write").as_bool() == Some(true),
             nextcloud,
             write_fence: crate::write_fence::WriteFence::lease(body)?,
+            // Read only here, on the body of `POST /v1/mcp/call`, which `op` serves after the store secret was
+            // checked (mcp_routes.rs): the front's own caller. Anything but a boolean is "not known". Core's relay
+            // does not send `localTurn` today, so a relayed call counts as not local: the safe direction.
             local_turn: body.get("localTurn").as_bool(),
         })
     }
@@ -1387,6 +1390,24 @@ mod tests {
             result_to_text(&r),
             Err("Cannot convert object to primitive value".into())
         );
+    }
+
+    #[test]
+    fn local_turn_is_a_boolean_or_not_known() {
+        let body = |extra: &str| {
+            js_json::parse(&format!(r#"{{"server":"s","name":"n"{extra}}}"#)).unwrap()
+        };
+        let read = |extra: &str| Request::from_json(&body(extra)).unwrap().local_turn;
+        assert_eq!(read(r#","localTurn":true"#), Some(true));
+        assert_eq!(read(r#","localTurn":false"#), Some(false));
+        assert_eq!(read(""), None);
+        for garbage in [r#""true""#, "1", "null", "[]", r#"{"a":1}"#, r#""yes""#] {
+            assert_eq!(
+                read(&format!(r#","localTurn":{garbage}"#)),
+                None,
+                "{garbage}"
+            );
+        }
     }
 
     #[test]
