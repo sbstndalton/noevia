@@ -1009,6 +1009,11 @@ async fn drive_prepared(
         turn_fence: p.turn_fence.clone(),
         approved_at: AtomicI64::new(0),
         egress,
+        local_turn: chat_graph::turn_may_read_brain(
+            provider.is_none(),
+            egress,
+            p.provider.local_engine,
+        ),
         detach: detach.clone(),
     });
     for v in &forwarded {
@@ -1506,6 +1511,9 @@ pub(crate) struct FrontHost {
     /// cloud route). None of its calls is answered by a tool this front runs itself (`read_project_file`, Drive,
     /// MCP, page save): each goes to core's execute bridge, which enforces the private-tool and Diary-folder rules.
     egress: bool,
+    /// The turn is provably local ([`chat_graph::turn_may_read_brain`]): a call on any other turn may not name
+    /// the Brain or Diary folders (brain_path_deny.rs).
+    local_turn: bool,
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
     detach: Option<Arc<crate::chat_detach::Detach>>,
 }
@@ -2944,6 +2952,7 @@ impl FrontHost {
                 run: run.clone(),
                 fence,
                 held,
+                local_turn: Some(self.local_turn),
                 stopped: Arc::new(move || tx.is_closed() && !*hold.borrow()),
             })
             .await;
@@ -3957,6 +3966,7 @@ mod tests {
             turn_fence: None,
             approved_at: AtomicI64::new(0),
             egress: false,
+            local_turn: false,
             detach: None,
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
@@ -4134,6 +4144,7 @@ mod tests {
             turn_fence: egress.then(|| QA_FENCE.to_string()),
             approved_at: AtomicI64::new(0),
             egress,
+            local_turn: false,
             detach: None,
         };
         (host, rx)

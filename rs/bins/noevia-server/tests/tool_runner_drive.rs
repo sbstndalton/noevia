@@ -167,6 +167,7 @@ impl World {
             user_dir: server_projects::store::user_dir(self.dir.path(), user).unwrap(),
             run,
             held: false,
+            local_turn: None,
             fence: Some(TurnFence {
                 chat: CHAT.into(),
                 token: token.into(),
