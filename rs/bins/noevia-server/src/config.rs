@@ -78,6 +78,8 @@ pub struct Config {
     /// eagerly at server startup and include `Retry-After: 3` on pending-revocation 503 responses.
     /// Strict: unset, empty or `0` off; `1` on; else no start.
     pub node_presence_eager: bool,
+    /// The model library read (`GET /api/model-library`): the roots and the scan cache.
+    pub model_library: crate::model_library::Handle,
     /// NOEVIA_RUST_FRAMING_SUGGEST=1 (Node-off area A, sbstndalton/noevia#3518): POST
     /// /api/chat-framing/suggest makes the suggestion in this process (chat_framing_suggest_native.rs)
     /// instead of asking core's bridge. Strict: unset, empty or `0` off; `1` on; else no start.
@@ -741,6 +743,7 @@ impl Config {
             crate::node_presence::EAGER_SWITCH,
             get(crate::node_presence::EAGER_SWITCH).as_deref(),
         )?;
+        let model_library = crate::model_library::Handle::from_lookup(&get);
         let framing_suggest_native = crate::node_presence::parse_strict(
             crate::chat_framing_suggest_native::SWITCH,
             get(crate::chat_framing_suggest_native::SWITCH).as_deref(),
@@ -908,6 +911,7 @@ impl Config {
             chat_grants,
             embedding_owner,
             node_presence_eager,
+            model_library,
             framing_suggest_native,
             node_presence,
             turn_fence_node: (
