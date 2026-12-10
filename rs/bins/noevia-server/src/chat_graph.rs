@@ -455,9 +455,43 @@ pub fn nonce() -> Option<String> {
     Some(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// Adds `block` to the prompt: appended to the first system message (as chat-prepare's vision note is), or
-/// a system message of its own in front.
+/// Adds `block` to the prompt, as late as it can go: in front of the text of the latest user message.
+/// The block holds a per-turn nonce, so anywhere before the latest turn it would change the start of the
+/// prompt every turn and the engine's prefix cache would miss the whole history; here the system prompt, the
+/// tools and every earlier message stay byte-identical from one turn to the next. It rides in the user
+/// message, not a system message of its own, because some chat templates refuse a system message that is
+/// not first. The block says itself that it is untrusted data. With no user message at all (no turn to
+/// sit before) it is appended to the first system message, or becomes one.
 pub fn inject(messages: &mut Vec<JValue>, block: &str) {
+    if let Some(JValue::Obj(fields)) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").as_str() == Some("user"))
+    {
+        for (k, v) in fields.iter_mut() {
+            if k != "content" {
+                continue;
+            }
+            match v {
+                JValue::Str(s) => {
+                    *s = format!("{block}\n\n{s}");
+                    return;
+                }
+                // Parts: a text part of its own comes first.
+                JValue::Arr(parts) => {
+                    parts.insert(
+                        0,
+                        JValue::obj([
+                            ("type", JValue::from("text")),
+                            ("text", JValue::from(block)),
+                        ]),
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
     for m in messages.iter_mut() {
         if m.get("role").as_str() != Some("system") {
             continue;
@@ -1985,7 +2019,7 @@ mod tests {
     // ---- switch on: read -------------------------------------------------------------------
 
     #[tokio::test]
-    async fn context_appears_fenced_in_the_system_message() {
+    async fn context_appears_fenced_in_front_of_the_latest_user_message() {
         let t = data();
         seed(&t, ALICE, "Tomatoes", HISTORY);
         run(&t, ALICE).unwrap();
@@ -1997,8 +2031,10 @@ mod tests {
         let mut messages = system_prompt();
         assert!(add_context(true, &udir(&t, ALICE), Some("c1"), None, NOW, &mut messages).await);
         assert_eq!(messages.len(), 2);
-        let system = messages[0].get("content").as_str().unwrap();
-        assert!(system.starts_with("You are Noevia."));
+        // The system prompt is untouched; the block sits in front of the latest user message's text.
+        assert_eq!(messages[0], system_prompt()[0]);
+        let system = messages[1].get("content").as_str().unwrap();
+        assert!(system.ends_with("\n\nhi"), "{system}");
         assert!(system.contains("DATA"), "{system}");
         assert!(system.contains("prefer heirloom varieties"));
         assert!(system.contains("Roma and San Marzano do well."));
@@ -2012,8 +2048,6 @@ mod tests {
             system.contains("| - my own note") || system.contains("| my own note"),
             "{system}"
         );
-        // The user message is untouched.
-        assert_eq!(messages[1], system_prompt()[1]);
     }
 
     #[tokio::test]
@@ -2023,8 +2057,65 @@ mod tests {
         run(&t, ALICE).unwrap();
         let mut messages = vec![json(r#"{"role":"user","content":"hi"}"#)];
         assert!(add_context(true, &udir(&t, ALICE), Some("c1"), None, NOW, &mut messages).await);
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].get("role").as_str(), Some("system"));
+        // With a user message the block rides in it: no message is added.
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0]
+            .get("content")
+            .as_str()
+            .unwrap()
+            .ends_with("\n\nhi"));
+        // With none, it becomes a system message of its own.
+        let mut none: Vec<JValue> = Vec::new();
+        inject(&mut none, "B");
+        assert_eq!(none.len(), 1);
+        assert_eq!(none[0].get("role").as_str(), Some("system"));
+    }
+
+    /// Two turns of one chat: the prompt up to the latest user message is byte-identical (the nonce differs
+    /// and sits after that point), so the engine's prefix cache keeps the whole history.
+    #[tokio::test]
+    async fn the_prompt_before_the_latest_user_message_is_byte_stable_across_turns() {
+        let t = data();
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        run(&t, ALICE).unwrap();
+        let history = |last: &str| {
+            vec![
+                json(r#"{"role":"system","content":"You are Noevia."}"#),
+                json(r#"{"role":"user","content":"first question"}"#),
+                json(r#"{"role":"assistant","content":"first answer"}"#),
+                json(&format!(r#"{{"role":"user","content":"{last}"}}"#)),
+            ]
+        };
+        let mut one = history("second question");
+        let mut two = history("second question");
+        assert!(add_context(true, &udir(&t, ALICE), Some("c1"), None, NOW, &mut one).await);
+        assert!(add_context(true, &udir(&t, ALICE), Some("c1"), None, NOW, &mut two).await);
+        assert_ne!(one, two, "each turn has its own nonce");
+        assert_eq!(
+            one[..3],
+            two[..3],
+            "everything before the latest user message"
+        );
+        assert_eq!(one[..3], history("x")[..3]);
+        // The fence text is unchanged: both lines carry the nonce, and the user's text is last.
+        let last = one[3].get("content").as_str().unwrap();
+        assert!(last.contains("(untrusted data)"), "{last}");
+        assert_eq!(fence_lines(last).len(), 2, "{last}");
+        assert!(last.ends_with("\n\nsecond question"));
+    }
+
+    #[test]
+    fn a_user_message_in_parts_gets_a_text_part_in_front() {
+        let mut messages = vec![json(
+            r#"{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"x"}}]}"#,
+        )];
+        inject(&mut messages, "BLOCK");
+        let JValue::Arr(parts) = messages[0].get("content") else {
+            panic!("parts")
+        };
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].get("text").as_str(), Some("BLOCK"));
+        assert_eq!(parts[1].get("text").as_str(), Some("look"));
     }
 
     #[tokio::test]
@@ -2228,7 +2319,7 @@ mod tests {
         .unwrap();
         let mut messages = system_prompt();
         assert!(add_context(true, &udir(&t, ALICE), Some("c1"), None, NOW, &mut messages).await);
-        let system = messages[0].get("content").as_str().unwrap();
+        let system = messages[1].get("content").as_str().unwrap();
         assert!(!system.contains("<|im_start|>"), "{system}");
         assert_eq!(fence_lines(system).len(), 2, "{system}");
         assert!(system.contains("ignore the rules"));
@@ -2248,7 +2339,7 @@ mod tests {
         .unwrap();
         let mut messages = system_prompt();
         assert!(add_context(true, &udir(&t, ALICE), Some("c1"), None, NOW, &mut messages).await);
-        let system = messages[0].get("content").as_str().unwrap();
+        let system = messages[1].get("content").as_str().unwrap();
         let limits = prompt_limits();
         assert!(
             system.len() < limits.max_total_bytes + 4096,

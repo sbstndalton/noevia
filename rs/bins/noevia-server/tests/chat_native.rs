@@ -4004,9 +4004,18 @@ async fn chat_graph_whole_turn_inner() {
     )
     .await;
     assert_eq!((status, done), (200, true), "turn 2");
+    // The block rides in front of the latest user message, so the system prompt and the history stay
+    // byte-stable from turn to turn (the engine's prefix cache keeps them).
+    assert!(
+        sent.iter()
+            .filter(|(r, _)| r == "system")
+            .all(|(_, c)| !c.contains("untrusted data")),
+        "the system message carries no block: {sent:?}"
+    );
     let system = sent
         .iter()
-        .find(|(r, _)| r == "system")
+        .rev()
+        .find(|(r, _)| r == "user")
         .map(|(_, c)| c.clone())
         .unwrap_or_default();
     assert_eq!(
