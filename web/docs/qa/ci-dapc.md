@@ -14,7 +14,7 @@ qa/ci-dapc.sh main --browser                  # plus the browser QA scripts
 
 Run it from the Mac checkout (it ssh's to `modelhost`) or on MODELHOST itself (it detects `~/bin/pcrun`). The ref is fetched from
 GitHub, so **push first**. Exit codes: `0` all steps passed, `1` a step failed, `2` usage/setup error, `75` Buildhost refused.
-The full log is written to `scratch-v2-qa/ci-buildhost/<ref>-<timestamp>.log` (untracked).
+The full log is written to `scratch-v2-qa/ci-<host>/<ref>-<timestamp>.log` (untracked).
 
 ## What it does
 
@@ -81,7 +81,7 @@ A failing step is never reported as passing; a refusal is never reported as succ
 
 ## Optional: a GitHub self-hosted runner on Buildhost (not done)
 
-A repo-level runner with label `buildhost` already exists for another repo (`scripts/buildhost-ghrunner/`, `register.sh`). To get real
+A repo-level runner with label `buildhost` already exists for another repo (see its `register.sh`). To get real
 PR checks from it, the owner would have to register it against `sbstndalton/noevia-web` too: `register.sh` needs **root**
 (sudo password inside WSL) and a one-time **repository registration token** (GitHub, repo Settings -> Actions -> Runners ->
 New self-hosted runner), read from stdin; then the workflows would use `runs-on: [self-hosted, buildhost]`. Not done here; this
