@@ -2284,6 +2284,7 @@ mod tests {
             write: true,
             nextcloud: None,
             write_fence: None,
+            local_turn: None,
         };
         let task = {
             let backend = Arc::clone(&backend);
