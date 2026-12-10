@@ -28,6 +28,27 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 | `check-env-held.sh <env-file> [compose-file ...]` | (none: #3200) | `bash check-env-held.sh <the .env a cutover or host check is about to deploy>` (#3214: run it in the shell that runs Compose); exit 0 clean, 1 when it carries a held switch (named, never its value), 64 unusable input. `switch.sh` runs the same check itself |
 | `stamp.sh <file> <KIND> [--append] < body` | hand-written times in GATE/GO/LIVE files | `printf '%s\n' "…" \| bash stamp.sh agents/<name>.GATE GATE`; `bash stamp.sh --check <file>` names a first-line time more than 120 s off the file's write time |
 
+### Encrypted release backups (noevia#3586)
+
+`seal-backup.sh <backup-dir> env|envcheck|preflight|backup|final` is the kit's side of the backup encryption
+(`deploy/backups/encrypt-lib.sh`, age to the owner's public post-quantum recipients; no key on the server). A sealed
+web cutover backup holds `env.sha256` and `release-keys.env` (only the `RELEASE_KEYS` values, refused when a name
+looks like a secret or a value is not a plain id) instead of a copy of the `.env`; its archives, databases and Compose
+files are `.age`; its records (hashes, ids, counts, identity) stay plain because the rollback and `post.sh` read them.
+`rollback-web.sh` reads both formats for good: a backup with `.env` (before #3586), or `env.sha256` +
+`release-keys.env`, where the SSD `.env.bak.before-<id>` must hash to `env.sha256` and hold the release-key values. Its
+pre-rollback copies now go to `$APPDATA/config/` (0600), never into the backup folder.
+`backup-diary.sh` encrypts its archive (it holds the `.env`); the plain copy and the manifests a rollback needs stay on
+the SSD in `DIARY_FLIPS_DIR/copies/<backup name>/`, named by `B/ssd-copy.path` (`lib.sh kit_diary_copy`); older
+backups with `state-diary/` inside are still read.
+
+`cutover.sh` and `post.sh` are not in this directory: each release renders them from the previous kit
+(`agents/gate/pb<NN>/render<NN>.sh`). `seal-render.py <kit dir>` applies the #3586 change to a rendered kit once, with
+every anchor asserted to occur exactly once (preflight before the backup starts; `seal-backup.sh env` in place of
+`cp -p $ENV $B/.env`; the backup seal between the gzip tests and `SHA256SUMS`; `envcheck` before `.attempted`; the
+final seal after a verified cutover and after an automatic rollback; `post.sh` checks `egress-control-dir.tar.gz.age`).
+Apply it only after the server install; give qualification and rehearsal sandboxes their own `CRYPT_CONF`.
+
 ### What changed against the hand-made scripts
 
 - **Web rollback keeps later flips (#2633).** Only the keys the release changed (`RELEASE_KEYS`, default

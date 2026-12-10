@@ -331,6 +331,38 @@ check "rollback-web.sh waits for no flip: it refuses while a flip holds the lock
 cutover r9; rm -rf "$A/releases/$OV/rs"; rbw "$B"
 check "an unreadable target tree is refused" '[ $rc != 0 ] && grep -q target_tree_unreadable <<<"$out"'
 
+# ---------------- noevia#3586: the sealed backup format (no .env copy in the backup) ----------------
+# cutover_new <name>: as cutover, but the backup is what a sealed cutover writes: env.sha256 + release-keys.env from
+# seal-backup.sh env (no .env), SHA256SUMS over the records. The pre-cutover .env exists only on the SSD (.env.bak.before-<id>).
+cutover_new() {
+  cutover "$1"; cp "$(dirname "$kit")/backups/encrypt-lib.sh" "$K/"
+  mv "$B/.env" "$S/pre.env"; bash "$K/seal-backup.sh" "$B" env "$S/pre.env" >/dev/null || return 1
+  (cd "$B" && sha256sum env.sha256 release-keys.env key-before.sha256 >SHA256SUMS)
+}
+bls() { (cd "$B" && ls -1A | LC_ALL=C sort | tr '\n' ' '); }
+cutover_new s86n1; run bash "$K/seal-backup.sh" "$B" envcheck "$A/config/.env.bak.before-${V:0:7}"
+check "#3586: the SSD .env.bak.before-<id> is the .env env.sha256 names (what the cutover's envcheck asserts)" '[ $rc = 0 ]'
+check "#3586: the sealed backup holds no .env and no value but the release key" '[ "$(bls)" = "SHA256SUMS env.sha256 key-before.sha256 release-keys.env " ] && [ "$(cat "$B/release-keys.env")" = "COWORK_VERSION=$OV" ] && ! grep -rqF "$SECRET" "$B"'
+rbw "$B"
+check "#3586: rollback-web.sh reads the new format: verified, .env byte-identical to the SSD copy, no value printed" '[ $rc = 0 ] && grep -qx backup_format=env_hash <<<"$out" && grep -q "^rollback=verified" <<<"$out" && cmp -s "$A/config/.env" "$A/config/.env.bak.before-${V:0:7}" && ! grep -qF "$SECRET" <<<"$out"'
+check "#3586: the rollback wrote nothing into the backup; its pre-rollback copies are on the SSD, 0600" '[ "$(bls)" = "SHA256SUMS env.sha256 key-before.sha256 release-keys.env " ] && [ "$(stat -c %a "$A/config/.env.pre-rollback-${V:0:7}")" = 600 ] && [ -f "$A/config/override.pre-rollback-${V:0:7}.yml" ]'
+cutover s86old; rbw "$B"
+check "#3586: the old format (a .env copy in the backup) is still read" '[ $rc = 0 ] && grep -qx backup_format=env_copy <<<"$out" && grep -q "^rollback=verified" <<<"$out"'
+cutover_new s86n2; later NOEVIA_RUST_MCP_CALLS 1 web; rbw "$B"
+check "#3586: new format: later flips are kept and named, only the release key goes back" '[ $rc = 0 ] && grep -qF "rollback_env_keeps_later_changes=[NOEVIA_RUST_MCP_CALLS ]" <<<"$out" && grep -qx "COWORK_VERSION=$OV" "$A/config/.env" && grep -qx "NOEVIA_RUST_MCP_CALLS=1" "$A/config/.env"'
+cutover_new s86n3; echo QA_LATE=1 >>"$A/config/.env.bak.before-${V:0:7}"; eh=$(h "$A/config/.env" "$C/docker-compose.override.yml"); : >"$FAKE/events"; rbw "$B"
+check "#3586: an SSD .env copy that does not hash to env.sha256 is refused before anything changes" '[ $rc != 0 ] && grep -q rollback_error=env_bak_mismatch <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$eh" ] && ! grep -q "^up" "$FAKE/events"'
+cutover_new s86n4; printf 'COWORK_VERSION=%s\n' "$V" >"$B/release-keys.env"; (cd "$B" && sha256sum env.sha256 release-keys.env key-before.sha256 >SHA256SUMS); eh=$(h "$A/config/.env"); rbw "$B"
+check "#3586: release-keys.env that disagrees with the SSD copy is refused by key name" '[ $rc != 0 ] && grep -q "rollback_error=release_keys_mismatch:COWORK_VERSION" <<<"$out" && [ "$(h "$A/config/.env")" = "$eh" ]'
+cutover_new s86n5; mv "$A/config/.env.bak.before-${V:0:7}" "$S/gone.env"; eh=$(h "$A/config/.env"); rbw "$B"
+check "#3586: with the SSD copy missing the new format cannot roll back: refused, nothing changed" '[ $rc != 0 ] && grep -q rollback_error=missing_bak <<<"$out" && [ "$(h "$A/config/.env")" = "$eh" ]'
+cutover_new s86n6; mv "$B/env.sha256" "$S/"; (cd "$B" && sha256sum release-keys.env key-before.sha256 >SHA256SUMS); rbw "$B"
+check "#3586: a backup with neither a .env copy nor env.sha256 is refused by name" '[ $rc != 0 ] && grep -q rollback_error=backup_has_no_env_record <<<"$out"'
+cutover_new s86n7; echo tampered >>"$B/release-keys.env"; rbw "$B"
+check "#3586: the new-format records are covered by SHA256SUMS" '[ $rc != 0 ] && grep -q rollback_error=backup_checksums <<<"$out"'
+cutover_new s86n8; touch "$FAKE/up_fail"; rbw "$B"; rm -f "$FAKE/up_fail"; echo "2026-01-01T09:09:09Z" >"$FAKE/c/cowork-egress-rs-1/Started"; rbw "$B"
+check "#3586: new format: an interrupted rollback resumes and verifies; still nothing written into the backup" '[ $rc = 0 ] && grep -q "resuming the rollback committed earlier" <<<"$out" && grep -q "^rollback=verified" <<<"$out" && [ "$(bls)" = "SHA256SUMS env.sha256 key-before.sha256 release-keys.env " ]'
+
 # ---------------- check-switch-rows.sh (#2808) ----------------
 # tree <name>: a release tree whose front reads "NOEVIA_QA_FRONT" and whose Core reads NOEVIA_QA_CORE and NOEVIA_QA_BOTH.
 tree() { S=$work/$1; R=$S/tree; mkdir -p "$R/rs/bins/noevia-server/src" "$R/rs/crates/qa/src" "$R/core/server"
