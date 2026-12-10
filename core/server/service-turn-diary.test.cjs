@@ -85,3 +85,19 @@ test('a service token\'s relayed turn offers no Diary box although the account\'
   const off = await offered(t, relayed({ marker: '1' }), false);
   assert.ok(off.selections.every((s) => !s.includes('diary')));
 });
+
+test('a deferred service turn keeps the relay identity; nothing else borrows it (member only, same user, marked relay only)', () => {
+  const identity = { user: { id: 'synthetic-user', role: 'member' }, device: { id: 'service' } };
+  assert.equal(turn.relayedServiceAuthn(relayed({ marker: '1' }), identity), identity);
+  // Not marked, not a relay, no identity, another user, or an admin: no identity is lent.
+  assert.equal(turn.relayedServiceAuthn(relayed(), identity), null);
+  assert.equal(turn.relayedServiceAuthn({ headers: { [turn.SERVICE_HEADER]: '1' } }, identity), null);
+  assert.equal(turn.relayedServiceAuthn(relayed({ marker: '1' }), null), null);
+  assert.equal(turn.relayedServiceAuthn(relayed({ marker: '1' }), { ...identity, user: { id: 'other', role: 'member' } }), null);
+  assert.equal(turn.relayedServiceAuthn(relayed({ marker: '1' }), { ...identity, user: { id: 'synthetic-user', role: 'admin' } }), null);
+});
+
+test('index.cjs re-uses that identity at the route gate (a deferred service turn was a 401, PB67)', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.cjs'), 'utf8');
+  assert.match(src, /requestAuth\.authenticate\(req\) \|\| require\('\.\/rust-chat-turn\.cjs'\)\.relayedServiceAuthn\(req, requestScope\.getStore\(\)\?\.authn\)/);
+});

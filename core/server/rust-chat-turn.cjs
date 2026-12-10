@@ -75,6 +75,16 @@ function relayedService(req) {
   return !!(req && req[RELAYED] && req[RELAYED].service);
 }
 
+/**
+ * The identity a relayed service-token turn keeps for the whole request: the one index.cjs gave the request scope
+ * from the front's user (device-auth serviceIdentity, a member, never an admin). Node cannot re-check an 'nvs_'
+ * bearer, so a turn the front deferred (no message, a pinned skill) must reuse it rather than authenticate again.
+ * Null for any request that is not a marked relay behind the secret.
+ */
+function relayedServiceAuthn(req, scopeAuthn) {
+  return relayedService(req) && scopeAuthn && scopeAuthn.user && scopeAuthn.user.id === relayedUser(req) && scopeAuthn.user.role !== 'admin' ? scopeAuthn : null;
+}
+
 /** Whether the front asked this relayed turn to honour the body's per-chat `routing` / `model`. */
 function relayedChoice(req) {
   return !!(req && req[RELAYED] && req[RELAYED].choice);
@@ -114,5 +124,5 @@ function createTurnBridge({ secret, json }) {
 
 module.exports = {
   OWNED_ROUTES, ROUTE_REFUSAL, PATH, TURN_PATH, TOKEN_HEADER, USER_HEADER, RELAY_CLIENT_HEADER, RELAY_FORWARDED_HEADER,
-  CHOICE_HEADER, SERVICE_HEADER, owned, refuseOwned, relayedUser, relayedWire, relayedChoice, relayedService, createTurnBridge,
+  CHOICE_HEADER, SERVICE_HEADER, owned, refuseOwned, relayedUser, relayedWire, relayedChoice, relayedService, relayedServiceAuthn, createTurnBridge,
 };
