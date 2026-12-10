@@ -796,3 +796,41 @@ fn cold_tier_match_never_forces_single_turn_swap_over_loaded_capable_profile() {
         assert!(p.audit.swap_avoided);
     }
 }
+
+#[test]
+fn shadow_empirical_draft_parses_all_15_categories_and_leaves_default_untouched() {
+    let parsed = RouteTable::from_json_str(autorouter::route_table::SHADOW_EMPIRICAL_DRAFT_JSON);
+    assert!(
+        parsed.is_ok(),
+        "shadow empirical draft JSON must parse cleanly"
+    );
+    let draft = RouteTable::shadow_empirical_draft();
+    assert_eq!(draft.entries.len(), Category::ALL.len());
+    for cat in Category::ALL {
+        assert!(draft.entries.contains_key(&cat), "missing {cat:?}");
+    }
+
+    // Verified empirical think-ON categories vs think-OFF fast categories.
+    assert_eq!(
+        draft.get(Category::ReasoningMath).thinking,
+        ThinkingConfig::on(ThinkingEffort::Medium)
+    );
+    assert_eq!(
+        draft.get(Category::CodeRead).thinking,
+        ThinkingConfig::on(ThinkingEffort::Medium)
+    );
+    assert_eq!(
+        draft.get(Category::CreativeLong).thinking,
+        ThinkingConfig::on(ThinkingEffort::Medium)
+    );
+    assert_eq!(draft.get(Category::Chitchat).thinking, ThinkingConfig::OFF);
+    assert_eq!(draft.get(Category::QuickFact).thinking, ThinkingConfig::OFF);
+    assert_eq!(draft.get(Category::ToolAgent).thinking, ThinkingConfig::OFF);
+
+    // Default table remains untouched (shadow draft is strictly OFF by default).
+    let def = RouteTable::default();
+    assert_eq!(
+        def.get(Category::ReasoningMath).thinking,
+        ThinkingConfig::on(ThinkingEffort::High)
+    );
+}
