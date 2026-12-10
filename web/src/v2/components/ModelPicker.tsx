@@ -13,7 +13,7 @@ import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
 import { PICK_WORDS, activeProviderId, contextChoiceOffered, machineModels, modelSource } from '../lib/model-pick';
-import { AUTO_CHOICE, chipName, modelChoice, type ChatModelChoice } from '../lib/chat-model-choice';
+import { AUTO_CHOICE, chipName, modelChoice, roleChoice, type ChatModelChoice } from '../lib/chat-model-choice';
 import { AccountModels, ContextChoice, HostedModel, MachineModelRows, ProviderChoice } from './ModelSources';
 import { MODEL_SEARCH_MIN, ModelBadges, ModelSearch, TierGroups, useParamsText } from './ModelTierRows';
 import { SessionContext } from '../data/session';
@@ -62,14 +62,28 @@ function modelFacts(m: InstalledModel, t: ReturnType<typeof useT>, params: strin
 /** #223: one chat's own choice. One menu of radio items: Auto, then every installed chat model. Arrow keys move between rows, Enter or Space picks one,
  *  the checked row is the one Tab reaches (Auto when nothing is checked). A free chat with no choice reads as Auto; a project chat with none (`inherits`) ticks
  *  nothing, because what answers is its project's setting, and offers `onClear` to go back to it. Rows are at least 44 px tall. */
-function ChatModelRows({ models, choice, inherits = false, projectName, query = '', onChoose, onClear }: { models: InstalledModel[] | null; choice: ChatModelChoice | null; inherits?: boolean; projectName?: string; query?: string; onChoose: (choice: ChatModelChoice) => void; onClear?: () => void }) {
+/** The role rows the picker offers, in this order, each only when the role holds a model that is installed. */
+export const PICKER_ROLES = ['fast', 'smart', 'code', 'creative'] as const;
+const ROLE_LABEL = { fast: 'chat.model.role.fast', smart: 'chat.model.role.smart', code: 'chat.model.role.code', creative: 'chat.model.role.creative' } as const satisfies Record<(typeof PICKER_ROLES)[number], V2Key>;
+export function roleRows(roles: object | null | undefined, models: InstalledModel[] | null): { id: (typeof PICKER_ROLES)[number]; model: string }[] {
+  if (!roles || !models) return [];
+  const held = roles as Partial<Record<string, unknown>>;
+  return PICKER_ROLES.flatMap((id) => { const model = held[id]; return typeof model === 'string' && model !== '' && models.some((m) => m.name === model) ? [{ id, model }] : []; });
+}
+
+function ChatModelRows({ models, roles = null, choice, inherits = false, projectName, query = '', onChoose, onClear }: { models: InstalledModel[] | null; /** The roles and the model each holds (GET /api/auto-roles): their rows come first. */ roles?: object | null; choice: ChatModelChoice | null; inherits?: boolean; projectName?: string; query?: string; onChoose: (choice: ChatModelChoice) => void; onClear?: () => void }) {
   const t = useT();
   const paramsOf = useParamsText();
   const labelFor = displayNamer(models?.map((m) => m.name) ?? []);
   const chosen = choice?.routing === 'manual' ? choice.model : null;
+  const chosenRole = choice?.routing === 'manual' ? choice.role ?? null : null;
   const checkedAuto = choice ? chosen === null : !inherits;
+  const roleList = roleRows(roles, models).filter((r) => !query.trim() || `${t(ROLE_LABEL[r.id])} ${r.model} ${labelFor(r.model)}`.toLowerCase().includes(query.trim().toLowerCase()));
+  // A role row is checked only for a role pick whose model is still the one that role holds; a plain pick of the same model ticks its model row.
+  const roleOn = (r: { id: string; model: string }) => chosenRole === r.id && chosen === r.model;
   // Tab stops at one row: the checked one, or Auto when the chat names a model that is not in the list (nothing is checked then).
-  const stop = chosen !== null && models?.some((m) => m.name === chosen) ? chosen : null;
+  const stopRole = roleList.find(roleOn)?.id ?? null;
+  const stop = stopRole === null && chosen !== null && models?.some((m) => m.name === chosen) ? chosen : null;
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
     if (!keys.includes(e.key)) return;
@@ -83,24 +97,38 @@ function ChatModelRows({ models, choice, inherits = false, projectName, query = 
   const row = 'flex min-h-11 w-full items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover focus-visible:bg-hover';
   return (
     <div role="menu" aria-label={t('chat.model.title')} data-model-list onKeyDown={onKeyDown} className="flex flex-col">
-      <button type="button" role="menuitemradio" aria-checked={checkedAuto} tabIndex={stop === null ? 0 : -1} onClick={() => onChoose(AUTO_CHOICE)} className={row}>
+      <button type="button" role="menuitemradio" aria-checked={checkedAuto && stopRole === null} tabIndex={stop === null && stopRole === null ? 0 : -1} onClick={() => onChoose(AUTO_CHOICE)} className={row}>
         <span className="flex-1">
           <span className="block text-sm text-fg">{t('chat.model.auto')}</span>
           <span className="block text-xs text-fg-muted">{t('chat.model.autoHint')}</span>
         </span>
         {checkedAuto && <Check aria-hidden className="mt-0.5 size-4 text-brand" />}
       </button>
+      {roleList.length > 0 && (
+        <div role="group" aria-label={t('chat.model.roles')} data-model-roles className="flex flex-col">
+          <p aria-hidden className="px-2 pt-2 text-xs font-medium text-fg-muted">{t('chat.model.roles')}</p>
+          {roleList.map((r) => (
+            <button key={r.id} type="button" role="menuitemradio" data-model-role={r.id} aria-checked={roleOn(r)} tabIndex={stopRole === r.id ? 0 : -1} onClick={() => onChoose(roleChoice(r.id, r.model))} className={row}>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm text-fg">{t(ROLE_LABEL[r.id])}</span>
+                <span className="block truncate text-xs text-fg-muted">{labelFor(r.model)}</span>
+              </span>
+              {roleOn(r) && <Check aria-hidden className="mt-0.5 size-4 text-brand" />}
+            </button>
+          ))}
+        </div>
+      )}
       {models && (
         <TierGroups models={models} nameOf={labelFor} query={query} selected={chosen} renderRow={(item) => {
           const m = item.model;
           return (
-            <button key={m.name} type="button" role="menuitemradio" aria-checked={chosen === m.name} tabIndex={stop === m.name ? 0 : -1} onClick={() => onChoose(modelChoice(m.name))} className={row}>
+            <button key={m.name} type="button" role="menuitemradio" aria-checked={chosen === m.name && !(chosenRole && roleList.some(roleOn))} tabIndex={stop === m.name ? 0 : -1} onClick={() => onChoose(modelChoice(m.name))} className={row}>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm text-fg">{labelFor(m.name)}</span>
                 <span className="block text-xs text-fg-muted">{modelFacts(m, t, paramsOf(m.name))}</span>
                 <ModelBadges item={item} />
               </span>
-              {chosen === m.name && <Check aria-hidden className="mt-0.5 size-4 text-brand" />}
+              {chosen === m.name && !(chosenRole && roleList.some(roleOn)) && <Check aria-hidden className="mt-0.5 size-4 text-brand" />}
             </button>
           );
         }} />
@@ -133,6 +161,13 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
   const [engineHost, setEngineHost] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
+  useEffect(() => {
+    if (project || !perChat) return;
+    let live = true;
+    // A free chat's own list: the role rows come from the same read (shared and cached for a short while with every other reader).
+    fetchAutoRoles().then((r) => { if (live) setRoles(r); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [project, perChat]);
   useEffect(() => {
     if (!project) return;
     let live = true;
@@ -203,7 +238,7 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
       {project && source === 'hosted' && <HostedModel key={providerId} project={project} busy={busy} onSet={(m) => void save({ routing: 'manual', model: m }, true)} />}
       {source === 'local' && models === null && !modelsFailed && <span className="px-2 py-2 text-xs text-fg-subtle">{t('chat.model.loading')}</span>}
       {source === 'local' && modelsFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.loadError')}</p>}
-      {perChat && <ChatModelRows models={models} choice={chatModel.choice} query={query} onChoose={(c) => { chatModel.onChoose(c); onDone(); }} />}
+      {perChat && <ChatModelRows models={models} roles={roles?.roles ?? null} choice={chatModel.choice} query={query} onChoose={(c) => { chatModel.onChoose(c); onDone(); }} />}
       {!perChat && source === 'local' && models && (
         <TierGroups models={models} nameOf={labelFor} query={query} selected={!auto ? project?.model ?? null : null} renderRow={(item) => {
           const m = item.model;
