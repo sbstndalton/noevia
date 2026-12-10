@@ -544,6 +544,7 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "ai.page.navAria": "KI-Bereiche",
   "ai.tab.providers": "Anbieter",
   "ai.tab.models": "Modelle",
+  "ai.libraryOnly.note": "Auf diesem Server sind keine Anbieter eingerichtet. Hier stehen die Modelle aus dem Modellordner, nach Typ und Spezialgebiet.",
   "ai.tab.whoAnswers": "Wer antwortet was",
   "ai.tab.live": "Live",
   "ai.providers.title": "Anbieter",

@@ -544,6 +544,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "ai.page.navAria": "AI-onderdelen",
   "ai.tab.providers": "Providers",
   "ai.tab.models": "Modellen",
+  "ai.libraryOnly.note": "Op deze server zijn geen aanbieders ingesteld. Hier staan de modellen uit de modellenmap, per type en specialiteit.",
   "ai.tab.whoAnswers": "Wie antwoordt wat",
   "ai.tab.live": "Live",
   "ai.providers.title": "Providers",
