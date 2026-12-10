@@ -435,6 +435,10 @@ mod tests {
         let received = rx.try_recv();
         assert!(received.is_ok());
         if let Ok(item) = received {
+            assert!(
+                !format!("{item:?}").contains(sentinel),
+                "ShadowWorkItem itself must never carry raw prompt text"
+            );
             state.process(item);
         }
 
