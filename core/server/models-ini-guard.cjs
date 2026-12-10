@@ -1,7 +1,7 @@
 'use strict';
 // Structural guard for a router models.ini: the same rules as rs/crates/llamacpp-presets guard.rs and
 // deploy/tools/check-models-ini.py. Duplicate sections or keys (aliases count as one key), malformed lines,
-// keys outside a section, bad names, empty values and control characters are refused. Values are never echoed.
+// keys outside a section, bad names, control characters (an empty value is allowed: the editors write `key =` to inherit) are refused. Values are never echoed.
 const SECTION=/^[A-Za-z0-9_./:*-]{1,200}$/,KEY=/^[A-Za-z0-9_.-]{1,120}$/;
 const GROUPS=[['ctx-size','c','LLAMA_ARG_CTX_SIZE'],['parallel','np','LLAMA_ARG_N_PARALLEL'],['n-gpu-layers','ngl','gpu-layers','LLAMA_ARG_N_GPU_LAYERS'],['cache-type-k','ctk','LLAMA_ARG_CACHE_TYPE_K'],['cache-type-v','ctv','LLAMA_ARG_CACHE_TYPE_V'],['flash-attn','fa','LLAMA_ARG_FLASH_ATTN'],['batch-size','b','LLAMA_ARG_BATCH'],['ubatch-size','ub','LLAMA_ARG_UBATCH'],['cache-ram','cram','LLAMA_ARG_CACHE_RAM'],['image-max-tokens','LLAMA_ARG_IMAGE_MAX_TOKENS'],['spec-type','LLAMA_ARG_SPEC_TYPE'],['spec-draft-n-max','LLAMA_ARG_SPEC_DRAFT_N_MAX'],['spec-draft-p-min','LLAMA_ARG_SPEC_DRAFT_P_MIN'],['top-k','LLAMA_ARG_TOP_K'],['n-cpu-moe','ncmoe','LLAMA_ARG_N_CPU_MOE'],['tensor-split','ts','LLAMA_ARG_TENSOR_SPLIT'],['main-gpu','mg','LLAMA_ARG_MAIN_GPU'],['split-mode','sm','LLAMA_ARG_SPLIT_MODE'],['threads','t','LLAMA_ARG_THREADS']];
 const FOLD=new Map();for(const g of GROUPS)for(const a of g)FOLD.set(a,g[0]);
@@ -27,11 +27,6 @@ function check(text){
     if(eq<0){out.push([n,'not a section header or key = value']);return;}
     const key=s.slice(0,eq).trim(),value=s.slice(eq+1).trim();
     if(!KEY.test(key)){out.push([n,'bad key']);return;}
-    if(!value){
-      out.push([n,`empty value for ${key}`]);
-      if(inSection){const k=fold(key);if(keys.has(k))out.push([n,`duplicate key ${key}${k===key?'':' = '+k} (first at line ${keys.get(k)})`]);else keys.set(k,n);}
-      return;
-    }
     if(!inSection){
       if(key==='version'&&!seenVersion&&/^[0-9]{1,6}$/.test(value))seenVersion=true;else out.push([n,`${key} outside a section`]);
       return;
@@ -50,6 +45,6 @@ function summary(text){
 // Throws a 422 when the text is not a sound models.ini.
 function assertSound(text){
   const s=summary(text);
-  if(s)throw Object.assign(Error(`models.ini is invalid, nothing was written or reloaded: ${s}`),{status:422});
+  if(s)throw Object.assign(Error(`The presets file would be invalid, so nothing was written: ${s}`),{status:422});
 }
 module.exports={check,summary,assertSound,fold};

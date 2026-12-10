@@ -5,7 +5,7 @@
 
 A file passes when it has no duplicate section, no duplicate key inside a section (a key's aliases count as the same key:
 `c` / `ctx-size` / `LLAMA_ARG_CTX_SIZE`), no malformed line, no key outside a section (except one `version = <int>` line before the
-first section), no section name or key outside its character set, no empty value, no control character, and the `[*]` section is
+first section), no section name or key outside its character set, no control character (an empty value `key =` is allowed: it means inherit), and the `[*]` section is
 not written twice. Unknown keys are allowed (the router passes any llama.cpp flag through); the writers' own value rules
 (llamacpp-presets) are not applied here, because real files use flag values they do not allow (split-mode = tensor).
 """
@@ -85,15 +85,6 @@ def check(text):
         key, value = key.strip(), value.strip()
         if not KEY.match(key):
             problems.append((n, "bad key"))
-            continue
-        if not value:
-            problems.append((n, "empty value for %s" % key))
-            if in_section:
-                k = fold(key)
-                if k in keys:
-                    problems.append((n, "duplicate key %s%s (first at line %d)" % (key, "" if k == key else " = " + k, keys[k])))
-                else:
-                    keys[k] = n
             continue
         if not in_section:
             if key == "version" and not seen_version and re.fullmatch(r"[0-9]{1,6}", value):

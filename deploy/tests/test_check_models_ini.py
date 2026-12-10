@@ -56,7 +56,7 @@ class Guard(unittest.TestCase):
         self.assertEqual(whats("[a]\nnot a line\n"), [(2, "not a section header or key = value")])
         self.assertEqual(whats("[a b]\n"), [(1, "bad section name")])
         self.assertEqual(whats("[a]\nbad key = 1\n"), [(2, "bad key")])
-        self.assertEqual(whats("[a]\nmodel =\n"), [(2, "empty value for model")])
+        self.assertEqual(whats("[a]\nmodel =\n"), [])
         self.assertEqual(whats("[a]\nmodel = x\x01y\n"), [(2, "control character")])
         self.assertEqual(whats("[a\nmodel = x\n"), [(1, "unterminated section header"), (2, "model outside a section")])
 
