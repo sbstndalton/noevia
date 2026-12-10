@@ -63,8 +63,110 @@ fn sensitive(value: &str) -> Option<HeaderValue> {
     Some(v)
 }
 
+/// A service token's chat body that asks for the Diary: a space, project, journal or toolbox of it
+/// (every duplicate of a key is read, and a value that is not readable counts as asking), or Cowork.
+fn service_chat_refused(bytes: &[u8]) -> bool {
+    use js_json::raw;
+    let Some(raw::Top::Object(fields)) = raw::read(&String::from_utf8_lossy(bytes)) else {
+        return false; // not an object: the edge answers it
+    };
+    fn mentions_diary(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(s) => s.to_lowercase().contains("diary"),
+            serde_json::Value::Array(items) => items.iter().any(mentions_diary),
+            serde_json::Value::Object(map) => map.values().any(mentions_diary),
+            _ => false,
+        }
+    }
+    fields.iter().any(|f| {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&f.value) else {
+            return true;
+        };
+        if ["spaceId", "projectId", "turnToolboxes", "toolboxes"]
+            .iter()
+            .any(|k| raw::is_key(&f.key, k))
+        {
+            mentions_diary(&value)
+        } else if raw::is_key(&f.key, "diaryJournal") {
+            !value.is_null()
+        } else if raw::is_key(&f.key, "mode") {
+            value
+                .as_str()
+                .is_some_and(|m| m.eq_ignore_ascii_case("cowork"))
+        } else {
+            false
+        }
+    })
+}
+
+/// Whether a service token's turn may go on to Node: not when the account has the Diary on, because Node
+/// reads the account's own setting (the service identity says off) and may offer its tools. Unreadable: no.
+async fn service_may_relay(app: &Arc<App>, user: &str) -> bool {
+    let layer = Arc::clone(&app.identity);
+    let user = user.to_string();
+    tokio::task::spawn_blocking(move || {
+        let store = layer.store_blocking().ok()?;
+        store
+            .read(|r| {
+                r.row(
+                    "SELECT diary_enabled FROM user_features WHERE user_id=?1",
+                    [&user],
+                    |row| row.get::<_, server_store::rusqlite::types::Value>(0),
+                )
+            })
+            .ok()
+            .map(|v| v.is_none_or(|d| !server_auth::js::truthy(&d)))
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// A service token's turn, before it is served (even by the in-process executor): its own gate, then the
+/// body, which must not ask for the Diary. The body is handed on unchanged.
+async fn service_precheck(
+    app: &Arc<App>,
+    req: Request<Body>,
+    path: &str,
+) -> Result<Request<Body>, Box<Response<Body>>> {
+    let (parts, body) = req.into_parts();
+    let creds = identity::creds_of(&parts);
+    if server_auth::request::service_bearer_token(&creds).is_none() {
+        return Ok(Request::from_parts(parts, body));
+    }
+    let (layer, gate_path, now) = (
+        Arc::clone(&app.identity),
+        path.to_string(),
+        identity::now_ms(),
+    );
+    match tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, &gate_path, now)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(rejection)) => return Err(Box::new(rejection.into_response())),
+        Err(_) => return Err(Box::new(identity::Rejection::Unavailable.into_response())),
+    }
+    let read = crate::account_routes::read_body(body, STORED_HISTORY_BYTES as usize).await;
+    let bytes = match read {
+        Ok(b) if !b.over => b.bytes,
+        failed => {
+            return Err(Box::new(match chat_edge::unread(failed.is_ok()) {
+                chat_edge::Verdict::Refuse(status, text) => reply::json_text(status, text, true),
+                _ => unavailable(),
+            }))
+        }
+    };
+    if service_chat_refused(&bytes) {
+        return Err(Box::new(identity::forbidden()));
+    }
+    Ok(Request::from_parts(parts, Body::from(bytes)))
+}
+
 /// One POST to exactly [`PATH`] (WHATWG pathname `path`).
 pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String) -> Response<Body> {
+    let req = match service_precheck(app, req, &path).await {
+        Ok(req) => req,
+        Err(answer) => return *answer,
+    };
     // An assembled native backend has no Node to relay to: its own executor answers, as before.
     if app.proxy.is_in_process() {
         return app.proxy.forward(conn.peer, req).await;
@@ -299,6 +401,10 @@ async fn turn(
     // A turn that goes to Node carries the chat's choice with it: the body already holds `routing` /
     // `model`, and the choice header below tells Node to read them (chat_model.rs). The one choice refused
     // here is a model not provably served that core's routing mode could send to a cloud model (noevia#3556).
+    if authn.is_service() && !service_may_relay(app, &authn.user.id).await {
+        chat_edge::refund(app, &authn.user.id, charged.window);
+        return identity::forbidden();
+    }
     if app.config.front_only {
         // sbstndalton/noevia#3310: do not burn the user's chat allowance when the turn 502s.
         chat_edge::refund(app, &authn.user.id, charged.window);

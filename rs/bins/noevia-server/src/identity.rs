@@ -107,7 +107,11 @@ impl IdentityLayer {
 
     /// The gate of an embedded same-origin workspace (`server_auth::Authenticator::gate_embedded_in`).
     /// Blocking (SQLite).
-    pub fn gate_embedded_blocking(&self, creds: &Creds, now_ms: i64) -> Result<Identity, Rejection> {
+    pub fn gate_embedded_blocking(
+        &self,
+        creds: &Creds,
+        now_ms: i64,
+    ) -> Result<Identity, Rejection> {
         let auth = self.auth.as_ref().map_err(|_| Rejection::Unavailable)?;
         let store = self.store().map_err(|_| Rejection::Unavailable)?;
         match store.read(|reader| auth.gate_embedded_in(reader, creds, now_ms)) {
@@ -171,6 +175,68 @@ pub fn whatwg_pathname_of(uri: &axum::http::Uri) -> Option<String> {
     Some(parsed.path().to_string())
 }
 
+/// Path prefixes that authorise a service token themselves, with `server_auth::service::verify_service_bearer`
+/// (the inbound `/v1` gateway adds its own here when it mounts). None today: every other path is denied
+/// to a service token.
+pub const GATEWAY_PREFIXES: &[&str] = &[];
+
+/// The front's own check of a request that carries a service token (`Authorization: Bearer nvs_…`),
+/// run before any dispatch (so before HEAD is served as GET, and for routes Node would answer): only the
+/// three routes a scope can allow (`POST /api/chat`, `POST /api/agents/runs`,
+/// `GET /api/brain/pages/<name>`) pass, matched on the path as sent and on its WHATWG pathname, which
+/// must be the same; which of them THIS token may use is the gate's check, by its scopes
+/// (`server_auth::service`). Anything else is the one 403 body, whether or not the token is any good.
+/// `None`: no service token, or a request that goes on to the gate.
+pub async fn service_scope_check(
+    app: &Arc<App>,
+    creds: Creds,
+    path: String,
+    method: String,
+) -> Option<Response<Body>> {
+    // A route some scope allows: a live token must hold THAT scope, here, so the answer is the same
+    // whichever handler (or Node) would have served the route. A token that is no good goes on and the
+    // gate refuses it 401.
+    let layer = Arc::clone(&app.identity);
+    let denied = tokio::task::spawn_blocking(move || {
+        let auth = layer.authenticator()?;
+        let store = layer.store_blocking().ok()?;
+        let who = auth.authenticate(&store, &creds, now_ms()).ok().flatten()?;
+        server_auth::identity::service_denied(&who, &path, &method).then_some(())
+    })
+    .await
+    .ok()
+    .flatten();
+    denied.map(|()| forbidden())
+}
+
+/// What [`service_scope_pre`] decided from the request alone.
+pub enum Pre {
+    Pass,
+    Deny,
+    Check(Creds, String, String),
+}
+
+pub fn service_scope_pre(req: &axum::http::Request<Body>) -> Pre {
+    let creds = Creds::from_headers(
+        req.method().as_str(),
+        req.headers()
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_bytes())),
+    );
+    if server_auth::request::service_bearer_token(&creds).is_none() {
+        return Pre::Pass;
+    }
+    let raw = req.uri().path();
+    if GATEWAY_PREFIXES.iter().any(|p| raw.starts_with(p)) {
+        return Pre::Pass;
+    }
+    let same = whatwg_pathname_of(req.uri()).as_deref() == Some(raw);
+    if !(same && server_auth::service::route_scope(req.method().as_str(), raw).is_some()) {
+        return Pre::Deny;
+    }
+    Pre::Check(creds, raw.to_string(), req.method().to_string())
+}
+
 /// A request Node's gate lets through, with who it is.
 #[derive(Debug, Clone)]
 pub struct ValidatedIdentity(pub Identity);
@@ -182,6 +248,15 @@ pub enum Rejection {
     Unavailable,
     /// The path is not the one WHATWG URL parsing gives (http.cjs badRequestUrl): 400.
     BadUrl,
+}
+
+/// 403 `{"error":"forbidden"}`: what a service token gets for anything but its three operations.
+pub fn forbidden() -> Response<Body> {
+    reply::json(
+        StatusCode::FORBIDDEN,
+        &serde_json::json!({"error": "forbidden"}),
+        true,
+    )
 }
 
 impl IntoResponse for Rejection {
@@ -205,6 +280,8 @@ impl IntoResponse for Rejection {
                 r#"{"error":"This needs a signed-in browser session.","code":"browser_session_required"}"#.to_string(),
                 true,
             ),
+            // A service token outside its three operations: one body for every denied route.
+            Rejection::Refused(Refusal::ServiceScope) => forbidden(),
             Rejection::BadUrl => {
                 reply::json(StatusCode::BAD_REQUEST, &serde_json::json!({"error": "invalid URL"}), true)
             }

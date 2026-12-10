@@ -39,6 +39,35 @@ Health, for the Noevia | Hermes | n8n switcher: `GET /app/n8n/healthz` with the 
 3. `docker compose -f compose.yaml -f compose.n8n.yaml up -d`.
 4. Open `/app/n8n/` signed in as the administrator. Create n8n's owner account.
 
+## The n8n node's service token
+
+The `n8n-nodes-noevia` node (Chat → Send Message, Agent → Run Task, Brain → Read Page) calls Noevia with a
+dedicated **service token**, not with anyone's sign-in or device token. It is the only credential n8n needs
+and it can do exactly what its scopes say:
+
+| Scope | Allows |
+| --- | --- |
+| `chat` | `POST /api/chat` |
+| `agent` | `POST /api/agents/runs` |
+| `brain_read` | `GET /api/brain/pages/<name>` |
+| `inference` | nothing yet (reserved for the future `/v1` gateway) |
+
+Every other request with the token (admin, Diary, settings, projects, files, devices, providers, an unknown
+route, another method, a path trick) is refused with one plain `403 {"error":"forbidden"}`. A chat turn made
+with it cannot open the Diary. The node needs `chat`, `agent` and `brain_read`.
+
+- **Create (administrator, signed-in browser session only).** `POST /api/admin/service-tokens` with
+  `{"label":"n8n","scopes":["chat","agent","brain_read"],"days":90}` and the usual `X-CSRF-Token` header. The
+  `201` answer carries the token (`nvs_...`) once, in the body only; copy it into the node's "Noevia API"
+  credential. At most 5 per account, `label` is `a-z0-9-` (1 to 32), `days` is at most 90 (the default).
+- **List.** `GET /api/admin/service-tokens`: `id`, `label`, `scopes`, `createdAt`, `lastUsedAt`, `expiresAt`.
+- **Revoke.** `DELETE /api/admin/service-tokens/<id>`; the next call is `401`.
+- **Rotate every 90 days.** Make a new token, replace it in the n8n credential, revoke the old one.
+- It works whether or not the **nativeClientAuth** switch is on. Its calls count against the account that made it.
+
+This credential is separate from the owner's `/app/n8n/` session above: the session lets the owner use the
+editor; the service token lets a workflow call Noevia.
+
 ## Turn it off / roll back
 
 `docker compose -f compose.yaml up -d` (without the overlay) removes the `n8n` container and unsets

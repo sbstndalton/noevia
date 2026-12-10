@@ -1185,6 +1185,12 @@ mod tests {
             ("PUT", "/api/account/preferences"),
             ("GET", "/api/admin/users"),
             ("POST", "/api/admin/invitations"),
+            ("GET", "/api/admin/service-tokens"),
+            ("POST", "/api/admin/service-tokens"),
+            (
+                "DELETE",
+                "/api/admin/service-tokens/0123456789abcdef0123456789abcdef",
+            ),
             ("PUT", "/api/admin/users/u1/disabled"),
             ("POST", "/api/admin/users/u1/recovery"),
         ] {

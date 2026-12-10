@@ -200,6 +200,20 @@ owner = "rust"
 methods = ["POST"]
 client = false
 
+# The n8n node's service token: an administrator issues, lists and revokes it (crates/server-account
+# service_tokens.rs). No web client names these.
+[[route]]
+path = "/api/admin/service-tokens"
+owner = "rust"
+methods = ["GET", "POST"]
+client = false
+
+[[route]]
+path = "/api/admin/service-tokens/{id}"
+owner = "rust"
+methods = ["DELETE"]
+client = false
+
 [[route]]
 path = "/api/instance"
 owner = "rust"

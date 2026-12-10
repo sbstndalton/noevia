@@ -1080,7 +1080,7 @@ pub fn account(
     if p == "/api/auth/devices" && m == "GET" {
         let list = acct.writer.write(|tx| {
             tx.execute(
-                "DELETE FROM device_grants WHERE expires_at<=?1 OR last_used_at<=?2",
+                "DELETE FROM device_grants WHERE expires_at<=?1 OR (last_used_at<=?2 AND substr(client_name,1,8)<>'service:')",
                 (now, now - REFRESH_IDLE_MS),
             )?;
             rows_js(&tx.reader(), "SELECT id,client_name AS clientName,created_at AS createdAt,last_used_at AS lastUsedAt,expires_at AS expiresAt,ip,user_agent AS userAgent FROM device_grants WHERE user_id=?1 AND expires_at>?2 ORDER BY last_used_at DESC", (uid, now))

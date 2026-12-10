@@ -10,8 +10,7 @@ const MAX_RESPONSE_BYTES = 1024 * 1024; // 1 MiB
 const DEFAULT_TIMEOUT_MS = 60 * 1000;
 const MAX_TIMEOUT_MS = 300 * 1000;
 
-// ASSUMPTION: the server code searched has no brain page read route (only /api/brain/status
-// and /api/brain/activity). Until one exists, this is the route we call; change it here only.
+// The server's brain page read route (scope `brain_read` of a service token); change it here only.
 const BRAIN_PAGE_ROUTE_PREFIX = '/api/brain/pages/';
 
 const REDACTED = '[redacted]';

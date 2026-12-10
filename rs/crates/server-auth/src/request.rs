@@ -145,9 +145,8 @@ pub fn has_session_cookie(creds: &Creds) -> bool {
 /// device-auth.cjs `ACCESS_PREFIX`.
 pub const ACCESS_PREFIX: &str = "nva_";
 
-/// device-auth.cjs `bearerToken`: `/^Bearer\s+(\S+)\s*$/i`, and only when the token starts with
-/// `nva_`; else `""`.
-pub fn bearer_token(creds: &Creds) -> &str {
+/// `/^Bearer\s+(\S+)\s*$/i`'s token, whatever it starts with; `""` when the header is not that shape.
+fn bearer_value(creds: &Creds) -> &str {
     let header = creds.authorization.as_deref().unwrap_or("");
     let Some(rest) = js::strip_prefix_ci(header, "Bearer") else {
         return "";
@@ -158,10 +157,30 @@ pub fn bearer_token(creds: &Creds) -> &str {
     }
     let end = after.find(js::is_space).unwrap_or(after.len());
     let (token, tail) = after.split_at(end);
-    if token.is_empty() || !tail.chars().all(js::is_space) || !token.starts_with(ACCESS_PREFIX) {
+    if token.is_empty() || !tail.chars().all(js::is_space) {
         return "";
     }
     token
+}
+
+/// device-auth.cjs `bearerToken`: `/^Bearer\s+(\S+)\s*$/i`, and only when the token starts with
+/// `nva_`; else `""`.
+pub fn bearer_token(creds: &Creds) -> &str {
+    let token = bearer_value(creds);
+    if token.starts_with(ACCESS_PREFIX) {
+        token
+    } else {
+        ""
+    }
+}
+
+/// Prefix of a service token (the n8n node's dedicated, scoped credential). Node's `bearerToken` only
+/// reads `nva_` tokens, so Node never honours one of these: a service token is the Rust front's alone.
+pub const SERVICE_PREFIX: &str = "nvs_";
+
+/// A service token in the `Authorization` header (same shape as [`bearer_token`], `nvs_` prefix).
+pub fn service_bearer_token(creds: &Creds) -> Option<&str> {
+    Some(bearer_value(creds)).filter(|t| t.starts_with(SERVICE_PREFIX))
 }
 
 /// auth.cjs's legacy bearer: `String(req.headers.authorization || '').replace(/^Bearer\s+/i, '')`.

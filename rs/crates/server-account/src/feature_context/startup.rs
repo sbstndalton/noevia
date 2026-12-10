@@ -30,13 +30,18 @@ pub fn selected(reader: &Reader<'_>, feature: Feature) -> Result<Option<bool>, S
 /// so the enclosing Writer rolls every delete and setting change back together.
 pub fn revoke_all(tx: &WriteTx<'_>, actor: Option<&str>, now: i64) -> Result<(), StoreError> {
     let affected = tx.reader().rows(
-        "SELECT user_id,count(*) FROM device_grants GROUP BY user_id ORDER BY user_id",
+        "SELECT user_id,count(*) FROM device_grants WHERE substr(client_name,1,8)<>'service:' GROUP BY user_id ORDER BY user_id",
         [],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
     )?;
     tx.execute("DELETE FROM device_authorizations", [])?;
-    tx.execute("DELETE FROM device_tokens", [])?;
-    tx.execute("DELETE FROM device_grants", [])?;
+    // A service grant (the n8n node's token) is not a native-client sign-in: it stays, its own check
+    // honours it whatever this switch says, and only revoking it (or disabling the account) ends it.
+    tx.execute("DELETE FROM device_tokens WHERE grant_id NOT IN (SELECT id FROM device_grants WHERE substr(client_name,1,8)='service:')", [])?;
+    tx.execute(
+        "DELETE FROM device_grants WHERE substr(client_name,1,8)<>'service:'",
+        [],
+    )?;
     for (user, count) in affected {
         audit(
             tx,

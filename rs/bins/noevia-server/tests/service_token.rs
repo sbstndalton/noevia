@@ -1,0 +1,891 @@
+//! The n8n node's service token through the real HTTP front: an administrator issues, lists and
+//! revokes it (cookie session only); it is honoured by its own check whatever the nativeClientAuth
+//! switch says; it reaches only the operations its scopes name (`chat`: POST /api/chat, `agent`:
+//! POST /api/agents/runs, `brain_read`: GET /api/brain/pages/<name>) and gets the same 403 for
+//! everything else; and the ordinary session and device paths are untouched. Synthetic data only.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+use noevia_server::{
+    config::Config,
+    serve::{serve, Limits},
+    App,
+};
+use serde_json::{json, Value};
+use server_store::rusqlite::Connection;
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, net::SocketAddr, path::Path, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::oneshot,
+};
+
+const ADMIN: &str = "cccccccc-3333-4ccc-8ccc-cccccccccccc";
+const MEMBER: &str = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa";
+const COOKIE_ADMIN: &str = "cowork_session=qa-token-admin; cowork_csrf=csrf";
+const COOKIE_MEMBER: &str = "cowork_session=qa-token-member; cowork_csrf=csrf";
+const DEVICE: &str = "nva_qa-device-token-0001";
+const FORBIDDEN: &str = r#"{"error":"forbidden"}"#;
+const DAY: i64 = 86_400_000;
+
+fn hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn now() -> i64 {
+    noevia_server::identity::now_ms()
+}
+
+struct Reply {
+    status: u16,
+    body: String,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+/// One raw HTTP/1.1 request: `target` goes on the wire exactly as given.
+async fn send(
+    addr: SocketAddr,
+    method: &str,
+    target: &str,
+    headers: &[String],
+    body: &str,
+) -> Reply {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    for h in headers {
+        head.push_str(h);
+        head.push_str("\r\n");
+    }
+    head.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+    s.write_all(head.as_bytes()).await.unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let (h, b) = text.split_once("\r\n\r\n").unwrap();
+    Reply {
+        status: h.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        body: b.to_string(),
+    }
+}
+
+fn bearer(token: &str) -> Vec<String> {
+    vec![
+        format!("Authorization: Bearer {token}"),
+        "Content-Type: application/json".into(),
+    ]
+}
+
+fn cookie(addr: SocketAddr, cookie: &str) -> Vec<String> {
+    vec![
+        format!("Cookie: {cookie}"),
+        "X-CSRF-Token: csrf".into(),
+        format!("Origin: http://{addr}"),
+        "Content-Type: application/json".into(),
+    ]
+}
+
+fn seed(dir: &Path) -> Connection {
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
+    db.execute_batch(include_str!(
+        "../../../crates/server-store/tests/fixtures/node-schema.sql"
+    ))
+    .unwrap();
+    let n = now();
+    for (user, token, role) in [
+        (MEMBER, "qa-token-member", "member"),
+        (ADMIN, "qa-token-admin", "admin"),
+    ] {
+        db.execute("INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic QA',?2,'x',?1,1,1)", [user, role]).unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+            (hex(token), user, hex("csrf"), n, n + DAY),
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO device_grants VALUES('qa-device-grant',?1,'Mac',?2,?2,?3,'ip','ua')",
+        (ADMIN, n, n + DAY),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO device_tokens VALUES(?1,'qa-device-grant','access',?2,?3,NULL,NULL)",
+        (hex(DEVICE), n, n + DAY),
+    )
+    .unwrap();
+    db
+}
+
+async fn start(dir: &Path, switch_on: bool) -> (SocketAddr, oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut env: HashMap<&str, String> = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into()),
+        ("UI_DATA_DIR", dir.display().to_string()),
+        ("TRUST_PROXY", "true".into()),
+        ("PUBLIC_ORIGIN", format!("http://{addr}")),
+        ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9".into()),
+    ]);
+    if switch_on {
+        env.insert("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "1".into());
+    }
+    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let (stop, rx) = oneshot::channel();
+    tokio::spawn(serve(listener, app, Limits::default(), async {
+        let _ = rx.await;
+    }));
+    (addr, stop)
+}
+
+/// The administrator issues a token; returns the 201's JSON.
+async fn issue(addr: SocketAddr, label: &str, scopes: &[&str]) -> Value {
+    let r = send(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        &json!({"label": label, "scopes": scopes}).to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    r.json()
+}
+
+fn token_of(v: &Value) -> String {
+    v["token"].as_str().unwrap().to_string()
+}
+
+async fn status(addr: SocketAddr, method: &str, target: &str, token: &str, body: &str) -> Reply {
+    send(addr, method, target, &bearer(token), body).await
+}
+
+fn is_forbidden(r: &Reply) -> bool {
+    r.status == 403 && r.body == FORBIDDEN
+}
+
+/// The request got past the scope check to a handler or to Node (dead here, so a 502).
+fn passed(r: &Reply) -> bool {
+    r.status != 401 && !is_forbidden(r)
+}
+
+#[tokio::test]
+async fn an_administrator_issues_lists_and_revokes_a_token_that_is_shown_once() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let (addr, _stop) = start(d.path(), false).await;
+    let v = issue(addr, "n8n", &["chat", "agent", "brain_read"]).await;
+    let token = token_of(&v);
+    let id = v["id"].as_str().unwrap().to_string();
+    assert!(token.starts_with("nvs_") && token.len() > 30);
+    assert_eq!(v["label"], "n8n");
+    assert_eq!(v["scopes"], json!(["agent", "brain_read", "chat"]));
+    let expires = v["expiresAt"].as_i64().unwrap();
+    assert!(
+        (expires - (now() + 90 * DAY)).abs() < 60_000,
+        "default 90 days"
+    );
+    assert_eq!(id.len(), 32);
+
+    // Stored like a device token: the digest only, one access token, no refresh token, nothing audited
+    // with the token in it.
+    let name: String = db
+        .query_row(
+            "SELECT client_name FROM device_grants WHERE id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "service:n8n:agent+brain_read+chat");
+    let rows: Vec<(String, String)> = db
+        .prepare("SELECT token_hash, kind FROM device_tokens WHERE grant_id=?1")
+        .unwrap()
+        .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(rows, vec![(hex(&token), "access".to_string())]);
+    let audit: Vec<String> = db
+        .prepare("SELECT action || ' ' || detail FROM audit_events")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(audit.iter().any(|a| a.starts_with("service_token.create ")));
+    assert!(
+        audit
+            .iter()
+            .all(|a| !a.contains("nvs_") && !a.contains(&token)),
+        "{audit:?}"
+    );
+
+    // The list never shows the token.
+    let list = send(
+        addr,
+        "GET",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(list.status, 200);
+    assert!(!list.body.contains(&token) && !list.body.contains("nvs_"));
+    let l = list.json();
+    let t = &l["tokens"][0];
+    assert_eq!(l["tokens"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        (t["id"].as_str(), t["label"].as_str()),
+        (Some(id.as_str()), Some("n8n"))
+    );
+    assert_eq!(t["scopes"], json!(["agent", "brain_read", "chat"]));
+    for k in ["createdAt", "lastUsedAt", "expiresAt"] {
+        assert!(t[k].is_i64() || t[k].is_u64(), "{k}");
+    }
+    assert!(t.get("token").is_none());
+
+    // It works, then revoking it makes the next call 401.
+    assert!(passed(
+        &status(addr, "GET", "/api/brain/pages/Garden", &token, "").await
+    ));
+    let del = send(
+        addr,
+        "DELETE",
+        &format!("/api/admin/service-tokens/{id}"),
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!((del.status, del.json()), (200, json!({"ok": true})));
+    let after = status(addr, "GET", "/api/brain/pages/Garden", &token, "").await;
+    assert_eq!(after.status, 401, "{}", after.body);
+    let gone: i64 = db
+        .query_row(
+            "SELECT count(*) FROM device_tokens WHERE grant_id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gone, 0, "the grant's tokens are gone with it");
+    let list = send(
+        addr,
+        "GET",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(list.json(), json!({"tokens": []}));
+    for target in [
+        format!("/api/admin/service-tokens/{id}"),
+        "/api/admin/service-tokens/nope".to_string(),
+    ] {
+        let r = send(addr, "DELETE", &target, &cookie(addr, COOKIE_ADMIN), "").await;
+        assert_eq!(r.status, 404, "{target}");
+    }
+}
+
+#[tokio::test]
+async fn issuing_checks_label_scopes_days_the_limit_and_duplicates() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let (addr, _stop) = start(d.path(), false).await;
+    let create = |body: Value| {
+        let h = cookie(addr, COOKIE_ADMIN);
+        async move {
+            send(
+                addr,
+                "POST",
+                "/api/admin/service-tokens",
+                &h,
+                &body.to_string(),
+            )
+            .await
+        }
+    };
+    let count = || -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM device_grants WHERE substr(client_name,1,8)='service:'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    for bad in [
+        json!({"scopes": ["chat"]}),
+        json!({"label": "", "scopes": ["chat"]}),
+        json!({"label": "Upper", "scopes": ["chat"]}),
+        json!({"label": "under_score", "scopes": ["chat"]}),
+        json!({"label": "a b", "scopes": ["chat"]}),
+        json!({"label": "x".repeat(33), "scopes": ["chat"]}),
+        json!({"label": 7, "scopes": ["chat"]}),
+        json!({"label": "ok"}),
+        json!({"label": "ok", "scopes": []}),
+        json!({"label": "ok", "scopes": "chat"}),
+        json!({"label": "ok", "scopes": ["bogus"]}),
+        json!({"label": "ok", "scopes": ["chat", "admin"]}),
+        json!({"label": "ok", "scopes": ["chat", 5]}),
+        json!({"label": "ok", "scopes": ["Chat"]}),
+        json!({"label": "ok", "scopes": ["chat"], "days": 0}),
+        json!({"label": "ok", "scopes": ["chat"], "days": -3}),
+        json!({"label": "ok", "scopes": ["chat"], "days": "ten"}),
+    ] {
+        let r = create(bad.clone()).await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    assert_eq!(count(), 0, "a refused request makes nothing");
+
+    let days = |v: &Value| (v["expiresAt"].as_i64().unwrap() - now()) as f64 / DAY as f64;
+    let r = create(json!({"label": "short", "scopes": ["chat"], "days": 5})).await;
+    assert!((days(&r.json()) - 5.0).abs() < 0.01);
+    let r = create(json!({"label": "frac", "scopes": ["chat"], "days": 2.7})).await;
+    assert!((days(&r.json()) - 2.0).abs() < 0.01, "whole days");
+    let r = create(json!({"label": "long", "scopes": ["chat"], "days": 1000})).await;
+    assert!((days(&r.json()) - 90.0).abs() < 0.01, "at most 90 days");
+    // Scopes are sorted and deduped; the reserved one is accepted.
+    let r = create(json!({"label": "gw", "scopes": ["inference", "chat", "chat", "agent"]})).await;
+    assert_eq!(
+        (r.status, r.json()["scopes"].clone()),
+        (201, json!(["agent", "chat", "inference"]))
+    );
+    // A label is used once; five tokens at most.
+    assert_eq!(
+        create(json!({"label": "gw", "scopes": ["agent"]}))
+            .await
+            .status,
+        409
+    );
+    let r = create(json!({"label": "fifth", "scopes": ["chat"]})).await;
+    assert_eq!(r.status, 201);
+    assert_eq!(count(), 5);
+    let sixth = create(json!({"label": "sixth", "scopes": ["chat"]})).await;
+    assert_eq!(sixth.status, 409, "{}", sixth.body);
+    assert_eq!(count(), 5);
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let del = send(
+        addr,
+        "DELETE",
+        &format!("/api/admin/service-tokens/{id}"),
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(del.status, 200);
+    assert_eq!(
+        create(json!({"label": "sixth", "scopes": ["chat"]}))
+            .await
+            .status,
+        201
+    );
+}
+
+#[tokio::test]
+async fn only_an_administrators_browser_session_manages_tokens() {
+    assert!(server_auth::identity::BROWSER_ONLY.contains(&"/api/admin"));
+    for m in ["GET", "POST", "DELETE"] {
+        assert!(server_auth::identity::browser_only_path(
+            "/api/admin/service-tokens",
+            m
+        ));
+        assert!(server_auth::identity::browser_only_path(
+            "/api/admin/service-tokens/x",
+            m
+        ));
+    }
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+    let token = token_of(&issue(addr, "n8n", &["chat", "agent", "brain_read", "inference"]).await);
+    let held = || -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM device_grants WHERE substr(client_name,1,8)='service:'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(held(), 1);
+    let body = json!({"label": "more", "scopes": ["chat"]}).to_string();
+    let id: String = db
+        .query_row(
+            "SELECT id FROM device_grants WHERE substr(client_name,1,8)='service:'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let del = format!("/api/admin/service-tokens/{id}");
+    for (method, target, b) in [
+        ("POST", "/api/admin/service-tokens", body.as_str()),
+        ("GET", "/api/admin/service-tokens", ""),
+        ("DELETE", del.as_str(), ""),
+    ] {
+        // A member's session: not an administrator.
+        let r = send(addr, method, target, &cookie(addr, COOKIE_MEMBER), b).await;
+        assert_eq!(r.status, 403, "member {method} {target}");
+        assert!(r.body.contains("administrator required"), "{}", r.body);
+        // No credential at all.
+        assert_eq!(send(addr, method, target, &[], b).await.status, 401);
+        // The administrator's own ordinary device token (the switch is on): browser session only.
+        let r = status(addr, method, target, DEVICE, b).await;
+        assert_eq!(r.status, 403, "device {method} {target}");
+        assert!(r.body.contains("browser_session_required"), "{}", r.body);
+        // A service token, even one holding every scope.
+        let r = status(addr, method, target, &token, b).await;
+        assert!(
+            is_forbidden(&r),
+            "service {method} {target}: {} {}",
+            r.status,
+            r.body
+        );
+    }
+    // A write without the CSRF token is refused like any admin write.
+    let mut no_csrf = cookie(addr, COOKIE_ADMIN);
+    no_csrf.retain(|h| !h.starts_with("X-CSRF-Token"));
+    let r = send(addr, "POST", "/api/admin/service-tokens", &no_csrf, &body).await;
+    assert_eq!(r.status, 403);
+    assert_eq!(held(), 1, "nothing was made or removed");
+    // The administrator's session still manages them.
+    assert_eq!(
+        send(
+            addr,
+            "GET",
+            "/api/admin/service-tokens",
+            &cookie(addr, COOKIE_ADMIN),
+            ""
+        )
+        .await
+        .status,
+        200
+    );
+}
+
+/// Every denied route answers the identical 403, for a token holding every scope and for a bad one.
+#[tokio::test]
+async fn everything_outside_the_scopes_is_the_same_403_whatever_the_token() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let (addr, _stop) = start(d.path(), false).await;
+    let all = token_of(&issue(addr, "all", &["chat", "agent", "brain_read", "inference"]).await);
+    let chat_only = token_of(&issue(addr, "chatty", &["chat"]).await);
+    let denied: &[(&str, &str)] = &[
+        ("POST", "/api/admin/service-tokens"),
+        ("GET", "/api/admin/service-tokens"),
+        (
+            "DELETE",
+            "/api/admin/service-tokens/0123456789abcdef0123456789abcdef",
+        ),
+        ("GET", "/api/admin/users"),
+        ("GET", "/api/admin/agents"),
+        ("GET", "/api/diary"),
+        ("GET", "/api/diary/today"),
+        ("POST", "/api/diary/local-exchange"),
+        ("GET", "/api/auth/devices"),
+        ("GET", "/api/auth/session"),
+        ("GET", "/api/profile"),
+        ("GET", "/api/projects"),
+        ("GET", "/api/settings"),
+        ("GET", "/api/models"),
+        ("GET", "/api/mcp-keys"),
+        ("GET", "/api/providers"),
+        ("GET", "/api/x"),
+        ("GET", "/api/agents/runs"),
+        ("GET", "/api/agents/feed"),
+        (
+            "POST",
+            "/api/agents/runs/0123456789abcdef0123456789abcdef/cancel",
+        ),
+        ("GET", "/api/brain/status"),
+        ("GET", "/api/brain/pages"),
+        ("GET", "/api/brain/pages/"),
+        ("GET", "/api/brain/pages/../admin"),
+        ("GET", "/api/brain/pages/%2e%2e/admin"),
+        ("GET", "/api/brain/pages/a%2fb"),
+        ("GET", "/api/chat"),
+        ("PUT", "/api/chat"),
+        ("POST", "/api/chat/"),
+        ("POST", "/api/chat/../admin"),
+        ("POST", "/api/chat%2f..%2fadmin"),
+        ("POST", "/api/chat/stop"),
+        ("POST", "//api/admin"),
+        ("POST", "//api/chat"),
+        ("GET", "//api/admin"),
+        ("HEAD", "/api/brain/pages/x"),
+        ("POST", "/api/brain/pages/x"),
+        ("DELETE", "/api/brain/pages/x"),
+        ("GET", "/v1/chat/completions"),
+        ("POST", "/v1/chat/completions"),
+        ("GET", "/v1/models"),
+        ("POST", "/v1/embeddings"),
+        ("GET", "/app/n8n/"),
+        ("GET", "/"),
+        ("GET", "/api"),
+    ];
+    for token in [
+        all.as_str(),
+        chat_only.as_str(),
+        "nvs_not-a-real-token",
+        "nvs_",
+    ] {
+        for (method, target) in denied {
+            let r = status(addr, method, target, token, "{}").await;
+            if *method == "HEAD" {
+                assert_eq!(r.status, 403, "{method} {target}");
+            } else {
+                assert!(
+                    is_forbidden(&r),
+                    "{method} {target}: {} {}",
+                    r.status,
+                    r.body
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_token_reaches_exactly_the_routes_its_scopes_name() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let (addr, _stop) = start(d.path(), false).await;
+    // (scope, method, target, body): a let-in request is any answer but 401/403 (the relay is dead here).
+    let routes = [
+        ("chat", "POST", "/api/chat", "{"),
+        ("agent", "POST", "/api/agents/runs", r#"{"kind":"brief"}"#),
+        ("brain_read", "GET", "/api/brain/pages/Garden", ""),
+        (
+            "brain_read",
+            "GET",
+            "/api/brain/pages/Plants/Tomato%20beds",
+            "",
+        ),
+    ];
+    let mut tokens = Vec::new();
+    for scope in ["chat", "agent", "brain_read", "inference"] {
+        tokens.push((
+            scope,
+            token_of(&issue(addr, &format!("only-{}", scope.replace('_', "-")), &[scope]).await),
+        ));
+    }
+    let all = token_of(&issue(addr, "everything", &["chat", "agent", "brain_read"]).await);
+    for (scope, method, target, body) in routes {
+        for (held, token) in &tokens {
+            let r = status(addr, method, target, token, body).await;
+            if *held == scope {
+                assert!(
+                    passed(&r),
+                    "{held} {method} {target}: {} {}",
+                    r.status,
+                    r.body
+                );
+            } else {
+                assert!(
+                    is_forbidden(&r),
+                    "{held} {method} {target}: {} {}",
+                    r.status,
+                    r.body
+                );
+            }
+        }
+        let r = status(addr, method, target, &all, body).await;
+        assert!(passed(&r), "all {method} {target}: {} {}", r.status, r.body);
+    }
+    // The brain handler answered its page (the let-in chat turn went on to the relay, dead here).
+    let page = status(addr, "GET", "/api/brain/pages/Garden", &all, "").await;
+    assert_eq!(page.status, 404, "{}", page.body);
+    // The reserved inference scope grants nothing on any /v1/* route.
+    let inference = &tokens[3].1;
+    for (method, target) in [
+        ("POST", "/v1/chat/completions"),
+        ("GET", "/v1/models"),
+        ("POST", "/v1/embeddings"),
+    ] {
+        let r = status(addr, method, target, inference, "{}").await;
+        assert!(
+            is_forbidden(&r),
+            "{method} {target}: {} {}",
+            r.status,
+            r.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_service_chat_never_asks_for_the_diary() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    db.execute(
+        "INSERT INTO user_features(user_id,diary_enabled,updated_at) VALUES(?1,1,1)",
+        [ADMIN],
+    )
+    .unwrap();
+    let (addr, _stop) = start(d.path(), false).await;
+    let token = token_of(&issue(addr, "n8n", &["chat", "agent", "brain_read"]).await);
+    for body in [
+        json!({"mode": "chat", "spaceId": "diary", "message": "hi"}),
+        json!({"mode": "chat", "spaceId": "Diary", "message": "hi"}),
+        json!({"mode": "chat", "spaceId": "diary-journal", "message": "hi"}),
+        json!({"mode": "chat", "spaceId": "\u{64}iary", "message": "hi"}),
+        json!({"mode": "chat", "projectId": "cowork-diary-extras", "message": "hi"}),
+        json!({"mode": "chat", "message": "hi", "diaryJournal": {"id": "x"}}),
+        json!({"mode": "chat", "message": "hi", "turnToolboxes": ["diary"]}),
+        json!({"mode": "chat", "message": "hi", "turnToolboxes": ["web", "Diary"]}),
+        json!({"mode": "cowork", "projectId": "p", "message": "hi"}),
+    ] {
+        let r = status(addr, "POST", "/api/chat", &token, &body.to_string()).await;
+        assert!(is_forbidden(&r), "{body}: {} {}", r.status, r.body);
+    }
+    // An ordinary space, and a message that merely says "diary", are let in (the edge answers 400 for
+    // the body it cannot read; a readable one goes on to a turn, which has no engine here).
+    for body in [
+        json!({"mode": "chat", "spaceId": "chat", "message": "write a diary entry about my day"}),
+        json!({"mode": "chat", "message": "hi", "diaryJournal": null}),
+    ] {
+        let r = tokio::time::timeout(
+            Duration::from_secs(60),
+            status(addr, "POST", "/api/chat", &token, &body.to_string()),
+        )
+        .await
+        .unwrap();
+        assert!(passed(&r), "{body}: {} {}", r.status, r.body);
+    }
+}
+
+#[tokio::test]
+async fn an_expired_unknown_or_revoked_token_is_401_and_a_use_moves_last_used() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let (addr, _stop) = start(d.path(), false).await;
+    let v = issue(addr, "n8n", &["brain_read"]).await;
+    let (token, id) = (token_of(&v), v["id"].as_str().unwrap().to_string());
+    let page = "/api/brain/pages/Garden";
+    // last_used_at moves (at most once a minute).
+    let used = || -> i64 {
+        db.query_row(
+            "SELECT last_used_at FROM device_grants WHERE id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    db.execute(
+        "UPDATE device_grants SET last_used_at=?1 WHERE id=?2",
+        (now() - 600_000, &id),
+    )
+    .unwrap();
+    assert!(passed(&status(addr, "GET", page, &token, "").await));
+    assert!(now() - used() < 60_000, "touched by the call");
+    // Unknown and malformed tokens.
+    for bad in ["nvs_unknown", "nvs_", "nva_unknown", "garbage"] {
+        let r = status(addr, "GET", page, bad, "").await;
+        assert_eq!(r.status, 401, "{bad}");
+        assert!(!r.body.contains(bad) || bad == "nvs_");
+    }
+    // A session cookie beside the token is ambiguous: nobody.
+    let mut both = bearer(&token);
+    both.push(format!("Cookie: {COOKIE_ADMIN}"));
+    assert_eq!(send(addr, "GET", page, &both, "").await.status, 401);
+    // Expired.
+    db.execute(
+        "UPDATE device_grants SET expires_at=?1 WHERE id=?2",
+        (now() - 1, &id),
+    )
+    .unwrap();
+    assert_eq!(status(addr, "GET", page, &token, "").await.status, 401);
+    db.execute(
+        "UPDATE device_grants SET expires_at=?1 WHERE id=?2",
+        (now() + DAY, &id),
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE device_tokens SET expires_at=?1 WHERE grant_id=?2",
+        (now() - 1, &id),
+    )
+    .unwrap();
+    assert_eq!(status(addr, "GET", page, &token, "").await.status, 401);
+    db.execute(
+        "UPDATE device_tokens SET expires_at=?1 WHERE grant_id=?2",
+        (now() + DAY, &id),
+    )
+    .unwrap();
+    assert!(passed(&status(addr, "GET", page, &token, "").await));
+    // A disabled account's token stops working with it.
+    db.execute(
+        "UPDATE users SET disabled_at=?1 WHERE id=?2",
+        (now(), ADMIN),
+    )
+    .unwrap();
+    assert_eq!(status(addr, "GET", page, &token, "").await.status, 401);
+}
+
+/// The ordinary session and device paths answer as they did, and the service token does not need the switch.
+#[tokio::test]
+async fn sessions_and_ordinary_device_tokens_are_unchanged_and_the_switch_does_not_gate_service_tokens(
+) {
+    for switch_on in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        seed(d.path());
+        let (addr, _stop) = start(d.path(), switch_on).await;
+        let token = token_of(&issue(addr, "n8n", &["brain_read", "chat", "agent"]).await);
+        // Cookie sessions reach what they reach.
+        let me = send(
+            addr,
+            "GET",
+            "/api/auth/session",
+            &cookie(addr, COOKIE_ADMIN),
+            "",
+        )
+        .await;
+        assert_eq!(me.status, 200, "{}", me.body);
+        let users = send(
+            addr,
+            "GET",
+            "/api/admin/users",
+            &cookie(addr, COOKIE_ADMIN),
+            "",
+        )
+        .await;
+        assert_eq!(users.status, 200);
+        assert_eq!(
+            send(
+                addr,
+                "GET",
+                "/api/admin/users",
+                &cookie(addr, COOKIE_MEMBER),
+                ""
+            )
+            .await
+            .status,
+            403
+        );
+        assert_eq!(
+            send(addr, "GET", "/api/auth/session", &[], "").await.status,
+            401
+        );
+        // The ordinary device token: honoured only with the switch on, as before; never a service token.
+        let dev = status(addr, "GET", "/api/auth/session", DEVICE, "").await;
+        if switch_on {
+            assert_eq!(dev.status, 200, "{}", dev.body);
+            let users = status(addr, "GET", "/api/admin/users", DEVICE, "").await;
+            assert!(
+                users.body.contains("browser_session_required"),
+                "{}",
+                users.body
+            );
+            // It reaches routes a service token never would.
+            let projects = status(addr, "GET", "/api/projects", DEVICE, "").await;
+            assert!(passed(&projects), "{} {}", projects.status, projects.body);
+        } else {
+            assert_eq!(dev.status, 401, "{}", dev.body);
+        }
+        // The service token works either way, on its routes only.
+        assert!(passed(
+            &status(addr, "GET", "/api/brain/pages/Garden", &token, "").await
+        ));
+        assert!(is_forbidden(
+            &status(addr, "GET", "/api/auth/session", &token, "").await
+        ));
+        assert!(is_forbidden(
+            &status(addr, "GET", "/api/projects", &token, "").await
+        ));
+    }
+}
+
+/// The token is in the 201 body once and nowhere in what the server logs (stdout, stderr).
+#[test]
+fn the_token_never_reaches_the_logs() {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+        .env_clear()
+        .env("UI_HOST", "127.0.0.1")
+        .env("UI_PORT", port.to_string())
+        .env("UI_DATA_DIR", d.path())
+        .env("NOEVIA_WEB_DIST", d.path().join("dist"))
+        .env("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9")
+        .env("PUBLIC_ORIGIN", format!("http://127.0.0.1:{port}"))
+        .env("TRUST_PROXY", "true")
+        .env("RUST_LOG", "trace")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the front");
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let outcome = rt.block_on(async {
+        for _ in 0..200 {
+            if TcpStream::connect(addr).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let v = issue(addr, "n8n", &["chat", "agent", "brain_read"]).await;
+        let token = token_of(&v);
+        // Use it, wrongly and rightly, and list and revoke it: every path that could log it.
+        let _ = status(addr, "GET", "/api/brain/pages/Garden", &token, "").await;
+        let _ = status(addr, "GET", "/api/admin/users", &token, "").await;
+        let _ = status(addr, "POST", "/api/chat", &token, r#"{"spaceId":"diary"}"#).await;
+        let _ = send(
+            addr,
+            "GET",
+            "/api/admin/service-tokens",
+            &cookie(addr, COOKIE_ADMIN),
+            "",
+        )
+        .await;
+        let id = v["id"].as_str().unwrap().to_string();
+        let _ = send(
+            addr,
+            "DELETE",
+            &format!("/api/admin/service-tokens/{id}"),
+            &cookie(addr, COOKIE_ADMIN),
+            "",
+        )
+        .await;
+        let _ = status(addr, "GET", "/api/brain/pages/Garden", &token, "").await;
+        token
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    let mut logs = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut logs)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut logs)
+        .unwrap();
+    assert!(
+        !logs.is_empty(),
+        "the front logged its start, so the capture is real"
+    );
+    assert!(!logs.contains(&outcome), "the token is in the logs");
+    assert!(!logs.contains("nvs_"), "no service token text in the logs");
+    assert!(!logs.contains("Bearer"), "no bearer value in the logs");
+}

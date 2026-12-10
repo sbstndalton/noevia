@@ -20,7 +20,7 @@ class NoeviaApi {
         type: 'string',
         typeOptions: { password: true },
         default: '',
-        description: 'Device token from Noevia Settings. It is account-scoped.',
+        description: 'Noevia service token (nvs_...), made once by an administrator with scopes chat, agent and brain_read. It can do only those three things. See the README.',
       },
     ];
   }
