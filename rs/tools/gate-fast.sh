@@ -2,6 +2,7 @@
 # The full noevia-rs test gate, run in parallel: the same tests as `cargo test --locked --workspace --no-fail-fast`.
 #
 #   tools/gate-fast.sh              run every test (cargo-nextest) and every doc-test, fail if any fails
+#   tools/gate-fast.sh ci           clippy (-D warnings), then every test and doc-test (the merge gate)
 #   tools/gate-fast.sh names        print the sorted test names the fast gate runs (nextest list + doc-test list)
 #   tools/gate-fast.sh cargo-names  print the test names plain `cargo test -- --list` knows (the "before" of a diff)
 #
@@ -26,14 +27,18 @@ want=0.9.152
 have=$(cargo nextest --version 2>/dev/null | awk 'NR==1{print $2}' || true)
 mode=${1:-run}
 if [ "$mode" = "ci" ]; then
+  # Clippy first, with the same -D warnings the `full` mode and the release gate use, so a lint failure turns the merge gate red
+  # (main went clippy-red once because `ci` ran tests only). It shares the target directory with the test build, so running it
+  # alongside nextest would only wait on cargo's build lock; it runs first and its artifacts are reused by the test build.
+  rc=0
+  cargo clippy --locked --workspace --all-targets -- -D warnings || rc=$?
   if [ "$have" = "$want" ]; then
-    rc=0
     cargo nextest run --locked --workspace --no-fail-fast --status-level fail --final-status-level fail || rc=$?
     cargo test --locked --workspace --doc --no-fail-fast || rc=$?
-    exit $rc
   else
-    exec cargo test --locked --workspace
+    cargo test --locked --workspace || rc=$?
   fi
+  exit $rc
 fi
 if [ "$have" != "$want" ]; then
   echo "gate-fast: cargo-nextest $want is required (found: ${have:-none}); see the header of $0" >&2
