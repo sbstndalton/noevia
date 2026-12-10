@@ -63,6 +63,12 @@ pub fn plan(raw: &[u8]) -> Result<Plan, Box<Response<Body>>> {
     let texts: Vec<String> = match input.get("input") {
         Some(Value::String(s)) => vec![s.clone()],
         Some(Value::Array(items)) => {
+            if items.len() > MAX_ITEMS {
+                return Err(fail(
+                    "invalid_input",
+                    "`input` must hold 1 to 64 non-empty texts of at most 32768 characters (262144 in all).",
+                ));
+            }
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 let Some(s) = item.as_str() else {
@@ -98,9 +104,10 @@ pub fn plan(raw: &[u8]) -> Result<Plan, Box<Response<Body>>> {
     if input.get("dimensions").is_some_and(|d| !d.is_null()) {
         return Err(fail("unsupported_value", "`dimensions` is not supported."));
     }
-    let base64 = match input.get("encoding_format").and_then(Value::as_str) {
-        None | Some("float") => false,
-        Some("base64") => true,
+    let base64 = match input.get("encoding_format") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(f)) if f == "float" => false,
+        Some(Value::String(f)) if f == "base64" => true,
         Some(_) => {
             return Err(fail(
                 "unsupported_value",
@@ -108,10 +115,11 @@ pub fn plan(raw: &[u8]) -> Result<Plan, Box<Response<Body>>> {
             ))
         }
     };
-    let kind = match input.get("input_type").and_then(Value::as_str) {
-        None | Some("document") => Kind::Document,
-        Some("query") => Kind::Query,
-        Some("similarity") => Kind::Similarity,
+    let kind = match input.get("input_type") {
+        None | Some(Value::Null) => Kind::Document,
+        Some(Value::String(k)) if k == "document" => Kind::Document,
+        Some(Value::String(k)) if k == "query" => Kind::Query,
+        Some(Value::String(k)) if k == "similarity" => Kind::Similarity,
         Some(_) => {
             return Err(fail(
                 "unsupported_value",
@@ -131,9 +139,11 @@ pub fn body(plan: &Plan, vectors: &[Vec<f32>]) -> Option<Value> {
     if vectors.len() != plan.texts.len() {
         return None;
     }
+    // One model makes one length: a batch with mixed lengths is refused whole.
+    let width = vectors.first().map_or(0, Vec::len);
     let mut data = Vec::with_capacity(vectors.len());
     for (i, v) in vectors.iter().enumerate() {
-        if v.is_empty() || v.iter().any(|x| !x.is_finite()) {
+        if v.len() != width || v.is_empty() || v.iter().any(|x| !x.is_finite()) {
             return None;
         }
         let embedding = if plan.base64 {
@@ -185,22 +195,44 @@ pub async fn embed(app: &Arc<App>, account: &str, raw: &[u8]) -> Response<Body> 
         Ok(p) => p,
         Err(refusal) => return *refusal,
     };
+    let Some(model) = crate::chat_framing_suggest_native::embedding_model(app).await else {
+        log_counts(503, plan.texts.len(), started);
+        return busy();
+    };
+    // Like chat, an embedding asks the inference gate for its place on the AGENT lane (own secret, own ticket), so it
+    // waits behind the owner's work and yields to it; without the lane's secret it does not go out at all.
+    let Some(gate) = app
+        .config
+        .maint
+        .gate
+        .clone()
+        .filter(|g| g.has_agent_token())
+    else {
+        log_counts(503, plan.texts.len(), started);
+        return crate::gateway_chat::not_configured();
+    };
     let Some(_slot) = crate::gateway_chat::acquire_slot(app, account) else {
         return crate::gateway_chat::too_many_streams();
     };
-    if !crate::chat_framing_suggest_native::embedding_ready(app).await {
-        log_counts(503, plan.texts.len(), started);
-        return busy();
-    }
     let items = plan.texts.len();
-    let texts: Vec<(Kind, String)> = plan.texts.iter().map(|t| (plan.kind, t.clone())).collect();
     let max_wait = Duration::from_secs(app.config.gateway_max_wait_s);
-    let done = tokio::time::timeout(
-        max_wait,
-        crate::chat_framing_suggest_native::embed_texts(app, texts),
-    )
-    .await;
-    let Ok(Some(vectors)) = done else {
+    let queued = crate::inference_queue::Queued {
+        lane: crate::inference_queue::Lane::Agent,
+        ticket: crate::inference_queue::new_ticket(),
+    };
+    let work = async {
+        // `Ok(None)`: no gate answers at the engine address, so the work runs without a lease.
+        let lease = crate::inference_queue::QUEUED
+            .scope(queued, gate.lease(&model))
+            .await
+            .ok()?;
+        let texts: Vec<(Kind, String)> =
+            plan.texts.iter().map(|t| (plan.kind, t.clone())).collect();
+        let vectors = crate::chat_framing_suggest_native::embed_texts(app, texts).await;
+        drop(lease);
+        vectors
+    };
+    let Ok(Some(vectors)) = tokio::time::timeout(max_wait, work).await else {
         log_counts(503, items, started);
         return busy();
     };
@@ -251,6 +283,9 @@ mod tests {
             json!({"model": "embed", "input": "x", "dimensions": 8}),
             json!({"model": "embed", "input": "x", "encoding_format": "int8"}),
             json!({"model": "embed", "input": "x", "input_type": "nope"}),
+            json!({"model": "embed", "input": "x", "input_type": 7}),
+            json!({"model": "embed", "input": "x", "encoding_format": 5}),
+            json!({"model": "embed", "input": "x", "encoding_format": ["float"]}),
         ] {
             assert_eq!(p(bad.clone()), Err(400), "{bad}");
         }
@@ -284,6 +319,8 @@ mod tests {
         assert_eq!(raw, 1.0f32.to_le_bytes());
         // A short answer, an empty vector or a non-finite number is not passed on.
         assert!(body(&b64, &[vec![1.0]]).is_none());
+        // Mixed lengths in one batch: the whole batch is refused.
+        assert!(body(&b64, &[vec![1.0], vec![1.0, 2.0]]).is_none());
         assert!(body(&b64, &[vec![], vec![1.0]]).is_none());
         assert!(body(&b64, &[vec![f32::NAN], vec![1.0]]).is_none());
     }

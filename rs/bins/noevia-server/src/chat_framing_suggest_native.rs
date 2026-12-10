@@ -589,12 +589,15 @@ pub(crate) async fn embed_texts(
 /// Whether an embedding can be asked for now: no swap holds the engine, a target is configured and it is not off.
 /// Reads the configuration file only; it makes no network call.
 pub(crate) async fn embedding_ready(app: &Arc<App>) -> bool {
+    embedding_model(app).await.is_some()
+}
+
+/// The configured embedding model's name when an embedding can be asked for now (see [`embedding_ready`]).
+pub(crate) async fn embedding_model(app: &Arc<App>) -> Option<String> {
     if app.config.maint.maintenance_held() {
-        return false;
+        return None;
     }
-    let Some(root) = app.config.data_dir.clone() else {
-        return false;
-    };
+    let root = app.config.data_dir.clone()?;
     let read = tokio::task::spawn_blocking(move || {
         // Only an embedding model the administrator configured counts (its own file); a built-in default does not.
         if !root.join("embedding-config.json").is_file() {
@@ -612,7 +615,8 @@ pub(crate) async fn embedding_ready(app: &Arc<App>) -> bool {
     .await
     .ok()
     .flatten();
-    read.is_some_and(|(target, status)| !off(app, &target, status.as_ref()))
+    let (target, status) = read?;
+    (!off(app, &target, status.as_ref())).then_some(target.model)
 }
 
 /// rag.cjs `embeddingOff(target)` over this process's observation of the embedding service.

@@ -473,9 +473,27 @@ async fn stub_engine(
                         }
                     }
                 };
+                let is_lease = head.starts_with("post /gate/v1/leases");
                 let is_listing =
                     head.starts_with("get /models") || head.starts_with("get /v1/models");
                 log.lock().unwrap().reqs.push((head, body));
+                if is_lease {
+                    let line = if mode == "lease503" {
+                        "503 Service Unavailable"
+                    } else {
+                        "404 Not Found"
+                    };
+                    let _ = s
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 {line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                    let _ = s.shutdown().await;
+                    return;
+                }
                 if is_listing {
                     let state = if mode == "mload" {
                         "loaded"
@@ -511,7 +529,7 @@ async fn stub_engine(
                 }
                 let reply = match mode {
                     "busy" => "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nqa-engine-secret-detail".to_owned(),
-                    "embed" => {
+                    "embed" | "embed_mixed" => {
                         let n = serde_json::from_str::<Value>(
                             log.lock().unwrap().reqs.last().map(|r| r.1.as_str()).unwrap_or("{}"),
                         )
@@ -523,7 +541,13 @@ async fn stub_engine(
                         })
                         .unwrap_or(0);
                         let rows: Vec<Value> = (0..n)
-                            .map(|i| json!({"index": i, "embedding": [0.5, i as f64]}))
+                            .map(|i| {
+                                if mode == "embed_mixed" && i == 1 {
+                                    json!({"index": i, "embedding": [0.5]})
+                                } else {
+                                    json!({"index": i, "embedding": [0.5, i as f64]})
+                                }
+                            })
                             .collect();
                         let b = json!({"data": rows, "model": "qa-embed-real"}).to_string();
                         format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
@@ -1244,7 +1268,7 @@ fn write_embedding_config(dir: &Path, base: SocketAddr) {
 async fn embeddings_answer_in_the_openai_shape_and_name_only_embed() {
     let dir = tempfile::tempdir().unwrap();
     let _db = seed(dir.path());
-    let (chat_engine, _s) = stub_engine("json", 0).await;
+    let (chat_engine, chat_seen) = stub_engine("json", 0).await;
     let (embed_engine, seen) = stub_engine("embed", 0).await;
     write_embedding_config(dir.path(), embed_engine);
     let (addr, _stop, token) = chat_app(dir.path(), chat_engine, &[]).await;
@@ -1270,6 +1294,29 @@ async fn embeddings_answer_in_the_openai_shape_and_name_only_embed() {
     let sent: Value = serde_json::from_str(&sent).unwrap();
     assert_eq!(sent["input"][0], "task: search result | query: alpha");
     assert_eq!(sent["input"][1], "task: search result | query: beta");
+    // It asked the gate for its place on the AGENT lane first (never the user lane), with its own ticket.
+    let lease = chat_seen
+        .lock()
+        .unwrap()
+        .reqs
+        .iter()
+        .find(|(h, _)| h.starts_with("post /gate/v1/leases"))
+        .cloned()
+        .expect("an embedding asks the gate for a place");
+    assert!(lease.0.contains("x-noevia-class: agent"), "{}", lease.0);
+    assert!(
+        lease
+            .0
+            .contains("x-noevia-class-token: qa-agent-lane-secret"),
+        "{}",
+        lease.0
+    );
+    assert!(
+        !lease.0.contains("qa-user-lane-secret") && !lease.0.contains("x-noevia-class: user"),
+        "{}",
+        lease.0
+    );
+    assert!(lease.0.contains("x-noevia-ticket: q"), "{}", lease.0);
     // base64 floats.
     let b = json!({"model": "embed", "input": "x", "encoding_format": "base64"}).to_string();
     let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
@@ -1324,4 +1371,43 @@ async fn without_an_embedding_model_embed_is_not_listed_and_the_call_is_a_busy_5
         r.body
     );
     assert!(r.header("retry-after").is_some());
+}
+
+#[tokio::test]
+async fn a_gate_that_refuses_the_place_is_a_busy_503_and_the_engine_is_never_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (gate, _g) = stub_engine("lease503", 0).await;
+    let (embed_engine, seen) = stub_engine("embed", 0).await;
+    write_embedding_config(dir.path(), embed_engine);
+    let (addr, _stop, token) = chat_app(dir.path(), gate, &[]).await;
+    let b = json!({"model": "embed", "input": "x"}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert!(
+        is_openai_error(&r, 503, "embedding_unavailable"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    assert!(r.header("retry-after").is_some());
+    assert!(seen.lock().unwrap().reqs.is_empty());
+}
+
+#[tokio::test]
+async fn a_batch_with_mixed_vector_lengths_is_refused_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (gate, _g) = stub_engine("json", 0).await;
+    let (embed_engine, _seen) = stub_engine("embed_mixed", 0).await;
+    write_embedding_config(dir.path(), embed_engine);
+    let (addr, _stop, token) = chat_app(dir.path(), gate, &[]).await;
+    let b = json!({"model": "embed", "input": ["a", "b"]}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert!(
+        is_openai_error(&r, 502, "upstream_error"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    assert!(!r.body.contains("embedding\":"), "{}", r.body);
 }
