@@ -160,6 +160,15 @@ pub fn permit(user: &str, caller: &Caller, action: Action, mem: Memory) -> bool 
         .allowed()
 }
 
+/// THE decision whether a turn may have Brain text added to its request, used by the chat driver and by
+/// [`fence_self_check`]: only a plain turn on the front's own engine (no provider row, no egress, and the prepared
+/// frame says `localEngine`). The default row can point at a hosted endpoint, so "no provider row" alone is not
+/// local; a frame without the flag is not local either.
+#[must_use]
+pub fn turn_may_read_brain(no_provider: bool, egress: bool, local_engine: bool) -> bool {
+    no_provider && !egress && local_engine
+}
+
 /// Compiled-in marker: this build holds the Brain cloud fence (a caller that is not on the front's own local
 /// engine never reads the graph, with or without Brain v2). Raised only when the fence logic changes shape.
 pub const BRAIN_CLOUD_FENCE: u32 = 1;
@@ -169,21 +178,31 @@ pub const BRAIN_CLOUD_FENCE: u32 = 1;
 /// allowed one. Uses a throwaway account name that no real account has.
 pub fn fence_self_check() -> Result<(), String> {
     const WHO: &str = "startup-fence-self-check";
+    // (no provider row, egress, localEngine, label): every shape that leaves the box, then the local one.
+    let shapes = [
+        (false, false, false, "provider row"),
+        (false, false, true, "provider row"),
+        (false, true, false, "provider row with egress"),
+        (true, true, true, "egress on the default row"),
+        (true, true, false, "egress on a hosted default row"),
+        (true, false, false, "default row on a hosted endpoint"),
+        (true, false, true, "plain local engine"),
+    ];
     for v2 in [false, true] {
         let mem = Memory { v2 };
         for list in [None, Some("fence-check-project")] {
             let kind = if list.is_some() { "project" } else { "free" };
-            let cloud = caller_of("fence-check-chat", list, None, false, false, false);
-            if permit(WHO, &cloud, Action::Read, mem) {
-                return Err(format!(
-                    "a cloud turn may read the Brain (v2 {v2}, {kind} chat)"
-                ));
-            }
-            let local = caller_of("fence-check-chat", list, None, false, false, true);
-            if !permit(WHO, &local, Action::Read, mem) {
-                return Err(format!(
-                    "a local turn may not read the Brain (v2 {v2}, {kind} chat)"
-                ));
+            for (no_provider, egress, local_engine, what) in shapes {
+                let may = turn_may_read_brain(no_provider, egress, local_engine);
+                let caller = caller_of("fence-check-chat", list, None, false, false, may);
+                let read = permit(WHO, &caller, Action::Read, mem);
+                let want = what == "plain local engine";
+                if read != want {
+                    return Err(format!(
+                        "{what} {} the Brain (v2 {v2}, {kind} chat)",
+                        if read { "may read" } else { "may not read" }
+                    ));
+                }
             }
         }
     }

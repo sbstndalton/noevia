@@ -245,7 +245,7 @@ struct Front {
     user: String,
 }
 
-async fn front(core: SocketAddr, v2: bool) -> Front {
+async fn front(core: SocketAddr, v2: bool, providers: bool) -> Front {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_path_buf();
     std::fs::write(data.join("secrets.key"), KEY).unwrap();
@@ -266,8 +266,12 @@ async fn front(core: SocketAddr, v2: bool) -> Front {
     env.insert("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into());
     env.insert("NOEVIA_CHAT_EXECUTOR", "native".into());
     // Cloud rows and egress turns both on, and the Brain on: the worst case for the fence.
-    env.insert("NOEVIA_RUST_CHAT_PROVIDERS", "1".into());
-    env.insert("NOEVIA_RUST_CHAT_EGRESS", "1".into());
+    if providers {
+        env.insert("NOEVIA_RUST_CHAT_PROVIDERS", "1".into());
+    }
+    if providers {
+        env.insert("NOEVIA_RUST_CHAT_EGRESS", "1".into());
+    }
     env.insert("NOEVIA_FEATURE_BRAIN_CONTEXT", "true".into());
     if v2 {
         env.insert("NOEVIA_MEMORY_V2", "1".into());
@@ -447,6 +451,22 @@ fn frame_for(prepared: &JValue, url: &str, provider: Option<&str>, egress: bool)
     p
 }
 
+/// The frame with its provider's `localEngine` flag set (the default row's recorded flag is not relied on).
+fn with_local_engine(mut p: JValue, local: bool) -> JValue {
+    let mut provider = p.get("provider").clone();
+    js::set(&mut provider, "localEngine", JValue::Bool(local));
+    js::set(&mut p, "provider", provider);
+    p
+}
+
+/// The frame with its egress facts marking a cloud route.
+fn with_route_cloud(mut p: JValue) -> JValue {
+    let mut egress = p.get("egress").clone();
+    js::set(&mut egress, "routeCloud", JValue::Bool(true));
+    js::set(&mut p, "egress", egress);
+    p
+}
+
 /// The account as core's preparation leaves it: its directory, and the user message (with an id, as the page
 /// saves it) in the transcript, so the graph's write after a turn has something to put on the chat's page.
 fn prepare_account(f: &Front, body: &JValue) {
@@ -513,7 +533,7 @@ fn assert_no_brain(what: &str, sent: &str) {
     );
 }
 
-async fn run(v2: bool) {
+async fn run(v2: bool, providers: bool) {
     let (body, before, prepared, answer) = plain_case();
     let seen: Shared = Arc::new(Mutex::new(Seen {
         before,
@@ -530,7 +550,7 @@ async fn run(v2: bool) {
     let base = format!("http://{provider}/v1");
     let provider_url = format!("{base}/chat/completions");
 
-    let f = front(core, v2).await;
+    let f = front(core, v2, providers).await;
     prepare_account(&f, &body);
     let dir = f.data.join("users").join(&f.user);
     std::fs::create_dir_all(&dir).unwrap();
@@ -543,7 +563,7 @@ async fn run(v2: bool) {
         ),
     )
     .unwrap();
-    let tag = format!("v2={v2}");
+    let tag = format!("v2={v2} providers={providers}");
     // The chat is listed under a project, as the page leaves it (the graph skips a chat the list does not name).
     let now = noevia_server::identity::now_ms();
     std::fs::write(
@@ -559,7 +579,7 @@ async fn run(v2: bool) {
         &seen,
         &f,
         &body,
-        frame_for(&prepared, &engine_url, None, false),
+        with_local_engine(frame_for(&prepared, &engine_url, None, false), true),
     )
     .await;
     assert_eq!(status, 200, "{tag}: seed turn: {sse}");
@@ -584,7 +604,7 @@ async fn run(v2: bool) {
         &seen,
         &f,
         &body,
-        frame_for(&prepared, &engine_url, None, false),
+        with_local_engine(frame_for(&prepared, &engine_url, None, false), true),
     )
     .await;
     assert_eq!(status, 200, "{tag}: local turn: {sse}");
@@ -598,63 +618,138 @@ async fn run(v2: bool) {
         );
     }
 
-    // A turn on a provider row (a cloud model): the request is sent, with none of the notes in it.
-    let (status, sse) = turn(
-        &seen,
-        &f,
-        &body,
-        frame_for(&prepared, &provider_url, Some("qa-cloud"), false),
-    )
-    .await;
-    assert_eq!(status, 200, "{tag}: provider turn: {sse}");
-    {
-        let s = seen.lock().unwrap();
-        assert!(
-            s.engine.is_empty(),
-            "{tag}: a provider turn used the engine"
-        );
-        assert_eq!(
-            s.provider.len(),
-            1,
-            "{tag}: the provider was not asked: {sse}"
-        );
-        assert_no_brain(&format!("{tag}: provider row"), &s.provider[0]);
+    if providers {
+        // A turn on a provider row (a cloud model): the request is sent, with none of the notes in it.
+        let (status, sse) = turn(
+            &seen,
+            &f,
+            &body,
+            frame_for(&prepared, &provider_url, Some("qa-cloud"), false),
+        )
+        .await;
+        assert_eq!(status, 200, "{tag}: provider turn: {sse}");
+        {
+            let s = seen.lock().unwrap();
+            assert!(
+                s.engine.is_empty(),
+                "{tag}: a provider turn used the engine"
+            );
+            assert_eq!(
+                s.provider.len(),
+                1,
+                "{tag}: the provider was not asked: {sse}"
+            );
+            assert_no_brain(&format!("{tag}: provider row"), &s.provider[0]);
+        }
+
+        // A turn on an external row with egress facts (the egress gate): the same.
+        let (status, sse) = turn(
+            &seen,
+            &f,
+            &body,
+            frame_for(&prepared, &provider_url, Some("qa-external"), true),
+        )
+        .await;
+        assert_eq!(status, 200, "{tag}: egress turn: {sse}");
+        {
+            let s = seen.lock().unwrap();
+            assert!(s.engine.is_empty(), "{tag}: an egress turn used the engine");
+            assert_eq!(
+                s.provider.len(),
+                1,
+                "{tag}: the egress turn did not run: {sse}"
+            );
+            assert_no_brain(&format!("{tag}: egress turn"), &s.provider[0]);
+        }
     }
 
-    // A turn on an external row with egress facts (the egress gate): the same.
-    let (status, sse) = turn(
-        &seen,
-        &f,
-        &body,
-        frame_for(&prepared, &provider_url, Some("qa-external"), true),
-    )
-    .await;
-    assert_eq!(status, 200, "{tag}: egress turn: {sse}");
-    {
-        let s = seen.lock().unwrap();
-        assert!(s.engine.is_empty(), "{tag}: an egress turn used the engine");
-        assert_eq!(
-            s.provider.len(),
-            1,
-            "{tag}: the egress turn did not run: {sse}"
-        );
-        assert_no_brain(&format!("{tag}: egress turn"), &s.provider[0]);
+    if providers {
+        // Egress facts on the default row: refused before any request, so nothing at all is sent.
+        let (_status, _sse) = turn(
+            &seen,
+            &f,
+            &body,
+            frame_for(&prepared, &engine_url, None, true),
+        )
+        .await;
+        {
+            let s = seen.lock().unwrap();
+            assert!(
+                s.engine.is_empty() && s.provider.is_empty(),
+                "{tag}: egress facts on the default row still sent a request"
+            );
+        }
     }
 
-    // Egress facts on the default row: refused before any request, so nothing at all is sent.
-    let (_status, _sse) = turn(
+    // The default row on a hosted endpoint: the frame's `localEngine` is false, so no notes, whatever the upstream.
+    let (_status, sse) = turn(
         &seen,
         &f,
         &body,
-        frame_for(&prepared, &engine_url, None, true),
+        with_local_engine(frame_for(&prepared, &provider_url, None, false), false),
     )
     .await;
     {
         let s = seen.lock().unwrap();
-        assert!(
-            s.engine.is_empty() && s.provider.is_empty(),
-            "{tag}: egress facts on the default row still sent a request"
+        assert_eq!(
+            s.engine.len() + s.provider.len(),
+            1,
+            "{tag}: the hosted default row turn did not run: {sse}"
         );
+        for sent in s.engine.iter().chain(s.provider.iter()) {
+            assert_no_brain(&format!("{tag}: hosted default row"), sent);
+        }
+    }
+
+    // A frame with no `localEngine` flag at all is not local (fail closed).
+    let mut bare = frame_for(&prepared, &engine_url, None, false);
+    let mut provider = bare.get("provider").clone();
+    if let JValue::Obj(fields) = &mut provider {
+        fields.retain(|(k, _)| k != "localEngine");
+    }
+    js::set(&mut bare, "provider", provider);
+    let (_status, sse) = turn(&seen, &f, &body, bare).await;
+    {
+        let s = seen.lock().unwrap();
+        assert_eq!(
+            s.engine.len(),
+            1,
+            "{tag}: the unflagged turn did not run: {sse}"
+        );
+        assert_no_brain(&format!("{tag}: no localEngine flag"), &s.engine[0]);
+    }
+
+    if providers {
+        // A cloud route (routeCloud true) on an external row: nothing of the notes goes out (it may also be refused).
+        let (_status, _sse) = turn(
+            &seen,
+            &f,
+            &body,
+            with_route_cloud(frame_for(
+                &prepared,
+                &provider_url,
+                Some("qa-external"),
+                true,
+            )),
+        )
+        .await;
+        let s = seen.lock().unwrap();
+        for sent in s.engine.iter().chain(s.provider.iter()) {
+            assert_no_brain(&format!("{tag}: routeCloud"), sent);
+        }
+    } else {
+        // Providers off and a non-default provider id: setup falls back to the plain path, which is still not local.
+        let (_status, _sse) = turn(
+            &seen,
+            &f,
+            &body,
+            frame_for(&prepared, &provider_url, Some("qa-cloud"), false),
+        )
+        .await;
+        let s = seen.lock().unwrap();
+        for sent in s.engine.iter().chain(s.provider.iter()) {
+            assert_no_brain(&format!("{tag}: providers off, provider id"), sent);
+        }
     }
 }
 
@@ -669,6 +764,8 @@ async fn the_brain_never_goes_into_a_cloud_or_egress_turn_with_or_without_memory
     engine_admission::authority::global()
         .node_session("qa-brain-fence-boot", 1)
         .unwrap();
-    run(false).await;
-    run(true).await;
+    for providers in [true, false] {
+        run(false, providers).await;
+        run(true, providers).await;
+    }
 }

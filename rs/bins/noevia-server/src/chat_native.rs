@@ -604,12 +604,6 @@ fn turn_egress(facts: bool, gated: bool) -> bool {
     facts || gated
 }
 
-/// Whether a turn runs on the front's own engine, the only place Brain text may go: no provider row and no egress
-/// (facts or gate). Anything else leaves the box.
-fn brain_local(no_provider: bool, egress: bool) -> bool {
-    no_provider && !egress
-}
-
 /// noevia-rs#957: the tool answer for an egress turn's call that has no turn fence: not run, nothing sent to core.
 fn unfenced(name: &str) -> Ran {
     Ran::Done {
@@ -944,7 +938,11 @@ async fn drive_prepared(
                 p.diary_journal.is_some(),
                 !p.record,
                 // A provider row's turn leaves the box, and so does an egress turn; only the front's own engine is local.
-                brain_local(provider.is_none(), egress),
+                chat_graph::turn_may_read_brain(
+                    provider.is_none(),
+                    egress,
+                    p.provider.local_engine,
+                ),
             );
             (
                 chat_graph::permit(&user, &caller, chat_graph::Action::Read, mem),
@@ -4240,33 +4238,27 @@ mod tests {
         }
     }
 
-    /// noevia-rs#957 (rs#956 review finding 2): the egress decision `drive_prepared` gives the front host.
+    /// The one decision `drive_prepared` and the startup self-check share: only a plain turn on the front's own
+    /// engine (no provider row, no egress, frame `localEngine` true) may read the Brain; a missing flag is not local.
     #[test]
     fn brain_context_goes_only_to_a_turn_that_stays_on_the_box() {
-        // (provider row, egress) -> local?  Positive control: the plain local turn still gets context.
-        assert!(brain_local(true, false), "plain local turn");
-        assert!(!brain_local(true, true), "egress on the default row");
-        assert!(!brain_local(false, false), "provider row");
-        assert!(!brain_local(false, true), "provider row with egress");
         for v2 in [false, true] {
             let mem = chat_graph::Memory { v2 };
-            for (no_provider, egress) in
-                [(true, false), (true, true), (false, false), (false, true)]
-            {
-                let caller = chat_graph::caller_of(
-                    "c",
-                    None,
-                    None,
-                    false,
-                    false,
-                    brain_local(no_provider, egress),
-                );
-                let read = chat_graph::permit("u", &caller, chat_graph::Action::Read, mem);
-                assert_eq!(
-                    read,
-                    no_provider && !egress,
-                    "v2={v2} provider_none={no_provider} egress={egress}"
-                );
+            for no_provider in [false, true] {
+                for egress in [false, true] {
+                    for local_engine in [false, true] {
+                        let want = no_provider && !egress && local_engine;
+                        let may =
+                            chat_graph::turn_may_read_brain(no_provider, egress, local_engine);
+                        let caller = chat_graph::caller_of("c", None, None, false, false, may);
+                        assert_eq!(may, want);
+                        assert_eq!(
+                            chat_graph::permit("u", &caller, chat_graph::Action::Read, mem),
+                            want,
+                            "v2={v2} provider_none={no_provider} egress={egress} local_engine={local_engine}"
+                        );
+                    }
+                }
             }
         }
     }
