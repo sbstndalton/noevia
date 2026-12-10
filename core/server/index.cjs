@@ -1372,7 +1372,11 @@ async function handleRequestScoped(req, res) {
     if (await deviceRoutes.open(req, res, { path: p })) return;
     if (await readyRoutes(req, res, { path: p })) return;
 
-    const authn = p.startsWith('/api/') ? requestAuth.authenticate(req) : null;
+    // A relayed service-token turn ('nvs_') has no credential Node can re-check: it keeps the identity the front's
+    // marked relay was given above (never admin), for a turn the front deferred (no message, a pinned skill, ...).
+    const authn = p.startsWith('/api/')
+      ? (requestAuth.authenticate(req) || require('./rust-chat-turn.cjs').relayedServiceAuthn(req, requestScope.getStore()?.authn))
+      : null;
     if (p.startsWith('/api/') && !publicAuthRoutes.has(p) && !authn) return unauthorized(res);
     if (authn && !['GET', 'HEAD', 'OPTIONS'].includes(req.method || 'GET') && (!authService.originValid(req) || !requestAuth.csrfValid(req, authn))) {
       return json(res, 403, { error: 'invalid CSRF token' });

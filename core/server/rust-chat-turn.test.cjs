@@ -108,7 +108,9 @@ test('index.cjs: the relay is accepted before the gate, refused direct turns tak
   const inner = source.slice(source.indexOf('async function handleRequestInner(req, res) {'), source.indexOf('async function handleRequestScoped('));
   assert.match(inner, /if \(require\('\.\/rust-chat-turn\.cjs'\)\.refuseOwned\(req, res, \{ parseRequestUrl, json \}\)\) return;/);
   assert.ok(inner.indexOf("rust-chat-turn.cjs').refuseOwned") < inner.indexOf('requestAuth.authenticate(req)'));
-  assert.match(inner, /const preAuth = requestAuth\.authenticate\(req\);\n.*\n  const relayUser = require\('\.\/rust-chat-turn\.cjs'\)\.relayedUser\(req\);\n  if \(relayUser && \(!preAuth \|\| preAuth\.user\.id !== relayUser\)\) return unauthorized\(res\);/);
+  const needs = ["const relayUser = chatTurn.relayedUser(req);", "const preAuth = requestAuth.authenticate(req) || (relayUser && chatTurn.relayedService(req) ? requestAuth.serviceIdentity(relayUser) : null);", "if (relayUser && (!preAuth || preAuth.user.id !== relayUser)) return unauthorized(res);"];
+  let from = 0;
+  for (const line of needs) { const at = inner.indexOf(line, from); assert.ok(at >= 0, line); from = at; }
   assert.match(source, /const chatTurnBridge = require\('\.\/rust-chat-turn\.cjs'\)\.createTurnBridge\(\{\n  secret: FRONT_SECRET, json,\n\}\);/);
 });
 
