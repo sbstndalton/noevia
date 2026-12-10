@@ -856,7 +856,12 @@ impl Config {
             .map_err(|e| format!("{AI_SLOTS}: {e}"))?
             .unwrap_or(false);
         let gateway = crate::gateway::parse_switch(get(crate::gateway::SWITCH).as_deref())?;
-        let gateway_rpm = crate::gateway::parse_rpm(get(crate::gateway::RPM).as_deref())?;
+        // The rate is read only when the gateway is on: a bad value must not stop a front that does not use it.
+        let gateway_rpm = if gateway {
+            crate::gateway::parse_rpm(get(crate::gateway::RPM).as_deref())?
+        } else {
+            crate::gateway::DEFAULT_RPM
+        };
         let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
             .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
             .unwrap_or(false);

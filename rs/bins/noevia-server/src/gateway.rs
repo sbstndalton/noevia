@@ -8,6 +8,11 @@
 //! completions and embeddings answer 501 until their steps land.
 //!
 //! The token's account is the account whose roles are listed. No request body is read or logged here.
+//!
+//! Key rules (verify_service_bearer): the header may carry the token with or without the `Bearer ` prefix
+//! (a bare `Authorization: nvs_...` works); a token whose grant was revoked is deleted, so it is the same 401
+//! as an unknown one (403 is for a good token that lacks the scope, or whose account is disabled or expired).
+//! `/v1/models` has no `auto` entry when the account has no role configured (an empty list).
 
 use crate::{identity, reply, App};
 use axum::body::Body;
@@ -95,23 +100,39 @@ fn unavailable() -> Response<Body> {
     )
 }
 
-/// One window of the per-token request count.
-type Windows = HashMap<String, (i64, u32)>;
+/// The most tokens whose windows are kept at once. A token seen when the table is full and nothing has
+/// expired is refused (429) until a window ends: the table never grows past this, and a lookup is one hash.
+const MAX_TOKENS: usize = 4096;
+const WINDOW_MS: i64 = 60_000;
+/// Expired windows are swept at most this often, only when the table is full.
+const SWEEP_MS: i64 = 1_000;
+
+/// The per-token request counts: fixed one-minute windows.
+#[derive(Default)]
+struct Windows {
+    map: HashMap<String, (i64, u32)>,
+    last_sweep: i64,
+}
 
 fn limiter() -> &'static Mutex<Windows> {
     static LIMITER: OnceLock<Mutex<Windows>> = OnceLock::new();
     LIMITER.get_or_init(Mutex::default)
 }
 
-const WINDOW_MS: i64 = 60_000;
-
-/// `Ok` when `token` may make a request at `now_ms`; `Err(seconds)` to wait otherwise. Fixed one-minute windows
-/// per token; windows of tokens that stopped calling are dropped.
-fn take(windows: &mut Windows, token: &str, rpm: u32, now_ms: i64) -> Result<(), u64> {
-    if windows.len() > 1024 {
-        windows.retain(|_, (start, _)| now_ms.saturating_sub(*start) < WINDOW_MS);
+/// `Ok` when `token` may make a request at `now_ms`; `Err(seconds)` to wait otherwise (its rate is spent, or the
+/// table is full of live windows and this token has none yet).
+fn take(w: &mut Windows, token: &str, rpm: u32, now_ms: i64) -> Result<(), u64> {
+    if !w.map.contains_key(token) && w.map.len() >= MAX_TOKENS {
+        if now_ms.saturating_sub(w.last_sweep) >= SWEEP_MS || now_ms < w.last_sweep {
+            w.last_sweep = now_ms;
+            w.map
+                .retain(|_, (start, _)| now_ms.saturating_sub(*start) < WINDOW_MS);
+        }
+        if w.map.len() >= MAX_TOKENS {
+            return Err(60);
+        }
     }
-    let entry = windows.entry(token.to_owned()).or_insert((now_ms, 0));
+    let entry = w.map.entry(token.to_owned()).or_insert((now_ms, 0));
     if now_ms.saturating_sub(entry.0) >= WINDOW_MS || now_ms < entry.0 {
         *entry = (now_ms, 0);
     }
@@ -244,14 +265,16 @@ pub async fn serve(app: &Arc<App>, method: Method, path: String, bearer: String)
         Ok(info) => info,
         Err(why) => return denied(why),
     };
-    let verdict = limiter().lock().map_or(Ok(()), |mut w| {
-        take(
+    // A poisoned limiter fails closed: no request is let through without being counted.
+    let verdict = match limiter().lock() {
+        Ok(mut w) => take(
             &mut w,
             &info.token_id,
             app.config.gateway_rpm,
             identity::now_ms(),
-        )
-    });
+        ),
+        Err(_) => return unavailable(),
+    };
     if let Err(wait) = verdict {
         return too_many(wait);
     }
@@ -324,7 +347,7 @@ mod tests {
 
     #[test]
     fn a_token_gets_its_rate_a_minute_and_a_new_window_after() {
-        let mut w = Windows::new();
+        let mut w = Windows::default();
         for _ in 0..3 {
             assert!(take(&mut w, "a", 3, 1_000).is_ok());
         }
@@ -336,13 +359,20 @@ mod tests {
     }
 
     #[test]
-    fn old_windows_are_dropped_when_many_tokens_were_seen() {
-        let mut w = Windows::new();
-        for i in 0..1100 {
-            let _ = take(&mut w, &format!("t{i}"), 5, 0);
+    fn the_table_never_grows_past_its_cap_and_new_tokens_wait_when_it_is_full_of_live_windows() {
+        let mut w = Windows::default();
+        for i in 0..MAX_TOKENS {
+            assert!(take(&mut w, &format!("t{i}"), 5, 1_000).is_ok());
         }
-        let _ = take(&mut w, "late", 5, 120_000);
-        assert!(w.len() < 10, "{}", w.len());
+        // Full of live windows: a new token waits, a known one still counts.
+        assert_eq!(take(&mut w, "new", 5, 2_000), Err(60));
+        assert!(take(&mut w, "t0", 5, 2_000).is_ok());
+        assert_eq!(w.map.len(), MAX_TOKENS);
+        // Once the windows have ended, the table is swept and the new token is let in.
+        assert!(take(&mut w, "new", 5, 61_001).is_ok());
+        assert!(w.map.len() <= MAX_TOKENS);
+        // Sweeps are at most once a second: a new token right after finds the room the sweep made.
+        assert!(take(&mut w, "another", 5, 61_002).is_ok());
     }
 
     fn roles(pairs: &[(&str, &str)]) -> JValue {

@@ -1131,23 +1131,18 @@ async fn handle(
     // A service token (the n8n node's) reaches only its three operations; first of all, so that HEAD
     // below is still HEAD here, and so no route (the front's, Node's, a workspace) is ever reached.
     // (The request's body is not `Sync`: only owned parts of it cross the await.)
-    // The inbound OpenAI-compatible gateway (`NOEVIA_GATEWAY=1`) does its own bearer check, ahead of the
-    // service-scope gate, which would 403 a token outside its three operations.
-    if gateway::owns(&app, req.uri().path()) {
-        let (method, path, bearer) = (
-            req.method().clone(),
-            req.uri().path().to_owned(),
-            gateway::bearer_of(&req),
-        );
-        drop(req);
-        return gateway::serve(&app, method, path, bearer).await;
-    }
-    match identity::service_scope_pre(&req) {
-        identity::Pre::Pass => {}
-        identity::Pre::Deny => return identity::forbidden(),
-        identity::Pre::Check(creds, path, method) => {
-            if let Some(refused) = identity::service_scope_check(&app, creds, path, method).await {
-                return refused;
+    // The inbound gateway (`NOEVIA_GATEWAY=1`) does its own bearer check, in `answer` after the code-network
+    // guard, so the service-scope gate (which would 403 a token outside its three operations) skips it.
+    if !gateway::owns(&app, req.uri().path()) {
+        match identity::service_scope_pre(&req) {
+            identity::Pre::Pass => {}
+            identity::Pre::Deny => return identity::forbidden(),
+            identity::Pre::Check(creds, path, method) => {
+                if let Some(refused) =
+                    identity::service_scope_check(&app, creds, path, method).await
+                {
+                    return refused;
+                }
             }
         }
     }
@@ -1173,6 +1168,17 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
         if refused {
             return app.code_net.deny();
         }
+    }
+    // The inbound OpenAI-compatible gateway, after the code-network guard above. It takes the request's
+    // owned parts only: the body is not `Sync` and must not cross an await.
+    if gateway::owns(&app, req.uri().path()) {
+        let (method, path, bearer) = (
+            req.method().clone(),
+            req.uri().path().to_owned(),
+            gateway::bearer_of(&req),
+        );
+        drop(req);
+        return gateway::serve(&app, method, path, bearer).await;
     }
     // Embedded workspaces (`/app/n8n/`, owner only): answered whole by workspace_proxy.rs when the
     // operator set `NOEVIA_WORKSPACE_N8N_UPSTREAM`; unset, the subpath is an ordinary path.

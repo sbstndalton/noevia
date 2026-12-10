@@ -44,9 +44,20 @@ fn now() -> i64 {
 struct Reply {
     status: u16,
     body: String,
+    head: String,
 }
 
 impl Reply {
+    /// A response header's value (name compared without case).
+    fn header(&self, name: &str) -> Option<String> {
+        self.head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| v.trim().to_owned())
+        })
+    }
+
     fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or(Value::Null)
     }
@@ -78,6 +89,7 @@ async fn send(
     Reply {
         status: h.split_whitespace().nth(1).unwrap().parse().unwrap(),
         body: b.to_string(),
+        head: h.to_string(),
     }
 }
 
@@ -342,4 +354,63 @@ async fn a_bad_switch_value_refuses_startup() {
         ("NOEVIA_GATEWAY", "true".into()),
     ]);
     assert!(Config::from_lookup(|k| env.get(k).cloned()).is_err());
+}
+
+#[tokio::test]
+async fn the_code_network_guard_comes_before_the_gateway() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // A front that is not guarded issues the token; a second one on the same data, whose own address is the
+    // guarded one, must refuse even a good key.
+    let (open, _s1) = start_with(dir.path(), true, &[("NOEVIA_GATEWAY", "1")]).await;
+    let token = token_of(&issue(open, "gw", &["inference"]).await);
+    assert_eq!(
+        status(open, "GET", "/v1/models", &token, "").await.status,
+        200
+    );
+    let (guarded, _s2) = start_with(
+        dir.path(),
+        true,
+        &[
+            ("NOEVIA_GATEWAY", "1"),
+            ("COWORK_CODE_NET_ADDR", "127.0.0.1"),
+        ],
+    )
+    .await;
+    for path in ["/v1/models", "/v1/chat/completions", "/v1/nothing"] {
+        let r = status(guarded, "GET", path, &token, "").await;
+        assert_eq!(r.status, 403, "{path}: {}", r.body);
+        assert!(!r.body.contains("\"object\""), "{}", r.body);
+    }
+}
+
+#[test]
+fn the_rate_is_read_only_when_the_gateway_is_on() {
+    let env = |gateway: &str, rpm: &str| -> HashMap<&'static str, String> {
+        HashMap::from([
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+            ("UI_DATA_DIR", "/data".to_string()),
+            ("NOEVIA_GATEWAY", gateway.to_string()),
+            ("NOEVIA_GATEWAY_RPM", rpm.to_string()),
+        ])
+    };
+    // Off: a bad rate does not stop the front.
+    for rpm in ["0", "abc", "-5"] {
+        let e = env("0", rpm);
+        let c = Config::from_lookup(|k| e.get(k).cloned()).unwrap();
+        assert!(!c.gateway);
+    }
+    // On: it does.
+    for rpm in ["0", "abc", "100001"] {
+        let e = env("1", rpm);
+        let err = Config::from_lookup(|k| e.get(k).cloned()).unwrap_err();
+        assert!(err.contains("NOEVIA_GATEWAY_RPM"), "{err}");
+    }
+    let e = env("1", "30");
+    assert_eq!(
+        Config::from_lookup(|k| e.get(k).cloned())
+            .unwrap()
+            .gateway_rpm,
+        30
+    );
 }
