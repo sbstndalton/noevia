@@ -43,23 +43,29 @@ def call(messages):
     body = json.dumps({"model": a.model, "messages": messages, "stream": True, "max_tokens": 24,
                        "temperature": 0, "stream_options": {"include_usage": True}}).encode()
     req = urllib.request.Request(a.base.rstrip("/") + "/v1/chat/completions", body, {"content-type": "application/json"})
-    t0 = time.time(); ttft = None; cached = None; prompt = None; out = ""
+    t0 = time.time(); ttft = None; cached = None; prompt = None; prompt_ms = None; prompt_n = None
     with urllib.request.urlopen(req, timeout=600) as r:
         for raw in r:
             line = raw.decode().strip()
             if not line.startswith("data:") or line.endswith("[DONE]"):
                 continue
             j = json.loads(line[5:])
-            if j.get("choices") and j["choices"][0].get("delta", {}).get("content") and ttft is None:
-                ttft = time.time() - t0
+            # The first token is the first non-empty delta of any kind: with thinking on, the model streams
+            # reasoning_content (or reasoning) before any content.
+            if ttft is None and j.get("choices"):
+                d = j["choices"][0].get("delta") or {}
+                if d.get("content") or d.get("reasoning_content") or d.get("reasoning"):
+                    ttft = time.time() - t0
             t = j.get("timings") or {}
-            if "cache_n" in t: cached = t["cache_n"]; prompt = t.get("prompt_n", 0) + t["cache_n"]
+            if "cache_n" in t:
+                cached = t["cache_n"]; prompt_n = t.get("prompt_n"); prompt_ms = t.get("prompt_ms")
+                prompt = (prompt_n or 0) + cached
             u = j.get("usage") or {}
             if u:
                 prompt = prompt or u.get("prompt_tokens")
                 d = u.get("prompt_tokens_details") or {}
                 if cached is None and "cached_tokens" in d: cached = d["cached_tokens"]
-    return cached, prompt, ttft
+    return cached, prompt, ttft, prompt_n, prompt_ms
 
 rows = []
 for turn in range(1, a.turns + 1):
@@ -69,10 +75,11 @@ for turn in range(1, a.turns + 1):
         msgs[-1]["content"] = block() + "\n\n" + msgs[-1]["content"]
     elif a.place == "system":
         msgs[0]["content"] += "\n\n" + block()
-    cached, prompt, ttft = call(msgs)
+    cached, prompt, ttft, prompt_n, prompt_ms = call(msgs)
     pct = (100.0 * cached / prompt) if cached is not None and prompt else float("nan")
     rows.append((turn, cached, prompt, pct, ttft))
-    print(f"turn {turn:2d}  cached {cached}  prompt {prompt}  {pct:5.1f}%  ttft {ttft:.2f}s" if ttft else f"turn {turn:2d}  cached {cached} prompt {prompt}")
+    ev = f"  prompt_n {prompt_n} prompt_ms {prompt_ms:.0f}" if prompt_n is not None and prompt_ms is not None else ""
+    print((f"turn {turn:2d}  cached {cached}  prompt {prompt}  {pct:5.1f}%  ttft {ttft:.2f}s" if ttft else f"turn {turn:2d}  cached {cached} prompt {prompt}  (no token seen)") + ev)
     history += [user, {"role": "assistant", "content": "Noted."}]
 
 warm = [r for r in rows if r[0] >= 2 and r[3] == r[3]]
