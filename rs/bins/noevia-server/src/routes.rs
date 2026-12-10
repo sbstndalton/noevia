@@ -631,6 +631,7 @@ const ACCOUNT_PREFIXES: &[&str] = &[
 
 fn is_account_path(path: &str) -> bool {
     path == "/api/chat-framing/preferences"
+        || path == server_account::memory_settings::PATH
         || path == server_account::vault_mirror::PATH
         || server_account::features::owns(path)
         || ACCOUNT_PREFIXES.iter().any(|p| {
@@ -739,6 +740,7 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
     let route = route_for(path)?;
     // This owner is exact-path only; the shared matcher tolerates trailing slashes.
     if (route.path == "/api/chat-framing/preferences"
+        || route.path == server_account::memory_settings::PATH
         || route.path == crate::chat_framing_suggest::PATH
         || route.path == crate::chat_turn::PATH
         || route.path == server_account::vault_mirror::PATH
@@ -1183,6 +1185,8 @@ mod tests {
             ("GET", "/api/profile/sharing"),
             ("PUT", "/api/profile/sharing"),
             ("GET", "/api/account/memory"),
+            ("GET", "/api/memory/settings"),
+            ("PUT", "/api/memory/settings"),
             ("PUT", "/api/account/preferences"),
             ("GET", "/api/admin/users"),
             ("POST", "/api/admin/invitations"),

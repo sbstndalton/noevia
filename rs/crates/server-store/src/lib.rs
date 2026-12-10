@@ -140,6 +140,8 @@ pub const OWNED_JSON_FILES: &[&str] = &[
     "account-memory.json",
     "account-preferences.json",
     "chat-framing.json",
+    // Brain v2 PR 4: the account's Brain memory switches (server-account memory_settings.rs).
+    "memory-settings.json",
     // core chat-vault-mirror.cjs `writePreferences` (sbstndalton/noevia#2190 round 3).
     "chat-vault-mirror.json",
     // sbstndalton/noevia#2446 (Coworkers and Spaces): the account's specialists and Spaces lists, and
