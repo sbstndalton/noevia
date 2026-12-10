@@ -68,6 +68,8 @@ pub struct Request {
     pub nextcloud: Option<Vec<(String, Zeroizing<String>)>>,
     /// noevia-rs#566: core's lease for the call's write fence (write_fence.rs), asked before each `tools/call`.
     pub write_fence: Option<String>,
+    /// Whether the turn is provably local ([`chat_graph::turn_may_read_brain`]); `None`: not known, so not local.
+    pub local_turn: Option<bool>,
 }
 
 impl fmt::Debug for Request {
@@ -88,6 +90,7 @@ impl fmt::Debug for Request {
             .field("write", &self.write)
             .field("nextcloud", &nextcloud_redacted)
             .field("write_fence", &fence_redacted)
+            .field("local_turn", &self.local_turn)
             .finish()
     }
 }
@@ -156,6 +159,10 @@ impl Request {
             write: body.get("write").as_bool() == Some(true),
             nextcloud,
             write_fence: crate::write_fence::WriteFence::lease(body)?,
+            // Read only here, on the body of `POST /v1/mcp/call`, which `op` serves after the store secret was
+            // checked (mcp_routes.rs): the front's own caller. Anything but a boolean is "not known". Core's relay
+            // does not send `localTurn` today, so a relayed call counts as not local: the safe direction.
+            local_turn: body.get("localTurn").as_bool(),
         })
     }
 }
@@ -255,6 +262,10 @@ pub struct Failed {
 /// What a call needs from the process it runs in.
 pub trait Backend: Send + Sync {
     fn now_ms(&self) -> f64;
+    /// The front's data directory, when it has one (the Brain path check resolves the account's folder from it).
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// The configured servers: the operator's, then the directory's.
     fn servers(&self) -> impl Future<Output = Vec<ServerSpec>> + Send;
     fn key_headers(
@@ -425,6 +436,26 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
     if let Some(text) = crate::web_chip_turns::refused(&req.user, name) {
         eprintln!("[tools] {name} not run: the Web chip is off for this turn");
         return Answer::plain(text);
+    }
+    // Default-deny for a turn that is not provably local: no tool argument may name the account's Brain or
+    // Diary folders (brain_path_deny.rs). Nothing about the path is logged.
+    {
+        let user_dir = b.data_dir().and_then(|d| {
+            let id = req
+                .workspace_user
+                .as_deref()
+                .filter(|u| !u.is_empty())
+                .unwrap_or(&req.user);
+            server_projects::store::user_dir(&d, id).ok()
+        });
+        if let Some(text) = crate::brain_path_deny::brain_path_refusal(
+            req.local_turn,
+            user_dir.as_deref(),
+            &req.arguments,
+        ) {
+            eprintln!("[tools] {name} not run: it names a private folder");
+            return Answer::plain(text.to_owned());
+        }
     }
     // core `new Map(MCP_SERVERS.map(...))`: of two servers with one id, the later wins. The live list never
     // holds two (a directory server cannot take an operator server's id, #2535: `with_directory`).
@@ -769,6 +800,10 @@ struct AppBackend {
 impl Backend for AppBackend {
     fn now_ms(&self) -> f64 {
         crate::identity::now_ms() as f64
+    }
+
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        self.app.config.data_dir.clone()
     }
 
     fn storage_tools_enabled(&self) -> bool {
@@ -1358,6 +1393,24 @@ mod tests {
     }
 
     #[test]
+    fn local_turn_is_a_boolean_or_not_known() {
+        let body = |extra: &str| {
+            js_json::parse(&format!(r#"{{"server":"s","name":"n"{extra}}}"#)).unwrap()
+        };
+        let read = |extra: &str| Request::from_json(&body(extra)).unwrap().local_turn;
+        assert_eq!(read(r#","localTurn":true"#), Some(true));
+        assert_eq!(read(r#","localTurn":false"#), Some(false));
+        assert_eq!(read(""), None);
+        for garbage in [r#""true""#, "1", "null", "[]", r#"{"a":1}"#, r#""yes""#] {
+            assert_eq!(
+                read(&format!(r#","localTurn":{garbage}"#)),
+                None,
+                "{garbage}"
+            );
+        }
+    }
+
+    #[test]
     fn request_debug_redacts_nextcloud_headers_and_write_fence() {
         let req = Request {
             user: "u1".into(),
@@ -1379,6 +1432,7 @@ mod tests {
                 ),
             ]),
             write_fence: Some("lease-secret-token-999".into()),
+            local_turn: None,
         };
         let compact = format!("{req:?}");
         let pretty = format!("{req:#?}");
@@ -1435,6 +1489,7 @@ mod tests {
             write: false,
             nextcloud: None,
             write_fence: None,
+            local_turn: None,
         };
         let shown = format!("{none_req:?}");
         assert!(shown.contains("nextcloud: None"), "{shown}");

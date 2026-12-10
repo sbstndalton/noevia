@@ -150,6 +150,7 @@ impl World {
             user_dir: server_projects::store::user_dir(&self.data, A).unwrap(),
             run,
             held: false,
+            local_turn: None,
             fence,
             stopped: Arc::new(|| false),
         }

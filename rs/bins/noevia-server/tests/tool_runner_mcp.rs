@@ -408,6 +408,7 @@ impl McpWorld {
             run,
             fence,
             held,
+            local_turn: None,
             stopped,
         }
     }
@@ -1373,6 +1374,7 @@ async fn rs425_inprocess_fence_child() {
             approved_at: None,
         }),
         held: false,
+        local_turn: None,
         stopped: Arc::new(|| false),
     })
     .await
@@ -1421,6 +1423,7 @@ async fn rs425_inprocess_fence_child() {
             approved_at: None,
         }),
         held: false,
+        local_turn: None,
         stopped: close_on_second_check(),
     })
     .await
@@ -1474,6 +1477,7 @@ async fn rs425_inprocess_fence_child() {
             approved_at: None,
         }),
         held: false,
+        local_turn: None,
         stopped: Arc::new(|| false),
     })
     .await
@@ -1521,6 +1525,7 @@ async fn rs425_inprocess_fence_child() {
             approved_at: None,
         }),
         held: false,
+        local_turn: None,
         stopped: close_on_second_check(),
     })
     .await
@@ -1910,6 +1915,7 @@ async fn mcp_secrets_stderr_probe_child() {
             zeroize::Zeroizing::new("Basic qa-debug-header-secret-888".into()),
         )]),
         write_fence: Some("lease-debug-999".into()),
+        local_turn: None,
     };
     eprintln!("debug-check: {req:?}");
     println!("{CHILD_OK_MARKER}:mcp_secrets_stderr_probe_child");
