@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Synthetic 10-turn chat that measures the engine's prompt-cache hit rate.
 
-Usage: cache-hit-bench.py BASE_URL MODEL [--turns 10] [--history-tokens 8000] [--brain-block]
+Usage: cache-hit-bench.py BASE_URL MODEL [--turns 10] [--history-tokens 8000] [--place front|system|none]
   BASE_URL  an OpenAI-compatible server, e.g. http://127.0.0.1:8080 (llama-server) -- engine only, no real data.
-  --brain-block  simulate the per-turn fenced block with a fresh nonce each turn, in the place the
-                 server puts it: "front" (latest user message, the fixed behaviour) or "system" (first
-                 system message, the old behaviour). Default: front.
+  --place   where the simulated per-turn fenced block (fresh nonce each turn) goes:
+            front  = in front of the latest user message (the fixed behaviour, default),
+            system = appended to the first system message (the old behaviour),
+            none   = no block at all (the best case).
+            Earlier user messages are replayed without the block, as the server does.
 
 Per turn it prints cached prompt tokens, total prompt tokens, % cached and time to first token. It reads the
 cached count from llama-server's `timings.cache_n` (or usage.prompt_tokens_details.cached_tokens).

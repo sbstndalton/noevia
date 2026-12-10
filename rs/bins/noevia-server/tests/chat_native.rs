@@ -3965,7 +3965,10 @@ async fn chat_graph_whole_turn_inner() {
         graph_turn(&script, &base, &engine_url, &f, "qa-g-m1", &first).await;
     assert_eq!((status, done), (200, true), "turn 1");
     assert!(
-        !sent.iter().any(|(_, c)| c.contains("NOTES")),
+        !sent
+            .iter()
+            .filter(|(r, _)| r != "system")
+            .any(|(_, c)| c.contains("NOTES")),
         "no notes yet: {sent:?}"
     );
     if !on {
@@ -4009,7 +4012,7 @@ async fn chat_graph_whole_turn_inner() {
     assert!(
         sent.iter()
             .filter(|(r, _)| r == "system")
-            .all(|(_, c)| !c.contains("untrusted data")),
+            .all(|(_, c)| !c.contains("BEGIN (untrusted data) =====\n")),
         "the system message carries no block: {sent:?}"
     );
     let system = sent
