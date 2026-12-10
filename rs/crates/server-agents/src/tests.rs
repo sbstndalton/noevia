@@ -280,3 +280,70 @@ fn ids_are_32_hex() {
     assert!(!id_shaped("../etc"));
     assert_ne!(new_id(), id);
 }
+
+#[test]
+fn finish_with_feed_posts_only_while_the_run_is_active() {
+    let (_d, s) = store();
+    let id = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    let body = serde_json::json!({"body": "x"});
+    let item = || NewFeed {
+        run_id: Some(&id),
+        kind: "briefing",
+        channel: "brief",
+        title: "t",
+        body: &body,
+    };
+    assert!(s.finish_with_feed("a", &id, item(), 2_000).unwrap());
+    assert_eq!(s.run("a", &id).unwrap().unwrap().state, "done");
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+    // Ended already: nothing more is posted.
+    assert!(!s.finish_with_feed("a", &id, item(), 3_000).unwrap());
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+    // An interrupted run posts nothing.
+    let other = s
+        .create_run("a", "brief", "manual", "brief", "t", 4_000)
+        .unwrap()
+        .unwrap();
+    s.recover(5_000).unwrap();
+    let item2 = NewFeed {
+        run_id: Some(&other),
+        kind: "briefing",
+        channel: "brief",
+        title: "t",
+        body: &body,
+    };
+    assert!(!s.finish_with_feed("a", &other, item2, 6_000).unwrap());
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn supersede_ends_only_runs_waiting_for_a_model() {
+    let (_d, s) = store();
+    let waiting = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("a", &waiting, "queued", Some("no-model"), 1_100)
+        .unwrap());
+    let ended = s.supersede_waiting(2_000).unwrap();
+    assert_eq!(ended, vec![("a".to_owned(), waiting.clone())]);
+    let run = s.run("a", &waiting).unwrap().unwrap();
+    assert_eq!(
+        (run.state.as_str(), run.error_code.as_deref()),
+        ("cancelled", Some("superseded"))
+    );
+    // Busy or running runs are not touched.
+    let busy = s
+        .create_run("b", "brief", "manual", "brief", "t", 3_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("b", &busy, "queued", Some("busy"), 3_100)
+        .unwrap());
+    assert!(s.supersede_waiting(4_000).unwrap().is_empty());
+    assert_eq!(s.run("b", &busy).unwrap().unwrap().state, "queued");
+}

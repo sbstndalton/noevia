@@ -18,7 +18,7 @@
 //! `POST /api/agents/runs/{id}/cancel|archive`, `GET|PUT /api/agents/settings`,
 //! `POST /api/agents/stop`, `GET /api/agents/audit?before=&limit=`,
 //! `GET|PUT /api/admin/agents`, `POST /api/admin/agents/stop`.
-use crate::agents_runner::{Service, BRIEF_CHANNEL, BRIEF_STEPS};
+use crate::agents_runner::{Service, BRIEF_STEPS};
 use crate::{identity, reply, App};
 use axum::{
     body::Body,
@@ -440,23 +440,15 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             "bad_kind",
         )));
     }
-    let now = identity::now_ms();
     let s = Arc::clone(&svc);
     let u = user.clone();
-    let made = blocking(move || {
-        s.store
-            .create_run(&u, "brief", "manual", BRIEF_CHANNEL, "Daily brief", now)
-    })
-    .await?;
+    let made = blocking(move || s.create(&u, "Daily brief")).await?;
     match made {
-        Ok(id) => {
-            svc.spawn(user, id.clone());
-            Ok(reply::json(
-                StatusCode::ACCEPTED,
-                &json!({"runId": id}),
-                true,
-            ))
-        }
+        Ok(id) => Ok(reply::json(
+            StatusCode::ACCEPTED,
+            &json!({"runId": id}),
+            true,
+        )),
         Err(r) => Ok(reply::json(
             StatusCode::CONFLICT,
             &json!({"error": refusal_text(r), "code": r.code()}),

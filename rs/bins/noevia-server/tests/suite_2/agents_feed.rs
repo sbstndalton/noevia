@@ -49,6 +49,19 @@ async fn send(
     body: &str,
     csrf: bool,
 ) -> (u16, String) {
+    let (status, _headers, body) = send_full(addr, method, target, cookie, body, csrf).await;
+    (status, body)
+}
+
+/// `send`, with the response's headers too (lower-cased names, sorted, without the volatile `date`).
+async fn send_full(
+    addr: std::net::SocketAddr,
+    method: &str,
+    target: &str,
+    cookie: &str,
+    body: &str,
+    csrf: bool,
+) -> (u16, Vec<String>, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let token = if csrf { "X-CSRF-Token: csrf\r\n" } else { "" };
     s.write_all(
@@ -70,8 +83,16 @@ async fn send(
     .unwrap();
     let text = String::from_utf8(bytes).unwrap();
     let (h, b) = text.split_once("\r\n\r\n").unwrap();
+    let mut headers: Vec<String> = h
+        .lines()
+        .skip(1)
+        .map(str::to_lowercase)
+        .filter(|l| !l.starts_with("date:"))
+        .collect();
+    headers.sort();
     (
         h.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        headers,
         b.to_string(),
     )
 }
@@ -155,6 +176,10 @@ const PATHS: &[(&str, &str)] = &[
         "POST",
         "/api/agents/feed/0123456789abcdef0123456789abcdef/read",
     ),
+    (
+        "POST",
+        "/api/agents/feed/0123456789abcdef0123456789abcdef/dismiss",
+    ),
     ("GET", "/api/agents/settings"),
     ("PUT", "/api/agents/settings"),
     ("POST", "/api/agents/stop"),
@@ -193,7 +218,7 @@ async fn switch_off_every_agents_path_is_nodes_as_any_unlisted_one_and_nothing_i
         let (addr, stop) = start(d.path(), extra).await;
         for cookie in [COOKIE_A, COOKIE_ADMIN, ""] {
             for (method, path) in PATHS {
-                let unlisted = send(
+                let unlisted = send_full(
                     addr,
                     method,
                     "/api/qa-nobody-names-this",
@@ -202,8 +227,9 @@ async fn switch_off_every_agents_path_is_nodes_as_any_unlisted_one_and_nothing_i
                     true,
                 )
                 .await;
+                // Status, every header and the body: the same as a path nobody names.
                 assert_eq!(
-                    send(addr, method, path, cookie, "{}", true).await,
+                    send_full(addr, method, path, cookie, "{}", true).await,
                     unlisted,
                     "{method} {path}"
                 );
@@ -433,16 +459,45 @@ async fn feed_items_and_runs_are_per_user_and_others_ids_are_404() {
             .unwrap()
             .is_empty()
     );
-    // B's run ask meets the deployment's one run slot.
-    let (s, v) = call(
+    // B's run ask: A's run only waits for a model (no router here), so it does not hold the
+    // deployment's one run slot and B's run takes it; A's run ends `superseded`. (Until A's run has
+    // looked for a model it is still queued without a reason and holds the slot: ask again.)
+    let mut asked = (0, Value::Null);
+    for _ in 0..250 {
+        asked = call(
+            addr,
+            "POST",
+            "/api/agents/runs",
+            COOKIE_B,
+            r#"{"kind":"brief"}"#,
+        )
+        .await;
+        if asked.0 != 409 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked.0, 202, "{}", asked.1);
+    let b_run = asked.1["runId"].as_str().unwrap().to_owned();
+    let (_, a_after) = call(
         addr,
-        "POST",
-        "/api/agents/runs",
-        COOKIE_B,
-        r#"{"kind":"brief"}"#,
+        "GET",
+        &format!("/api/agents/runs/{run}"),
+        COOKIE_A,
+        "",
     )
     .await;
-    assert_eq!((s, v["code"].clone()), (409, json!("busy")));
+    assert_eq!(a_after["state"], "cancelled");
+    assert_eq!(a_after["errorCode"], "superseded");
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/runs/{b_run}/cancel"),
+        COOKIE_B,
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 200);
     let (s, v) = call(
         addr,
         "POST",
@@ -671,16 +726,14 @@ async fn a_restart_marks_an_unfinished_run_interrupted() {
     seed_database(d.path());
     let (addr, stop) = start(d.path(), &[ON]).await;
     allow_a(addr).await;
-    let (_, v) = call(
-        addr,
-        "POST",
-        "/api/agents/runs",
-        COOKIE_A,
-        r#"{"kind":"brief"}"#,
-    )
-    .await;
-    let run = v["runId"].as_str().unwrap().to_owned();
     let _ = stop.send(());
+    // A run the dead front left behind: queued, and nobody holds the run lock. (A run of a live front
+    // keeps the lock, and a front that starts meanwhile leaves it alone: runner tests.)
+    let run = server_agents::Store::open(d.path())
+        .unwrap()
+        .create_run(QA_A, "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
     let (addr, stop) = start(d.path(), &[ON]).await;
     let detail = call(
         addr,

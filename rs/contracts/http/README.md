@@ -523,6 +523,11 @@ removing it, and a browser keeps a permanent redirect). A file of the build stil
 `/manifest.webmanifest` are unchanged, and `/api/*`, `/dav*`, `/remote.php`, `/.well-known` and every other row are never
 redirected. A build without `ui-v2.html` behaves as with the switch off. `GET /version.json` is no-store in both states.
 
+The download's body is crates/server-export `markdown::render_as_node`: an ignored chat or message field of
+any depth does not refuse it, and `updatedAt` is `new Date(x).toISOString()` for every value Node takes
+(extended years, date-only and legacy strings; see the crate README). The workspace export keeps its own
+stricter admission.
+
 ### Agents S1 (`NOEVIA_AGENTS_FEED`, off by default and held in the release kit)
 
 `/api/agents/{feed,feed/{id}/read,feed/{id}/dismiss,summary,runs,runs/{id},runs/{id}/cancel,runs/{id}/archive,settings,stop,audit}`
@@ -533,10 +538,25 @@ off, they are proxied like any unlisted path, so routes.toml lists them as Node'
 then 404 for an account the administrator has not allowed and for another account's ids; `/api/admin/agents*` is for
 administrators only. Request and response examples: agents/gate/agents-s1/EVIDENCE.md (planning root).
 
-The download's body is crates/server-export `markdown::render_as_node`: an ignored chat or message field of
-any depth does not refuse it, and `updatedAt` is `new Date(x).toISOString()` for every value Node takes
-(extended years, date-only and legacy strings; see the crate README). The workspace export keeps its own
-stricter admission.
+How the owner turns it on (nothing else is needed, and nothing is on for anyone by default):
+
+1. Set `NOEVIA_AGENTS_FEED=1` in the front's environment and restart it (the release kit holds the switch: `switch.sh`
+   refuses it until the owner's PB step releases it). The front needs `UI_DATA_DIR` and, for the brief to write, the
+   model router (`MODEL_MANAGER_KIND=llamacpp`); without a router the run waits for a model and fails `no-model`.
+2. As an administrator, `PUT /api/admin/agents` with `{"enabled": true, "allowedUsers": ["<account id>"]}` (up to 64 ids).
+   Everyone else keeps getting 404 on every agents path. `GET /api/admin/agents` shows the state.
+3. The account then runs `POST /api/agents/runs {"kind":"brief"}` (the "Run brief now" button).
+4. Rollback: `POST /api/admin/agents/stop` (cancels every run and turns agents off, kept until an administrator sets
+   `enabled` true again), or `PUT /api/admin/agents {"enabled": false}`, or unset the switch and restart.
+
+Runner rules (agents_runner.rs): the brief uses only the chat model the engine already has loaded and never loads one; with
+none loaded it asks the router's model list with a backoff (200 ms doubling to 30 s), posts one notice after 3 minutes and
+fails `no-model` after 10 minutes, and a run that only waits for a model does not hold the one run slot (a new run ends it,
+`superseded`). It steps aside for every model use of this front: a chat turn, Diary exchange, framing suggestion or Code task
+counts as in flight until its response ends (a long stream included) and for 60 s after. Before every step the account must
+still be allowed and not paused. The runner lock (`UI_DATA_DIR/agents-runner.lock`) is taken before a run exists and held until
+it ends; a front that starts while another front's run is live does not run the restart recovery, so it never marks that run
+interrupted, and a brief is posted in the same transaction that ends the run, so an interrupted run posts none.
 
 ## M6: ChatGPT connection status (`NOEVIA_RUST_CHATGPT_STATUS`, sbstndalton/noevia#1373)
 
