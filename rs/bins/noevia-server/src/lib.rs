@@ -27,6 +27,7 @@ pub mod calibration_cancel_routes;
 pub mod calibration_routes;
 pub mod chat_activity;
 pub mod gateway;
+pub mod gateway_chat;
 // sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
 pub mod bearer;
 pub mod chat_admission;
@@ -777,6 +778,8 @@ pub struct App {
     pub approvals: Arc<approval_registry::Registry>,
     /// In-memory AG-UI specialist runs registry (single owner).
     pub specialist_runs: Arc<specialist_runs::RunRegistry>,
+    /// The inbound gateway's rate windows and running-request counts (gateway.rs).
+    pub gateway: gateway::State,
     /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
     /// (turn_fence_routes.rs; core step C calls them under the same switch).
     pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
@@ -1014,6 +1017,7 @@ impl App {
             code_relay: std::sync::OnceLock::new(),
             machines: Arc::new(machine_service::Service::default()),
             specialist_runs: Arc::new(specialist_runs::RunRegistry::new()),
+            gateway: gateway::State::default(),
             demand: Arc::new(snapshot::Demand::default()),
             retrieval_health: retrieval_health::State::default(),
             drive,
@@ -1177,8 +1181,21 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             req.uri().path().to_owned(),
             gateway::bearer_of(&req),
         );
-        drop(req);
-        return gateway::serve(&app, method, path, bearer).await;
+        // The key and the rate come first, so a body is read only for a caller let in.
+        let info = match gateway::admit(&app, bearer).await {
+            Ok(info) => info,
+            Err(res) => return *res,
+        };
+        let body = if gateway::wants_body(&method, &path) {
+            match axum::body::to_bytes(req.into_body(), gateway_chat::MAX_BODY).await {
+                Ok(b) => b,
+                Err(_) => return gateway::too_large(),
+            }
+        } else {
+            drop(req);
+            bytes::Bytes::new()
+        };
+        return gateway::serve(&app, &info, method, path, body).await;
     }
     // Embedded workspaces (`/app/n8n/`, owner only): answered whole by workspace_proxy.rs when the
     // operator set `NOEVIA_WORKSPACE_N8N_UPSTREAM`; unset, the subpath is an ordinary path.
