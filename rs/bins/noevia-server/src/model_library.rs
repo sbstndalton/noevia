@@ -20,6 +20,8 @@ pub const PATH: &str = "/api/model-library";
 
 const MAX_DEPTH: usize = 5;
 const MAX_ENTRIES: usize = 60_000;
+/// One root's scan stops here and answers what it has (`error: "partial"`), so a huge or slow tree never stalls.
+const SCAN_BUDGET: Duration = Duration::from_secs(8);
 /// A cached scan is reused this long without looking at the disk at all.
 const FRESH: Duration = Duration::from_secs(5);
 /// ...and this long when the directory signature has not changed.
@@ -43,8 +45,9 @@ const SKIP_DIRS: [&str; 6] = [
     "cache",
     "state",
 ];
-/// A directory under the archive root that wraps the type folders.
-const ARCHIVE_WRAPPER: &str = "specialists";
+/// Directories under the archive root that are storage folders, not kinds of model: `specialists` wraps the type
+/// folders, `hf-downloads` holds flat model folders (typed like a flat local root).
+const ARCHIVE_WRAPPERS: [&str; 2] = ["specialists", "hf-downloads"];
 /// The preset folder that marks a model as held back.
 const HELD_FOLDER: &str = "held-models";
 
@@ -201,6 +204,7 @@ struct Walk<'a> {
     root: &'a Path,
     location: Location,
     budget: usize,
+    deadline: Instant,
     out: Vec<Model>,
 }
 
@@ -224,7 +228,8 @@ impl Walk<'_> {
                 continue;
             };
             for e in rd.flatten() {
-                if self.budget == 0 {
+                if self.budget == 0 || Instant::now() > self.deadline {
+                    self.budget = 0;
                     return (size, files, newest, model_files);
                 }
                 self.budget -= 1;
@@ -249,7 +254,8 @@ impl Walk<'_> {
     }
 
     fn visit(&mut self, dir: &Path, depth: usize) {
-        if depth > MAX_DEPTH || self.budget == 0 {
+        if depth > MAX_DEPTH || self.budget == 0 || Instant::now() > self.deadline {
+            self.budget = 0;
             return;
         }
         let Ok(rd) = std::fs::read_dir(dir) else {
@@ -318,7 +324,7 @@ impl Walk<'_> {
             && segs.len() > 1
             && segs
                 .first()
-                .is_some_and(|s| s.eq_ignore_ascii_case(ARCHIVE_WRAPPER))
+                .is_some_and(|s| ARCHIVE_WRAPPERS.iter().any(|w| s.eq_ignore_ascii_case(w)))
         {
             segs.remove(0);
         }
@@ -352,7 +358,7 @@ impl Walk<'_> {
                         .ok()
                         .flatten()
                 });
-            kind_place(kind)
+            kind_place(kind, &name)
         } else {
             (type_name, specialty)
         };
@@ -376,8 +382,18 @@ impl Walk<'_> {
 }
 
 /// Where a flat model goes, from what its header says it is.
-fn kind_place(kind: Option<crate::model_header_kind::ModelKind>) -> (String, String) {
+/// Where a flat model goes: what its GGUF header says it is; with no readable header, the generic role words in
+/// its folder name (embed, rerank); otherwise a language model.
+fn kind_place(kind: Option<crate::model_header_kind::ModelKind>, name: &str) -> (String, String) {
     use crate::model_header_kind::ModelKind as K;
+    let lower = name.to_ascii_lowercase();
+    let kind = kind.or(if lower.contains("rerank") {
+        Some(K::Reranker)
+    } else if lower.contains("embed") {
+        Some(K::Embedding)
+    } else {
+        None
+    });
     let (t, s) = match kind {
         Some(K::Embedding) => ("Embeddings", "General"),
         Some(K::Reranker) => ("Reranking", "General"),
@@ -413,11 +429,13 @@ fn scan_root(root: &Path, location: Location) -> (Vec<Model>, SourceStatus) {
         root,
         location,
         budget: MAX_ENTRIES,
+        deadline: Instant::now() + SCAN_BUDGET,
         out: Vec::new(),
     };
     w.visit(root, 0);
     let n = w.out.len();
-    (w.out, status(true, None, n))
+    let error = (w.budget == 0).then_some("partial");
+    (w.out, status(true, error, n))
 }
 
 /// `section name → model path value` of a `models.ini`.
@@ -474,12 +492,12 @@ pub fn scan(src: &Source) -> Scan {
         sources.push(s);
     }
     // The same model on both: one row, local, flagged as also archived.
-    let archived: HashSet<(String, String, String)> = models
+    let archived: HashSet<(String, String, String, u64)> = models
         .iter()
         .filter(|m| m.location == Location::Archive)
         .map(key)
         .collect();
-    let local: HashSet<(String, String, String)> = models
+    let local: HashSet<(String, String, String, u64)> = models
         .iter()
         .filter(|m| m.location == Location::Local)
         .map(key)
@@ -509,11 +527,12 @@ pub fn scan(src: &Source) -> Scan {
     }
 }
 
-fn key(m: &Model) -> (String, String, String) {
+fn key(m: &Model) -> (String, String, String, u64) {
     (
         slug(&m.type_name),
         slug(&m.specialty),
         m.name.to_ascii_lowercase(),
+        m.size_bytes,
     )
 }
 
@@ -718,6 +737,29 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_model_without_a_readable_header_is_typed_by_role_words_in_its_name() {
+        let t = tempfile::tempdir().unwrap();
+        touch(&t.path().join("some-embed-model/w.safetensors"), 3);
+        touch(&t.path().join("x-reranker-small/w.onnx"), 3);
+        touch(&t.path().join("plain-thing/w.safetensors"), 3);
+        let s = scan(&Source {
+            local: Some(t.path().to_owned()),
+            ..Source::default()
+        });
+        let ty = |n: &str| {
+            s.models
+                .iter()
+                .find(|m| m.name == n)
+                .unwrap()
+                .type_name
+                .clone()
+        };
+        assert_eq!(ty("some-embed-model"), "Embeddings");
+        assert_eq!(ty("x-reranker-small"), "Reranking");
+        assert_eq!(ty("plain-thing"), "Language models");
+    }
+
+    #[test]
     fn slugs_and_quants() {
         assert_eq!(slug("Language Models"), "language-models");
         assert_eq!(slug("  "), "other");
@@ -823,6 +865,43 @@ mod tests {
             ("video", "generation")
         );
         assert_eq!(wan.location, Location::Archive);
+    }
+
+    #[test]
+    fn hf_downloads_is_a_storage_folder_not_a_type_and_a_same_name_same_size_copy_shows_once() {
+        let local = tempfile::tempdir().unwrap();
+        let arch = tempfile::tempdir().unwrap();
+        touch(&local.path().join("Same-Model/m.safetensors"), 8);
+        touch(
+            &arch.path().join("hf-downloads/Same-Model/m.safetensors"),
+            8,
+        );
+        touch(
+            &arch.path().join("hf-downloads/other-embed/m.safetensors"),
+            2,
+        );
+        touch(
+            &arch.path().join("hf-downloads/Same-Model-b/m.safetensors"),
+            9,
+        );
+        let s = scan(&Source {
+            local: Some(local.path().to_owned()),
+            archive: Some(arch.path().to_owned()),
+            presets: None,
+        });
+        assert!(s
+            .models
+            .iter()
+            .all(|m| slug(&m.type_name) != "hf-downloads"));
+        let same: Vec<_> = s.models.iter().filter(|m| m.name == "Same-Model").collect();
+        assert_eq!(same.len(), 1, "one row, not two");
+        assert_eq!(same[0].location, Location::Local);
+        assert!(same[0].on_archive, "and it says it is archived too");
+        let e = s.models.iter().find(|m| m.name == "other-embed").unwrap();
+        assert_eq!(
+            (e.type_name.as_str(), e.location),
+            ("Embeddings", Location::Archive)
+        );
     }
 
     #[test]
