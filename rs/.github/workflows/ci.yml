@@ -123,12 +123,7 @@ jobs:
           IMAGE_ANSWER_ORACLE_REQUIRED: "1"
           VERSION_CUT_ORACLE_REQUIRED: "1"
           INAPP_SEARCH_ORACLE_REQUIRED: "1"
-        run: |
-          if PATH="${NEXTEST_BIN_DIR:-/cache/tools/nextest/bin}:$PATH" cargo nextest --version 2>/dev/null | awk 'NR==1{exit($2!="0.9.152")}'; then
-            bash tools/gate-fast.sh run
-          else
-            cargo test --locked --workspace
-          fi
+        run: bash tools/gate-fast.sh ci
       - name: Optimized code-actions performance qualification (#1328)
         run: cargo test --locked --release -p code-actions --test deep_find --test properties -- --test-threads=1
 

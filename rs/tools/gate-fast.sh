@@ -17,19 +17,29 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="${NEXTEST_BIN_DIR:-/cache/tools/nextest/bin}:$PATH"
-want=0.9.152
-have=$(cargo nextest --version 2>/dev/null | awk 'NR==1{print $2}' || true)
-if [ "$have" != "$want" ]; then
-  echo "gate-fast: cargo-nextest $want is required (found: ${have:-none}); see the header of $0" >&2
-  exit 2
-fi
-
 # Match CI oracle strictness so committed recordings never silently skip.
 export IMAGE_ANSWER_ORACLE_REQUIRED="${IMAGE_ANSWER_ORACLE_REQUIRED:-1}"
 export VERSION_CUT_ORACLE_REQUIRED="${VERSION_CUT_ORACLE_REQUIRED:-1}"
 export INAPP_SEARCH_ORACLE_REQUIRED="${INAPP_SEARCH_ORACLE_REQUIRED:-1}"
 
+want=0.9.152
+have=$(cargo nextest --version 2>/dev/null | awk 'NR==1{print $2}' || true)
 mode=${1:-run}
+if [ "$mode" = "ci" ]; then
+  if [ "$have" = "$want" ]; then
+    rc=0
+    cargo nextest run --locked --workspace --no-fail-fast --status-level fail --final-status-level fail || rc=$?
+    cargo test --locked --workspace --doc --no-fail-fast || rc=$?
+    exit $rc
+  else
+    exec cargo test --locked --workspace
+  fi
+fi
+if [ "$have" != "$want" ]; then
+  echo "gate-fast: cargo-nextest $want is required (found: ${have:-none}); see the header of $0" >&2
+  exit 2
+fi
+
 case "$mode" in
   run)
     rc=0
@@ -59,7 +69,7 @@ case "$mode" in
     cargo test --locked --workspace --no-fail-fast -- --list --format terse 2>/dev/null | sed -n 's/: test$//p' | LC_ALL=C sort
     ;;
   *)
-    echo "usage: $0 [run|full|names|cargo-names]" >&2
+    echo "usage: $0 [run|ci|full|names|cargo-names]" >&2
     exit 2
     ;;
 esac
