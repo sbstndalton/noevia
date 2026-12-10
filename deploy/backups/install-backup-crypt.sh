@@ -167,30 +167,19 @@ verify)
   [ -f "$CRON_DIR/backup-crypt-monitor.cron" ] && echo "monitor cron: yes" || { echo "monitor cron: no"; bad=1; }
   # The plugin deletes sets older than its retention BEFORE any hook runs. A legacy plain set that is still on the
   # migration to-do list (baseline.txt) and close to that age would be lost without an encrypted copy: refuse.
-  # Every rule that can remove a set counts: the age rule, and any grandfather-father-son style field the plugin
-  # config holds (its names and values are printed). Keep-minimum protects sets, but only sets it can SEE as finished
-  # (a plaintext backup.log, or the marker that replaces the sealed one): the newest keep_min sets must have one.
+  # One simple, safe rule: verify FAILS while ANY legacy set is still unmigrated (on the baseline list) and ANY upstream
+  # retention rule is active: the age rule > 0, keep-minimum > 0, or any gfs / keep* field with a value that has a
+  # non-zero digit ("01" is 1, as upstream reads it) or is true/yes/on, in the top level or nested. Every such field is printed.
   rd=$(plugin_get deleteBackupsOlderThan); rk=$(plugin_get keepMinBackups)
-  gfs=; if [ -f "$PLUGIN_CFG" ] && command -v jq >/dev/null 2>&1; then
-    gfs=$(jq -r 'to_entries[] | select(.key | test("gfs|grandfather|retain|retention|daily|weekly|monthly|yearly"; "i")) | "\(.key)=\(.value | tostring)"' "$PLUGIN_CFG" 2>/dev/null | tr '\n' ' ')
+  rules=; if [ -f "$PLUGIN_CFG" ] && command -v jq >/dev/null 2>&1; then
+    rules=$(jq -r '[.. | objects | to_entries[] | select((.value | type) == "string" or (.value | type) == "number" or (.value | type) == "boolean") | select(.key | test("^(keep|gfs|deleteBackupsOlderThan)"; "i")) | "\(.key)=\(.value | tostring)"] | unique | .[]' "$PLUGIN_CFG" 2>/dev/null | tr '\n' ' ')
   fi
-  echo "retention: older_than=${rd:-?} days keep_min=${rk:-?} other_rules=[${gfs:-none}]"
-  gfs_on=0; for kv in $gfs; do v=${kv#*=}; case "$v" in true | yes | on | [1-9]*) gfs_on=1 ;; esac; done
+  echo "retention: older_than=${rd:-?} days keep_min=${rk:-?} rules=[${rules:-none}]"
+  active=; for kv in $rules; do v=${kv#*=}; case "$v" in true | yes | on | *[1-9]*) active="$active${kv%%=*} " ;; esac; done
+  [[ "$rd" =~ ^[0-9]+$ ]] || { [ -n "$rd" ] || active="$active(deleteBackupsOlderThan unreadable) "; }
   legacy=; if [ -f "$HOMED/state/baseline.txt" ]; then legacy=$(grep -E '^ab_[0-9]{8}_[0-9]{6}$' "$HOMED/state/baseline.txt" || true); fi
-  if [ -n "$legacy" ]; then
-    # With any rule that can delete (age > 0, or another rule on) a legacy set without an encrypted copy is at risk.
-    # Age rule alone: only those within 3 days of the limit; any other rule, or an unreadable age: all of them.
-    risk=
-    if [[ "$rd" =~ ^[0-9]+$ ]] && [ "$gfs_on" = 0 ]; then
-      if [ "$rd" -gt 0 ]; then
-        lim=$(date -u -d "-$((rd > 3 ? rd - 3 : 0)) days" +%Y%m%d)
-        while IFS= read -r nm; do [ "${nm:3:8}" -le "$lim" ] && risk="$risk$nm "; done <<<"$legacy"
-      fi
-    else
-      risk=$(tr '\n' ' ' <<<"$legacy")
-      echo "retention: the age rule is unreadable or another deleting rule is on: every legacy set counts as at risk"
-    fi
-    if [ -n "$risk" ]; then echo "retention RISK: legacy sets that retention may delete, no migrated copy: $risk"; bad=1; fi
+  if [ -n "$legacy" ] && [ -n "$active" ]; then
+    echo "retention RISK: $(wc -l <<<"$legacy" | tr -d ' ') legacy set(s) with no migrated copy while a retention rule is active ($active): $(tr '\n' ' ' <<<"$legacy")"; bad=1
   fi
   if [[ "$rk" =~ ^[1-9][0-9]*$ ]] && [ -d "$ROOT" ]; then
     n=0; unseen=

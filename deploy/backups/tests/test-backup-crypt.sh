@@ -319,11 +319,22 @@ if [ -n "${AGE_TARBALL:-}" ] && [ -f "$AGE_TARBALL" ]; then
     rm -f "$I/home/state/hooks-before.json"
     # retention: every rule that can delete counts, also with the age rule off; keep-minimum needs a backup.log
     printf '# baseline\nab_20261001_041000\n' >>"$I/home/state/baseline.txt"
-    echo '{"deleteBackupsOlderThan":"0","keepMinBackups":"7"}' >"$I/boot/config/plugins/appdata.backup/config.json"; inst bash "$bk/install-backup-crypt.sh" verify
-    check "age rule off and no other rule: a legacy set is not at risk" '[ $rc = 0 ] && grep -q "older_than=0 days" <<<"$out" && ! grep -q "retention RISK" <<<"$out"'
+    echo '{"deleteBackupsOlderThan":"0","keepMinBackups":"0"}' >"$I/boot/config/plugins/appdata.backup/config.json"; inst bash "$bk/install-backup-crypt.sh" verify
+    check "every retention rule off: a legacy set is not at risk" '[ $rc = 0 ] && grep -q "older_than=0 days" <<<"$out" && ! grep -q "retention RISK" <<<"$out"'
     echo '{"deleteBackupsOlderThan":"0","keepMinBackups":"7","gfsEnabled":"true"}' >"$I/boot/config/plugins/appdata.backup/config.json"; inst bash "$bk/install-backup-crypt.sh" verify
     check "age rule off but a GFS-style rule on: every legacy set counts as at risk, verify fails" '[ $rc = 1 ] && grep -q "retention RISK" <<<"$out" && grep -q "gfsEnabled=true" <<<"$out"'
     sed -i "/^ab_20261001/d" "$I/home/state/baseline.txt"
+    # fixtures from the review: age 0 + keepMin 2 with 3 unmigrated sets; gfs keepDaily "01" (nested and flat)
+    printf '# baseline\nab_20261001_041000\nab_20261002_041000\nab_20261003_041000\n' >>"$I/home/state/baseline.txt"
+    echo '{"deleteBackupsOlderThan":"0","keepMinBackups":"2"}' >"$I/boot/config/plugins/appdata.backup/config.json"; inst bash "$bk/install-backup-crypt.sh" verify
+    check "age 0 + keepMinBackups 2 + 3 unmigrated legacy sets: verify FAILS (no false pass)" '[ $rc = 1 ] && grep -q "retention RISK: 3 legacy set" <<<"$out" && grep -q "keepMinBackups" <<<"$out"'
+    echo '{"deleteBackupsOlderThan":"0","keepMinBackups":"0","gfs":{"keepDaily":"01"}}' >"$I/boot/config/plugins/appdata.backup/config.json"; inst bash "$bk/install-backup-crypt.sh" verify
+    check "gfs keepDaily=\"01\" (nested): read as 1, verify FAILS" '[ $rc = 1 ] && grep -q "retention RISK" <<<"$out" && grep -q "keepDaily=01" <<<"$out"'
+    echo '{"deleteBackupsOlderThan":"0","keepMinBackups":"0","keepWeekly":"00","keepMonthly":2}' >"$I/boot/config/plugins/appdata.backup/config.json"; inst bash "$bk/install-backup-crypt.sh" verify
+    check "flat keepMonthly=2 (number) FAILS; keepWeekly=\"00\" alone would not" '[ $rc = 1 ] && grep -q "keepMonthly" <<<"$out"'
+    echo '{"deleteBackupsOlderThan":"0","keepMinBackups":"0","gfs":{"keepDaily":"00","enabled":"false"}}' >"$I/boot/config/plugins/appdata.backup/config.json"; inst bash "$bk/install-backup-crypt.sh" verify
+    check "all keep* values zero: no risk even with legacy sets" '[ $rc = 0 ] && ! grep -q "retention RISK" <<<"$out"'
+    sed -i "/^ab_2026100[123]_/d" "$I/home/state/baseline.txt"
     mkdir -m 700 "$I/root/ab_20261201_041000" "$I/root/ab_20261202_041000"; echo '{"deleteBackupsOlderThan":"0","keepMinBackups":"2"}' >"$I/boot/config/plugins/appdata.backup/config.json"
     inst bash "$bk/install-backup-crypt.sh" verify
     check "keep-minimum: the newest sets without a backup.log are flagged (the plugin would not count them)" '[ $rc = 1 ] && grep -q "retention RISK: the newest keep_min sets have no backup.log" <<<"$out"'
@@ -413,7 +424,7 @@ syncfail "a failed fsync of the folder" "" "$D"
 # existing ciphertext + DELETE=1 (the late delete path): each final sync must succeed too
 echo "$MARK sync2" >"$D/s2.bin"; head -c 50000 /dev/urandom >>"$D/s2.bin"; h2=$(sha256sum <"$D/s2.bin")
 libx 'CRYPT_DELETE=0; crypt_file "$1" "$2"' "$D/s2.bin" "$D/enc2.log" >/dev/null
-for pair in "$D/enc2.log:" ":$D"; do
+for pair in "$D/enc2.log:" "$D/s2.bin.age:" ":$D"; do
   out=$(FAILA=${pair%%:*} FAILD=${pair#*:} libx "$SYNCFN"'; crypt_file "$1" "$2"; echo "rc=$? why=$CRYPT_WHY deleted=$CRYPT_DELETED"' "$D/s2.bin" "$D/enc2.log")
   check "the late delete path with a failing sync (${pair/$D/D}): the plaintext stays" '[ -f "$D/s2.bin" ] && [ "$(sha256sum <"$D/s2.bin")" = "$h2" ] && grep -q "rc=1 why=fsync_failed" <<<"$out"'
 done
@@ -466,6 +477,30 @@ check "proof-restore.sh fails when the recipients file is not the one the sums n
 else skip "proof-restore.sh round trip (zstd missing here; run on the key machine)"; fi
 cat "$FIX_ID1" >>"$D/recipients.txt"; run env PROOF_TMP="$D" bash "$bk/proof-restore.sh" --age "$FIX_AGE" --recipients "$D/recipients.txt" --identity "$FIX_ID1" --size-mb 1
 check "proof-restore.sh refuses a recipients file holding a private key, and prints no key" '[ $rc = 1 ] && grep -q "holds a private key line" <<<"$out" && ! grep -q "AGE-SECRET-KEY-" <<<"$out"'
+
+# ---- follow-up: no global sync, marker order (never unlink backup.log first), log record without appending by path
+env_ fu1 1
+out=$(libx 'sync() { [ $# = 0 ] && return 1; command sync "$@"; }; crypt_fsync_dir "$1"; echo "rc=$?"' "$D"); check "crypt_fsync_dir never falls back to a global sync (a bare sync that fails is not used)" 'grep -q "rc=0" <<<"$out" && ! grep -q "sync || sync\\|) || sync" "$bk/encrypt-lib.sh"'
+out=$(libx 'TD=$1; sync() { [[ "$*" == "-- $TD" ]] && return 1; command sync "$@"; }; crypt_fsync_dir "$1"; echo "rc=$?"' "$D"); check "a failing folder fsync is a failure (rc 1), not hidden by a global sync" 'grep -q "rc=1" <<<"$out"'
+mkset "$SET1"; finish "$SET1"; touch -d '2026-12-08 04:30:00' "$R/$SET1/backup.log"; m0=$(stat -c %Y "$R/$SET1/backup.log")
+# a) stopped after the .age was made and BEFORE the marker: the raw log is still there (never unlinked first); the next sweep swaps it atomically
+libx 'CRYPT_DELETE=0; crypt_file "$1" "$2"' "$R/$SET1/backup.log" "$R/$SET1/encrypt.log" >/dev/null
+check "stopped before the marker: backup.log is still there (the plugin still counts the set)" '[ -f "$R/$SET1/backup.log" ] && grep -q "backup done" "$R/$SET1/backup.log" && [ -f "$R/$SET1/backup.log.age" ]'
+out=$(libx 'crypt_sweep_dir "$1" >/dev/null; echo "fail=$CRYPT_N_FAIL"' "$R/$SET1"); check "the next sweep replaces the raw log by the marker in one step (mtime kept, no raw log left)" 'grep -q "fail=0" <<<"$out" && lib crypt_marker_ok "$R/$SET1/backup.log" && [ "$(stat -c %Y "$R/$SET1/backup.log")" = "$m0" ] && [ -z "$(ls -A "$R/$SET1" | grep -E "^\\.(backup\\.log|encrypt-rec)\\.")" ]'
+# b) stopped after the .age and with backup.log missing: the sweep brings the marker back
+rm -f "$R/$SET1/backup.log"; out=$(libx 'crypt_sweep_dir "$1" >/dev/null; echo "fail=$CRYPT_N_FAIL"' "$R/$SET1")
+check "backup.log.age without backup.log: the marker is recreated (mtime of the .age)" 'grep -q "fail=0" <<<"$out" && lib crypt_marker_ok "$R/$SET1/backup.log" && [ "$(stat -c %Y "$R/$SET1/backup.log")" = "$(stat -c %Y "$R/$SET1/backup.log.age")" ]'
+# c) the marker cannot be written: the raw log stays
+env_ fu2 1; mkset "$SET1"; finish "$SET1"
+out=$(libx 'crypt_write_marker() { return 1; }; crypt_sweep_dir "$1" >/dev/null; echo "fail=$CRYPT_N_FAIL names=$CRYPT_FAILED_NAMES"' "$R/$SET1")
+check "marker not writable: the raw backup.log is NOT removed and the failure is reported" 'grep -q "fail=1" <<<"$out" && grep -q "backup.log:marker_not_written" <<<"$out" && grep -q "backup done" "$R/$SET1/backup.log"'
+# the record is written without appending by path
+env_ fu3 1; mkdir -m 700 "$D/s"; out=$(libx 'crypt_rec "$1" one; crypt_rec "$1" two; echo "rc=$?"' "$D/s/enc.log")
+check "crypt_rec: records accumulate through a temp file and rename, none left behind, mode 0600" 'grep -q "rc=0" <<<"$out" && [ "$(cat "$D/s/enc.log")" = "$(printf "one\\ntwo")" ] && [ -z "$(ls -A "$D/s" | grep "^\\.encrypt-rec")" ] && [ "$(stat -c %a "$D/s/enc.log")" = 600 ]'
+mkdir "$D/dirlog"; out=$(libx 'crypt_rec "$1" x; echo "rc=$?"' "$D/dirlog"); check "crypt_rec refuses a folder (or any non-regular file) in the log's place" 'grep -q "rc=1" <<<"$out"'
+echo victim >"$D/victim"; ln -s "$D/victim" "$D/s/swap.log"; out=$(libx 'crypt_rec "$1" x; echo "rc=$?"' "$D/s/swap.log"); check "a symlink in the log's place is refused and its target is untouched" 'grep -q "rc=1" <<<"$out" && [ "$(cat "$D/victim")" = victim ]'
+: >"$D/s/.encrypt-rec.stale"; : >"$D/s/.backup.log.zzzzzz"; libx 'crypt_sweep_dir "$1"' "$D/s" >/dev/null 2>&1
+check "the sweep removes temporaries of a stopped run (.encrypt-rec.*, .backup.log.*)" '[ ! -e "$D/s/.encrypt-rec.stale" ] && [ ! -e "$D/s/.backup.log.zzzzzz" ]'
 
 check "nothing of this test is left in TMPDIR" '[ -z "$(ls -A "$TMPDIR" | grep -v "^crypt-test-ids")" ]'
 echo "backup-crypt: $passes passed, $fails failed, $skips skipped"

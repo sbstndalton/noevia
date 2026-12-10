@@ -153,21 +153,31 @@ crypt_verify_age() {
   [ "$(crypt_readback "$1")" = "$3" ] || { CRYPT_WHY=readback_mismatch; return 1; }
 }
 
-# crypt_sync <path...>: fsync every named file or folder; non-zero when ANY fails. crypt_fsync_dir: the same for one
-# folder (falls back to a global sync where a folder cannot be opened). Every caller that is about to unlink a plaintext
-# checks the return code: a failed sync keeps the plaintext.
-crypt_sync() { sync -- "$@" 2>/dev/null; }
-crypt_fsync_dir() { sync -- "$1" 2>/dev/null || sync; }
+# crypt_sync <path...>: fsync each named file or folder on its own (coreutils `sync -- PATH` opens the path and calls
+# fsync, so a write-back error is reported); non-zero when ANY fails. There is NO fallback to a global `sync` (it cannot
+# report write-back errors). crypt_fsync_dir is the same for one folder. Every caller that is about to unlink a
+# plaintext checks the return code: a failed sync keeps the plaintext.
+crypt_sync() { local f; for f in "$@"; do sync -- "$f" 2>/dev/null || return 1; done; }
+crypt_fsync_dir() { crypt_sync "$1"; }
 
-# crypt_rec <log> <line...>: append one record to an encrypt log. Refuses a symlink (or anything but a regular file)
-# in the log's place: the file is opened first, then the open file and the path must be the same file.
+# crypt_rec <log> <line...>: add one record to an encrypt log WITHOUT appending to the log by path (a symlink swapped in
+# between a check and an open would be followed). The old log is read through a descriptor opened once and checked to be
+# the very file the path names (a symlink fails that check); the old lines plus the new one go to a fresh private
+# temporary file in the same folder, which is fsynced and renamed over the log: rename() replaces a symlink, it never
+# follows it. Callers hold the sweep lock, so there is one writer per folder.
 crypt_rec() {
-  local log=$1 fd a b rc; shift
+  local log=$1 d t fd a b rc=0; shift
+  d=$(dirname -- "$log")
   [ ! -L "$log" ] || return 1
-  exec {fd}>>"$log" || return 1
-  a=$(stat -L -c %d:%i "/proc/$BASHPID/fd/$fd" 2>/dev/null); b=$(stat -c %d:%i -- "$log" 2>/dev/null)
-  if [ -n "$a" ] && [ "$a" = "$b" ] && [ -f "$log" ] && [ ! -L "$log" ]; then printf '%s\n' "$*" >&"$fd"; rc=$?; else rc=1; fi
-  exec {fd}>&-
+  t=$(mktemp "$d/.encrypt-rec.XXXXXX") || return 1
+  if [ -e "$log" ]; then
+    exec {fd}<"$log" || { rm -f -- "$t"; return 1; }
+    a=$(stat -L -c %d:%i "/proc/$BASHPID/fd/$fd" 2>/dev/null); b=$(stat -c %d:%i -- "$log" 2>/dev/null)
+    if [ -n "$a" ] && [ "$a" = "$b" ] && [ -f "/proc/$BASHPID/fd/$fd" ] && [ ! -L "$log" ]; then cat <&"$fd" >"$t" || rc=1; else rc=1; fi
+    exec {fd}<&-
+  fi
+  [ "$rc" = 0 ] && printf '%s\n' "$*" >>"$t" && crypt_sync "$t" && mv -T -- "$t" "$log" || rc=1
+  [ "$rc" = 0 ] || rm -f -- "$t"
   return "$rc"
 }
 crypt_log_usable() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
@@ -180,13 +190,16 @@ crypt_marker_ok() {
   local f=${1:-}
   [ -n "$f" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %s "$f")" -le 400 ] && [ "$(wc -l <"$f")" = 1 ] && [ "$(head -n 1 "$f")" = "$CRYPT_MARKER_HEAD" ]
 }
-# crypt_write_marker <set dir> <mtime epoch>: backup.log -> the marker, same mtime, atomically (the original is gone or sealed).
+# crypt_write_marker <set dir> <mtime epoch>: the marker as backup.log, same mtime, in ONE atomic step: written to a
+# temporary file in the same folder, fsynced, renamed over backup.log (the raw log, if still there, is replaced by
+# rename: there is no moment without a backup.log), then the folder is fsynced. Only ever called after backup.log.age is
+# durable. Returns 1 if any step fails (the raw log, if it was there, is then still there).
 crypt_write_marker() {
   local d=$1 m=$2 t
   [[ "$m" =~ ^[0-9]+$ ]] || return 1
   t=$(mktemp "$d/.backup.log.XXXXXX") || return 1
-  printf '%s\n' "$CRYPT_MARKER_HEAD" >"$t" && chmod 0600 "$t" && touch -d "@$m" "$t" && mv -T -- "$t" "$d/backup.log" || { rm -f -- "$t"; return 1; }
-  crypt_sync "$d/backup.log" 2>/dev/null || true
+  printf '%s\n' "$CRYPT_MARKER_HEAD" >"$t" && chmod 0600 "$t" && touch -d "@$m" "$t" && crypt_sync "$t" && mv -T -- "$t" "$d/backup.log" \
+    && crypt_fsync_dir "$d" || { rm -f -- "$t"; return 1; }
 }
 
 # crypt_file <plaintext> <encrypt-log>: <plaintext>.age per the safe-delete rule above. 0 = done (CRYPT_DONE says
@@ -311,10 +324,16 @@ crypt_log_name() { echo "${CRYPT_LOGNAME:-encrypt.log}"; }
 # crypt_sweep_dir <dir> [max-bytes] [deadline-epoch]: encrypts every file of a folder that may not stay plain.
 # Sets CRYPT_N_ENC, CRYPT_N_FAIL, CRYPT_N_SKIPPED_BIG, CRYPT_FAILED_NAMES, CRYPT_BIG_NAMES. Never descends.
 crypt_sweep_dir() {
-  local dir=$1 max=${2:-} dl=${3:-} kind log f n sz bm
+  local dir=$1 max=${2:-} dl=${3:-} kind log f n sz bm wasdel crc ok
   kind=$(crypt_kind "$(basename -- "$dir")"); log=$dir/$(crypt_log_name)
   CRYPT_N_ENC=0; CRYPT_N_FAIL=0; CRYPT_N_SKIPPED_BIG=0; CRYPT_FAILED_NAMES=; CRYPT_BIG_NAMES=
   # A partial ciphertext left by a stopped run holds nothing readable; it is removed and that file is done again.
+  for f in "$dir"/.encrypt-rec.* "$dir"/.backup.log.??????; do [ -f "$f" ] && rm -f -- "$f"; done   # temporaries of a stopped run (this sweep holds the lock)
+  # Catch-up: backup.log.age is there and backup.log is gone (a run stopped between the steps): the marker comes back.
+  if [ "$kind" = set ] && [ -f "$dir/backup.log.age" ] && [ ! -e "$dir/backup.log" ] && [ ! -L "$dir/backup.log" ]; then
+    crypt_write_marker "$dir" "$(stat -c %Y -- "$dir/backup.log.age")" && crypt_log "marker restored for $(basename -- "$dir")" \
+      || { CRYPT_N_FAIL=$((CRYPT_N_FAIL + 1)); CRYPT_FAILED_NAMES="$CRYPT_FAILED_NAMES"'backup.log:marker_not_restored '; }
+  fi
   for f in "$dir"/.*.age.part; do [ -f "$f" ] && { rm -f -- "$f"; crypt_rec "$log" "$(crypt_now) removed_partial $(basename -- "$f")" 2>/dev/null; }; done
   for f in "$dir"/* "$dir"/.[!.]*; do
     [ -f "$f" ] && [ ! -L "$f" ] || continue
@@ -325,13 +344,18 @@ crypt_sweep_dir() {
     sz=$(stat -c %s "$f")
     if [ -n "$max" ] && [ "$sz" -gt "$max" ]; then CRYPT_N_SKIPPED_BIG=$((CRYPT_N_SKIPPED_BIG + 1)); CRYPT_BIG_NAMES="$CRYPT_BIG_NAMES$n "; continue; fi
     if [ -n "$dl" ] && [ "$(date +%s)" -ge "$dl" ]; then CRYPT_N_SKIPPED_BIG=$((CRYPT_N_SKIPPED_BIG + 1)); CRYPT_BIG_NAMES="$CRYPT_BIG_NAMES$n(time) "; continue; fi
-    bm=; [ "$kind:$n" = set:backup.log ] && bm=$(stat -c %Y -- "$f")
-    if crypt_file "$f" "$log"; then
+    # backup.log: the plaintext is never unlinked here. crypt_file runs with DELETE off (it makes and verifies the .age and
+    # syncs it); only then the marker is renamed over backup.log, after the raw log is checked against the record again.
+    bm=; wasdel=$CRYPT_DELETE
+    if [ "$kind:$n" = set:backup.log ]; then bm=$(stat -c %Y -- "$f"); CRYPT_DELETE=0; fi
+    crypt_file "$f" "$log"; crc=$?; CRYPT_DELETE=$wasdel
+    if [ "$crc" = 0 ] && [ -n "$bm" ] && [ "$wasdel" = 1 ]; then
+      ok=$(crypt_okline "$log" "$n")
+      if [ "$(crypt_sha "$f")" = "$(crypt_field "$ok" plain_sha)" ] && crypt_write_marker "$dir" "$bm"; then CRYPT_DELETED=1
+      else crc=1; CRYPT_WHY=marker_not_written_raw_log_kept; fi
+    fi
+    if [ "$crc" = 0 ]; then
       CRYPT_N_ENC=$((CRYPT_N_ENC + 1)); crypt_log "encrypted $(basename -- "$dir")/$n bytes=$sz ($CRYPT_DONE, deleted=$CRYPT_DELETED)"
-      # The plugin log is gone (sealed): leave the marker with its mtime, so the plugin still counts the set as finished.
-      if [ -n "$bm" ] && [ "$CRYPT_DELETED" = 1 ] && [ ! -e "$f" ]; then
-        crypt_write_marker "$dir" "$bm" || { CRYPT_N_FAIL=$((CRYPT_N_FAIL + 1)); CRYPT_FAILED_NAMES="$CRYPT_FAILED_NAMES$n:marker_not_written "; }
-      fi
     else
       CRYPT_N_FAIL=$((CRYPT_N_FAIL + 1)); CRYPT_FAILED_NAMES="$CRYPT_FAILED_NAMES$n:$CRYPT_WHY "; crypt_log "FAILED $(basename -- "$dir")/$n reason=$CRYPT_WHY (plaintext kept)"
     fi
