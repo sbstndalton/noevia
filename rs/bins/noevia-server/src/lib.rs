@@ -1128,7 +1128,84 @@ fn hidden_project_path(path: &str) -> bool {
 /// the sign-in callback that spends its one-time code). HEAD must be safe, so there it stays HEAD,
 /// a method the route does not answer, and nothing is spent. Both spellings of the path are
 /// checked, as dispatch matches both.
+/// Whether a request of this method and path makes the model work for a user (a chat turn, a Diary
+/// exchange, a framing suggestion, a Code task): a running agent steps aside while one is answered.
+fn uses_model(method: &axum::http::Method, path: &str) -> bool {
+    if method != axum::http::Method::POST {
+        return false;
+    }
+    if matches!(
+        path,
+        "/api/chat" | "/api/diary/local-exchange" | "/api/chat-framing/suggest"
+    ) {
+        return true;
+    }
+    // POST /api/projects/<id>/code, /code/approve, /code/<task>/approve, /code/<task>/cancel
+    path.strip_prefix("/api/projects/").is_some_and(|rest| {
+        let mut it = rest.split('/');
+        it.next().is_some_and(|id| !id.is_empty()) && it.next() == Some("code")
+    })
+}
+
+/// A response body that keeps an [`agents_runner::InflightGuard`] alive until the body is dropped
+/// (its end, an error, or the client going away), and otherwise is the body: frames (trailers
+/// included), size hint and end-of-stream are the inner body's.
+struct Guarded {
+    inner: Body,
+    _guard: agents_runner::InflightGuard,
+}
+
+impl http_body::Body for Guarded {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// `handle`, with Agents S1's step-aside around it: a model-using request counts as in flight until
+/// its response body ends (a long chat stream included), not only while it arrives. A refused
+/// request (status 400 or more) does not start the quiet window.
 async fn handle(
+    State(app): State<Arc<App>>,
+    ConnectInfo(conn): ConnectInfo<serve::Conn>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let guard = app.agents.as_ref().and_then(|agents| {
+        let whatwg = identity::whatwg_pathname_of(req.uri());
+        let path = whatwg.as_deref().unwrap_or_else(|| req.uri().path());
+        uses_model(req.method(), path).then(|| agents.interactive_guard())
+    });
+    let res = handle_request(State(app), ConnectInfo(conn), req).await;
+    match guard {
+        None => res,
+        Some(mut guard) => {
+            guard.set_quiet(res.status().as_u16() < 400);
+            let (parts, body) = res.into_parts();
+            Response::from_parts(
+                parts,
+                Body::new(Guarded {
+                    inner: body,
+                    _guard: guard,
+                }),
+            )
+        }
+    }
+}
+
+async fn handle_request(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
     mut req: Request<Body>,
@@ -1225,18 +1302,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     // Node routes on the WHATWG pathname (`new URL(req.url, base)`): a Rust-owned switched route
     // is matched on it too, so "/api/x/../auth/session" is the same route as "/api/auth/session".
     let whatwg = identity::whatwg_pathname_of(req.uri());
-    // Agents S1 (NOEVIA_AGENTS_FEED=1 only): a chat turn or Diary exchange arriving makes a running
-    // agent step aside (agents_runner.rs). Off, `app.agents` is None and nothing is recorded.
-    if let Some(agents) = app.agents.as_ref() {
-        if req.method() == axum::http::Method::POST
-            && matches!(
-                whatwg.as_deref().unwrap_or(&path),
-                "/api/chat" | "/api/diary/local-exchange"
-            )
-        {
-            agents.note_interactive(identity::now_ms());
-        }
-    }
     if let Some(w) = whatwg.as_deref().filter(|w| *w != path) {
         let on_whatwg = routes::dispatch_under(req.method().as_str(), w, switches);
         if matches!(
@@ -1938,5 +2003,36 @@ mod feature_literal_compatibility_tests {
         assert!(
             super::FEATURES.contains(&server_projects::research_jobs::RESEARCH_JOBS_STORE_MARKER)
         );
+    }
+}
+
+#[cfg(test)]
+mod uses_model_tests {
+    use super::uses_model;
+    use axum::http::Method;
+
+    #[test]
+    fn the_model_using_posts_are_named_and_nothing_else() {
+        for p in [
+            "/api/chat",
+            "/api/diary/local-exchange",
+            "/api/chat-framing/suggest",
+            "/api/projects/p1/code",
+            "/api/projects/p1/code/approve",
+            "/api/projects/p1/code/0123abcd/cancel",
+        ] {
+            assert!(uses_model(&Method::POST, p), "{p}");
+            assert!(!uses_model(&Method::GET, p), "GET {p}");
+        }
+        for p in [
+            "/api/chats/search",
+            "/api/projects//code",
+            "/api/projects/p1/codes",
+            "/api/projects/p1/files",
+            "/api/agents/runs",
+            "/api/chat-framing/preferences",
+        ] {
+            assert!(!uses_model(&Method::POST, p), "{p}");
+        }
     }
 }

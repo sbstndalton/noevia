@@ -280,3 +280,358 @@ fn ids_are_32_hex() {
     assert!(!id_shaped("../etc"));
     assert_ne!(new_id(), id);
 }
+
+#[test]
+fn finish_with_feed_posts_only_while_the_run_is_active() {
+    let (_d, s) = store();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec!["a".to_owned()],
+        ..Admin::default()
+    })
+    .unwrap();
+    let id = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    let body = serde_json::json!({"body": "x"});
+    let item = || NewFeed {
+        run_id: Some(&id),
+        kind: "briefing",
+        channel: "brief",
+        title: "t",
+        body: &body,
+    };
+    assert!(s.finish_with_feed("a", &id, item(), 2_000).unwrap());
+    assert_eq!(s.run("a", &id).unwrap().unwrap().state, "done");
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+    // Ended already: nothing more is posted.
+    assert!(!s.finish_with_feed("a", &id, item(), 3_000).unwrap());
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+    // An interrupted run posts nothing.
+    let other = s
+        .create_run("a", "brief", "manual", "brief", "t", 4_000)
+        .unwrap()
+        .unwrap();
+    s.recover(5_000).unwrap();
+    let item2 = NewFeed {
+        run_id: Some(&other),
+        kind: "briefing",
+        channel: "brief",
+        title: "t",
+        body: &body,
+    };
+    assert!(!s.finish_with_feed("a", &other, item2, 6_000).unwrap());
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn supersede_ends_only_runs_waiting_for_a_model() {
+    let (_d, s) = store();
+    let waiting = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("a", &waiting, "queued", Some("no-model"), 1_100)
+        .unwrap());
+    let ended = s.supersede_waiting(2_000).unwrap();
+    assert_eq!(ended, vec![("a".to_owned(), waiting.clone())]);
+    let run = s.run("a", &waiting).unwrap().unwrap();
+    assert_eq!(
+        (run.state.as_str(), run.error_code.as_deref()),
+        ("cancelled", Some("superseded"))
+    );
+    // Busy or running runs are not touched.
+    let busy = s
+        .create_run("b", "brief", "manual", "brief", "t", 3_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("b", &busy, "queued", Some("busy"), 3_100)
+        .unwrap());
+    assert!(s.supersede_waiting(4_000).unwrap().is_empty());
+    assert_eq!(s.run("b", &busy).unwrap().unwrap().state, "queued");
+}
+
+#[test]
+fn finish_with_feed_posts_nothing_for_an_account_no_longer_allowed_or_paused() {
+    let (_d, s) = store();
+    let allow = |on: bool, users: &[&str]| {
+        s.put_admin(&Admin {
+            enabled: on,
+            allowed_users: users.iter().map(|u| (*u).to_owned()).collect(),
+            ..Admin::default()
+        })
+        .unwrap();
+    };
+    allow(true, &["a"]);
+    let id = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    let body = serde_json::json!({"body": "x"});
+    let item = || NewFeed {
+        run_id: Some(&id),
+        kind: "briefing",
+        channel: "brief",
+        title: "t",
+        body: &body,
+    };
+    for (on, users) in [(false, &["a"][..]), (true, &["b"][..])] {
+        allow(on, users);
+        assert!(!s.finish_with_feed("a", &id, item(), 2_000).unwrap());
+    }
+    allow(true, &["a"]);
+    let mut st = s.settings("a").unwrap();
+    st.paused = true;
+    s.put_settings("a", &st).unwrap();
+    assert!(!s.finish_with_feed("a", &id, item(), 2_000).unwrap());
+    assert_eq!(
+        s.run("a", &id).unwrap().unwrap().state,
+        "queued",
+        "the run itself is left to its worker"
+    );
+    assert!(s.feed("a", None, None, 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_refused_ask_never_supersedes_and_an_admitted_one_does_in_the_same_commit() {
+    let (_d, s) = store();
+    let waiting = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("a", &waiting, "queued", Some("no-model"), 1_100)
+        .unwrap());
+    // B is paused: refused, A's waiting run untouched.
+    let mut st = s.settings("b").unwrap();
+    st.paused = true;
+    s.put_settings("b", &st).unwrap();
+    assert_eq!(
+        s.create_run_with("b", "brief", "manual", "brief", "t", 2_000, true, false)
+            .unwrap(),
+        Err(Refusal::Paused)
+    );
+    assert_eq!(s.run("a", &waiting).unwrap().unwrap().state, "queued");
+    // C has used up its cap: refused as busy (a run is active), A's waiting run untouched.
+    let mut st = s.settings("c").unwrap();
+    st.daily_token_cap = 0;
+    s.put_settings("c", &st).unwrap();
+    assert_eq!(
+        s.create_run_with("c", "brief", "manual", "brief", "t", 2_000, true, false)
+            .unwrap(),
+        Err(Refusal::Busy)
+    );
+    assert_eq!(s.run("a", &waiting).unwrap().unwrap().state, "queued");
+    // Without the flag nothing is superseded either.
+    assert_eq!(
+        s.create_run("d", "brief", "manual", "brief", "t", 2_000)
+            .unwrap(),
+        Err(Refusal::Busy)
+    );
+    // An admitted ask ends it and takes the slot.
+    let (id, ended) = s
+        .create_run_with("d", "brief", "manual", "brief", "t", 3_000, true, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended, vec![("a".to_owned(), waiting.clone())]);
+    assert_eq!(
+        s.run("a", &waiting).unwrap().unwrap().error_code.as_deref(),
+        Some("superseded")
+    );
+    assert_eq!(s.run("d", &id).unwrap().unwrap().state, "queued");
+}
+
+#[test]
+fn the_admin_stop_is_one_commit_and_a_later_cap_change_does_not_undo_it() {
+    let (_d, s) = store();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec!["a".to_owned()],
+        ..Admin::default()
+    })
+    .unwrap();
+    let id = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    let ended = s.stop_all(2_000).unwrap();
+    assert_eq!(ended, vec![("a".to_owned(), id.clone())]);
+    let run = s.run("a", &id).unwrap().unwrap();
+    assert_eq!(
+        (run.state.as_str(), run.error_code.as_deref()),
+        ("cancelled", Some("stop"))
+    );
+    assert!(!s.admin().unwrap().enabled);
+    // A settings change that only names the cap reads the stopped state, so it stays stopped.
+    let a = s.update_admin(|a| a.global_token_cap = 5_000).unwrap();
+    assert!(!a.enabled);
+    assert_eq!(a.global_token_cap, 5_000);
+    assert_eq!(a.allowed_users, vec!["a".to_owned()]);
+}
+
+#[test]
+fn the_waiting_notice_posts_only_while_the_run_waits_for_a_model() {
+    let (_d, s) = store();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec!["a".to_owned()],
+        ..Admin::default()
+    })
+    .unwrap();
+    let id = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    let body = serde_json::json!({"body": "x"});
+    let item = || NewFeed {
+        run_id: Some(&id),
+        kind: "update",
+        channel: "brief",
+        title: "n",
+        body: &body,
+    };
+    assert!(
+        !s.add_feed_if_waiting("a", &id, item(), 1_500).unwrap(),
+        "not waiting yet"
+    );
+    assert!(s
+        .set_state("a", &id, "queued", Some("no-model"), 1_600)
+        .unwrap());
+    assert!(s.add_feed_if_waiting("a", &id, item(), 2_000).unwrap());
+    s.supersede_waiting(3_000).unwrap();
+    assert!(
+        !s.add_feed_if_waiting("a", &id, item(), 4_000).unwrap(),
+        "superseded: no stale notice"
+    );
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn an_account_taken_off_the_list_is_refused_inside_admission_and_supersedes_nobody() {
+    let (_d, s) = store();
+    let waiting = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("a", &waiting, "queued", Some("no-model"), 1_100)
+        .unwrap());
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec!["a".to_owned()],
+        ..Admin::default()
+    })
+    .unwrap();
+    // B is not on the list (a removal committed while its request was in flight).
+    assert_eq!(
+        s.create_run_with("b", "brief", "manual", "brief", "t", 2_000, true, true)
+            .unwrap(),
+        Err(Refusal::NotAllowed)
+    );
+    assert_eq!(s.run("a", &waiting).unwrap().unwrap().state, "queued");
+    // Agents turned off: nobody is admitted.
+    s.stop_all(3_000).unwrap();
+    assert_eq!(
+        s.create_run_with("a", "brief", "manual", "brief", "t", 4_000, true, true)
+            .unwrap(),
+        Err(Refusal::NotAllowed)
+    );
+}
+
+#[test]
+fn the_waiting_notice_posts_nothing_for_a_paused_or_removed_account() {
+    let (_d, s) = store();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec!["a".to_owned()],
+        ..Admin::default()
+    })
+    .unwrap();
+    let id = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("a", &id, "queued", Some("no-model"), 1_100)
+        .unwrap());
+    let body = serde_json::json!({"body": "x"});
+    let item = || NewFeed {
+        run_id: Some(&id),
+        kind: "update",
+        channel: "brief",
+        title: "n",
+        body: &body,
+    };
+    let mut st = s.settings("a").unwrap();
+    st.paused = true;
+    s.put_settings("a", &st).unwrap();
+    assert!(!s.add_feed_if_waiting("a", &id, item(), 2_000).unwrap());
+    st.paused = false;
+    s.put_settings("a", &st).unwrap();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec![],
+        ..Admin::default()
+    })
+    .unwrap();
+    assert!(!s.add_feed_if_waiting("a", &id, item(), 2_000).unwrap());
+    assert!(s.feed("a", None, None, 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_failure_notice_is_posted_only_for_an_allowed_unpaused_account_and_once() {
+    let (_d, s) = store();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec!["a".to_owned()],
+        ..Admin::default()
+    })
+    .unwrap();
+    let body = serde_json::json!({"body": "x"});
+    fn item<'a>(id: &'a str, body: &'a serde_json::Value) -> NewFeed<'a> {
+        NewFeed {
+            run_id: Some(id),
+            kind: "update",
+            channel: "brief",
+            title: "n",
+            body,
+        }
+    }
+    let one = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .fail_with_notice("a", &one, "cap", item(&one, &body), 2_000)
+        .unwrap());
+    assert_eq!(
+        s.run("a", &one).unwrap().unwrap().error_code.as_deref(),
+        Some("cap")
+    );
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+    assert!(
+        !s.fail_with_notice("a", &one, "cap", item(&one, &body), 3_000)
+            .unwrap(),
+        "already ended"
+    );
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+    // Account removed from the list meanwhile: the run still ends failed, no notice.
+    let two = s
+        .create_run("a", "brief", "manual", "brief", "t", 4_000)
+        .unwrap()
+        .unwrap();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec![],
+        ..Admin::default()
+    })
+    .unwrap();
+    assert!(s
+        .fail_with_notice("a", &two, "time", item(&two, &body), 5_000)
+        .unwrap());
+    assert_eq!(s.run("a", &two).unwrap().unwrap().state, "failed");
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+}

@@ -76,6 +76,9 @@ impl From<rusqlite::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// A created run: its id, and the `(user, id)` of each waiting run it superseded.
+pub type Created = (String, Vec<(String, String)>);
+
 /// Why a run was not created (`409 {code}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -83,6 +86,9 @@ pub enum Refusal {
     Paused,
     /// Another run (of any user) holds the deployment's one run slot.
     Busy,
+    /// The administrator turned agents off or took the account off the list (decided inside the
+    /// admission transaction; the route answers its usual 404).
+    NotAllowed,
     /// The user's daily token cap, or the admin's deployment cap, is used up.
     Cap,
 }
@@ -93,6 +99,7 @@ impl Refusal {
             Refusal::Paused => "paused",
             Refusal::Busy => "busy",
             Refusal::Cap => "cap",
+            Refusal::NotAllowed => "not_allowed",
         }
     }
 }
@@ -415,34 +422,54 @@ impl Store {
     // ---- admin ----
 
     pub fn admin(&self) -> Result<Admin> {
+        self.with(|c| admin_in(c))
+    }
+
+    /// Reads the admin record, lets `f` change it and writes it back in ONE transaction: a stop or
+    /// another change that lands meanwhile is never overwritten with a stale copy.
+    pub fn update_admin(&self, f: impl FnOnce(&mut Admin)) -> Result<Admin> {
         self.with(|c| {
-            c.query_row(
-                "SELECT enabled,global_token_cap,allowed_users FROM agent_admin WHERE id=1",
-                [],
-                |r| {
-                    let users: String = r.get(2)?;
-                    Ok(Admin {
-                        enabled: r.get::<_, i64>(0)? != 0,
-                        global_token_cap: r.get(1)?,
-                        allowed_users: serde_json::from_str(&users).unwrap_or_default(),
-                    })
-                },
-            )
-            .optional()
-            .map(Option::unwrap_or_default)
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut a = admin_in(&tx)?;
+            f(&mut a);
+            put_admin_in(&tx, &a)?;
+            tx.commit()?;
+            Ok(a)
+        })
+    }
+
+    /// The administrator's stop, in ONE transaction: agents off (`enabled=false`, the list kept) and
+    /// every active run of every user cancelled (`stop`). Returns the `(user, id)` of each run it
+    /// ended.
+    pub fn stop_all(&self, now: i64) -> Result<Vec<(String, String)>> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut a = admin_in(&tx)?;
+            a.enabled = false;
+            put_admin_in(&tx, &a)?;
+            let active: Vec<(String, String)> = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT user_id,id FROM runs WHERE state IN {ACTIVE}"
+                ))?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for (u, id) in &active {
+                tx.execute(
+                    &format!(
+                        "UPDATE runs SET state='cancelled', error_code='stop', ended_at=?3, reason=NULL \
+                         WHERE user_id=?1 AND id=?2 AND state IN {ACTIVE}"
+                    ),
+                    params![u, id, now],
+                )?;
+            }
+            tx.commit()?;
+            Ok(active)
         })
     }
 
     pub fn put_admin(&self, a: &Admin) -> Result<()> {
-        let users = serde_json::to_string(&a.allowed_users).map_err(|_| Error::Unavailable)?;
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO agent_admin(id,enabled,global_token_cap,allowed_users) VALUES(1,?1,?2,?3) \
-                 ON CONFLICT(id) DO UPDATE SET enabled=?1, global_token_cap=?2, allowed_users=?3",
-                params![i64::from(a.enabled), a.global_token_cap, users],
-            )
-            .map(|_| ())
-        })
+        self.with(|c| put_admin_in(c, a))
     }
 
     // ---- settings ----
@@ -468,20 +495,46 @@ impl Store {
         title: &str,
         now: i64,
     ) -> Result<std::result::Result<String, Refusal>> {
+        Ok(self
+            .create_run_with(user, kind, trigger, channel, title, now, false, false)?
+            .map(|(id, _)| id))
+    }
+
+    /// `create_run`, and with `supersede` a run that only waits for a chat model (`queued`, reason
+    /// `no-model`) makes room: it ends `cancelled`/`superseded` in the SAME transaction, and only when
+    /// the new run is admitted (not paused, no cap used up), so a refused ask never ends anyone's run.
+    /// With `check_allowed` the administrator's switch and list are read in the same transaction first
+    /// (`NotAllowed`). Returns the new id and the `(user, id)` of each run it superseded.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_run_with(
+        &self,
+        user: &str,
+        kind: &str,
+        trigger: &str,
+        channel: &str,
+        title: &str,
+        now: i64,
+        supersede: bool,
+        check_allowed: bool,
+    ) -> Result<std::result::Result<Created, Refusal>> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Read in the same transaction as the insert and the supersede: a stop or a removal that
+            // committed while the request was in flight admits nothing and ends nobody's run.
+            if check_allowed && !admin_in(&tx)?.allows(user) {
+                return Ok(Err(Refusal::NotAllowed));
+            }
             let settings = settings_in(&tx, user)?;
             if settings.paused {
                 return Ok(Err(Refusal::Paused));
             }
-            let active: i64 = tx.query_row(
-                &format!("SELECT COUNT(*) FROM runs WHERE state IN {ACTIVE}"),
-                [],
-                |r| r.get(0),
-            )?;
-            if active > 0 {
-                return Ok(Err(Refusal::Busy));
-            }
+            let active_count = |tx: &rusqlite::Transaction<'_>| -> rusqlite::Result<i64> {
+                tx.query_row(
+                    &format!("SELECT COUNT(*) FROM runs WHERE state IN {ACTIVE}"),
+                    [],
+                    |r| r.get(0),
+                )
+            };
             let day = day_start(now);
             let used = tokens_since(&tx, Some(user), day)?;
             let global = tokens_since(&tx, None, day)?;
@@ -493,7 +546,15 @@ impl Store {
                 )
                 .optional()?
                 .unwrap_or(DEFAULT_GLOBAL_TOKEN_CAP);
-            if used >= settings.daily_token_cap || global >= admin_cap {
+            let capped = used >= settings.daily_token_cap || global >= admin_cap;
+            let mut superseded = Vec::new();
+            if supersede && !capped && active_count(&tx)? > 0 {
+                superseded = supersede_in(&tx, now)?;
+            }
+            if active_count(&tx)? > 0 {
+                return Ok(Err(Refusal::Busy));
+            }
+            if capped {
                 return Ok(Err(Refusal::Cap));
             }
             let id = new_id();
@@ -503,7 +564,7 @@ impl Store {
                 params![id, user, AGENT_ID, trigger, kind, channel, title, now],
             )?;
             tx.commit()?;
-            Ok(Ok(id))
+            Ok(Ok((id, superseded)))
         })
     }
 
@@ -723,6 +784,121 @@ impl Store {
         })
     }
 
+    /// Ends an active run as `done` and posts its feed item in ONE transaction: a run that ended
+    /// elsewhere (interrupted, cancelled, stopped) in the meantime posts nothing, and neither does one
+    /// whose account is no longer allowed or is paused at this moment. False then.
+    pub fn finish_with_feed(
+        &self,
+        user: &str,
+        id: &str,
+        item: NewFeed<'_>,
+        now: i64,
+    ) -> Result<bool> {
+        let feed_id = new_id();
+        let body = item.body.to_string();
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Still allowed and not paused, read in the same transaction: an administrator who
+            // turned agents off or took the account off the list, or a user who paused, stops the post.
+            if !admin_in(&tx)?.allows(user) || settings_in(&tx, user)?.paused {
+                return Ok(false);
+            }
+            let n = tx.execute(
+                &format!(
+                    "UPDATE runs SET state='done', error_code=NULL, ended_at=?3, reason=NULL \
+                     WHERE user_id=?1 AND id=?2 AND state IN {ACTIVE}"
+                ),
+                params![user, id, now],
+            )?;
+            if n == 0 {
+                return Ok(false);
+            }
+            tx.execute(
+                "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![feed_id, user, item.run_id, item.kind, item.channel, now, item.title, body],
+            )?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// Ends an active run as `failed` with `code` and posts its notice in ONE transaction; the notice
+    /// only for an account that is still allowed and not paused. False when the run had already ended.
+    pub fn fail_with_notice(
+        &self,
+        user: &str,
+        id: &str,
+        code: &str,
+        item: NewFeed<'_>,
+        now: i64,
+    ) -> Result<bool> {
+        let feed_id = new_id();
+        let body = item.body.to_string();
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let n = tx.execute(
+                &format!(
+                    "UPDATE runs SET state='failed', error_code=?3, ended_at=?4, reason=NULL \
+                     WHERE user_id=?1 AND id=?2 AND state IN {ACTIVE}"
+                ),
+                params![user, id, code, now],
+            )?;
+            if n == 0 {
+                return Ok(false);
+            }
+            if admin_in(&tx)?.allows(user) && !settings_in(&tx, user)?.paused {
+                tx.execute(
+                    "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![feed_id, user, item.run_id, item.kind, item.channel, now, item.title, body],
+                )?;
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// Ends every run that is only waiting for a chat model (`queued`, reason `no-model`) as
+    /// `cancelled` with code `superseded`, so it does not hold the deployment's one run slot.
+    /// Returns the `(user, id)` of each.
+    pub fn supersede_waiting(&self, now: i64) -> Result<Vec<(String, String)>> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let rows = supersede_in(&tx, now)?;
+            tx.commit()?;
+            Ok(rows)
+        })
+    }
+
+    /// A feed notice for a run that is still waiting for a model (`queued`, reason `no-model`): it
+    /// posts nothing when the run ended or moved on meanwhile. True when it posted.
+    pub fn add_feed_if_waiting(
+        &self,
+        user: &str,
+        run: &str,
+        item: NewFeed<'_>,
+        now: i64,
+    ) -> Result<bool> {
+        let feed_id = new_id();
+        let body = item.body.to_string();
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let waiting: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM runs WHERE user_id=?1 AND id=?2 AND state='queued' AND reason='no-model'",
+                [user, run],
+                |r| r.get(0),
+            )?;
+            if waiting == 0 || !admin_in(&tx)?.allows(user) || settings_in(&tx, user)?.paused {
+                return Ok(false);
+            }
+            tx.execute(
+                "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![feed_id, user, item.run_id, item.kind, item.channel, now, item.title, body],
+            )?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
     // ---- feed ----
 
     pub fn add_feed(&self, user: &str, item: NewFeed<'_>, now: i64) -> Result<String> {
@@ -882,6 +1058,53 @@ pub struct NewEvent<'a> {
     pub tool: Option<&'a str>,
     pub arg: Option<&'a str>,
     pub ok: Option<bool>,
+}
+
+fn supersede_in(
+    tx: &rusqlite::Transaction<'_>,
+    now: i64,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt =
+            tx.prepare("SELECT user_id,id FROM runs WHERE state='queued' AND reason='no-model'")?;
+        let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        it.collect::<rusqlite::Result<_>>()?
+    };
+    for (u, id) in &rows {
+        tx.execute(
+            "UPDATE runs SET state='cancelled', error_code='superseded', ended_at=?3, reason=NULL \
+             WHERE user_id=?1 AND id=?2 AND state='queued' AND reason='no-model'",
+            params![u, id, now],
+        )?;
+    }
+    Ok(rows)
+}
+
+fn admin_in(c: &Connection) -> rusqlite::Result<Admin> {
+    c.query_row(
+        "SELECT enabled,global_token_cap,allowed_users FROM agent_admin WHERE id=1",
+        [],
+        |r| {
+            let users: String = r.get(2)?;
+            Ok(Admin {
+                enabled: r.get::<_, i64>(0)? != 0,
+                global_token_cap: r.get(1)?,
+                allowed_users: serde_json::from_str(&users).unwrap_or_default(),
+            })
+        },
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
+}
+
+fn put_admin_in(c: &Connection, a: &Admin) -> rusqlite::Result<()> {
+    let users = serde_json::to_string(&a.allowed_users).unwrap_or_else(|_| "[]".to_owned());
+    c.execute(
+        "INSERT INTO agent_admin(id,enabled,global_token_cap,allowed_users) VALUES(1,?1,?2,?3) \
+         ON CONFLICT(id) DO UPDATE SET enabled=?1, global_token_cap=?2, allowed_users=?3",
+        params![i64::from(a.enabled), a.global_token_cap, users],
+    )
+    .map(|_| ())
 }
 
 fn settings_in(c: &Connection, user: &str) -> rusqlite::Result<Settings> {
