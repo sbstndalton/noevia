@@ -1,0 +1,353 @@
+#!/bin/bash
+# encrypt-lib.sh: shared helpers for the backup encryption of noevia#3586. Sourced, never run.
+#
+# Every backup file the server writes is encrypted with age to the owner's PUBLIC post-quantum recipients
+# (/boot/config/age/recipients.txt). The server never holds a private key, so reading the disk gives nothing.
+# Used by the Appdata Backup hooks (backup-crypt-*.sh) and by the release kit (deploy/release-kit/seal-backup.sh).
+#
+# Rules for every caller: umask 077; never `set -x`; print and log only file names, sizes, counts and hashes, never
+# file contents or environment values.
+#
+# Safe-delete rule (crypt_file): a plaintext file is removed only when CRYPT_DELETE=1 AND all of these hold:
+#   every stage of the pipeline exited 0 (tee, age, tee, sha256sum, the plaintext hasher), the ciphertext was fsynced,
+#   it starts with the line "age-encryption.org/v1" and has exactly one mlkem768x25519 stanza per recipient and a
+#   MAC line, its size is exactly the size age gives that plaintext (header + 16-byte nonce + plaintext + 16 bytes per
+#   64 KiB chunk, at least one chunk), the plaintext's size and mtime did not change while it was read, and the
+#   ciphertext read back from disk (O_DIRECT where the filesystem allows it) hashes to the bytes age wrote.
+# The plaintext hash, both sizes and the ciphertext hash are written (and fsynced) to the folder's encrypt log BEFORE
+# the ciphertext gets its final name, and the ciphertext gets its final name BEFORE any plaintext is removed. Anything
+# else keeps the plaintext, removes the partial ciphertext and returns 1 with CRYPT_WHY set (the caller alerts).
+#
+# Configuration: crypt.conf (CRYPT_CONF, default $CRYPT_HOME_DEFAULT/crypt.conf), KEY=VALUE lines, read and never
+# sourced; an unknown or repeated key or a value outside [A-Za-z0-9_./:@+,=%-] is refused.
+
+CRYPT_HOME_DEFAULT=/mnt/docker/appdata/media-stack-maintenance/backup-crypt
+CRYPT_CHUNK=65536
+CRYPT_KEYS='AGE AGE_SHA256 RECIPIENTS RECIPIENTS_SHA256 MIN_RECIPIENTS DELETE STATE BACKUP_ROOT SMALL_MAX BORG NOTIFY NTFY_URL KNOWN_MOUNTS READBACK PRERUN_BUDGET SWEEP_MAX_AGE'
+
+# crypt_load_conf [file]: sets CRYPT_<KEY> from the file over the defaults. Returns 1 (CRYPT_WHY) on a bad file.
+crypt_load_conf() {
+  local f=${1:-${CRYPT_CONF:-$CRYPT_HOME_DEFAULT/crypt.conf}} line k v seen=' '
+  CRYPT_AGE=/usr/local/bin/age; CRYPT_AGE_SHA256=; CRYPT_RECIPIENTS=/boot/config/age/recipients.txt
+  CRYPT_RECIPIENTS_SHA256=; CRYPT_MIN_RECIPIENTS=2; CRYPT_DELETE=0; CRYPT_STATE=$CRYPT_HOME_DEFAULT/state
+  CRYPT_BACKUP_ROOT=/mnt/disk3/noevia-backups; CRYPT_SMALL_MAX=2147483648
+  CRYPT_BORG=/mnt/docker/appdata/media-stack-maintenance/replicate-nextcloud-borg.sh
+  CRYPT_NOTIFY=/usr/local/emhttp/webGui/scripts/notify; CRYPT_NTFY_URL=; CRYPT_KNOWN_MOUNTS=; CRYPT_READBACK=auto
+  CRYPT_PRERUN_BUDGET=300; CRYPT_SWEEP_MAX_AGE=10800
+  CRYPT_CONF_FILE=$f
+  [ -f "$f" ] && [ -r "$f" ] || { CRYPT_WHY=conf_unreadable; return 1; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '' | '#'*) continue ;; esac
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./:@+,=%-]*)$ ]] || { CRYPT_WHY=conf_bad_line; return 1; }
+    k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+    [[ " $CRYPT_KEYS " == *" $k "* ]] || { CRYPT_WHY=conf_unknown_key:$k; return 1; }
+    [[ "$seen" != *" $k "* ]] || { CRYPT_WHY=conf_repeated_key:$k; return 1; }
+    seen="$seen$k "; printf -v "CRYPT_$k" '%s' "$v"
+  done <"$f"
+  [[ "$CRYPT_DELETE" =~ ^[01]$ ]] || { CRYPT_WHY=conf_delete_not_0_or_1; return 1; }
+  [[ "$CRYPT_SMALL_MAX" =~ ^[0-9]+$ && "$CRYPT_MIN_RECIPIENTS" =~ ^[1-9]$ && "$CRYPT_PRERUN_BUDGET" =~ ^[0-9]+$ && "$CRYPT_SWEEP_MAX_AGE" =~ ^[0-9]+$ ]] \
+    || { CRYPT_WHY=conf_bad_number; return 1; }
+  [[ "$CRYPT_READBACK" =~ ^(auto|direct|cached)$ ]] || { CRYPT_WHY=conf_bad_readback; return 1; }
+  install -d -m 0700 "$CRYPT_STATE" 2>/dev/null || { CRYPT_WHY=state_dir_unusable; return 1; }
+  return 0
+}
+
+crypt_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# crypt_log <message>: one line to stdout and to $CRYPT_STATE/crypt.log (SSD; the plugin keeps hook output in RAM only).
+crypt_log() { local l; l="$(crypt_now) ${CRYPT_PROG:-crypt} $*"; printf '%s\n' "$l"; printf '%s\n' "$l" >>"$CRYPT_STATE/crypt.log" 2>/dev/null || true; }
+
+# crypt_alert <subject> <message>: loud. Unraid notification at alert level (the Unraid agents forward it) and, when
+# NTFY_URL is set, a high-priority ntfy message. Names and counts only. Never fails the caller.
+crypt_alert() {
+  local s=$1 m=$2
+  crypt_log "ALERT $s: $m"
+  printf '%s %s: %s\n' "$(crypt_now)" "$s" "$m" >>"$CRYPT_STATE/alerts.log" 2>/dev/null || true
+  if [ -n "$CRYPT_NOTIFY" ] && [ -x "$CRYPT_NOTIFY" ]; then
+    timeout 30 "$CRYPT_NOTIFY" -e 'Backup encryption (#3586)' -s "$s" -d "$m" -i alert >/dev/null 2>&1 || crypt_log "notify_failed"
+  fi
+  if [ -n "$CRYPT_NTFY_URL" ]; then
+    timeout 30 curl -fsS -o /dev/null -H "Title: $s" -H 'Priority: high' -H 'Tags: rotating_light' --data-binary "$m" "$CRYPT_NTFY_URL" >/dev/null 2>&1 \
+      || crypt_log "ntfy_failed"
+  fi
+  return 0
+}
+
+# crypt_mark <MARKER> <subject> <message>: a marker file in $CRYPT_STATE that stays until a person removes it (the
+# monitor and every pre-run repeat the alert while it exists), then the alert.
+crypt_mark() { printf '%s %s\n' "$(crypt_now)" "$3" >>"$CRYPT_STATE/$1" 2>/dev/null || true; crypt_alert "$2" "$3"; }
+
+crypt_sha() { sha256sum <"$1" | cut -c1-64; }
+
+# crypt_recipient_count: valid recipient lines (comments and empty lines ignored).
+crypt_recipient_count() { grep -cE '^age1pq1[02-9ac-hj-np-z]+$' "$CRYPT_RECIPIENTS" 2>/dev/null || true; }
+
+# crypt_preflight: the pinned age binary and the pinned public recipients, or CRYPT_WHY and 1.
+crypt_preflight() {
+  CRYPT_WHY=
+  [ -f "$CRYPT_AGE" ] && [ -x "$CRYPT_AGE" ] || { CRYPT_WHY=age_binary_missing; return 1; }
+  [[ "$CRYPT_AGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { CRYPT_WHY=age_pin_unset; return 1; }
+  [ "$(crypt_sha "$CRYPT_AGE")" = "$CRYPT_AGE_SHA256" ] || { CRYPT_WHY=age_binary_hash_changed; return 1; }
+  [ -f "$CRYPT_RECIPIENTS" ] && [ -s "$CRYPT_RECIPIENTS" ] || { CRYPT_WHY=recipients_missing_or_empty; return 1; }
+  [[ "$CRYPT_RECIPIENTS_SHA256" =~ ^[0-9a-f]{64}$ ]] || { CRYPT_WHY=recipients_pin_unset; return 1; }
+  [ "$(crypt_sha "$CRYPT_RECIPIENTS")" = "$CRYPT_RECIPIENTS_SHA256" ] || { CRYPT_WHY=recipients_hash_changed; return 1; }
+  # A private key must never sit next to the public lines: refuse the file outright (and say so loudly).
+  ! grep -qi 'AGE-SECRET-KEY' "$CRYPT_RECIPIENTS" || { CRYPT_WHY=recipients_file_holds_a_private_key; return 1; }
+  # Only post-quantum recipients (age refuses to mix them with classic ones anyway).
+  [ -z "$(grep -vE '^(#.*|age1pq1[02-9ac-hj-np-z]+|)$' "$CRYPT_RECIPIENTS")" ] || { CRYPT_WHY=recipients_file_has_a_line_that_is_not_age1pq1; return 1; }
+  [ "$(crypt_recipient_count)" -ge "$CRYPT_MIN_RECIPIENTS" ] || { CRYPT_WHY=too_few_recipients; return 1; }
+  return 0
+}
+
+# crypt_hdr_len <file>: the byte length of the age header (through the MAC line), or 1. Checks the first line, a MAC
+# line of the right length and at least one mlkem768x25519 stanza; strict (CRYPT_HDR_STRICT=1, the default: a file
+# this run wrote) also exactly one stanza per configured recipient. The scanner is not strict, so a later change of
+# recipients does not turn every older file into an alarm.
+crypt_hdr_len() {
+  local f=$1 off mac st
+  [ "$(head -c 22 "$f" 2>/dev/null | od -An -c | tr -d ' \n')" = 'age-encryption.org/v1\n' ] || return 1
+  off=$(head -c 65536 "$f" | LC_ALL=C grep -a -b -m1 '^--- ' | cut -d: -f1)
+  [[ "$off" =~ ^[0-9]+$ ]] || return 1
+  mac=$(head -c 65536 "$f" | tail -c +"$((off + 1))" | LC_ALL=C head -n 1 | wc -c)
+  [ "$mac" = 48 ] || return 1
+  st=$(head -c "$off" "$f" | LC_ALL=C grep -a -c '^-> mlkem768x25519 ' || true)
+  [ "${st:-0}" -ge 1 ] || return 1
+  if [ "${CRYPT_HDR_STRICT:-1}" = 1 ]; then [ "$st" = "$(crypt_recipient_count)" ] || return 1; fi
+  echo $((off + mac))
+}
+
+# crypt_hdr_ok <file>: header shape only (the scanner; no plaintext size known).
+crypt_hdr_ok() { local h; h=$(CRYPT_HDR_STRICT=0 crypt_hdr_len "$1") || return 1; [ "$(stat -c %s "$1")" -ge $((h + 32)) ]; }
+
+# crypt_expected_size <plaintext bytes> <header bytes>
+crypt_expected_size() { local n=$1 c; c=$(( n == 0 ? 1 : (n + CRYPT_CHUNK - 1) / CRYPT_CHUNK )); echo $(( $2 + 16 + n + 16 * c )); }
+
+# crypt_readback_mode <file>: direct (O_DIRECT: skips the page cache) where the filesystem allows it, else cached.
+crypt_readback_mode() {
+  local m=$CRYPT_READBACK
+  if [ "$m" = auto ]; then
+    if dd if="$1" iflag=direct bs=4096 count=1 of=/dev/null status=none 2>/dev/null; then m=direct; else m=cached; fi
+  fi
+  echo "$m"
+}
+# crypt_readback <file> [mode]: sha256 of the file read again from disk. Returns 1 if the read fails.
+crypt_readback() {
+  local f=$1 m=${2:-} h
+  [ -n "$m" ] || m=$(crypt_readback_mode "$f")
+  if [ "$m" = direct ]; then
+    h=$( (set -o pipefail; dd if="$f" iflag=direct bs=4M status=none | sha256sum | cut -c1-64) ) || return 1
+  else
+    h=$( (set -o pipefail; sha256sum <"$f" | cut -c1-64) ) || return 1
+  fi
+  echo "$h"
+}
+
+# crypt_okline <log> <name>: the last "ok <name> ..." record of an encrypt log.
+crypt_okline() { [ -f "$1" ] && LC_ALL=C awk -v n="$2" '$2 == "ok" && $3 == n' "$1" | tail -n 1; }
+crypt_field() { sed -n "s/.* $2=\([^ ]*\).*/\1/p" <<<"$1"; }
+
+# crypt_verify_age <file.age> <plaintext size> <age sha256>: an existing final ciphertext against its record.
+crypt_verify_age() {
+  local h; h=$(crypt_hdr_len "$1") || { CRYPT_WHY=bad_header; return 1; }
+  [ "$(stat -c %s "$1")" = "$(crypt_expected_size "$2" "$h")" ] || { CRYPT_WHY=size_mismatch; return 1; }
+  [ "$(crypt_readback "$1")" = "$3" ] || { CRYPT_WHY=readback_mismatch; return 1; }
+}
+
+crypt_fsync_dir() { sync -- "$1" 2>/dev/null || sync; }
+
+# crypt_file <plaintext> <encrypt-log>: <plaintext>.age per the safe-delete rule above. 0 = done (CRYPT_DONE says
+# encrypted|verified_existing, CRYPT_DELETED 0/1), 1 = failed (CRYPT_WHY; the plaintext is kept).
+crypt_file() {
+  local p=$1 log=$2 d n out tmp pn pm pn2 pm2 hp hc fifo hpid hrc hdr sz exp hp_v hc_v rb rbm ok rcs
+  CRYPT_WHY=; CRYPT_DONE=; CRYPT_DELETED=0
+  d=$(dirname -- "$p"); n=$(basename -- "$p"); out=$p.age; tmp=$d/.$n.age.part
+  [ -f "$p" ] && [ ! -L "$p" ] && [ -r "$p" ] || { CRYPT_WHY=not_a_readable_plain_file; return 1; }
+  case "$n" in *.age | *.age.part) CRYPT_WHY=already_ciphertext; return 1 ;; esac
+  [[ "$n" != *[[:space:]]* ]] || { CRYPT_WHY=name_has_whitespace; return 1; }
+  pn=$(stat -c %s "$p"); pm=$(stat -c %Y "$p")
+  if [ -e "$out" ]; then
+    # The final name exists: an earlier run passed every check, logged, renamed (and was stopped before the delete),
+    # or deletion is off. Check it again against its record before trusting it.
+    ok=$(crypt_okline "$log" "$n")
+    if [ -n "$ok" ] && [ "$(crypt_field "$ok" plain_size)" = "$pn" ] && [ "$(crypt_field "$ok" plain_mtime)" = "$pm" ] \
+      && crypt_verify_age "$out" "$pn" "$(crypt_field "$ok" age_sha)"; then
+      CRYPT_DONE=verified_existing
+      if [ "$CRYPT_DELETE" = 1 ]; then rm -f -- "$p"; crypt_fsync_dir "$d"; CRYPT_DELETED=1; printf '%s deleted %s\n' "$(crypt_now)" "$n" >>"$log"; fi
+      return 0
+    fi
+    # No matching record (or it fails): never trust it; it is encrypted again over it below.
+    printf '%s redo %s reason=%s\n' "$(crypt_now)" "$n" "${CRYPT_WHY:-no_matching_record}" >>"$log"
+  fi
+  rm -f -- "$tmp"
+  hp=$(mktemp "$CRYPT_STATE/.hp.XXXXXX") && hc=$(mktemp "$CRYPT_STATE/.hc.XXXXXX") && fifo=$(mktemp -u "$CRYPT_STATE/.fifo.XXXXXX") \
+    && mkfifo -m 600 "$fifo" || { rm -f -- "${hp:-}" "${hc:-}"; CRYPT_WHY=state_dir_unusable; return 1; }
+  sha256sum <"$fifo" >"$hp" & hpid=$!
+  tee -- "$fifo" <"$p" | "$CRYPT_AGE" -e -R "$CRYPT_RECIPIENTS" | tee -- "$tmp" | sha256sum >"$hc"
+  rcs="${PIPESTATUS[*]}"
+  # If tee never opened the fifo, unblock its reader (bounded: never hang here).
+  kill -0 "$hpid" 2>/dev/null && timeout 5 bash -c ': >"$1"' _ "$fifo" 2>/dev/null
+  wait "$hpid"; hrc=$?; rm -f -- "$fifo"
+  hp_v=$(cut -c1-64 "$hp"); hc_v=$(cut -c1-64 "$hc"); rm -f -- "$hp" "$hc"
+  _crypt_fail() { rm -f -- "$tmp"; CRYPT_WHY=$1; printf '%s FAIL %s reason=%s\n' "$(crypt_now)" "$n" "$1" >>"$log" 2>/dev/null; return 1; }
+  [ "$rcs" = '0 0 0 0' ] && [ "$hrc" = 0 ] || { _crypt_fail "pipeline_exit_$(tr ' ' _ <<<"$rcs")_$hrc"; return 1; }
+  [[ "$hp_v" =~ ^[0-9a-f]{64}$ && "$hc_v" =~ ^[0-9a-f]{64}$ ]] || { _crypt_fail hash_unreadable; return 1; }
+  sync -- "$tmp" || { _crypt_fail fsync_failed; return 1; }
+  hdr=$(crypt_hdr_len "$tmp") || { _crypt_fail bad_header; return 1; }
+  sz=$(stat -c %s "$tmp"); exp=$(crypt_expected_size "$pn" "$hdr")
+  [ "$sz" = "$exp" ] || { _crypt_fail "size_mismatch_${sz}_expected_$exp"; return 1; }
+  pn2=$(stat -c %s "$p"); pm2=$(stat -c %Y "$p")
+  [ "$pn2" = "$pn" ] && [ "$pm2" = "$pm" ] || { _crypt_fail plaintext_changed_while_read; return 1; }
+  rbm=$(crypt_readback_mode "$tmp"); rb=$(crypt_readback "$tmp" "$rbm") || { _crypt_fail readback_failed; return 1; }
+  [ "$rb" = "$hc_v" ] || { _crypt_fail readback_mismatch; return 1; }
+  printf '%s ok %s plain_size=%s plain_mtime=%s plain_sha=%s age_size=%s age_sha=%s readback=%s\n' \
+    "$(crypt_now)" "$n" "$pn" "$pm" "$hp_v" "$sz" "$hc_v" "$rbm" >>"$log" || { _crypt_fail log_write_failed; return 1; }
+  sync -- "$log" 2>/dev/null || true
+  mv -T -- "$tmp" "$out" || { _crypt_fail rename_failed; return 1; }
+  crypt_fsync_dir "$d"
+  CRYPT_DONE=encrypted
+  if [ "$CRYPT_DELETE" = 1 ]; then rm -f -- "$p"; crypt_fsync_dir "$d"; CRYPT_DELETED=1; printf '%s deleted %s\n' "$(crypt_now)" "$n" >>"$log"; fi
+  return 0
+}
+
+# ---- which plain files a folder may hold ----
+# crypt_kind <folder name>: set (Appdata Backup), release (release kit web cutover), diary (backup-diary.sh), other.
+crypt_kind() {
+  case "$1" in
+    ab_[0-9]*) echo set ;;
+    release_*) echo release ;;
+    diary-backup_*) echo diary ;;
+    *) echo other ;;
+  esac
+}
+# crypt_plain_ok <kind> <file name>: 0 when the name may stay plain. Every entry is a name list, a hash list, a
+# record of names/modes/ids/counts, or the plugin's own log and settings (config.json keys checked: no secret).
+# Rollbacks and post.sh read the release records; none of them holds a value of the .env or a key.
+crypt_plain_ok() {
+  case "$1:$2" in
+    set:backup.log | set:checksums.sha256 | set:checksums.plain.sha256 | set:config.json | set:encrypt.log | set:.flash-only) return 0 ;;
+    release:SHA256SUMS | release:SHA256SUMS.plain | release:env.sha256 | release:release-keys.env | release:encrypt.log | release:encrypt-final.log) return 0 ;;
+    release:key-before.sha256 | release:keydir-before.sha256 | release:keydir-before.stat | release:keydir-after.stat | release:keydir-failed.stat) return 0 ;;
+    release:identity-before.txt | release:identity-after.txt | release:identity-failed.txt | release:identity-post.txt) return 0 ;;
+    release:owners.txt | release:current.txt | release:old-web.summary.txt | release:old-web-assets.sha256 | release:before-web.counts | release:before-web.schema) return 0 ;;
+    diary:SHA256SUMS | diary:SHA256SUMS.plain | diary:encrypt.log | diary:encrypt-final.log | diary:identity-before.json | diary:ssd-copy.path) return 0 ;;
+    other:SHA256SUMS | other:SHA256SUMS.plain | other:encrypt.log | other:encrypt-final.log) return 0 ;;
+  esac
+  return 1
+}
+
+# crypt_pending <dir> <unused> <name>: a plaintext kept on purpose (CRYPT_DELETE=0) with a recorded, present
+# ciphertext twin (the record is in the folder's encrypt.log or encrypt-final.log).
+crypt_pending() {
+  local ok
+  [ "$CRYPT_DELETE" = 0 ] && [ -f "$1/$3.age" ] || return 1
+  ok=$(crypt_okline "$1/encrypt-final.log" "$3"); [ -n "$ok" ] || ok=$(crypt_okline "$1/encrypt.log" "$3"); [ -n "$ok" ] || return 1
+  [ "$(crypt_field "$ok" plain_size)" = "$(stat -c %s "$1/$3")" ] && [ "$(crypt_field "$ok" age_size)" = "$(stat -c %s "$1/$3.age")" ]
+}
+
+# crypt_log_name: the encrypt log a sweep writes (encrypt.log; the release kit's final stage: encrypt-final.log).
+crypt_log_name() { echo "${CRYPT_LOGNAME:-encrypt.log}"; }
+
+# crypt_sweep_dir <dir> [max-bytes] [deadline-epoch]: encrypts every file of a folder that may not stay plain.
+# Sets CRYPT_N_ENC, CRYPT_N_FAIL, CRYPT_N_SKIPPED_BIG, CRYPT_FAILED_NAMES, CRYPT_BIG_NAMES. Never descends.
+crypt_sweep_dir() {
+  local dir=$1 max=${2:-} dl=${3:-} kind log f n sz
+  kind=$(crypt_kind "$(basename -- "$dir")"); log=$dir/$(crypt_log_name)
+  CRYPT_N_ENC=0; CRYPT_N_FAIL=0; CRYPT_N_SKIPPED_BIG=0; CRYPT_FAILED_NAMES=; CRYPT_BIG_NAMES=
+  # A partial ciphertext left by a stopped run holds nothing readable; it is removed and that file is done again.
+  for f in "$dir"/.*.age.part; do [ -f "$f" ] && { rm -f -- "$f"; printf '%s removed_partial %s\n' "$(crypt_now)" "$(basename -- "$f")" >>"$log"; }; done
+  for f in "$dir"/* "$dir"/.[!.]*; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    n=$(basename -- "$f")
+    case "$n" in *.age | *.age.part) continue ;; esac
+    crypt_plain_ok "$kind" "$n" && continue
+    if [ "$CRYPT_DELETE" = 0 ] && crypt_pending "$dir" - "$n"; then continue; fi
+    sz=$(stat -c %s "$f")
+    if [ -n "$max" ] && [ "$sz" -gt "$max" ]; then CRYPT_N_SKIPPED_BIG=$((CRYPT_N_SKIPPED_BIG + 1)); CRYPT_BIG_NAMES="$CRYPT_BIG_NAMES$n "; continue; fi
+    if [ -n "$dl" ] && [ "$(date +%s)" -ge "$dl" ]; then CRYPT_N_SKIPPED_BIG=$((CRYPT_N_SKIPPED_BIG + 1)); CRYPT_BIG_NAMES="$CRYPT_BIG_NAMES$n(time) "; continue; fi
+    if crypt_file "$f" "$log"; then
+      CRYPT_N_ENC=$((CRYPT_N_ENC + 1)); crypt_log "encrypted $(basename -- "$dir")/$n bytes=$sz ($CRYPT_DONE, deleted=$CRYPT_DELETED)"
+    else
+      CRYPT_N_FAIL=$((CRYPT_N_FAIL + 1)); CRYPT_FAILED_NAMES="$CRYPT_FAILED_NAMES$n:$CRYPT_WHY "; crypt_log "FAILED $(basename -- "$dir")/$n reason=$CRYPT_WHY (plaintext kept)"
+    fi
+  done
+  return 0
+}
+
+# crypt_plainsums <dir> <out name>: the plaintext hashes from the encrypt log ("<sha>  <name>", one per name, last
+# record wins), written atomically. sha256sum -c of it runs after an owner-side decrypt.
+crypt_plainsums() {
+  local dir=$1 out=$2 log=$1/encrypt.log t
+  [ -f "$log" ] || return 0
+  t=$(mktemp "$dir/.$out.XXXXXX") || return 1
+  LC_ALL=C awk '$2 == "ok" { for (i = 4; i <= NF; i++) if ($i ~ /^plain_sha=/) h[$3] = substr($i, 11) } END { for (n in h) print h[n] "  " n }' "$log" | LC_ALL=C sort -k2 >"$t"
+  chmod 0600 "$t"; mv -T -- "$t" "$dir/$out"; sync -- "$dir/$out" 2>/dev/null || true
+}
+
+# crypt_rewrite_checksums <set dir>: the plugin's checksums.sha256 (sha256sum -c format, plain names) after the
+# sweep: a line whose file became <name>.age names <name>.age with its recorded hash; plaintext still present keeps
+# its line; every other .age, the encrypt log and the plain-hash list are added. Only when the plugin wrote one (a
+# failed set has none; none is invented). The hashes of new .age files come from the verified records (no re-read).
+crypt_rewrite_checksums() {
+  local dir=$1 cs=$1/checksums.sha256 log=$1/encrypt.log t line h n ok f
+  [ -f "$cs" ] || return 0
+  t=$(mktemp "$dir/.checksums.XXXXXX") || return 1
+  declare -A seen=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ ^([0-9a-f]{64})\ [\ *]([^/]+)$ ]] || continue
+    h=${BASH_REMATCH[1]}; n=${BASH_REMATCH[2]}
+    case "$n" in encrypt.log | checksums.plain.sha256) continue ;; esac
+    if [ -f "$dir/$n" ]; then printf '%s  %s\n' "$h" "$n"; seen[$n]=1; fi
+  done <"$cs" >"$t"
+  for f in "$dir"/*.age; do
+    [ -f "$f" ] || continue; n=$(basename -- "$f"); [ -z "${seen[$n]:-}" ] || continue
+    ok=$(crypt_okline "$log" "${n%.age}"); h=$(crypt_field "$ok" age_sha)
+    [[ "$h" =~ ^[0-9a-f]{64}$ ]] && [ "$(crypt_field "$ok" age_size)" = "$(stat -c %s "$f")" ] || h=$(crypt_sha "$f")
+    printf '%s  %s\n' "$h" "$n" >>"$t"; seen[$n]=1
+  done
+  for n in checksums.plain.sha256 encrypt.log; do [ -f "$dir/$n" ] && printf '%s  %s\n' "$(crypt_sha "$dir/$n")" "$n" >>"$t"; done
+  chmod --reference="$cs" "$t" 2>/dev/null || chmod 0640 "$t"; chown --reference="$cs" "$t" 2>/dev/null || true
+  mv -T -- "$t" "$cs"; sync -- "$cs" 2>/dev/null || true
+}
+
+# ---- scanning (read-only; never reads archive contents) ----
+# crypt_scan_dir <dir>: prints "problem <folder>/<name> <reason>" lines; sets CRYPT_S_FILES CRYPT_S_AGE
+# CRYPT_S_PENDING CRYPT_S_PROBLEMS.
+crypt_scan_dir() {
+  local dir=$1 base kind f n mode
+  base=$(basename -- "$dir"); kind=$(crypt_kind "$base")
+  CRYPT_S_FILES=0; CRYPT_S_AGE=0; CRYPT_S_PENDING=0; CRYPT_S_PROBLEMS=0
+  _crypt_p() { echo "problem $base/$1 $2"; CRYPT_S_PROBLEMS=$((CRYPT_S_PROBLEMS + 1)); }
+  [ -d "$dir" ] && [ ! -L "$dir" ] || { _crypt_p . not_a_directory; return 0; }
+  mode=$(stat -c %a "$dir"); [ $((8#$mode & 8#007)) = 0 ] || _crypt_p . others_can_read_the_folder
+  for f in "$dir"/* "$dir"/.[!.]*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    n=$(basename -- "$f"); CRYPT_S_FILES=$((CRYPT_S_FILES + 1))
+    if [ -L "$f" ]; then _crypt_p "$n" symlink; continue; fi
+    if [ -d "$f" ]; then _crypt_p "$n" subdirectory; continue; fi
+    [ -f "$f" ] || { _crypt_p "$n" not_a_regular_file; continue; }
+    case "$n" in
+      *.age.part) _crypt_p "$n" partial_ciphertext_left_by_a_stopped_run ;;
+      *.age) if crypt_hdr_ok "$f"; then CRYPT_S_AGE=$((CRYPT_S_AGE + 1)); else _crypt_p "$n" not_a_valid_age_file; fi ;;
+      *) if crypt_plain_ok "$kind" "$n"; then :
+         elif crypt_pending "$dir" - "$n"; then CRYPT_S_PENDING=$((CRYPT_S_PENDING + 1))
+         else _crypt_p "$n" plaintext; fi ;;
+    esac
+    mode=$(stat -c %a "$f"); [ $((8#$mode & 8#007)) = 0 ] || _crypt_p "$n" others_can_read_the_file
+  done
+  return 0
+}
+
+# crypt_baseline_has <name>: on the dated list of entries BACKUP_ROOT held (plain) before the cut-over.
+crypt_baseline_has() { [ -f "$CRYPT_STATE/baseline.txt" ] && LC_ALL=C grep -qxF -- "$1" "$CRYPT_STATE/baseline.txt"; }
+
+# Sweep bookkeeping, so a run stopped by kill -9 is noticed and finished by the next one.
+crypt_sweep_begin() { printf '%s %s %s\n' "${BASHPID:-$$}" "$(date +%s)" "$1" >"$CRYPT_STATE/sweep.running"; }
+crypt_sweep_end() { rm -f -- "$CRYPT_STATE/sweep.running"; }
+# crypt_sweep_stale: prints "<pid> <start> <dir>" of a recorded sweep whose process is gone.
+crypt_sweep_stale() {
+  local pid st dir
+  [ -f "$CRYPT_STATE/sweep.running" ] || return 1
+  read -r pid st dir <"$CRYPT_STATE/sweep.running" || return 1
+  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then return 1; fi
+  echo "$pid $st $dir"
+}

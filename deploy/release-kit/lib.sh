@@ -474,6 +474,19 @@ diary_idle() { local w last age l3 l150
   last=$(grep 'POST /api/storage-backup' <<<"$l150" | tail -1 | cut -d' ' -f1)
   age=999; [ -z "$last" ] || age=$(( $(kit_epoch) - $(date -u -d "$last" +%s) ))
   echo "idle check: diary_writes3m=$w last_backup_post_age=${age}s"; [ "$w" = 0 ] && [ "$age" -ge 10 ] && { [ "$age" -le 80 ] || [ "$age" = 999 ]; }; }
+# kit_diary_copy <backup dir> <diary flips dir>: the directory that holds a Diary stop-backup's plain copy
+# (state-diary/) and its manifests. Before noevia#3586 that is the backup directory itself; since #3586 the backup on
+# the backup disk holds only the encrypted archive and B/ssd-copy.path, which names <diary flips dir>/copies/<same name>
+# on the SSD (the same disk as the live data). Prints the directory, or returns 1 (no copy that rollback can use).
+kit_diary_copy() {
+  local b=$1 df=$2 p
+  if [ -f "$b/manifest-stop.sha" ]; then echo "$b"; return 0; fi
+  [ -f "$b/ssd-copy.path" ] || return 1
+  p=$(head -n 1 "$b/ssd-copy.path")
+  [[ "$p" == "$df/copies/"* && "$p" != *..* && "$p" != *[[:space:]]* ]] && [ -d "$p" ] && [ ! -L "$p" ] || return 1
+  [ "$(basename -- "$p")" = "$(basename -- "$b")" ] && [ -f "$p/manifest-stop.sha" ] || return 1
+  echo "$p"
+}
 # diary_manifest <dir> <out-prefix>: names, types, modes, sizes and sha256 of a Diary data tree (never contents).
 diary_manifest() {
   (cd "$1" && find . -printf '%y %m %s %P\n' | LC_ALL=C sort -k4 >"$2.ls" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum >"$2.sha")

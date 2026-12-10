@@ -4,7 +4,11 @@
 # tests/fake/). No host, no container, no Diary data.
 set -u
 here="$(cd -- "$(dirname -- "$0")" && pwd)"; kit="$(dirname "$here")"
-work="$(mktemp -d "${TMPDIR:-/tmp}/release-kit-diary.XXXXXX")"; trap 'chmod -R u+rwX "$work" 2>/dev/null; rm -rf "$work"' EXIT
+work="$(mktemp -d "${TMPDIR:-/tmp}/release-kit-diary.XXXXXX")"
+# noevia#3586: backup-diary.sh seals its archive with age; a synthetic setup with throwaway keys (crypt-fixture.sh).
+. "$(dirname "$kit")/backups/tests/crypt-fixture.sh"
+trap 'crypt_fixture_cleanup; chmod -R u+rwX "$work" 2>/dev/null; rm -rf "$work"' EXIT
+crypt_fixture "$work/crypt" 1 || { echo "release-kit diary: age is needed (AGE_BIN_DIR or PATH)"; exit 1; }
 fails=0; passes=0
 check() { if eval "$2"; then passes=$((passes+1)); echo "ok - $1"; else fails=$((fails+1)); echo "FAIL - $1"; printf '%s\n' "${out:-}" | sed 's/^/    | /' | tail -25; fi; }
 export PATH="$here/fake:$PATH" KIT_BACKUP_SPARE_BYTES=0
@@ -15,7 +19,7 @@ T0=$(/usr/bin/date -u -d 2026-11-20T12:00:00Z +%s)
 setup() {
   S=$work/$1; A=$S/appdata; C=$S/compose; F=$A/release-prep/flips; K=$S/kit; BR=$S/backups; export FAKE=$S/fake
   mkdir -p "$A/config" "$A/tools/preflight" "$A/state/diary/users/$U1" "$A/state/web/users/$U1" "$C" "$F" "$K" "$BR" "$FAKE/c" "$FAKE/img"
-  cp "$kit"/*.sh "$kit"/*.txt "$K/"; cp "$here/fake/up.sh" "$A/tools/preflight/up.sh"; echo "$T0" >"$FAKE/now"
+  cp "$kit"/*.sh "$kit"/*.txt "$(dirname "$kit")/backups/encrypt-lib.sh" "$K/"; cp "$here/fake/up.sh" "$A/tools/preflight/up.sh"; echo "$T0" >"$FAKE/now"
   printf 'qa index\n' >"$A/state/diary/users/$U1/managed-index.db"; qadb "$A/state/diary/users/$U1/managed-diary.db"
   printf '# QA synthetic entry\n' >"$A/state/diary/users/$U1/2026-11-20.md"
   printf 'COWORK_VERSION=%s\nQA_TOKEN=%s\nDIARY_VERSION=%s\nNOEVIA_CODE_EXECUTOR=rust\n' "$WV" "$SECRET" "$V" >"$A/config/.env"
@@ -169,8 +173,9 @@ setup b1; : >"$FAKE/events"; run env DRY=1 bash "$K/backup-diary.sh"
 check "backup-diary.sh DRY passes the gate and never stops the Diary" '[ $rc = 0 ] && grep -q "DRY: checks and idle gate passed" <<<"$out" && ! grep -q "^stop" "$FAKE/events" && [ -z "$(ls "$BR")" ]'
 run bash "$K/backup-diary.sh"; BD=$(sed -n 's/.*backup=verified B=\([^ ]*\).*/\1/p' <<<"$out")
 check "backup-diary.sh stops, copies, compares, archives and starts the Diary (#2635)" '[ $rc = 0 ] && [ -n "$BD" ] && [ "$(grep -c . "$FAKE/events")" = 2 ] && head -1 "$FAKE/events" | grep -q "^stop cowork-diary-1" && tail -1 "$FAKE/events" | grep -q "^start cowork-diary-1" && [ "$(cat "$FAKE/c/cowork-diary-1/Status")" = running ]'
-check "the backup holds the stop manifest, an identical copy and a tested archive" '(cd "$BD" && sha256sum -c --quiet SHA256SUMS) && cmp -s "$BD/manifest-stop.sha" "$BD/manifest-copy.sha" && grep -qx config/.env "$BD/listing.txt" && [ "$(grep -c . "$BD/manifest-stop.sha")" = 3 ]'
-check "the archive is the verified copy, under the data's own path" 'grep -qx "state/diary/users/$U1/managed-diary.db" "$BD/listing.txt" && tar -xzOf "$BD/diary-appdata.tar.gz" "state/diary/users/$U1/managed-diary.db" | cmp -s - "$BD/state-diary/users/$U1/managed-diary.db"'
+CPD=$(cat "$BD/ssd-copy.path" 2>/dev/null)   # #3586: the plain copy, manifests and listing are on the SSD
+check "the backup holds the stop manifest, an identical copy and a tested archive" '(cd "$BD" && sha256sum -c --quiet SHA256SUMS) && cmp -s "$CPD/manifest-stop.sha" "$CPD/manifest-copy.sha" && grep -qx config/.env "$CPD/listing.txt" && [ "$(grep -c . "$CPD/manifest-stop.sha")" = 3 ]'
+check "the archive is the verified copy, under the data's own path" 'grep -qx "state/diary/users/$U1/managed-diary.db" "$CPD/listing.txt" && "$FIX_AGE" -d -i "$FIX_ID1" "$BD/diary-appdata.tar.gz.age" | tar -xzOf - "state/diary/users/$U1/managed-diary.db" | cmp -s - "$CPD/state-diary/users/$U1/managed-diary.db"'
 check "backup-diary.sh prints its own hash and the clock time" 'grep -q "backup-diary.sh sha256=$(sha256sum "$K/backup-diary.sh" | cut -c1-64)" <<<"$out" && grep -q "start 2026-11-20T12:00:00Z" <<<"$out" && ! grep -qF "$SECRET" <<<"$out"'
 run bash "$K/manifest-compare.sh" "$BD"
 check "manifest-compare.sh: the data still matches the fresh backup" '[ $rc = 0 ] && grep -q "changed=0 added=0 removed=0 saved=0 unexplained=0" <<<"$out"'
@@ -183,6 +188,25 @@ qasql "$A/state/diary/users/$U1/managed-diary.db" "INSERT INTO files VALUES ('20
 check "a user's save since the backup makes it stale (exit 4, never 'still counts')" '[ $rc = 4 ] && grep -q "^saved       changed users/$U1/managed-diary.db" <<<"$out" && grep -q "saved=1 unexplained=0" <<<"$out"'
 echo '# QA edit' >>"$A/state/diary/users/$U1/2026-11-20.md"; run bash "$K/manifest-compare.sh" "$BD"
 check "an UNEXPLAINED change together with user saves exits 5" '[ $rc = 5 ] && grep -q "^UNEXPLAINED changed users/$U1/2026-11-20.md" <<<"$out"'
+# noevia#3586: the backup on the backup disk holds only the encrypted archive and records; the plain copy and the
+# manifests a rollback needs are on the SSD (DIARY_FLIPS_DIR/copies/<name>), named by B/ssd-copy.path.
+setup bn; run bash "$K/backup-diary.sh"; BN=$(sed -n 's/.*backup=verified B=\([^ ]*\).*/\1/p' <<<"$out"); CPN=$(cat "$BN/ssd-copy.path" 2>/dev/null)
+check "#3586: backup-diary.sh: B holds only diary-appdata.tar.gz.age and records" '[ $rc = 0 ] && grep -q "archive=encrypted" <<<"$out" && [ "$(cd "$BN" && ls -1A | LC_ALL=C sort | tr "\n" " ")" = "SHA256SUMS SHA256SUMS.plain diary-appdata.tar.gz.age encrypt.log identity-before.json ssd-copy.path " ] && ! grep -rqF "$SECRET" "$BN"'
+check "#3586: the plain copy and manifests are on the SSD under copies/<name> (0700)" '[ "$CPN" = "$F/diary/copies/$(basename "$BN")" ] && [ -d "$CPN/state-diary" ] && [ -f "$CPN/manifest-stop.sha" ] && [ "$(stat -c %a "$CPN")" = 700 ]'
+plainsha() { awk -v n="$2" '$2 == n { print $1 }' "$1/SHA256SUMS.plain"; }
+check "#3586: B's SHA256SUMS verifies; an owner key decrypts the archive to the recorded plaintext, which holds the .env and the data" '(cd "$BN" && sha256sum -c --quiet SHA256SUMS) && [ "$("$FIX_AGE" -d -i "$FIX_ID2" "$BN/diary-appdata.tar.gz.age" | sha256sum | cut -c1-64)" = "$(plainsha "$BN" diary-appdata.tar.gz)" ] && "$FIX_AGE" -d -i "$FIX_ID1" "$BN/diary-appdata.tar.gz.age" | tar -tzf - | grep -qx config/.env'
+run bash "$K/manifest-compare.sh" "$BN"
+check "#3586: manifest-compare.sh reads the SSD copy a new-format backup names" '[ $rc = 0 ] && grep -q "changed=0 added=0 removed=0 saved=0 unexplained=0" <<<"$out"'
+echo 'qa extra' >"$A/state/diary/users/$U1/qa-unexpected.txt"; tick 5; run bash "$K/rollback-diary.sh" "$BN" --restore
+check "#3586: rollback-diary.sh --restore restores from the SSD copy (no key on the server needed)" '[ $rc = 0 ] && grep -q "restored and healthy" <<<"$out" && [ ! -e "$A/state/diary/users/$U1/qa-unexpected.txt" ] && grep -q "rollback-diary=verified" <<<"$out"'
+setup bn2; run bash "$K/backup-diary.sh"; BN=$(sed -n 's/.*backup=verified B=\([^ ]*\).*/\1/p' <<<"$out")
+mkdir -m 700 "$S/elsewhere"; cp -a "$(cat "$BN/ssd-copy.path")" "$S/elsewhere/$(basename "$BN")"; echo "$S/elsewhere/$(basename "$BN")" >"$BN/ssd-copy.path"
+run bash "$K/manifest-compare.sh" "$BN"; check "#3586: an ssd-copy.path outside DIARY_FLIPS_DIR/copies/ is refused (manifest-compare)" '[ $rc != 0 ]'
+: >"$FAKE/events"; run bash "$K/rollback-diary.sh" "$BN"; check "#3586: ... and by rollback-diary.sh before anything changes" '[ $rc != 0 ] && grep -q no_manifest-stop.sha_in_backup <<<"$out" && ! grep -q "^up" "$FAKE/events"'
+setup bn3; sed -i "s/^AGE_SHA256=.*/AGE_SHA256=$(printf '0%.0s' {1..64})/" "$work/crypt/crypt.conf"; : >"$FAKE/events"; run env DRY=1 bash "$K/backup-diary.sh"
+check "#3586: with the encryption not ready backup-diary.sh refuses (also in DRY) and never stops the Diary" '[ $rc != 0 ] && grep -q backup_error=encryption_not_ready <<<"$out" && ! grep -q "^stop" "$FAKE/events" && [ -z "$(ls "$BR")" ]'
+crypt_fixture_pin "$work/crypt"
+
 setup b2; printf '%s\n' '2026-11-20T11:59:00Z "PUT /api/day HTTP/1.1" 200' >"$FAKE/c/cowork-diary-1/logs"; : >"$FAKE/events"; run bash "$K/backup-diary.sh"
 check "backup-diary.sh never stops a busy Diary" '[ $rc != 0 ] && grep -q not_idle_10min <<<"$out" && ! grep -q "^stop" "$FAKE/events" && [ -z "$(ls "$BR")" ]'
 setup b3; printf 'qa\n' >"$A/state/diary/users/$U1/unreadable.db"; chmod 000 "$A/state/diary/users/$U1/unreadable.db"; : >"$FAKE/events"; run bash "$K/backup-diary.sh"
