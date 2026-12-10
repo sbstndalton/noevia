@@ -335,7 +335,8 @@ impl Maint {
                     .with_lane_tokens(
                         get("INFERENCE_GATE_USER_TOKEN").as_deref(),
                         get("INFERENCE_GATE_AGENT_TOKEN").as_deref(),
-                    ),
+                    )
+                    .with_api_key(key.as_deref()),
             ))
         } else {
             None

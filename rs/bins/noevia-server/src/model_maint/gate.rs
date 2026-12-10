@@ -102,6 +102,8 @@ pub struct Gate {
     /// beside a `user` or an `agent` class. A lane is sent only with its own secret.
     user_token: Option<String>,
     agent_token: Option<String>,
+    /// The engine key, sent as the bearer on gateway chat calls (never logged).
+    api_key: Option<String>,
     absent_at: Mutex<Option<Instant>>,
 }
 
@@ -150,6 +152,7 @@ impl Gate {
                 .map(str::to_owned),
             user_token: None,
             agent_token: None,
+            api_key: None,
             absent_at: Mutex::new(None),
         })
     }
@@ -166,6 +169,53 @@ impl Gate {
         self.user_token = clean(user);
         self.agent_token = clean(agent);
         self
+    }
+
+    /// The engine key sent as the bearer of [`Gate::chat_completions`]. Blank is none.
+    #[must_use]
+    pub fn with_api_key(mut self, key: Option<&str>) -> Self {
+        self.api_key = key
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_owned);
+        self
+    }
+
+    /// One `POST /v1/chat/completions` through the gate on the AGENT lane (the lane of work for a caller outside
+    /// the app: it yields to a person waiting; it never takes the user lane), with its own ticket. There is no
+    /// overall timeout: the reply may wait in the queue or for a swap, and a caller that drops this future leaves
+    /// the queue. Returns the response when its headers arrive.
+    pub async fn chat_completions(
+        &self,
+        body: Vec<u8>,
+        ticket: &str,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let mut req = self
+            .client
+            .post(format!("{}/v1/chat/completions", self.base))
+            .header(CONTENT_TYPE, "application/json")
+            .header(CLIENT_HEADER, "front")
+            .header("x-noevia-class", "agent");
+        if let Ok(t) = HeaderValue::from_str(ticket) {
+            req = req.header("x-noevia-ticket", t);
+        }
+        if let Some(mut t) = self
+            .agent_token
+            .as_deref()
+            .and_then(|t| HeaderValue::from_str(t).ok())
+        {
+            t.set_sensitive(true);
+            req = req.header("x-noevia-class-token", t);
+        }
+        if let Some(mut k) = self
+            .api_key
+            .as_deref()
+            .and_then(|k| HeaderValue::from_str(&format!("Bearer {k}")).ok())
+        {
+            k.set_sensitive(true);
+            req = req.header(reqwest::header::AUTHORIZATION, k);
+        }
+        req.body(body).send().await
     }
 
     /// The class headers of the request being made in this task, if it set a lane

@@ -21,7 +21,7 @@ use js_json::JValue;
 use serde_json::json;
 use server_auth::service::{verify_service_bearer, Scope, ServiceTokenDenied, ServiceTokenInfo};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 /// The switch (strict: unset, empty or `0` is off, `1` is on, anything else refuses startup).
 pub const SWITCH: &str = "NOEVIA_GATEWAY";
@@ -57,7 +57,7 @@ pub fn owns(app: &App, path: &str) -> bool {
 }
 
 /// An OpenAI-shaped error: `{"error":{"message","type","code"}}`.
-fn error(status: StatusCode, kind: &str, code: &str, message: &str) -> Response<Body> {
+pub(crate) fn error(status: StatusCode, kind: &str, code: &str, message: &str) -> Response<Body> {
     reply::json(
         status,
         &json!({"error": {"message": message, "type": kind, "code": code}}),
@@ -91,7 +91,7 @@ fn denied(why: ServiceTokenDenied) -> Response<Body> {
     }
 }
 
-fn unavailable() -> Response<Body> {
+pub(crate) fn unavailable() -> Response<Body> {
     error(
         StatusCode::SERVICE_UNAVAILABLE,
         "server_error",
@@ -114,9 +114,13 @@ struct Windows {
     last_sweep: i64,
 }
 
-fn limiter() -> &'static Mutex<Windows> {
-    static LIMITER: OnceLock<Mutex<Windows>> = OnceLock::new();
-    LIMITER.get_or_init(Mutex::default)
+/// The gateway's counters, one set per running front: per-token and per-account windows, and the requests each
+/// account has running.
+#[derive(Default)]
+pub struct State {
+    tokens: Mutex<Windows>,
+    accounts: Mutex<Windows>,
+    pub live: Arc<crate::gateway_chat::Live>,
 }
 
 /// `Ok` when `token` may make a request at `now_ms`; `Err(seconds)` to wait otherwise (its rate is spent, or the
@@ -258,36 +262,126 @@ pub fn bearer_of(req: &Request<Body>) -> String {
         .to_owned()
 }
 
-/// Answers a request under `/v1/`: key first, then the rate limit, then the route. Takes the request's owned
-/// parts (its body is not `Sync`, so it must not cross an await).
-pub async fn serve(app: &Arc<App>, method: Method, path: String, bearer: String) -> Response<Body> {
-    let info = match authenticate(app, bearer).await {
-        Ok(info) => info,
-        Err(why) => return denied(why),
-    };
-    // A poisoned limiter fails closed: no request is let through without being counted.
-    let verdict = match limiter().lock() {
+/// Whether this request carries a body the gateway reads (only the chat call does).
+pub fn wants_body(method: &Method, path: &str) -> bool {
+    *method == Method::POST && path.trim_end_matches('/') == "/v1/chat/completions"
+}
+
+/// A request body past the cap.
+pub fn too_large() -> Response<Body> {
+    error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "invalid_request_error",
+        "request_too_large",
+        "The request body is too large.",
+    )
+}
+
+/// The chat limits of a gateway that is on: `(max wait s, keep-alive ms, streams per account, account RPM)`.
+pub const DEFAULT_MAX_WAIT_S: u64 = 300;
+pub const DEFAULT_KEEPALIVE_MS: u64 = 10_000;
+pub const DEFAULT_STREAMS: u32 = 4;
+pub const DEFAULT_ACCOUNT_RPM: u32 = 60;
+
+pub fn default_chat_limits() -> (u64, u64, u32, u32) {
+    (
+        DEFAULT_MAX_WAIT_S,
+        DEFAULT_KEEPALIVE_MS,
+        DEFAULT_STREAMS,
+        DEFAULT_ACCOUNT_RPM,
+    )
+}
+
+fn bounded<T: std::str::FromStr + PartialOrd + Copy>(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &str,
+    default: T,
+    lo: T,
+    hi: T,
+) -> Result<T, String> {
+    match get(name)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        None => Ok(default),
+        Some(v) => v
+            .parse::<T>()
+            .ok()
+            .filter(|n| *n >= lo && *n <= hi)
+            .ok_or_else(|| format!("{name} must be a whole number in its allowed range")),
+    }
+}
+
+/// Reads the chat limits (only when the gateway is on): `NOEVIA_GATEWAY_MAX_WAIT_S` 1..=3600,
+/// `NOEVIA_GATEWAY_KEEPALIVE_MS` 1000..=60000, `NOEVIA_GATEWAY_STREAMS` 1..=64, `NOEVIA_GATEWAY_ACCOUNT_RPM` 1..=100000.
+pub fn parse_chat_limits(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<(u64, u64, u32, u32), String> {
+    Ok((
+        bounded(
+            get,
+            "NOEVIA_GATEWAY_MAX_WAIT_S",
+            DEFAULT_MAX_WAIT_S,
+            1,
+            3600,
+        )?,
+        bounded(
+            get,
+            "NOEVIA_GATEWAY_KEEPALIVE_MS",
+            DEFAULT_KEEPALIVE_MS,
+            1000,
+            60_000,
+        )?,
+        bounded(get, "NOEVIA_GATEWAY_STREAMS", DEFAULT_STREAMS, 1, 64)?,
+        bounded(
+            get,
+            "NOEVIA_GATEWAY_ACCOUNT_RPM",
+            DEFAULT_ACCOUNT_RPM,
+            1,
+            100_000,
+        )?,
+    ))
+}
+
+/// The key, then the per-token rate: `Ok(token info)` for a caller let in. A poisoned limiter fails closed.
+pub async fn admit(
+    app: &Arc<App>,
+    bearer: String,
+) -> Result<ServiceTokenInfo, Box<Response<Body>>> {
+    let info = authenticate(app, bearer)
+        .await
+        .map_err(|why| Box::new(denied(why)))?;
+    let verdict = match app.gateway.tokens.lock() {
         Ok(mut w) => take(
             &mut w,
             &info.token_id,
             app.config.gateway_rpm,
             identity::now_ms(),
         ),
-        Err(_) => return unavailable(),
+        Err(_) => return Err(Box::new(unavailable())),
     };
-    if let Err(wait) = verdict {
-        return too_many(wait);
-    }
+    verdict.map_err(|wait| Box::new(too_many(wait)))?;
+    Ok(info)
+}
+
+/// Answers a checked request under `/v1/`. `info` is the token `admit` let in; `body` is empty except for chat.
+pub async fn serve(
+    app: &Arc<App>,
+    info: &ServiceTokenInfo,
+    method: Method,
+    path: String,
+    body: bytes::Bytes,
+) -> Response<Body> {
     let path = path.trim_end_matches('/').to_owned();
     match (method, path.as_str()) {
-        (Method::GET, "/v1/models") => match roles_of(app, &info).await {
+        (Method::GET, "/v1/models") => match roles_of(app, info).await {
             Some(roles) => reply::json(StatusCode::OK, &models_body(&roles), true),
             None => unavailable(),
         },
         (_, "/v1/models") => method_not_allowed("GET"),
         (Method::GET, p) if p.starts_with("/v1/models/") => {
             let id = p.strip_prefix("/v1/models/").unwrap_or("");
-            let Some(roles) = roles_of(app, &info).await else {
+            let Some(roles) = roles_of(app, info).await else {
                 return unavailable();
             };
             let body = models_body(&roles);
@@ -309,7 +403,26 @@ pub async fn serve(app: &Arc<App>, method: Method, path: String, bearer: String)
                 ),
             }
         }
-        (Method::POST, "/v1/chat/completions" | "/v1/embeddings") => error(
+        (Method::POST, "/v1/chat/completions") => {
+            // Per ACCOUNT, across all its tokens, on top of the per-token rate; closed when the table is poisoned.
+            let verdict = match app.gateway.accounts.lock() {
+                Ok(mut w) => take(
+                    &mut w,
+                    &format!("acct:{}", info.user_id),
+                    app.config.gateway_account_rpm,
+                    identity::now_ms(),
+                ),
+                Err(_) => return unavailable(),
+            };
+            if let Err(wait) = verdict {
+                return too_many(wait);
+            }
+            let Some(roles) = roles_of(app, info).await else {
+                return unavailable();
+            };
+            crate::gateway_chat::chat(app, &info.user_id, &roles, &body).await
+        }
+        (Method::POST, "/v1/embeddings") => error(
             StatusCode::NOT_IMPLEMENTED,
             "server_error",
             "not_implemented",

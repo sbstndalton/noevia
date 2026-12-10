@@ -118,6 +118,14 @@ pub struct Config {
     pub gateway: bool,
     /// `NOEVIA_GATEWAY_RPM`: requests a minute per service token (gateway.rs).
     pub gateway_rpm: u32,
+    /// `NOEVIA_GATEWAY_MAX_WAIT_S`: how long a gateway chat may wait for the model (queue, swap) before a 503.
+    pub gateway_max_wait_s: u64,
+    /// `NOEVIA_GATEWAY_KEEPALIVE_MS`: how often a streaming gateway chat sends a keep-alive comment while it waits.
+    pub gateway_keepalive_ms: u64,
+    /// `NOEVIA_GATEWAY_STREAMS`: requests one account may have running at once.
+    pub gateway_streams: u32,
+    /// `NOEVIA_GATEWAY_ACCOUNT_RPM`: chat requests a minute per account, across all its tokens.
+    pub gateway_account_rpm: u32,
     /// `NOEVIA_FEATURE_CLI_SIGN_IN` (the `cliSignIn` flag, default off): `/api/cli-providers/*`
     /// (cli_provider_routes.rs); off, every method there is 404 after the session gate.
     pub cli_sign_in: bool,
@@ -862,6 +870,12 @@ impl Config {
         } else {
             crate::gateway::DEFAULT_RPM
         };
+        let (gateway_max_wait_s, gateway_keepalive_ms, gateway_streams, gateway_account_rpm) =
+            if gateway {
+                crate::gateway::parse_chat_limits(&get)?
+            } else {
+                crate::gateway::default_chat_limits()
+            };
         let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
             .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
             .unwrap_or(false);
@@ -904,6 +918,10 @@ impl Config {
             ai_slots,
             gateway,
             gateway_rpm,
+            gateway_max_wait_s,
+            gateway_keepalive_ms,
+            gateway_streams,
+            gateway_account_rpm,
             cli_sign_in,
             cli_runner,
             workspace_n8n,
