@@ -684,7 +684,7 @@ function streamReplyNow(res, text, opts = {}) {
   const fb = process.env.QA_ROLE_FALLBACK;
   const fallbacks = fb ? [{ role: 'smart', was: 'Synthetic-Gone-Smart', now: 'Synthetic-27B', why: 'model_gone' }] : null;
   const decision = fallbacks && fb !== 'bare' ? { offered: [{ id: 'fast', label: 'Fast' }, { id: 'smart', label: 'Smart' }], scores: { fast: 0.2, smart: 0.8 }, selectedRole: 'smart', effectiveRole: 'smart', backend: 'decision-service', model: null, calibrated: false, latencyMs: 40, status: 'accepted', fallbackReason: null, fallbacks } : null;
-  send({ type: 'meta', model: opts.model || 'Synthetic-27B', ...(opts.review ? { routing: { route: 'local', reason: 'force-local' } } : {}), ...(decision ? { routingDecision: decision } : {}), ...(fallbacks ? { fallbacks } : {}) });
+  send({ type: 'meta', model: opts.model || 'Synthetic-27B', ...(opts.brainOff ? { brain: 'off', brainOffReason: 'cloud_model' } : {}), ...(opts.review ? { routing: { route: 'local', reason: 'force-local' } } : {}), ...(decision ? { routingDecision: decision } : {}), ...(fallbacks ? { fallbacks } : {}) });
   if (opts.answeredBy) send({ type: 'answered_by', answeredBy: opts.answeredBy });
   if (opts.overflow) send({ type: 'overflow', ...opts.overflow });
   if (opts.review) {
@@ -1290,7 +1290,7 @@ http.createServer(async (req, res) => {
     if (STEER_QUEUE && msg.includes('holdstream')) return streamReply(res, 'Working on your synthetic request', { holdStream: String(b.chatId || 'default') });
     if (msg.includes('slow')) return streamReply(res, 'A slow synthetic reply that keeps going so Stop can be pressed while it streams word by word for a while yet', { slow: true, detach: kept });
     if (Array.isArray(b.turnImageIds) && b.turnImageIds.length) return streamReply(res, `I can see ${b.turnImageIds.length} attached ${b.turnImageIds.length === 1 ? 'picture' : 'pictures'}.`, {});
-    return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
+    return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, brainOff: typeof choiceModel === 'string' && choiceModel.startsWith('provider:'), tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
   }
   // noevia-rs#924: QA_WEB_SAVED=1 puts web search in the QA project's saved tools list (an `active` box), so its Web chip starts ON.
   // Every chat body (with its `webChip`) is kept in state.lastChat and read back at /api/qa-last-chat.
