@@ -1615,6 +1615,28 @@ impl Maint {
     }
 
     async fn reload_inner(&self, router: &Router, holding: &Hold, unload: bool) -> Outcome {
+        // The guard: a presets file with a duplicate section or key, a malformed line or a key outside a
+        // section is never handed to the router (a reload would load whichever duplicate it reads last).
+        // Read the raw file: the parsed snapshot refuses a duplicate section, which is the very thing to name.
+        let raw = match self.ini.clone() {
+            Some(store) => {
+                tokio::task::spawn_blocking(move || std::fs::read_to_string(store.file()).ok())
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+        if let Some(text) = raw {
+            if let Some(problems) = llamacpp_presets::guard::summary(&text) {
+                return message(
+                    422,
+                    &format!(
+                        "The presets file is invalid, so the router was not reloaded: {problems}"
+                    ),
+                );
+            }
+        }
         let node = holding.node_coverage();
         // #2641: Node's reloadHeld asserts the whole preset step first.
         if node {

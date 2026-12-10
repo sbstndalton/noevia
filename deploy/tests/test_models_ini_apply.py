@@ -218,5 +218,25 @@ class Native256k(unittest.TestCase):
         self.assertIn("ctx-size = 131072", p.read_text())
 
 
+
+class ApplyGuard(unittest.TestCase):
+    def test_a_section_file_that_would_leave_a_duplicate_key_is_refused_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            live = pathlib.Path(d, "models.ini")
+            live.write_text("version = 1\n\n[m]\nmodel = /models/m.gguf\n")
+            sec = pathlib.Path(d, "m.ini")
+            sec.write_text("[m]\nmodel = /models/m.gguf\nctx-size = 4096\nc = 8192\n")
+            before = live.read_bytes()
+            for mode in ("--check", "--apply"):
+                buf = io.StringIO()
+                import contextlib
+
+                with contextlib.redirect_stderr(buf):
+                    rc, _ = run("--ini", str(live), "--section", str(sec), mode)
+                self.assertEqual(rc, 2, mode)
+                self.assertIn("duplicate key c = ctx-size", buf.getvalue())
+            self.assertEqual(live.read_bytes(), before)
+            self.assertEqual([p.name for p in pathlib.Path(d).iterdir() if ".bak-" in p.name], [])
+
 if __name__ == "__main__":
     unittest.main()

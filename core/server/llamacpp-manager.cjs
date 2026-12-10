@@ -387,6 +387,10 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // The body of a reload; the caller holds the gate.
   async function reloadHeld({unload=false}={}) {
     maintenance.assertCovered(PRESET_STEP_MS);
+    // The router would load a file with a duplicate section or key unpredictably: refuse before it is asked to reload.
+    {let text=null;try{text=presets?.snapshot().text??null;}catch{}
+      if(text!==null){const bad=require('./models-ini-guard.cjs').summary(text);
+        if(bad)return {ok:false,status:422,body:{error:`models.ini is invalid, nothing was reloaded: ${bad}`}};}}
     const {liveIds}=require('./preset-reload.cjs');
     const refuse=(ids,reason)=>({ok:false,status:409,body:{error:'A model is loaded. Unload it to apply the new settings.',loaded:ids,...(reason?{reason}:{})}});
     const listing=await rawModels();

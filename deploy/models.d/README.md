@@ -61,3 +61,13 @@ card 0 main-only = 15600 - 3800 cache = 11800 + cache, so cache <= 3200; card 1 
 draft (2305 weights + 1024 KV) = 12487 main-only, or about 12880 by the first run, so main-only = 12580 + cache at worst,
 so cache <= 2423. Chosen: `moe-cache-mib = 5000` split 3000,2000, dropping `model-draft`, `spec-type`,
 `spec-draft-n-max`, `mtp-draft-vocab` and both `*-draft` cache types. An estimate, never loaded.
+
+## Guard: duplicate sections and keys
+
+A models.ini with a duplicate `[section]`, a duplicate key (aliases count: `c`, `ctx-size` and `LLAMA_ARG_CTX_SIZE` are one key), a malformed line, a key outside a section, or an empty value is refused everywhere it could take effect, with a 422 that names the lines and never the values:
+
+- every Rust write (`Store::commit_with`: web writer and Model Loader writer) and every reload (`reload_inner`);
+- the Node writer (`llamacpp-presets.cjs commit`) and `reloadHeld`;
+- `deploy/tools/models-ini-apply.py` (`--check` and `--apply`, exit 2, nothing written).
+
+Check a file by hand: `python3 deploy/tools/check-models-ini.py /path/models.ini` (exit 0 clean, 1 problems, 2 unreadable). Unknown keys stay allowed (the router passes any llama.cpp flag through).

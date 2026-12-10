@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Structural guard for a llama.cpp router models.ini (noevia: same rules as rs/crates/llamacpp-presets guard.rs).
+
+  check-models-ini.py FILE...        exit 0: every file passes; 1: a problem (printed, one per line); 2: unreadable
+
+A file passes when it has no duplicate section, no duplicate key inside a section (a key's aliases count as the same key:
+`c` / `ctx-size` / `LLAMA_ARG_CTX_SIZE`), no malformed line, no key outside a section (except one `version = <int>` line before the
+first section), no section name or key outside its character set, no empty value, no control character, and the `[*]` section is
+not written twice. Unknown keys are allowed (the router passes any llama.cpp flag through); the writers' own value rules
+(llamacpp-presets) are not applied here, because real files use flag values they do not allow (split-mode = tensor).
+"""
+import re
+import sys
+
+SECTION = re.compile(r"^[A-Za-z0-9_./:*-]{1,200}$")
+KEY = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
+# One group per option: the canonical name first, then every spelling llamacpp-presets folds into it.
+ALIASES = [
+    ("ctx-size", "c", "LLAMA_ARG_CTX_SIZE"),
+    ("parallel", "np", "LLAMA_ARG_N_PARALLEL"),
+    ("n-gpu-layers", "ngl", "gpu-layers", "LLAMA_ARG_N_GPU_LAYERS"),
+    ("cache-type-k", "ctk", "LLAMA_ARG_CACHE_TYPE_K"),
+    ("cache-type-v", "ctv", "LLAMA_ARG_CACHE_TYPE_V"),
+    ("flash-attn", "fa", "LLAMA_ARG_FLASH_ATTN"),
+    ("batch-size", "b", "LLAMA_ARG_BATCH"),
+    ("ubatch-size", "ub", "LLAMA_ARG_UBATCH"),
+    ("cache-ram", "cram", "LLAMA_ARG_CACHE_RAM"),
+    ("image-max-tokens", "LLAMA_ARG_IMAGE_MAX_TOKENS"),
+    ("spec-type", "LLAMA_ARG_SPEC_TYPE"),
+    ("spec-draft-n-max", "LLAMA_ARG_SPEC_DRAFT_N_MAX"),
+    ("spec-draft-p-min", "LLAMA_ARG_SPEC_DRAFT_P_MIN"),
+    ("top-k", "LLAMA_ARG_TOP_K"),
+    ("n-cpu-moe", "ncmoe", "LLAMA_ARG_N_CPU_MOE"),
+    ("tensor-split", "ts", "LLAMA_ARG_TENSOR_SPLIT"),
+    ("main-gpu", "mg", "LLAMA_ARG_MAIN_GPU"),
+    ("split-mode", "sm", "LLAMA_ARG_SPLIT_MODE"),
+    ("threads", "t", "LLAMA_ARG_THREADS"),
+]
+FOLD = {a: g[0] for g in ALIASES for a in g}
+
+
+def fold(key):
+    return FOLD.get(key, key)
+
+
+def check(text):
+    """The problems of one models.ini text: a list of (line number, message). Empty: it passes."""
+    problems = []
+    sections = {}
+    keys = None
+    in_section = False
+    seen_version = False
+    for n, raw in enumerate(text.split("\n"), 1):
+        line = raw.rstrip("\r")
+        if any(ord(c) < 32 and c != "\t" for c in line) or "\x7f" in line:
+            problems.append((n, "control character"))
+            continue
+        s = line.strip()
+        if not s or s[0] in "#;":
+            continue
+        if s[0] == "[":
+            if not s.endswith("]"):
+                problems.append((n, "unterminated section header"))
+                in_section = False
+                continue
+            name = s[1:-1].strip()
+            if not SECTION.match(name):
+                problems.append((n, "bad section name"))
+            if name in sections:
+                problems.append((n, "duplicate section [%s] (first at line %d)" % (name, sections[name])))
+            else:
+                sections[name] = n
+            keys = {}
+            in_section = True
+            continue
+        if "=" not in s:
+            problems.append((n, "not a section header or key = value"))
+            continue
+        key, _, value = s.partition("=")
+        key, value = key.strip(), value.strip()
+        if not KEY.match(key):
+            problems.append((n, "bad key"))
+            continue
+        if not value:
+            problems.append((n, "empty value for %s" % key))
+            continue
+        if not in_section:
+            if key == "version" and not seen_version and re.fullmatch(r"[0-9]{1,6}", value):
+                seen_version = True
+            else:
+                problems.append((n, "%s outside a section" % key))
+            continue
+        k = fold(key)
+        if k in keys:
+            problems.append((n, "duplicate key %s%s (first at line %d)" % (key, "" if k == key else " = " + k, keys[k])))
+        else:
+            keys[k] = n
+    return problems
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__)
+        return 2
+    bad = False
+    for path in argv[1:]:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            print("%s: unreadable (%s)" % (path, type(e).__name__))
+            return 2
+        for n, msg in check(text):
+            bad = True
+            print("%s:%d: %s" % (path, n, msg))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

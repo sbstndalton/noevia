@@ -965,3 +965,30 @@ async fn real_node_a_lease_whose_front_died_expires_by_itself() {
     assert_eq!(node.ask("/held").await.1["held"], json!(false), "expired");
     assert_eq!(node.ask("/chat/start").await.0, 200);
 }
+
+#[tokio::test]
+async fn a_presets_file_with_a_duplicate_section_is_not_reloaded() {
+    let order: Order = Arc::default();
+    let (r, _) = engine(gate_without_hold_access(Arc::clone(&order))).await;
+    let (n, _) = engine(node(Arc::clone(&order), grant, renewed)).await;
+    let s = front(r, n, &[]).await;
+    let ini = s._d.path().join("models.ini");
+    std::fs::write(
+        &ini,
+        "[A]\nmodel = /models/a.gguf\n[A]\nmodel = /models/b.gguf\n",
+    )
+    .unwrap();
+    let (status, body) = reload(s.addr, b"{}").await;
+    assert_eq!(status, 422, "{body}");
+    assert!(
+        body.contains("invalid") && body.contains("duplicate section [A]"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("/models/"),
+        "no value of the file is echoed: {body}"
+    );
+    // Fixed by hand: the next reload goes through.
+    std::fs::write(&ini, "[A]\nmodel = /models/a.gguf\n").unwrap();
+    assert_eq!(reload(s.addr, b"{}").await.0, 200);
+}

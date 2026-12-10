@@ -13,11 +13,18 @@ command with the rollback section file (deploy/models.d/*.131k.ini). Exit 2: bad
 """
 import argparse
 import difflib
+import importlib.util
 import os
 import pathlib
 import sys
 import tempfile
 import time
+
+_guard_spec = importlib.util.spec_from_file_location(
+    "check_models_ini", pathlib.Path(__file__).with_name("check-models-ini.py")
+)
+check_models_ini = importlib.util.module_from_spec(_guard_spec)
+_guard_spec.loader.exec_module(check_models_ini)
 
 
 def header_of(text):
@@ -103,6 +110,12 @@ def main(argv=None):
             want = want.replace("\n", "\r\n")
     except (OSError, ValueError, KeyError, UnicodeDecodeError) as e:
         print(f"models-ini-apply: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    # The guard (check-models-ini.py): the file this would leave must pass, whether it is checked or applied.
+    problems = check_models_ini.check(want.replace("\r\n", "\n"))
+    if problems:
+        for n, msg in problems[:10]:
+            print(f"models-ini-apply: the result would be invalid, line {n}: {msg}", file=sys.stderr)
         return 2
     if want == live:
         print("models-ini-apply: no change")
