@@ -85,6 +85,9 @@ pub struct Config {
     pub model_library: crate::model_library::Handle,
     /// Brain v2 (`NOEVIA_MEMORY_V2`, strict, off by default): per-project brain folders and the memory policy gate.
     pub memory_v2: bool,
+    /// Autorouter v2.1 shadow mode (`NOEVIA_AUTOROUTER_V2_SHADOW`, strict, off by default):
+    /// fire-and-forget counts-only comparison beside v1 (skips Diary/journal and temporary chats).
+    pub autorouter_v2_shadow: bool,
     /// NOEVIA_RUST_FRAMING_SUGGEST=1 (Node-off area A, sbstndalton/noevia#3518): POST
     /// /api/chat-framing/suggest makes the suggestion in this process (chat_framing_suggest_native.rs)
     /// instead of asking core's bridge. Strict: unset, empty or `0` off; `1` on; else no start.
@@ -753,6 +756,10 @@ impl Config {
             crate::chat_graph::MEMORY_V2_SWITCH,
             get(crate::chat_graph::MEMORY_V2_SWITCH).as_deref(),
         )?;
+        let autorouter_v2_shadow = crate::node_presence::parse_strict(
+            crate::autorouter_shadow::SWITCH,
+            get(crate::autorouter_shadow::SWITCH).as_deref(),
+        )?;
         let thinking_off_roles = parse_role_list(
             "NOEVIA_THINKING_OFF_ROLES",
             get("NOEVIA_THINKING_OFF_ROLES").as_deref(),
@@ -927,6 +934,7 @@ impl Config {
             thinking_off_roles,
             model_library,
             memory_v2,
+            autorouter_v2_shadow,
             framing_suggest_native,
             node_presence,
             turn_fence_node: (
@@ -2301,6 +2309,24 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().memory_v2);
+        for bad in ["true", "on", "2", " 1", "01"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn autorouter_v2_shadow_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().autorouter_v2_shadow);
+        let key = crate::autorouter_shadow::SWITCH;
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().autorouter_v2_shadow);
         for bad in ["true", "on", "2", " 1", "01"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));
