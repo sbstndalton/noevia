@@ -557,6 +557,9 @@ counts as in flight until its response ends (a long stream included) and for 60 
 still be allowed and not paused. The runner lock (`UI_DATA_DIR/agents-runner.lock`) is taken before a run exists and held until
 it ends; a front that starts while another front's run is live does not run the restart recovery, so it never marks that run
 interrupted, and a brief is posted in the same transaction that ends the run, so an interrupted run posts none.
+Rolling cutover: the run lock and a second `agents-handoff.lock` (recovery and run creation) are a protocol both fronts must run.
+Agents are off in every deployed build before this one (the switch is held), so no front can have an agent run when the first build
+with this code starts; only two builds that both have it may overlap.
 
 ## M6: ChatGPT connection status (`NOEVIA_RUST_CHATGPT_STATUS`, sbstndalton/noevia#1373)
 

@@ -822,6 +822,41 @@ impl Store {
         })
     }
 
+    /// Ends an active run as `failed` with `code` and posts its notice in ONE transaction; the notice
+    /// only for an account that is still allowed and not paused. False when the run had already ended.
+    pub fn fail_with_notice(
+        &self,
+        user: &str,
+        id: &str,
+        code: &str,
+        item: NewFeed<'_>,
+        now: i64,
+    ) -> Result<bool> {
+        let feed_id = new_id();
+        let body = item.body.to_string();
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let n = tx.execute(
+                &format!(
+                    "UPDATE runs SET state='failed', error_code=?3, ended_at=?4, reason=NULL \
+                     WHERE user_id=?1 AND id=?2 AND state IN {ACTIVE}"
+                ),
+                params![user, id, code, now],
+            )?;
+            if n == 0 {
+                return Ok(false);
+            }
+            if admin_in(&tx)?.allows(user) && !settings_in(&tx, user)?.paused {
+                tx.execute(
+                    "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![feed_id, user, item.run_id, item.kind, item.channel, now, item.title, body],
+                )?;
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
     /// Ends every run that is only waiting for a chat model (`queued`, reason `no-model`) as
     /// `cancelled` with code `superseded`, so it does not hold the deployment's one run slot.
     /// Returns the `(user, id)` of each.

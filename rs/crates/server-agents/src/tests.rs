@@ -580,3 +580,58 @@ fn the_waiting_notice_posts_nothing_for_a_paused_or_removed_account() {
     assert!(!s.add_feed_if_waiting("a", &id, item(), 2_000).unwrap());
     assert!(s.feed("a", None, None, 10).unwrap().is_empty());
 }
+
+#[test]
+fn a_failure_notice_is_posted_only_for_an_allowed_unpaused_account_and_once() {
+    let (_d, s) = store();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec!["a".to_owned()],
+        ..Admin::default()
+    })
+    .unwrap();
+    let body = serde_json::json!({"body": "x"});
+    fn item<'a>(id: &'a str, body: &'a serde_json::Value) -> NewFeed<'a> {
+        NewFeed {
+            run_id: Some(id),
+            kind: "update",
+            channel: "brief",
+            title: "n",
+            body,
+        }
+    }
+    let one = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .fail_with_notice("a", &one, "cap", item(&one, &body), 2_000)
+        .unwrap());
+    assert_eq!(
+        s.run("a", &one).unwrap().unwrap().error_code.as_deref(),
+        Some("cap")
+    );
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+    assert!(
+        !s.fail_with_notice("a", &one, "cap", item(&one, &body), 3_000)
+            .unwrap(),
+        "already ended"
+    );
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+    // Account removed from the list meanwhile: the run still ends failed, no notice.
+    let two = s
+        .create_run("a", "brief", "manual", "brief", "t", 4_000)
+        .unwrap()
+        .unwrap();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec![],
+        ..Admin::default()
+    })
+    .unwrap();
+    assert!(s
+        .fail_with_notice("a", &two, "time", item(&two, &body), 5_000)
+        .unwrap());
+    assert_eq!(s.run("a", &two).unwrap().unwrap().state, "failed");
+    assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+}

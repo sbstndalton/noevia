@@ -459,17 +459,41 @@ impl Service {
             match outcome {
                 Ok(()) => svc.audit(&user, Some(&run), "agent", "run.end", "done", None),
                 Err(Stop::Cancelled) => {
-                    // The cancel route or the kill switch ended the run already.
-                    let _ = svc.store.finish(&user, &run, "cancelled", None, now);
+                    // The cancel route, the kill switch or a newer run ended it already: then there is
+                    // nothing to write (a write here could wait on the store while this task still holds
+                    // the run lock). Otherwise (paused, no longer allowed) end it now.
+                    let active = svc
+                        .store
+                        .run(&user, &run)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| r.active());
+                    if active {
+                        let _ = svc.store.finish(&user, &run, "cancelled", None, now);
+                    }
                 }
                 Err(Stop::Failed(code)) => {
-                    if svc
+                    let notice = json!({"body": failure_text(code), "links": [{"id": run, "title": "Brief run"}]});
+                    // The failure and its notice in one transaction; the notice only for an account that
+                    // is still allowed and not paused.
+                    let ended = svc
                         .store
-                        .finish(&user, &run, "failed", Some(code), now)
-                        .unwrap_or(false)
-                    {
+                        .fail_with_notice(
+                            &user,
+                            &run,
+                            code,
+                            server_agents::NewFeed {
+                                run_id: Some(&run),
+                                kind: "update",
+                                channel: BRIEF_CHANNEL,
+                                title: "The brief did not finish",
+                                body: &notice,
+                            },
+                            now,
+                        )
+                        .unwrap_or(false);
+                    if ended {
                         svc.audit(&user, Some(&run), "agent", "run.end", "failed", Some(code));
-                        let _ = svc.store.add_feed(&user, server_agents::NewFeed { run_id: Some(&run), kind: "update", channel: BRIEF_CHANNEL, title: "The brief did not finish", body: &json!({"body": failure_text(code), "links": [{"id": run, "title": "Brief run"}]}) }, now);
                     }
                 }
             }
