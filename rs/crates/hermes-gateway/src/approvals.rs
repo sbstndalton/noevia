@@ -1,7 +1,7 @@
 //! Approval prompts as they pass from an instance to the user, so an answer can be matched to a
 //! prompt the gateway really showed that account, once.
 //!
-//! Shapes as the pinned Hermes sends them (v0.23.6, `a6d60eda`):
+//! Shapes as the pinned Hermes sends them (v1.0.0, `2e0157dd`):
 //! * session stream and chat completions: an `approval.request` event with `request_id`;
 //! * `/v1/runs/{id}/events`: the same event name with `prompt_id`;
 //! * `GET /v1/runs/{id}`: `pending_controls[]` entries with `kind: "approval"` and `prompt_id`.

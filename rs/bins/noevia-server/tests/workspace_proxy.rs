@@ -85,7 +85,7 @@ async fn workspace() -> (SocketAddr, Seen) {
                             .header("access-control-allow-origin", "*")
                             .header("content-security-policy", "default-src *")
                             .header("x-frame-options", "ALLOWALL");
-                        if path.starts_with("/app/n8n/rest/login") {
+                        if path.starts_with("/rest/login") {
                             res = res
                                 .header(
                                     "set-cookie",
@@ -93,7 +93,16 @@ async fn workspace() -> (SocketAddr, Seen) {
                                 )
                                 .header("set-cookie", "cowork_session=evil; Path=/");
                         }
-                        if path.starts_with("/app/n8n/leave") {
+                        if path.starts_with("/assets/") {
+                            res = res.header("content-type", "text/css");
+                        }
+                        if path.starts_with("/static/") {
+                            res = res.header("content-type", "text/javascript");
+                        }
+                        if path.starts_with("/redir") {
+                            res = res.status(302).header("location", "/signin");
+                        }
+                        if path.starts_with("/leave") {
                             res = res.status(302).header("location", "https://evil.test/x");
                         }
                         Ok::<_, std::convert::Infallible>(
@@ -213,8 +222,8 @@ async fn the_workspace_never_sees_a_noevia_credential() {
     let seen = seen.lock().unwrap();
     let (path, h) = &seen[0];
     assert_eq!(
-        path, "/app/n8n/rest/settings?x=1",
-        "path and query are kept"
+        path, "/rest/settings?x=1",
+        "the prefix is stripped, the query kept"
     );
     assert_eq!(h.get("cookie").map(String::as_str), Some("n8n-auth=wk"));
     for gone in ["authorization", "x-csrf-token", "x-noevia-client-ip"] {
@@ -438,7 +447,7 @@ async fn hop_by_hop_request_headers_are_not_forwarded() {
 }
 
 #[tokio::test]
-async fn the_health_probe_reaches_the_workspace_root_under_the_same_rules() {
+async fn the_health_probe_reaches_the_workspace_under_the_same_rules() {
     let data = tempfile::tempdir().unwrap();
     seed(data.path());
     let (up, seen) = workspace().await;
@@ -479,8 +488,92 @@ async fn the_health_probe_reaches_the_workspace_root_under_the_same_rules() {
         .iter()
         .map(|(p, _)| p.clone())
         .collect();
+    assert_eq!(paths, ["/healthz", "/healthz/readiness", "/rest/settings"]);
+}
+
+#[tokio::test]
+async fn the_upstream_is_asked_without_the_prefix_and_its_redirects_come_back_inside_it() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let (up, seen) = workspace().await;
+    let front = front(data.path(), Some(up)).await;
+    // The same owner gate first.
+    assert_eq!(
+        call(front, "GET", "/app/n8n/assets/x.css", &[]).await.0,
+        401
+    );
+    assert_eq!(
+        call(front, "GET", "/app/n8n/assets/x.css", &[("cookie", MEMBER)])
+            .await
+            .0,
+        403
+    );
+    assert!(seen.lock().unwrap().is_empty());
+    for path in [
+        "/app/n8n/",
+        "/app/n8n/assets/x.css?v=1",
+        "/app/n8n/static/base-path.js",
+        "/app/n8n/rest/push?pushRef=a",
+        "/app/n8n/webhook-test/abc",
+        "/app/n8n/webhook/abc",
+    ] {
+        assert_eq!(
+            call(front, "GET", path, &[("cookie", ADMIN)]).await.0,
+            200,
+            "{path}"
+        );
+    }
+    let paths: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
     assert_eq!(
         paths,
-        ["/healthz", "/healthz/readiness", "/app/n8n/rest/settings"]
+        [
+            "/",
+            "/assets/x.css?v=1",
+            "/static/base-path.js",
+            "/rest/push?pushRef=a",
+            "/webhook-test/abc",
+            "/webhook/abc"
+        ]
     );
+    // A root-relative redirect from n8n is sent back under the prefix.
+    let r = call(front, "GET", "/app/n8n/redir", &[("cookie", ADMIN)]).await;
+    assert_eq!(r.0, 302);
+    assert_eq!(first(&r, "location"), "/app/n8n/signin");
+    // Climbing or hiding a separator never reaches the upstream.
+    let before = seen.lock().unwrap().len();
+    for path in [
+        "/app/n8n/../x",
+        "/app/n8n/assets/../../x",
+        "/app/n8n/%2e%2e/x",
+        "/app/n8n/assets%2f..%2fx",
+        "/app/n8n//evil.test/x",
+    ] {
+        assert_eq!(
+            call(front, "GET", path, &[("cookie", ADMIN)]).await.0,
+            400,
+            "{path}"
+        );
+    }
+    assert_eq!(seen.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn an_asset_comes_back_with_the_upstream_body_and_content_type() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let (up, _seen) = workspace().await;
+    let front = front(data.path(), Some(up)).await;
+    for (path, ct) in [
+        ("/app/n8n/assets/app-1.css", "text/css"),
+        ("/app/n8n/static/base-path.js", "text/javascript"),
+    ] {
+        let r = call(front, "GET", path, &[("cookie", ADMIN)]).await;
+        assert_eq!((r.0, r.2.as_str()), (200, "ok"), "{path}");
+        assert_eq!(first(&r, "content-type"), ct, "{path}");
+    }
 }

@@ -80,6 +80,8 @@ pub struct Config {
     pub node_presence_eager: bool,
     /// The model library read (`GET /api/model-library`): the roots and the scan cache.
     pub model_library: crate::model_library::Handle,
+    /// Brain v2 (`NOEVIA_MEMORY_V2`, strict, off by default): per-project brain folders and the memory policy gate.
+    pub memory_v2: bool,
     /// NOEVIA_RUST_FRAMING_SUGGEST=1 (Node-off area A, sbstndalton/noevia#3518): POST
     /// /api/chat-framing/suggest makes the suggestion in this process (chat_framing_suggest_native.rs)
     /// instead of asking core's bridge. Strict: unset, empty or `0` off; `1` on; else no start.
@@ -744,6 +746,10 @@ impl Config {
             get(crate::node_presence::EAGER_SWITCH).as_deref(),
         )?;
         let model_library = crate::model_library::Handle::from_lookup(&get);
+        let memory_v2 = crate::node_presence::parse_strict(
+            crate::chat_graph::MEMORY_V2_SWITCH,
+            get(crate::chat_graph::MEMORY_V2_SWITCH).as_deref(),
+        )?;
         let framing_suggest_native = crate::node_presence::parse_strict(
             crate::chat_framing_suggest_native::SWITCH,
             get(crate::chat_framing_suggest_native::SWITCH).as_deref(),
@@ -912,6 +918,7 @@ impl Config {
             embedding_owner,
             node_presence_eager,
             model_library,
+            memory_v2,
             framing_suggest_native,
             node_presence,
             turn_fence_node: (
@@ -2253,6 +2260,24 @@ mod export_tests {
             let err = lookup(&pairs).unwrap_err();
             assert!(err.contains(key), "{bad:?}: {err}");
             assert!(!err.contains("secret-val"), "{err}");
+        }
+    }
+
+    #[test]
+    fn memory_v2_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().memory_v2);
+        let key = crate::chat_graph::MEMORY_V2_SWITCH;
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().memory_v2);
+        for bad in ["true", "on", "2", " 1", "01"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
         }
     }
 
