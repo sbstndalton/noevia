@@ -988,6 +988,9 @@ async fn a_presets_file_with_a_duplicate_section_is_not_reloaded() {
         !body.contains("/models/"),
         "no value of the file is echoed: {body}"
     );
+    // Bytes that are not UTF-8 are refused too, not waved through.
+    std::fs::write(&ini, b"[A]\nmodel = /models/a.gguf\xff\n").unwrap();
+    assert_eq!(reload(s.addr, b"{}").await.0, 422);
     // Fixed by hand: the next reload goes through.
     std::fs::write(&ini, "[A]\nmodel = /models/a.gguf\n").unwrap();
     assert_eq!(reload(s.addr, b"{}").await.0, 200);

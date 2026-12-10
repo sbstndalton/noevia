@@ -20,6 +20,14 @@ test('malformed lines',()=>{
   assert.deepEqual(check('[a]\nmodel = x\x01y\n'),[[2,'control character']]);
   assert.equal(fold('ngl'),'n-gpu-layers');
 });
+test('review cases: m alias, header comment, BOM, double CR, names never echoed',()=>{
+  assert.deepEqual(check('[a]\nmodel = x\nm = y\n'),[[3,'duplicate key m = model (first at line 2)']]);
+  assert.deepEqual(check('[a] # note\nmodel = x\n'),[]);
+  assert.deepEqual(check('[a] junk\n'),[[1,'unterminated section header']]);
+  assert.deepEqual(check('\ufeffversion = 1\n[a]\n'),[[1,'control character']]);
+  assert.deepEqual(check('[a]\nmodel = x\r\r\n'),[[2,'control character']]);
+  assert.doesNotMatch(summary('[env.TOKEN = synthetic-secret]\n[env.TOKEN = synthetic-secret]\n'),/synthetic-secret/);
+});
 test('summary names lines, never values',()=>{assert.equal(summary(GOOD),null);const s=summary('[a]\nmodel = /secret/path.gguf\n[a]\n');assert.match(s,/duplicate section \[a\]/);assert.doesNotMatch(s,/secret/);});
 test('the preset store refuses to write an unsound text and leaves the file and backups alone',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ini-guard-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

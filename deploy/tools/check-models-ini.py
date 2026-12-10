@@ -40,6 +40,8 @@ FOLD = {a: g[0] for g in ALIASES for a in g}
 
 
 def fold(key):
+    if key == "m":  # the readers' short spelling of `model`
+        return "model"
     return FOLD.get(key, key)
 
 
@@ -51,27 +53,30 @@ def check(text):
     in_section = False
     seen_version = False
     for n, raw in enumerate(text.split("\n"), 1):
-        line = raw.rstrip("\r")
-        if any(ord(c) < 32 and c != "\t" for c in line) or "\x7f" in line:
+        line = raw[:-1] if raw.endswith("\r") else raw
+        if any(ord(c) < 32 and c != "\t" for c in line) or "\x7f" in line or "\ufeff" in line:
             problems.append((n, "control character"))
             continue
         s = line.strip()
         if not s or s[0] in "#;":
             continue
         if s[0] == "[":
-            if not s.endswith("]"):
+            close = s.rfind("]")
+            tail = s[close + 1:].strip() if close >= 0 else None
+            if tail is None or not (tail == "" or tail[0] in "#;"):
                 problems.append((n, "unterminated section header"))
                 in_section = False
                 continue
-            name = s[1:-1].strip()
+            name = s[1:close].strip()
+            keys = {}
+            in_section = True
             if not SECTION.match(name):
                 problems.append((n, "bad section name"))
+                continue
             if name in sections:
                 problems.append((n, "duplicate section [%s] (first at line %d)" % (name, sections[name])))
             else:
                 sections[name] = n
-            keys = {}
-            in_section = True
             continue
         if "=" not in s:
             problems.append((n, "not a section header or key = value"))

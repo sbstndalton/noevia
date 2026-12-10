@@ -532,7 +532,8 @@ impl Store {
                     .await
                 {
                     Ok(()) => return true,
-                    Err(e) if e.status == 409 => return false,
+                    // 409: someone else's edit stands. 422: the text we would put back is invalid; retrying never helps.
+                    Err(e) if e.status == 409 || e.status == 422 => return false,
                     // Transport, lost body and service failures all retain an owned resolver.
                     Err(_) => {}
                 }

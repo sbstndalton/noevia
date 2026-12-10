@@ -30,6 +30,10 @@ fn key_ok(key: &str) -> bool {
 
 /// The canonical spelling of a key: the option's name when `key` is one of its aliases, else `key`.
 fn fold(key: &str) -> &str {
+    // `m` is the readers' short spelling of `model` (which the value allowlist does not list).
+    if key == "m" {
+        return "model";
+    }
     FIELDS
         .iter()
         .find(|f| f.name == key || f.aliases.contains(&key))
@@ -47,7 +51,10 @@ pub fn check(text: &str) -> Vec<Problem> {
         let n = i + 1;
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         let mut p = |what: String| out.push(Problem { line: n, what });
-        if line.chars().any(|c| (c < ' ' && c != '\t') || c == '\x7f') {
+        if line
+            .chars()
+            .any(|c| (c < ' ' && c != '\t') || c == '\x7f' || c == '\u{feff}')
+        {
             p("control character".to_owned());
             continue;
         }
@@ -56,14 +63,25 @@ pub fn check(text: &str) -> Vec<Problem> {
             continue;
         }
         if let Some(rest) = s.strip_prefix('[') {
-            let Some(name) = rest.strip_suffix(']') else {
+            // `[name]`, then optionally a `#`/`;` comment (the editors accept one).
+            let Some((name, tail)) = rest.rsplit_once(']') else {
                 p("unterminated section header".to_owned());
                 in_section = false;
                 continue;
             };
+            let tail = tail.trim();
+            if !(tail.is_empty() || tail.starts_with('#') || tail.starts_with(';')) {
+                p("unterminated section header".to_owned());
+                in_section = false;
+                continue;
+            }
             let name = name.trim();
+            keys.clear();
+            in_section = true;
             if !section_ok(name) {
+                // Not tracked: a name outside the charset is never echoed.
                 p("bad section name".to_owned());
+                continue;
             }
             if let Some((_, first)) = sections.iter().find(|(s, _)| s == name) {
                 p(format!(
@@ -72,8 +90,6 @@ pub fn check(text: &str) -> Vec<Problem> {
             } else {
                 sections.push((name.to_owned(), n));
             }
-            keys.clear();
-            in_section = true;
             continue;
         }
         let Some((key, value)) = s.split_once('=') else {
@@ -152,6 +168,30 @@ mod tests {
         assert_eq!(summary(GOOD), None);
         assert!(check("").is_empty());
         assert!(check("[a]\r\nmodel = x\r\n").is_empty());
+    }
+
+    #[test]
+    fn review_cases_m_alias_header_comment_bom_and_unechoed_names() {
+        assert_eq!(
+            whats("[a]\nmodel = x\nm = y\n"),
+            vec![(3, "duplicate key m = model (first at line 2)".to_owned())]
+        );
+        assert!(whats("[a] # note\nmodel = x\n").is_empty());
+        assert_eq!(
+            whats("[a] junk\n"),
+            vec![(1, "unterminated section header".to_owned())]
+        );
+        assert_eq!(
+            whats("\u{feff}version = 1\n[a]\n"),
+            vec![(1, "control character".to_owned())]
+        );
+        assert_eq!(
+            whats("[a]\nmodel = x\r\r\n"),
+            vec![(2, "control character".to_owned())]
+        );
+        let t = "[env.TOKEN = synthetic-secret]\n[env.TOKEN = synthetic-secret]\n";
+        let s = summary(t).unwrap();
+        assert!(!s.contains("synthetic-secret"), "{s}");
     }
 
     #[test]

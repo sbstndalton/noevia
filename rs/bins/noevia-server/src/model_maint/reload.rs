@@ -1420,6 +1420,23 @@ impl Maint {
             .flatten()
     }
 
+    /// Why the models.ini on disk must not be handed to the router, or `None` when it passes (or is absent).
+    /// Reads the raw file, because the parsed snapshot refuses a duplicate section, which is the very thing to
+    /// name; text that is not UTF-8 is refused too.
+    pub(super) async fn ini_invalid(&self) -> Option<String> {
+        let store = self.ini.clone()?;
+        tokio::task::spawn_blocking(move || {
+            let bytes = std::fs::read(store.file()).ok()?;
+            match String::from_utf8(bytes) {
+                Ok(text) => llamacpp_presets::guard::summary(&text),
+                Err(_) => Some("the file is not valid UTF-8".to_owned()),
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     pub(super) async fn guard_op<T: Send + 'static>(
         &self,
         f: impl FnOnce(Guard) -> T + Send + 'static,
@@ -1455,6 +1472,10 @@ impl Maint {
             if before.as_deref() != Some(expect) {
                 return Ok(Err("file_changed"));
             }
+        }
+        // Every reload path ends here: the file is checked once more right before the router reads it.
+        if self.ini_invalid().await.is_some() {
+            return Ok(Err("file_invalid"));
         }
         // Checked again here, right at the call: reading the file above takes what it takes.
         let covered = if node {
@@ -1617,25 +1638,11 @@ impl Maint {
     async fn reload_inner(&self, router: &Router, holding: &Hold, unload: bool) -> Outcome {
         // The guard: a presets file with a duplicate section or key, a malformed line or a key outside a
         // section is never handed to the router (a reload would load whichever duplicate it reads last).
-        // Read the raw file: the parsed snapshot refuses a duplicate section, which is the very thing to name.
-        let raw = match self.ini.clone() {
-            Some(store) => {
-                tokio::task::spawn_blocking(move || std::fs::read_to_string(store.file()).ok())
-                    .await
-                    .ok()
-                    .flatten()
-            }
-            None => None,
-        };
-        if let Some(text) = raw {
-            if let Some(problems) = llamacpp_presets::guard::summary(&text) {
-                return message(
-                    422,
-                    &format!(
-                        "The presets file is invalid, so the router was not reloaded: {problems}"
-                    ),
-                );
-            }
+        if let Some(problems) = self.ini_invalid().await {
+            return message(
+                422,
+                &format!("The presets file is invalid, so the router was not reloaded: {problems}"),
+            );
         }
         let node = holding.node_coverage();
         // #2641: Node's reloadHeld asserts the whole preset step first.

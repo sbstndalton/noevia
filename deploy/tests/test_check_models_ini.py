@@ -60,6 +60,15 @@ class Guard(unittest.TestCase):
         self.assertEqual(whats("[a]\nmodel = x\x01y\n"), [(2, "control character")])
         self.assertEqual(whats("[a\nmodel = x\n"), [(1, "unterminated section header"), (2, "model outside a section")])
 
+    def test_review_cases(self):
+        self.assertEqual(whats("[a]\nmodel = x\nm = y\n"), [(3, "duplicate key m = model (first at line 2)")])
+        self.assertEqual(whats("[a] # note\nmodel = x\n"), [])
+        self.assertEqual(whats("[a] junk\n"), [(1, "unterminated section header")])
+        self.assertEqual(whats("\ufeffversion = 1\n[a]\n"), [(1, "control character")])
+        self.assertEqual(whats("[a]\nmodel = x\r\r\n"), [(2, "control character")])
+        out = repr(whats("[env.TOKEN = synthetic-secret]\n[env.TOKEN = synthetic-secret]\n"))
+        self.assertNotIn("synthetic-secret", out)
+
     def test_command_line_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:
             good, bad = pathlib.Path(d, "good.ini"), pathlib.Path(d, "bad.ini")

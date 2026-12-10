@@ -1139,6 +1139,13 @@ pub fn models_ini_body(body: &Json) -> Result<(String, bool, Option<Fence>), Out
         }
         Err(ParseError::Invalid) => return Err(detail(400, "models.ini text does not parse")),
     }
+    // The same guard as noevia-server's writers: a duplicate key the lenient parse above would fold is refused here.
+    if let Some(problems) = llamacpp_presets::guard::summary(&text) {
+        return Err(detail(
+            422,
+            &format!("models.ini would be invalid, nothing was written: {problems}"),
+        ));
+    }
     let backup = !matches!(body.get("backup"), Some(Json::Bool(false)));
     let fence = match body.get("fence") {
         None | Some(Json::Null) => None,

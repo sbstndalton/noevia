@@ -5,21 +5,23 @@
 const SECTION=/^[A-Za-z0-9_./:*-]{1,200}$/,KEY=/^[A-Za-z0-9_.-]{1,120}$/;
 const GROUPS=[['ctx-size','c','LLAMA_ARG_CTX_SIZE'],['parallel','np','LLAMA_ARG_N_PARALLEL'],['n-gpu-layers','ngl','gpu-layers','LLAMA_ARG_N_GPU_LAYERS'],['cache-type-k','ctk','LLAMA_ARG_CACHE_TYPE_K'],['cache-type-v','ctv','LLAMA_ARG_CACHE_TYPE_V'],['flash-attn','fa','LLAMA_ARG_FLASH_ATTN'],['batch-size','b','LLAMA_ARG_BATCH'],['ubatch-size','ub','LLAMA_ARG_UBATCH'],['cache-ram','cram','LLAMA_ARG_CACHE_RAM'],['image-max-tokens','LLAMA_ARG_IMAGE_MAX_TOKENS'],['spec-type','LLAMA_ARG_SPEC_TYPE'],['spec-draft-n-max','LLAMA_ARG_SPEC_DRAFT_N_MAX'],['spec-draft-p-min','LLAMA_ARG_SPEC_DRAFT_P_MIN'],['top-k','LLAMA_ARG_TOP_K'],['n-cpu-moe','ncmoe','LLAMA_ARG_N_CPU_MOE'],['tensor-split','ts','LLAMA_ARG_TENSOR_SPLIT'],['main-gpu','mg','LLAMA_ARG_MAIN_GPU'],['split-mode','sm','LLAMA_ARG_SPLIT_MODE'],['threads','t','LLAMA_ARG_THREADS']];
 const FOLD=new Map();for(const g of GROUPS)for(const a of g)FOLD.set(a,g[0]);
-const fold=k=>FOLD.get(k)??k;
+const fold=k=>k==='m'?'model':(FOLD.get(k)??k);
 // [[line, message], ...]; empty when the text passes.
 function check(text){
   const out=[],sections=new Map();let keys=null,inSection=false,seenVersion=false;
   String(text).split('\n').forEach((raw,i)=>{
-    const n=i+1,line=raw.replace(/\r$/,'');
-    if(/[\x00-\x08\x0a-\x1f\x7f]/.test(line)){out.push([n,'control character']);return;}
+    const n=i+1,line=raw.endsWith('\r')?raw.slice(0,-1):raw;
+    if(/[\x00-\x08\x0a-\x1f\x7f\ufeff]/.test(line)){out.push([n,'control character']);return;}
     const s=line.trim();
     if(!s||s[0]==='#'||s[0]===';')return;
     if(s[0]==='['){
-      if(!s.endsWith(']')){out.push([n,'unterminated section header']);inSection=false;return;}
-      const name=s.slice(1,-1).trim();
-      if(!SECTION.test(name))out.push([n,'bad section name']);
+      const close=s.lastIndexOf(']'),tail=close>=0?s.slice(close+1).trim():null;
+      if(tail===null||!(tail===''||tail[0]==='#'||tail[0]===';')){out.push([n,'unterminated section header']);inSection=false;return;}
+      const name=s.slice(1,close).trim();
+      keys=new Map();inSection=true;
+      if(!SECTION.test(name)){out.push([n,'bad section name']);return;}
       if(sections.has(name))out.push([n,`duplicate section [${name}] (first at line ${sections.get(name)})`]);else sections.set(name,n);
-      keys=new Map();inSection=true;return;
+      return;
     }
     const eq=s.indexOf('=');
     if(eq<0){out.push([n,'not a section header or key = value']);return;}

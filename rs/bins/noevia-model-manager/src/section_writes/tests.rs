@@ -401,3 +401,11 @@ fn system_routing_section_follows_the_roles_not_the_other_spelling() {
     assert!(!system_routing_section(&cp, "b", &roles("system-routing")));
     assert!(!system_routing_section(&cp, "*", &roles("system-routing")));
 }
+
+#[test]
+fn the_loaders_models_ini_write_refuses_a_duplicate_key_the_lenient_parse_folds() {
+    let body = |text: &str| Json::Obj(vec![("text".into(), Json::Str(text.into()))]);
+    let bad = models_ini_body(&body("[a]\nmodel = x\nctx-size = 4096\nctx-size = 8192\n"));
+    assert!(bad.is_err(), "a duplicate key must not be written");
+    assert!(models_ini_body(&body("[a]\nmodel = x\nctx-size = 4096\n")).is_ok());
+}

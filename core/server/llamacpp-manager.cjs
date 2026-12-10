@@ -134,7 +134,15 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // the next reload can be judged. No ticket, no reload: it answers as a failed reload.
   // `expectText`: the text a
   // reload that keeps loaded models was judged on; the file is re-read here and must still match.
+  // The raw file on disk (the parsed snapshot throws on a duplicate section): a reason it must not reach the router, or null.
+  function rawIniProblem() {
+    if(!presetPath)return null;
+    let buffer;try{buffer=require('node:fs').readFileSync(presetPath);}catch{return null;}
+    let text;try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer);}catch{return 'the file is not valid UTF-8';}
+    return require('./models-ini-guard.cjs').summary(text);
+  }
   async function routerReload(timeout=120000,{expectText=null}={}) {
+    {const bad=rawIniProblem();if(bad)return {ok:false,status:422,body:{error:`models.ini is invalid, nothing was reloaded: ${bad}`}};}
     let before=null;try{before=presets?.snapshot().text??null;}catch{}
     if(expectText!==null&&before!==expectText)return {ok:false,status:409,refused:'file_changed',body:{}};
     let ticket;
@@ -388,9 +396,8 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   async function reloadHeld({unload=false}={}) {
     maintenance.assertCovered(PRESET_STEP_MS);
     // The router would load a file with a duplicate section or key unpredictably: refuse before it is asked to reload.
-    {let text=null;try{text=presets?.snapshot().text??null;}catch{}
-      if(text!==null){const bad=require('./models-ini-guard.cjs').summary(text);
-        if(bad)return {ok:false,status:422,body:{error:`models.ini is invalid, nothing was reloaded: ${bad}`}};}}
+    {const bad=rawIniProblem();
+      if(bad)return {ok:false,status:422,body:{error:`models.ini is invalid, nothing was reloaded: ${bad}`}};}
     const {liveIds}=require('./preset-reload.cjs');
     const refuse=(ids,reason)=>({ok:false,status:409,body:{error:'A model is loaded. Unload it to apply the new settings.',loaded:ids,...(reason?{reason}:{})}});
     const listing=await rawModels();
