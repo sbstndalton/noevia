@@ -77,19 +77,13 @@ impl Default for WatchdogConfig {
     }
 }
 
-/// Returns true if `plane` is allowed for System 1 under `cpu_only_required`.
+/// Returns true if `plane` is allowed for System 1.
+///
+/// Hard invariant: `SyclMain` and `SyclCard1` are ALWAYS rejected regardless of config so
+/// System 1 can never touch the main GPU slots.
 #[must_use]
-pub const fn is_s1_plane_allowed(plane: DevicePlane, cpu_only_required: bool) -> bool {
-    if !cpu_only_required {
-        return true;
-    }
-    matches!(
-        plane,
-        DevicePlane::CpuFast
-            | DevicePlane::CpuEmbed
-            | DevicePlane::CpuRerank
-            | DevicePlane::Rock5bNpu
-    )
+pub const fn is_s1_plane_allowed(plane: DevicePlane, _cpu_only_required: bool) -> bool {
+    !matches!(plane, DevicePlane::SyclMain | DevicePlane::SyclCard1)
 }
 
 /// Health-probe observation returned by a `HealthProber`.
@@ -222,19 +216,26 @@ pub struct S1Watchdog {
     failovers_total: u64,
     failbacks_total: u64,
     cpu_residency_violations_total: u64,
+    pending_config_alerts: Vec<WatchdogAlert>,
 }
 
 impl S1Watchdog {
-    /// Construct a watchdog from config, filtering out any GPU endpoints when `cpu_only_required`.
+    /// Construct a watchdog from config, rejecting any GPU endpoints and queuing
+    /// `CpuResidencyViolation` alerts to be emitted on the first tick (or via `drain_config_alerts`).
     #[must_use]
     pub fn new(config: WatchdogConfig) -> Self {
         let mut primary_id: Option<String> = None;
         let mut backup_ids: Vec<String> = Vec::new();
         let mut violations: u64 = 0;
+        let mut pending_config_alerts: Vec<WatchdogAlert> = Vec::new();
 
         for ep in &config.endpoints {
             if !is_s1_plane_allowed(ep.configured_plane, config.cpu_only_required) {
                 violations = violations.saturating_add(1);
+                pending_config_alerts.push(WatchdogAlert::CpuResidencyViolation {
+                    endpoint_id: ep.endpoint_id.clone(),
+                    reported_plane: ep.configured_plane,
+                });
                 continue;
             }
             match ep.role {
@@ -275,7 +276,13 @@ impl S1Watchdog {
             failovers_total: 0,
             failbacks_total: 0,
             cpu_residency_violations_total: violations,
+            pending_config_alerts,
         }
+    }
+
+    /// Drain any config-time alerts (e.g. rejected GPU endpoints) before the first tick.
+    pub fn drain_config_alerts(&mut self) -> Vec<WatchdogAlert> {
+        std::mem::take(&mut self.pending_config_alerts)
     }
 
     /// Currently active endpoint ID for Rung 1 calls, or `None` while restarting/all-down.
@@ -342,10 +349,20 @@ impl S1Watchdog {
         R: EndpointRestarter,
         A: WatchdogAlertSink,
     {
+        for alert in self.drain_config_alerts() {
+            alerts.emit(alert);
+        }
+
         let Some(primary_id) = self.primary_id.clone() else {
             // No valid primary configured; keep any healthy backup active.
             return self.ensure_backup_or_degraded(prober, alerts, "none");
         };
+
+        // Always re-probe the active backup while failed over so a dead or GPU-violating
+        // backup is dropped immediately even if primary is mid-recovery or sub-threshold.
+        if self.state == WatchdogState::FailedOverToBackup {
+            self.verify_active_backup(prober, alerts);
+        }
 
         self.probes_total = self.probes_total.saturating_add(1);
         let probe = prober.probe(&primary_id);
@@ -454,8 +471,9 @@ impl S1Watchdog {
                 alerts.emit(WatchdogAlert::FailoverActivated {
                     active_endpoint_id: backup_id.clone(),
                 });
-                // Also attempt primary restart in background if backoff allows.
-                self.maybe_restart_primary(now_s, primary_id, restarter);
+                // Best-effort background restart of primary while serving traffic on backup;
+                // the primary FailoverToBackup action takes precedence as this tick's return value.
+                let _ = self.maybe_restart_primary(now_s, primary_id, restarter);
                 return WatchdogAction::FailoverToBackup {
                     from_endpoint_id: from_id,
                     to_endpoint_id: backup_id,
@@ -478,6 +496,33 @@ impl S1Watchdog {
         action
     }
 
+    fn verify_active_backup<P, A>(&mut self, prober: &mut P, alerts: &mut A)
+    where
+        P: HealthProber,
+        A: WatchdogAlertSink,
+    {
+        let Some(active_id) = self.active_endpoint_id.clone() else {
+            return;
+        };
+        let res = prober.probe(&active_id);
+        let plane_ok = is_s1_plane_allowed(res.reported_plane, self.config.cpu_only_required);
+        if !plane_ok {
+            self.cpu_residency_violations_total =
+                self.cpu_residency_violations_total.saturating_add(1);
+            alerts.emit(WatchdogAlert::CpuResidencyViolation {
+                endpoint_id: active_id,
+                reported_plane: res.reported_plane,
+            });
+            self.active_endpoint_id = None;
+            self.state = WatchdogState::DegradedAllDown;
+            return;
+        }
+        if !res.healthy {
+            self.active_endpoint_id = None;
+            self.state = WatchdogState::DegradedAllDown;
+        }
+    }
+
     fn ensure_backup_or_degraded<P, A>(
         &mut self,
         prober: &mut P,
@@ -488,20 +533,40 @@ impl S1Watchdog {
         P: HealthProber,
         A: WatchdogAlertSink,
     {
-        if let Some(backup_id) = self.find_healthy_backup(prober, alerts) {
-            if self.active_endpoint_id.as_deref() != Some(backup_id.as_str()) {
-                self.active_endpoint_id = Some(backup_id.clone());
-                self.state = WatchdogState::FailedOverToBackup;
-                self.failovers_total = self.failovers_total.saturating_add(1);
-                alerts.emit(WatchdogAlert::FailoverActivated {
-                    active_endpoint_id: backup_id.clone(),
-                });
-                return WatchdogAction::FailoverToBackup {
-                    from_endpoint_id: from_id.to_owned(),
-                    to_endpoint_id: backup_id,
-                };
+        // Prefer keeping the currently active backup sticky if it is still healthy and allowed.
+        if let Some(cur_id) = self.active_endpoint_id.clone() {
+            if self.backup_ids.contains(&cur_id) {
+                let res = prober.probe(&cur_id);
+                let plane_ok =
+                    is_s1_plane_allowed(res.reported_plane, self.config.cpu_only_required);
+                if !plane_ok {
+                    self.cpu_residency_violations_total =
+                        self.cpu_residency_violations_total.saturating_add(1);
+                    alerts.emit(WatchdogAlert::CpuResidencyViolation {
+                        endpoint_id: cur_id,
+                        reported_plane: res.reported_plane,
+                    });
+                    self.active_endpoint_id = None;
+                } else if res.healthy {
+                    self.state = WatchdogState::FailedOverToBackup;
+                    return WatchdogAction::NoOp;
+                } else {
+                    self.active_endpoint_id = None;
+                }
             }
-            return WatchdogAction::NoOp;
+        }
+
+        if let Some(backup_id) = self.find_healthy_backup(prober, alerts) {
+            self.active_endpoint_id = Some(backup_id.clone());
+            self.state = WatchdogState::FailedOverToBackup;
+            self.failovers_total = self.failovers_total.saturating_add(1);
+            alerts.emit(WatchdogAlert::FailoverActivated {
+                active_endpoint_id: backup_id.clone(),
+            });
+            return WatchdogAction::FailoverToBackup {
+                from_endpoint_id: from_id.to_owned(),
+                to_endpoint_id: backup_id,
+            };
         }
         self.active_endpoint_id = None;
         self.state = WatchdogState::DegradedAllDown;

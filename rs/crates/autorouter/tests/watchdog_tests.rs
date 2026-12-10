@@ -393,3 +393,114 @@ fn cpu_only_residency_rejects_gpu_endpoints_at_config_and_runtime() {
     let json = serde_json::to_string(&wd_rt.metrics());
     assert!(json.is_ok());
 }
+
+#[test]
+fn config_time_gpu_rejection_emits_alert_even_when_flag_false_and_gpu_only_fails_closed() {
+    // Even if cpu_only_required is set to false, GPU planes are STILL rejected unconditionally.
+    let cfg = WatchdogConfig {
+        cpu_only_required: false,
+        endpoints: vec![
+            S1EndpointConfig {
+                endpoint_id: "gpu-main".to_owned(),
+                role: EndpointRole::Primary,
+                configured_plane: DevicePlane::SyclMain,
+            },
+            S1EndpointConfig {
+                endpoint_id: "gpu-card1".to_owned(),
+                role: EndpointRole::Backup,
+                configured_plane: DevicePlane::SyclCard1,
+            },
+        ],
+        ..WatchdogConfig::default()
+    };
+    let mut wd = S1Watchdog::new(cfg);
+    assert_eq!(wd.state(), WatchdogState::DegradedAllDown);
+    assert!(wd.active_endpoint_id().is_none());
+    assert_eq!(wd.metrics().cpu_residency_violations_total, 2);
+
+    let mut prober = MockProber::new();
+    let mut restarter = MockRestarter::new(true);
+    let mut alerts = VecAlertSink::default();
+    let _ = wd.tick(10, &mut prober, &mut restarter, &mut alerts);
+
+    let violations = alerts
+        .alerts
+        .iter()
+        .filter(|a| matches!(a, WatchdogAlert::CpuResidencyViolation { .. }))
+        .count();
+    assert_eq!(violations, 2);
+}
+
+#[test]
+fn active_backup_is_reprobed_every_tick_while_primary_recovers() {
+    let cfg = WatchdogConfig {
+        endpoints: vec![
+            S1EndpointConfig {
+                endpoint_id: "s1-cpu-primary".to_owned(),
+                role: EndpointRole::Primary,
+                configured_plane: DevicePlane::CpuFast,
+            },
+            S1EndpointConfig {
+                endpoint_id: "s1-npu-backup".to_owned(),
+                role: EndpointRole::Backup,
+                configured_plane: DevicePlane::Rock5bNpu,
+            },
+        ],
+        ..WatchdogConfig::default()
+    };
+    let mut wd = S1Watchdog::new(cfg);
+    let mut prober = MockProber::new();
+    let mut restarter = MockRestarter::new(true);
+    let mut alerts = VecAlertSink::default();
+
+    // Fail over to backup.
+    prober.set(
+        "s1-cpu-primary",
+        ProbeResult {
+            healthy: false,
+            latency_ms: None,
+            reported_plane: DevicePlane::CpuFast,
+        },
+    );
+    prober.set(
+        "s1-npu-backup",
+        ProbeResult {
+            healthy: true,
+            latency_ms: Some(60),
+            reported_plane: DevicePlane::Rock5bNpu,
+        },
+    );
+    let _ = wd.tick(10, &mut prober, &mut restarter, &mut alerts);
+    let _ = wd.tick(20, &mut prober, &mut restarter, &mut alerts);
+    let _ = wd.tick(30, &mut prober, &mut restarter, &mut alerts);
+    assert_eq!(wd.state(), WatchdogState::FailedOverToBackup);
+    assert_eq!(wd.active_endpoint_id(), Some("s1-npu-backup"));
+
+    // Now primary passes its FIRST healthy probe, while backup violates GPU residency!
+    prober.set(
+        "s1-cpu-primary",
+        ProbeResult {
+            healthy: true,
+            latency_ms: Some(50),
+            reported_plane: DevicePlane::CpuFast,
+        },
+    );
+    prober.set(
+        "s1-npu-backup",
+        ProbeResult {
+            healthy: true,
+            latency_ms: Some(40),
+            reported_plane: DevicePlane::SyclMain,
+        },
+    );
+    let _ = wd.tick(40, &mut prober, &mut restarter, &mut alerts);
+    // Backup MUST be dropped immediately on tick 40 (never kept active during primary recovery).
+    assert!(wd.active_endpoint_id().is_none());
+    assert!(alerts.alerts.iter().any(|a| matches!(
+        a,
+        WatchdogAlert::CpuResidencyViolation {
+            endpoint_id,
+            reported_plane: DevicePlane::SyclMain,
+        } if endpoint_id == "s1-npu-backup"
+    )));
+}
