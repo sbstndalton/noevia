@@ -961,3 +961,51 @@ fn admitted_or_queued_ticket(s: &mut Scheduler, now: u64, ticket: &str) -> Optio
         other => panic!("unexpected {other:?}"),
     }
 }
+
+#[test]
+fn a_leased_no_autoload_generation_claims_its_ticket_and_yields_like_the_rest() {
+    let mut s = with_loaded(CODE);
+    let lease = lease_with_ticket(&mut s, "t-a");
+    let t = match s.arrive_without_autoload_meta(
+        1,
+        CODE,
+        Some(lease),
+        50_000,
+        None,
+        &meta(Priority::User, "t-a"),
+    ) {
+        Arrival::Admitted(Admission::Request(t)) => t,
+        other => panic!("expected admitted, got {other:?}"),
+    };
+    assert_eq!(
+        t.claimed.as_deref(),
+        Some("t-a"),
+        "the metadata is not dropped"
+    );
+    // Under a background lease it gives way to a person who waits, as a normal leased request does.
+    let bg = match s.arrive_meta(
+        2,
+        CODE,
+        WaitKind::Lease,
+        None,
+        50_000,
+        None,
+        meta(Priority::Background, ""),
+    ) {
+        Arrival::Admitted(Admission::Lease(key)) => key,
+        other => panic!("expected a lease, got {other:?}"),
+    };
+    let _person = queued(arrive(&mut s, 3, SMART, Priority::User, ""));
+    let refused = s.arrive_without_autoload_meta(
+        4,
+        CODE,
+        Some(bg),
+        50_000,
+        None,
+        &meta(Priority::Background, ""),
+    );
+    assert!(
+        matches!(refused, Arrival::Refused(r) if r == Refusal::EngineBusy && r.retryable()),
+        "{refused:?}"
+    );
+}

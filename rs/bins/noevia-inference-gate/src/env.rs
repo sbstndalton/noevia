@@ -67,6 +67,17 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
             .filter(|n| *n <= 3600)
             .ok_or("GATE_RESIDENCY_GRACE_SECONDS must be a whole number from 0 to 3600")?,
     };
+    let session_hold_ms = seconds("GATE_SESSION_HOLD_SECONDS", 120, 3600)? * 1000;
+    // A detached generation counts for its slot while its hold lives; the lookup that ends the
+    // hold runs every SESSION_CHECK_SECONDS, so a shorter hold could run out under a generation
+    // that still runs.
+    if session_hold_ms < 2 * crate::SESSION_CHECK_SECONDS * 1000 {
+        return Err(format!(
+            "GATE_SESSION_HOLD_SECONDS must be at least {} (twice the {} s session lookup)",
+            2 * crate::SESSION_CHECK_SECONDS,
+            crate::SESSION_CHECK_SECONDS
+        ));
+    }
     let admission = Config {
         exempt,
         max_waiters: usize::try_from(count("GATE_MAX_WAITERS", 64, 10_000)?).unwrap_or(64),
@@ -78,7 +89,7 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         lease_hard_ms: seconds("GATE_LEASE_HARD_SECONDS", 1800, 86_400)? * 1000,
         unload_timeout_ms: seconds("GATE_UNLOAD_TIMEOUT_SECONDS", 45, 3600)? * 1000,
         router_down_grace_ms: seconds("GATE_ROUTER_DOWN_GRACE_SECONDS", 30, 3600)? * 1000,
-        session_hold_ms: seconds("GATE_SESSION_HOLD_SECONDS", 120, 3600)? * 1000,
+        session_hold_ms,
     };
     admission
         .validate()
@@ -223,6 +234,15 @@ mod tests {
         .unwrap();
         assert_eq!(c.policy.max_background_wait_ms, 500);
         assert!(c.policy.max_background_wait_ms * 2 < c.admission.max_wait_ms);
+    }
+
+    #[test]
+    fn a_session_hold_must_outlast_two_lookups() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let err = from_env(env(&[base, ("GATE_SESSION_HOLD_SECONDS", "9")])).unwrap_err();
+        assert!(err.contains("GATE_SESSION_HOLD_SECONDS"), "{err}");
+        let ok = from_env(env(&[base, ("GATE_SESSION_HOLD_SECONDS", "10")])).unwrap();
+        assert_eq!(ok.admission.session_hold_ms, 10_000);
     }
 
     #[test]
