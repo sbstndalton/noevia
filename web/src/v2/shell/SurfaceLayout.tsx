@@ -1,3 +1,4 @@
+import { AiBusyPill } from '../components/AiBusyPill';
 import { useEffect, type ReactNode } from 'react';
 import { Menu, PanelRight } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -52,6 +53,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
       <div className="min-w-0 flex-1 truncate text-sm font-medium">{title}</div>
       {center && !isMobile && <div className="flex flex-1 justify-center">{center}</div>}
       <div className="flex shrink-0 items-center justify-end gap-1">
+        <AiBusyPill />
         {actions}
         {layout.quickPills === 'show' && <QuickToggles />}
         {inspector && (

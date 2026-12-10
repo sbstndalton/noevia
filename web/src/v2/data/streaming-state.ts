@@ -8,8 +8,17 @@ let clearQueuesHook: (() => void) | null = null;
 /** web#369: this tab's sessionStorage copy of each chat's queued messages (use-steer-queue.ts). */
 export const QUEUE_STORE_PREFIX = 'noevia:steer-queue:';
 
+const streamingListeners = new Set<() => void>();
+/** Told when a chat starts or stops streaming (the line-for-the-model pill looks at once when one starts). Returns the way to stop listening. */
+export function subscribeStreaming(fn: () => void): () => void {
+  streamingListeners.add(fn);
+  return () => { streamingListeners.delete(fn); };
+}
+
 export function markChatStreaming(chatId: string, on: boolean): void {
+  const before = streaming.size;
   if (on) streaming.add(chatId); else streaming.delete(chatId);
+  if (streaming.size !== before) streamingListeners.forEach((fn) => fn());
 }
 export const anyChatStreaming = (): boolean => streaming.size > 0;
 /** For tests. */

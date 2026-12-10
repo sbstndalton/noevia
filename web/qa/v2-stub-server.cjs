@@ -656,9 +656,26 @@ function genuiCheck(chatId, a) {
 }
 
 if (process.env.QA_SYNC === '1') state.projects[0].sourceFolders = ['QA/Docs'];
+// QA_QUEUE=1 makes a chat turn wait for the model first, as the router will tell it: a `queue` event with place 2 and about 40 s, then place 1 and about 18 s, then a model
+// switch (about 8 s), then the reply; GET /api/inference/queue says two are waiting meanwhile. QA_QUEUE=status sends the older `waitingForModel` status (place 2, waited 12 s)
+// for 3.6 s instead. QA_QUEUE=noeta sends a place with no wait. Unset: no queue events and no /api/inference/queue route.
+const queueDemo = { until: 0 };
 function streamReply(res, text, opts = {}) {
+  const mode = process.env.QA_QUEUE;
+  if (!mode || opts.detach || opts.noQueue) return streamReplyNow(res, text, opts);
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+  const send = (d) => { if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(d)}\n\n`); };
+  const steps = mode === 'status' ? [[0, { type: 'status', text: 'Waiting for another chat to finish with the local model…', id: 'waitingForModel', detail: { model: 'Synthetic-27B', position: 2, waitedSeconds: 12 } }]]
+    : mode === 'noeta' ? [[0, { type: 'queue', state: 'queued', position: 3 }]]
+    : [[0, { type: 'queue', state: 'queued', position: 2, etaS: 40 }], [1800, { type: 'queue', state: 'queued', position: 1, etaS: 18 }], [3600, { type: 'queue', state: 'swapping', position: 1, etaS: 8 }]];
+  const hold = mode === 'status' || mode === 'noeta' ? 3600 : 5400;
+  queueDemo.until = Date.now() + hold;
+  for (const [at, ev] of steps) setTimeout(() => send(ev), at);
+  setTimeout(() => { if (!res.destroyed) streamReplyNow(res, text, { ...opts, headersSent: true }); }, hold);
+}
+function streamReplyNow(res, text, opts = {}) {
   const kept = opts.detach?.kept === true;
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', ...(kept ? { 'x-noevia-detached': '1' } : {}) });
+  if (!opts.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', ...(kept ? { 'x-noevia-detached': '1' } : {}) });
   // web#301: a kept turn goes on writing nothing once its client has gone.
   const send = (d) => { if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(d)}\n\n`); };
   if (opts.detach) send({ type: 'detach', kept });
@@ -1669,6 +1686,8 @@ http.createServer(async (req, res) => {
       costs: { currency: 'USD', configured: false, allTime: cost(1000), last7: cost(500), last30: cost(1000) },
       ...(p === '/api/usage/aggregate' ? { aggregate: { accounts: 1, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
   }
+  // QA_QUEUE: how many turns wait for the model right now (see streamReply). Unset: the route does not exist (404).
+  if (p === '/api/inference/queue' && req.method === 'GET' && process.env.QA_QUEUE) return json({ waiting: Date.now() < queueDemo.until ? 2 : 0, running: 1, swapping: false, etaS: null, updatedAt: Date.now() });
   // QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (administrators; a member gets 403): the model library tree, synthetic names only. Unset: the route does not
   // exist (404), as on a server that has not got it yet. archive-down: the archive root is unreachable (ok false, its models absent); fail: 500; empty: nothing in the library.
   if (p === '/api/model-library' && req.method === 'GET' && process.env.QA_LIBRARY) {
