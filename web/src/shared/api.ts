@@ -833,6 +833,8 @@ export async function* streamChat(
   boxes?: { id: string; label: string; inApp?: boolean }[];
   /** 'answered_by' (plan 2026-12-03 §2.3 step 4): who answered this reply, `{ kind, label }`. Untrusted: read with parseAnsweredBy. */
   answeredBy?: unknown;
+  /** A cloud model's reply: the server turns brain context off and says so (`brain: 'off'`). */
+  brain?: unknown;
   /** 'overflow' (§2.3 step 5): the slot or job that held the usual lane, and the label of what answered instead. Read with parseOverflow. */
   busyWith?: unknown;
   label?: unknown;

@@ -576,6 +576,7 @@ export async function startChatStream(opts: {
         patchEntryReply(entry, replyId, { routeTarget: { route: ev.routing.route, reason: ev.routing.reason, ...(typeof ev.routing.detail === 'string' ? { detail: ev.routing.detail } : {}) }, routePending: undefined });
       }
       // Plan 2026-12-03 §2.3: the reply's own `answeredBy` may also ride on its meta event.
+      if (ev.type === 'meta' && ev.brain === 'off') patchEntryReply(entry, replyId, { warning: t('chat.cloud.brainOff') });
       if (ev.type === 'meta' && ev.answeredBy !== undefined) { const by = parseAnsweredBy(ev.answeredBy); if (by) patchEntryReply(entry, replyId, { answeredBy: by }); }
       if (ev.type === 'status' && ev.text) patchEntryReply(entry, replyId, { processingStatus: ev.text, processingStatusId: typeof ev.id === 'string' ? ev.id : undefined, processingStatusDetail: statusDetail(ev.detail) });
       else if (ev.type === 'queue') { const queue = parseQueueEvent(ev); if (queue) patchEntryReply(entry, replyId, { queue }); }
