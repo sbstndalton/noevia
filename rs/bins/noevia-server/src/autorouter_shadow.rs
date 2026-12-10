@@ -32,6 +32,78 @@ const DIARY_EXTRAS_PROJECT_ID: &str = "cowork-diary-extras";
 /// Bounded shadow queue capacity; excess turns are dropped immediately without blocking.
 const CHANNEL_CAPACITY: usize = 64;
 
+/// Emit one counts-only summary line to the server log every N processed shadow turns.
+pub const LOG_INTERVAL_TURNS: u64 = 25;
+
+/// Counts-only readout snapshot for PR5 switch-on evaluation (zero prompt text, Diary never counted).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ShadowReadout {
+    pub enabled: bool,
+    pub turns_total: u64,
+    pub role_agreed_total: u64,
+    pub role_disagreed_total: u64,
+    pub role_agreement_pct: f64,
+    pub thinking_agreement_pct: f64,
+    pub tools_agreement_pct: f64,
+    pub local_only_agreement_pct: f64,
+    pub diary_v1_cloud_gap_total: u64,
+    pub v2_avoided_v1_swap_total: u64,
+    pub v2_extra_swap_total: u64,
+    pub net_swaps_saved: i64,
+    pub v2_latency_p50_us: u32,
+    pub v2_latency_p95_us: u32,
+    pub dropped_full_total: u64,
+    pub category_counts: std::collections::BTreeMap<autorouter::types::Category, u64>,
+    pub rung_counts: std::collections::BTreeMap<autorouter::types::Rung, u64>,
+    pub role_pair_counts: std::collections::BTreeMap<String, u64>,
+}
+
+/// Build a counts-only readout from `ShadowMetrics` and `dropped_full_total`.
+#[must_use]
+pub fn build_readout(enabled: bool, sm: &ShadowMetrics, dropped_full: u64) -> ShadowReadout {
+    let summary = sm.summary();
+    ShadowReadout {
+        enabled,
+        turns_total: sm.turns_total,
+        role_agreed_total: sm.role_agreed_total,
+        role_disagreed_total: sm.turns_total.saturating_sub(sm.role_agreed_total),
+        role_agreement_pct: summary.role_agreement_pct,
+        thinking_agreement_pct: summary.thinking_agreement_pct,
+        tools_agreement_pct: summary.tools_agreement_pct,
+        local_only_agreement_pct: summary.local_only_agreement_pct,
+        diary_v1_cloud_gap_total: sm.diary_v1_cloud_gap_total,
+        v2_avoided_v1_swap_total: sm.v2_avoided_v1_swap_total,
+        v2_extra_swap_total: sm.v2_extra_swap_total,
+        net_swaps_saved: summary.net_swaps_saved,
+        v2_latency_p50_us: summary.v2_latency_p50_us,
+        v2_latency_p95_us: summary.v2_latency_p95_us,
+        dropped_full_total: dropped_full,
+        category_counts: sm.category_counts.clone(),
+        rung_counts: sm.rung_counts.clone(),
+        role_pair_counts: sm.role_pair_counts.clone(),
+    }
+}
+
+/// Format one counts-only JSON log line (zero prompt text) for server logs.
+#[must_use]
+pub fn format_counts_log_line(sm: &ShadowMetrics, dropped_full: u64) -> Option<String> {
+    let readout = build_readout(true, sm, dropped_full);
+    serde_json::to_string(&readout)
+        .ok()
+        .map(|json| format!("autorouter_v2_shadow_counts {json}"))
+}
+
+/// Read-only, counts-only snapshot of the process-wide shadow counters.
+#[must_use]
+pub fn snapshot_counts(enabled: bool) -> ShadowReadout {
+    let state = global_state();
+    let dropped = state.dropped_full_total.load(Ordering::Relaxed);
+    match state.shadow_metrics.lock() {
+        Ok(sm) => build_readout(enabled, &sm, dropped),
+        Err(_) => build_readout(enabled, &ShadowMetrics::new(), dropped),
+    }
+}
+
 /// Counts-only shadow work item — NEVER carries raw prompt text.
 #[derive(Debug, Clone)]
 pub struct ShadowWorkItem {
@@ -95,6 +167,12 @@ impl ShadowState {
                 },
                 &mut *sm,
             );
+            if sm.turns_total > 0 && sm.turns_total % LOG_INTERVAL_TURNS == 0 {
+                let dropped = self.dropped_full_total.load(Ordering::Relaxed);
+                if let Some(line) = format_counts_log_line(&sm, dropped) {
+                    eprintln!("{line}");
+                }
+            }
         }
     }
 }
@@ -283,11 +361,14 @@ fn enqueue_if_enabled(
 
 /// Non-blocking, fire-and-forget shadow hook called from `chat_native.rs`.
 ///
-/// Does nothing when `NOEVIA_AUTOROUTER_V2_SHADOW` is off, when the frame is Diary/journal/
-/// temporary (`record: false`), or when the bounded shadow channel is full.
+/// When `NOEVIA_AUTOROUTER_V2_SHADOW` is off, returns immediately before inspecting `&frame`
+/// or running `extract_features` / `should_skip_frame` (OFF = zero work).
 pub fn spawn(app: &crate::App, frame: &JValue) {
+    if !app.config.autorouter_v2_shadow {
+        return;
+    }
     enqueue_if_enabled(
-        app.config.autorouter_v2_shadow,
+        true,
         frame,
         &app.config.thinking_off_roles,
         global_sender(),
@@ -455,5 +536,50 @@ mod tests {
         assert_eq!(turns, 1);
         assert!(json_ok);
         assert!(!leaked);
+    }
+
+    #[test]
+    fn periodic_counts_log_line_exposes_agree_disagree_categories_and_drops_with_zero_text() {
+        let state = ShadowState::new();
+        let off_roles = vec!["fast".to_owned()];
+        let sentinel = "SHADOW_LOG_SENTINEL_443322";
+
+        // 1 normal frame that agrees on fast + 1 Diary frame that must be skipped.
+        let normal = prod_frame(
+            vec![("spaceId", JValue::from("free"))],
+            vec![("record", JValue::Bool(true))],
+            &format!("What is the capital of Norway? {sentinel}"),
+        );
+        let diary = prod_frame(
+            vec![("spaceId", JValue::from("diary/2026"))],
+            vec![("record", JValue::Bool(true))],
+            &format!("Summarize my week {sentinel}"),
+        );
+
+        assert!(build_work_item(&diary, &off_roles).is_none());
+        if let Some(item) = build_work_item(&normal, &off_roles) {
+            state.process(item);
+        }
+        state.dropped_full_total.fetch_add(3, Ordering::Relaxed);
+
+        let log_line = state.shadow_metrics.lock().ok().and_then(|sm| {
+            format_counts_log_line(&sm, state.dropped_full_total.load(Ordering::Relaxed))
+        });
+        assert!(log_line.is_some());
+        let line = log_line.unwrap_or_default();
+        assert!(line.starts_with("autorouter_v2_shadow_counts "));
+        assert!(line.contains("\"turns_total\":1"));
+        assert!(line.contains("\"role_agreed_total\":"));
+        assert!(line.contains("\"role_disagreed_total\":"));
+        assert!(line.contains("\"dropped_full_total\":3"));
+        assert!(line.contains("\"category_counts\":"));
+        assert!(
+            !line.contains("diary_private"),
+            "Diary frames must never be counted"
+        );
+        assert!(
+            !line.contains(sentinel),
+            "Log line must never contain prompt text"
+        );
     }
 }
