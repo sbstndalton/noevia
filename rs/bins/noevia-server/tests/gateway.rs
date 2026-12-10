@@ -473,7 +473,22 @@ async fn stub_engine(
                         }
                     }
                 };
+                let is_listing =
+                    head.starts_with("get /models") || head.starts_with("get /v1/models");
                 log.lock().unwrap().reqs.push((head, body));
+                if is_listing {
+                    let state = if mode == "mload" {
+                        "loaded"
+                    } else {
+                        "unloaded"
+                    };
+                    let v = json!({"data":[{"id":"qa-local-a","status":{"value": state,
+                        "args":["--model","/srv/qa/qa-local-a.gguf"]}}]});
+                    let b = v.to_string();
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).as_bytes()).await;
+                    let _ = s.shutdown().await;
+                    return;
+                }
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 if mode == "stall" || mode == "drip" {
                     let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await;
@@ -1020,4 +1035,180 @@ async fn a_stream_that_goes_quiet_or_runs_too_long_is_ended_and_gives_its_slot_b
         r.body
     );
     assert!(started.elapsed() < Duration::from_secs(15));
+}
+
+#[tokio::test]
+async fn a_local_only_token_uses_the_gateway_and_a_local_id_pins_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, _full) = chat_app(dir.path(), engine, &[]).await;
+    let token = token_of(&issue(addr, "gw-local", &["inference:local"]).await);
+    let r = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!r.body.contains("provider:"), "{}", r.body);
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(seen.lock().unwrap().reqs.len(), 1);
+    // A provider id is simply unknown to this token.
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("provider:x/y", false),
+    )
+    .await;
+    assert!(
+        is_openai_error(&r, 400, "invalid_model"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    // A token with neither scope is still refused.
+    let other = token_of(&issue(addr, "gw-chat", &["chat"]).await);
+    assert!(
+        is_forbidden(&status(addr, "GET", "/v1/models", &other, "").await)
+            || status(addr, "GET", "/v1/models", &other, "").await.status == 403
+    );
+}
+
+fn publish_catalogue(dir: &Path, names: &[&str]) {
+    let rows: Vec<Value> = names
+        .iter()
+        .map(|n| json!({"name": n, "missingFile": false}))
+        .collect();
+    let body = json!({"version": 1, "kind": "auto-roles", "writtenAt": now(), "everyMs": 600_000,
+        "catalogue": rows, "machineRoles": [], "machineModels": []});
+    std::fs::write(dir.join("auto-roles-snapshot.json"), body.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn a_local_pin_needs_a_loaded_model_unless_the_token_may_swap() {
+    for (mode, loaded) in [("midle", false), ("mload", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let _db = seed(dir.path());
+        publish_catalogue(dir.path(), &["qa-local-a", "qa-local-b"]);
+        let (engine, seen) = stub_engine(mode, 0).await;
+        let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+        let list = status(addr, "GET", "/v1/models", &token, "").await;
+        assert!(
+            list.body.contains("local:qa-local-a") && list.body.contains("local:qa-local-b"),
+            "{}",
+            list.body
+        );
+        assert!(
+            !list.body.contains(".gguf") && !list.body.contains("/srv/"),
+            "{}",
+            list.body
+        );
+        let ask_pin = ask("local:qa-local-a", false);
+        let r = status(addr, "POST", "/v1/chat/completions", &token, &ask_pin).await;
+        if loaded {
+            assert_eq!(r.status, 200, "{}", r.body);
+            let sent = seen
+                .lock()
+                .unwrap()
+                .reqs
+                .iter()
+                .rev()
+                .find(|(h, _)| h.starts_with("post"))
+                .cloned()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&sent.1).unwrap()["model"],
+                "qa-local-a"
+            );
+        } else {
+            assert!(
+                is_openai_error(&r, 503, "model_not_loaded"),
+                "{} {}",
+                r.status,
+                r.body
+            );
+            assert!(r.header("retry-after").is_some());
+            assert_eq!(r.json()["error"]["loaded"], json!([]));
+            assert!(
+                !seen
+                    .lock()
+                    .unwrap()
+                    .reqs
+                    .iter()
+                    .any(|(h, _)| h.starts_with("post")),
+                "no request may reach the engine"
+            );
+            // The same pin with the allow-swap grant goes through.
+            let swap = token_of(&issue(addr, "gw-swap", &["inference", "inference:swap"]).await);
+            let r = status(addr, "POST", "/v1/chat/completions", &swap, &ask_pin).await;
+            assert_eq!(r.status, 200, "{}", r.body);
+        }
+        // A role never needs the check.
+        let r = status(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            &token,
+            &ask("auto", false),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn provider_ids_and_the_models_list_make_no_outbound_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // A provider row whose address is a listener that must never be reached.
+    let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_addr = trap.local_addr().unwrap();
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let h = hits.clone();
+    tokio::spawn(async move {
+        while trap.accept().await.is_ok() {
+            h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    std::fs::write(
+        dir.path().join("shared-providers.json"),
+        json!([{"id": "qa-row", "label": "QA", "kind": "openai", "baseUrl": format!("http://{trap_addr}/v1"),
+            "enabled": true, "shared": true}])
+        .to_string(),
+    )
+    .unwrap();
+    let (engine, _seen) = stub_engine("json", 0).await;
+    let (addr, _stop, token) =
+        chat_app(dir.path(), engine, &[("NOEVIA_FEATURE_AI_PROVIDERS", "1")]).await;
+    let r = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!r.body.contains(&trap_addr.to_string()), "{}", r.body);
+    for id in ["provider:qa-row/some-model", "provider:", "provider:../x/y"] {
+        let r = status(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            &token,
+            &ask(id, false),
+        )
+        .await;
+        assert!(
+            r.status == 400 || r.status == 501,
+            "{id}: {} {}",
+            r.status,
+            r.body
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a gateway request must never probe a provider"
+    );
 }

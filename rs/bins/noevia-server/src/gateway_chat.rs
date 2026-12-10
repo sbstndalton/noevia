@@ -53,6 +53,8 @@ pub struct Plan {
     pub requested: String,
     pub stream: bool,
     pub body: Vec<u8>,
+    /// The model name when the caller PINNED a local model with a `local:` id (a role or `auto` is not a pin).
+    pub pinned: Option<String>,
 }
 
 fn bad(code: &str, message: &str) -> Response<Body> {
@@ -105,7 +107,11 @@ pub fn media_is_inline(v: &Value) -> bool {
 }
 
 /// Checks `raw` and builds what goes to the gate.
-pub fn plan(roles: &JValue, raw: &[u8]) -> Result<Plan, Box<Response<Body>>> {
+pub fn plan(
+    roles: &JValue,
+    catalog: &crate::gateway::Catalog,
+    raw: &[u8],
+) -> Result<Plan, Box<Response<Body>>> {
     if raw.len() > MAX_BODY {
         return Err(Box::new(error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -144,7 +150,31 @@ pub fn plan(roles: &JValue, raw: &[u8]) -> Result<Plan, Box<Response<Body>>> {
     if input.get("n").is_some_and(|n| n.as_u64() != Some(1)) {
         return Err(Box::new(bad("unsupported_value", "Only n=1 is supported.")));
     }
-    let Some(model) = resolve(roles, requested) else {
+    // A provider id is taken apart strictly and checked against what is listed. A listed one is not served yet
+    // (501); an empty, malformed or unknown one is an invalid model (400). Nothing here touches the network.
+    if let Some(rest) = requested.strip_prefix("provider:") {
+        let listed = crate::gateway::parse_provider_id(rest).is_some_and(|(row, model)| {
+            catalog
+                .providers
+                .iter()
+                .any(|(r, m)| r == row && m == model)
+        });
+        return Err(Box::new(if listed {
+            error(
+                StatusCode::NOT_IMPLEMENTED,
+                "server_error",
+                "provider_not_served",
+                "Provider models are not available through this endpoint yet.",
+            )
+        } else {
+            bad("invalid_model", "That model id is not valid.")
+        }));
+    }
+    let pinned = requested
+        .strip_prefix("local:")
+        .filter(|n| catalog.served.iter().any(|l| l == n))
+        .map(str::to_owned);
+    let Some(model) = resolve(roles, requested).or_else(|| pinned.clone()) else {
         return Err(Box::new(error(
             StatusCode::NOT_FOUND,
             "invalid_request_error",
@@ -166,6 +196,7 @@ pub fn plan(roles: &JValue, raw: &[u8]) -> Result<Plan, Box<Response<Body>>> {
         requested: requested.to_owned(),
         stream,
         body,
+        pinned,
     })
 }
 
@@ -258,6 +289,51 @@ pub fn not_configured() -> Response<Body> {
     )
 }
 
+/// The models the router has in a slot now, by the router's own ids; empty when it cannot be asked (a pin then needs
+/// the allow-swap grant: closed, never open). One short read of the engine's own listing, nothing else.
+async fn loaded_models(app: &App) -> std::collections::HashSet<String> {
+    let Some(router) = app.config.maint.router.as_ref() else {
+        return Default::default();
+    };
+    let Ok(Ok(reply)) = tokio::time::timeout(Duration::from_secs(5), router.models(None)).await
+    else {
+        return Default::default();
+    };
+    let mut out = std::collections::HashSet::new();
+    if let Some(rows) = crate::model_maint::router::rows(&reply.body) {
+        for row in rows {
+            let state = row
+                .get("status")
+                .and_then(|s| s.get("value"))
+                .and_then(Value::as_str);
+            if matches!(state, Some("loaded" | "sleeping")) {
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    out.insert(id.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 503 `model_not_loaded`: a `local:` pin names a model that is not loaded; the ids that are loaded are listed.
+pub fn not_loaded(loaded: &[String]) -> Response<Body> {
+    let mut res = crate::reply::json(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &json!({"error": {
+            "message": "That model is not loaded right now. Use a loaded model, or a role.",
+            "type": "server_error",
+            "code": "model_not_loaded",
+            "loaded": loaded,
+        }}),
+        true,
+    );
+    if let Ok(v) = HeaderValue::from_str("30") {
+        res.headers_mut().insert(header::RETRY_AFTER, v);
+    }
+    res
+}
+
 /// What an engine refusal becomes for the caller: no engine text, no model name.
 fn refused(status: u16) -> Response<Body> {
     match status {
@@ -324,15 +400,38 @@ fn json_reply(status: StatusCode, body: &Value) -> Response<Body> {
 }
 
 /// The chat call: `info` is the checked token, `roles` its account's roles, `raw` the request body.
-pub async fn chat(app: &Arc<App>, account: &str, roles: &JValue, raw: &Bytes) -> Response<Body> {
+pub async fn chat(
+    app: &Arc<App>,
+    account: &str,
+    roles: &JValue,
+    catalog: &crate::gateway::Catalog,
+    swap: bool,
+    raw: &Bytes,
+) -> Response<Body> {
     let started = Instant::now();
-    let plan = match plan(roles, raw) {
+    let plan = match plan(roles, catalog, raw) {
         Ok(p) => p,
         Err(refusal) => return *refusal,
     };
     let Some(gate) = app.config.maint.gate.clone() else {
         return unavailable();
     };
+    // A pin may not make the engine swap models (it flushes the owner's cache and takes a minute or two): it must
+    // name a model that is loaded now, unless the token holds the allow-swap grant (default off).
+    if let (Some(model), false) = (plan.pinned.as_deref(), swap) {
+        let loaded = loaded_models(app).await;
+        if !loaded.contains(model) {
+            let mut alt: Vec<String> = catalog
+                .served
+                .iter()
+                .filter(|n| loaded.contains(*n))
+                .map(|n| format!("local:{n}"))
+                .collect();
+            alt.sort();
+            log_counts(plan.stream, 503, (None, None), started);
+            return not_loaded(&alt);
+        }
+    }
     // Never go out without the agent lane's own secret: the gate would serve the request in its default class.
     if !gate.has_agent_token() {
         return not_configured();
@@ -589,6 +688,7 @@ fn error_event(code: &str, message: &str, retry_after: Option<u64>) -> Bytes {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::gateway::Catalog;
 
     fn roles() -> JValue {
         JValue::Obj(vec![
@@ -618,6 +718,7 @@ mod tests {
     fn the_body_is_allow_listed_and_the_model_is_swapped() {
         let p = plan(
             &roles(),
+            &Catalog::default(),
             &body(json!({
                 "model": "auto", "messages": [{"role": "user", "content": "hi"}],
                 "user": "someone", "x-evil": 1, "temperature": 0.2, "stream": true,
@@ -640,19 +741,39 @@ mod tests {
     #[test]
     fn bad_requests_are_refused_before_the_gate() {
         let m = json!([{"role": "user", "content": "x"}]);
-        let status = |v: Value| plan(&roles(), &body(v)).unwrap_err().status().as_u16();
+        let status = |v: Value| {
+            plan(&roles(), &Catalog::default(), &body(v))
+                .unwrap_err()
+                .status()
+                .as_u16()
+        };
         assert_eq!(status(json!({"messages": m})), 400);
         assert_eq!(status(json!({"model": "auto"})), 400);
         assert_eq!(status(json!({"model": "auto", "messages": []})), 400);
         assert_eq!(status(json!({"model": "auto", "messages": m, "n": 2})), 400);
         assert_eq!(status(json!({"model": "nope", "messages": m})), 404);
-        assert_eq!(plan(&roles(), b"[1]").unwrap_err().status().as_u16(), 400);
         assert_eq!(
-            plan(&roles(), b"not json").unwrap_err().status().as_u16(),
+            plan(&roles(), &Catalog::default(), b"[1]")
+                .unwrap_err()
+                .status()
+                .as_u16(),
+            400
+        );
+        assert_eq!(
+            plan(&roles(), &Catalog::default(), b"not json")
+                .unwrap_err()
+                .status()
+                .as_u16(),
             400
         );
         let big = vec![b' '; MAX_BODY + 1];
-        assert_eq!(plan(&roles(), &big).unwrap_err().status().as_u16(), 413);
+        assert_eq!(
+            plan(&roles(), &Catalog::default(), &big)
+                .unwrap_err()
+                .status()
+                .as_u16(),
+            413
+        );
     }
 
     #[test]
@@ -737,8 +858,12 @@ mod tests {
                 json!([{"role":"user","content":[{"type":"file","file":{"file_url": bad_url}}]}]),
             ] {
                 assert!(!media_is_inline(&shape), "{shape}");
-                let e =
-                    plan(&roles(), &body(json!({"model":"auto","messages": shape}))).unwrap_err();
+                let e = plan(
+                    &roles(),
+                    &Catalog::default(),
+                    &body(json!({"model":"auto","messages": shape})),
+                )
+                .unwrap_err();
                 assert_eq!(e.status().as_u16(), 400);
             }
         }
@@ -752,5 +877,52 @@ mod tests {
         assert!(!emit(&tx, Bytes::from_static(b"b"), Duration::from_millis(20)).await);
         rx.close();
         assert!(!emit(&tx, Bytes::from_static(b"c"), Duration::from_millis(20)).await);
+    }
+
+    #[test]
+    fn a_local_id_pins_that_model_and_a_provider_id_is_taken_apart_strictly() {
+        let catalog = Catalog {
+            served: vec!["qa-local-a".to_owned()],
+            providers: vec![("qa-row".into(), "qa-vendor/m-1".into())],
+        };
+        let m = json!([{"role":"user","content":"x"}]);
+        let go = |model: &str| {
+            plan(
+                &roles(),
+                &catalog,
+                &body(json!({"model": model, "messages": m})),
+            )
+        };
+        let p = go("local:qa-local-a").unwrap();
+        let sent: Value = serde_json::from_slice(&p.body).unwrap();
+        assert_eq!(sent["model"], "qa-local-a");
+        assert_eq!(p.requested, "local:qa-local-a");
+        assert_eq!(p.pinned.as_deref(), Some("qa-local-a"));
+        // A role is not a pin.
+        assert!(go("fast").unwrap().pinned.is_none());
+        // Not served: 404, whether or not the bare name exists.
+        assert_eq!(go("local:qa-missing").unwrap_err().status().as_u16(), 404);
+        assert_eq!(go("qa-local-a").unwrap_err().status().as_u16(), 404);
+        // A listed provider id: 501. Empty, malformed or unknown ones: 400 invalid_model.
+        assert_eq!(
+            go("provider:qa-row/qa-vendor/m-1")
+                .unwrap_err()
+                .status()
+                .as_u16(),
+            501
+        );
+        for bad in [
+            "provider:",
+            "provider:qa-row",
+            "provider:qa-row/",
+            "provider:/m",
+            "provider:qa-row/../x",
+            "provider:qa-row/http://x",
+            "provider:qa row/m",
+            "provider:qa-row/unknown",
+            "provider:other/qa-vendor/m-1",
+        ] {
+            assert_eq!(go(bad).unwrap_err().status().as_u16(), 400, "{bad}");
+        }
     }
 }
