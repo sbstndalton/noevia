@@ -37,3 +37,13 @@ the agent host delivers it. Cron line:
 `test-buildhost.sh` allocates at most 600 MB: a capped allocator dies, a small job passes, the fallback mode stops a
 2 GB allocation, and the watchdog (with `THRESH_MB=200`) kills a 300 MB sleeper but not a 50 MB one nor a process named
 like an inference server, logs it once and queues exactly one inbox line.
+
+## autoprune.sh (top-level tgt-* directories)
+
+The disk pruner (`autoprune.sh`, cron every 10 minutes) also deletes whole top-level `/cache/tgt-*` cargo target
+directories when the disk is above its threshold (80%), oldest first, until below the low mark. Each must be a real
+directory (not a symlink) directly under `/cache`, not in `PROTECT` (`--protect PATH`; `tgt-ngs-bench` is protected while a
+nextest run is active), unused by any process (cmdline, environ such as `CARGO_TARGET_DIR`, cwd, exe, open files, maps)
+and unchanged for 60 minutes. Every deletion is logged with its size; `--dry-run` lists what would go. `--tgt-glob`
+replaces the pattern for tests. Nothing else under `/cache` is touched. Tested on throwaway `tgt-test-*` dirs: the
+backdated one is pruned; the busy, the fresh, the protected one and a symlink are kept.
