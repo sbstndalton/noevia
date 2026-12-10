@@ -372,6 +372,11 @@ impl Drop for Slot {
     }
 }
 
+/// The account's running-request slot, `None` at its cap (shared by chat and embeddings).
+pub(crate) fn acquire_slot(app: &App, account: &str) -> Option<Slot> {
+    acquire(&app.gateway.live, account, app.config.gateway_streams)
+}
+
 /// An account's slot, or `None` at its cap. A poisoned table also says `None`: closed, never open.
 fn acquire(live: &Arc<Live>, account: &str, cap: u32) -> Option<Slot> {
     let mut m = live.0.lock().ok()?;
@@ -386,7 +391,7 @@ fn acquire(live: &Arc<Live>, account: &str, cap: u32) -> Option<Slot> {
     })
 }
 
-fn too_many_streams() -> Response<Body> {
+pub(crate) fn too_many_streams() -> Response<Body> {
     error(
         StatusCode::TOO_MANY_REQUESTS,
         "rate_limit_error",
@@ -884,6 +889,7 @@ mod tests {
         let catalog = Catalog {
             served: vec!["qa-local-a".to_owned()],
             providers: vec![("qa-row".into(), "qa-vendor/m-1".into())],
+            ..Default::default()
         };
         let m = json!([{"role":"user","content":"x"}]);
         let go = |model: &str| {

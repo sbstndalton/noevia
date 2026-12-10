@@ -5,7 +5,7 @@
 //! What this step does: the bearer check (a service token with the `inference` scope, L8's
 //! `verify_service_bearer`), OpenAI-shaped errors, a per-token request rate limit, and `GET /v1/models`
 //! (the account's configured roles and `auto`; never a model name, file, path or machine). Chat
-//! completions and embeddings answer 501 until their steps land.
+//! completions and embeddings are answered by gateway_chat.rs and gateway_embed.rs.
 //!
 //! The token's account is the account whose roles are listed. No request body is read or logged here.
 //!
@@ -197,6 +197,8 @@ pub struct Catalog {
     pub served: Vec<String>,
     /// `(row id, model id)` of connected providers' chat models (an id is `provider:<row>/<model>`).
     pub providers: Vec<(String, String)>,
+    /// An embedding model is configured and answering: the `embed` id is listed.
+    pub embed: bool,
 }
 
 /// Whether `name` is safe to publish as an id: a plain model name, not a path, file name or odd text.
@@ -222,6 +224,7 @@ pub async fn catalog(app: &Arc<App>, info: &ServiceTokenInfo) -> Catalog {
     let Some(data) = app.config.data_dir.clone() else {
         return out;
     };
+    out.embed = crate::chat_framing_suggest_native::embedding_ready(app).await;
     let dir = data.clone();
     let local = tokio::task::spawn_blocking(move || {
         crate::auto_roles_routes::published(&dir, identity::now_ms()).catalogue
@@ -353,6 +356,15 @@ pub fn models_body(roles: &JValue, catalog: &Catalog) -> serde_json::Value {
         };
         data.push(entry(role, capabilities));
     }
+    if catalog.embed {
+        data.push(json!({
+            "id": "embed",
+            "object": "model",
+            "created": 0,
+            "owned_by": "noevia",
+            "noevia": {"kind": "role", "capabilities": ["embeddings"]},
+        }));
+    }
     for name in &catalog.served {
         data.push(json!({
             "id": format!("local:{name}"),
@@ -418,7 +430,11 @@ pub fn bearer_of(req: &Request<Body>) -> String {
 
 /// Whether this request carries a body the gateway reads (only the chat call does).
 pub fn wants_body(method: &Method, path: &str) -> bool {
-    *method == Method::POST && path.trim_end_matches('/') == "/v1/chat/completions"
+    *method == Method::POST
+        && matches!(
+            path.trim_end_matches('/'),
+            "/v1/chat/completions" | "/v1/embeddings"
+        )
 }
 
 /// A request body past the cap.
@@ -591,12 +607,21 @@ pub async fn serve(
             let swap = info.scopes.contains(&Scope::InferenceSwap);
             crate::gateway_chat::chat(app, &info.user_id, &roles, &catalog, swap, &body).await
         }
-        (Method::POST, "/v1/embeddings") => error(
-            StatusCode::NOT_IMPLEMENTED,
-            "server_error",
-            "not_implemented",
-            "This endpoint is not available yet.",
-        ),
+        (Method::POST, "/v1/embeddings") => {
+            let verdict = match app.gateway.accounts.lock() {
+                Ok(mut w) => take(
+                    &mut w,
+                    &format!("acct:{}", info.user_id),
+                    app.config.gateway_account_rpm,
+                    identity::now_ms(),
+                ),
+                Err(_) => return unavailable(),
+            };
+            if let Err(wait) = verdict {
+                return too_many(wait);
+            }
+            crate::gateway_embed::embed(app, &info.user_id, &body).await
+        }
         (_, "/v1/chat/completions" | "/v1/embeddings") => method_not_allowed("POST"),
         _ => not_found("This path"),
     }
@@ -703,6 +728,7 @@ mod tests {
         let catalog = Catalog {
             served: vec!["qa-local-a".into(), "qa-local-b".into()],
             providers: vec![("qa-row".into(), "qa-vendor/model-1".into())],
+            embed: false,
         };
         let body = models_body(&roles(&[("fast", "qa-local-a")]), &catalog);
         let ids: Vec<&str> = body["data"]
