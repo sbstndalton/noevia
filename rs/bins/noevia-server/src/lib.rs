@@ -64,6 +64,7 @@ pub mod code_facts;
 pub mod code_net;
 pub mod code_relay;
 pub mod code_routes;
+pub mod autorouter_shadow;
 pub mod config;
 pub mod connector_routes;
 // Track R5: the chat's get_current_time in the front (NOEVIA_RUST_CURRENT_TIME).
@@ -129,7 +130,6 @@ pub mod mcp_routes;
 pub mod mcp_tools;
 pub mod model_assignments;
 pub mod model_assignments_native;
-pub mod autorouter_shadow;
 pub mod model_decider;
 pub mod model_downloads_native;
 pub mod model_downloads_read;

@@ -5,16 +5,17 @@
 //!    background `tokio::spawn` worker, zero `.await` on the turn path.
 //! 2. Default-OFF `NOEVIA_AUTOROUTER_V2_SHADOW` parsed as a strict `Config` bool.
 //! 3. Counts-only telemetry, and skips the hook ENTIRELY for Diary-tainted chats,
-//!    Diary/journal chats, and temporary (`record: false`) chats.
+//!    Diary/journal chats (`turn.spaceId`, `diaryJournal`, `cowork-diary-extras`),
+//!    and temporary (`record: false`) chats.
 //! 4. Never mutates the served v1 turn plan or `&frame`.
 
 use autorouter::decider::extract_features;
 use autorouter::shadow::{evaluate_shadow_turn, ShadowDeps, ShadowMetrics, V1ServedDecision};
 use autorouter::telemetry::RouterMetrics;
 use autorouter::types::{
-    Attachments, CallerClass, DevicePlane, HistorySummary, ProjectContext, QueueSnapshot, Role,
-    RouteRequest, RuntimeState, StaticQueueDepth, ThinkingEffort, ThinkingPolicyOverlay,
-    ThinkingPolicyProvider, UserSavedRoles,
+    Attachments, CallerClass, DevicePlane, HistorySummary, MessageFeatures, ProjectContext,
+    QueueSnapshot, Role, RouteRequest, RuntimeState, StaticQueueDepth, ThinkingEffort,
+    ThinkingPolicyOverlay, ThinkingPolicyProvider, UserSavedRoles,
 };
 use autorouter::{Autorouter, UnavailableSystemOne};
 use js_json::JValue;
@@ -24,6 +25,9 @@ use tokio::sync::mpsc;
 
 /// Strict environment flag enabling shadow mode (`"1"` = on, absent/`"0"` = off).
 pub const SWITCH: &str = "NOEVIA_AUTOROUTER_V2_SHADOW";
+
+/// Production Diary extras project identifier (`retrieval::DIARY_EXTRAS_PROJECT`).
+const DIARY_EXTRAS_PROJECT_ID: &str = "cowork-diary-extras";
 
 /// Bounded shadow queue capacity; excess turns are dropped immediately without blocking.
 const CHANNEL_CAPACITY: usize = 64;
@@ -116,47 +120,69 @@ fn global_sender() -> &'static mpsc::Sender<ShadowWorkItem> {
     })
 }
 
-/// Returns `true` when the frame MUST be skipped entirely by shadow mode:
-/// - Temporary chats (`record: false` on frame or `turn`)
-/// - Diary / journal / Diary-tainted chats (by space, project flags, or message mention)
+/// Number of shadow work items dropped because the bounded channel was full.
 #[must_use]
-pub fn should_skip_frame(frame: &JValue) -> bool {
-    if frame.get("record") == &JValue::Bool(false)
-        || frame.get("turn").get("record") == &JValue::Bool(false)
-        || frame.get("temporary") == &JValue::Bool(true)
+pub fn dropped_full_total() -> u64 {
+    global_state().dropped_full_total.load(Ordering::Relaxed)
+}
+
+fn str_is_diary_or_journal(val: &JValue) -> bool {
+    val.as_str().is_some_and(|s| {
+        let low = s.to_lowercase();
+        low.starts_with("diary") || low.starts_with("journal") || low == DIARY_EXTRAS_PROJECT_ID
+    })
+}
+
+fn is_diary_or_journal_frame(frame: &JValue, features: &MessageFeatures) -> bool {
+    if features.has_diary_mention {
+        return true;
+    }
+
+    // Production markers: turn.spaceId / spaceId, turn.diaryJournal / diaryJournal,
+    // project.id / projectId / turn.projectId == "cowork-diary-extras".
+    if str_is_diary_or_journal(frame.get("turn").get("spaceId"))
+        || str_is_diary_or_journal(frame.get("spaceId"))
+        || str_is_diary_or_journal(frame.get("project").get("id"))
+        || str_is_diary_or_journal(frame.get("projectId"))
+        || str_is_diary_or_journal(frame.get("turn").get("projectId"))
+        || str_is_diary_or_journal(frame.get("space"))
+        || str_is_diary_or_journal(frame.get("chat").get("space"))
+        || str_is_diary_or_journal(frame.get("project").get("space"))
+        || str_is_diary_or_journal(frame.get("project").get("kind"))
     {
         return true;
     }
 
-    if frame.get("diary") == &JValue::Bool(true)
+    if frame.get("diaryJournal").truthy() || frame.get("turn").get("diaryJournal").truthy() {
+        return true;
+    }
+
+    frame.get("diary") == &JValue::Bool(true)
         || frame.get("isDiary") == &JValue::Bool(true)
         || frame.get("diaryTainted") == &JValue::Bool(true)
+        || frame.get("turn").get("diaryTainted") == &JValue::Bool(true)
         || frame.get("project").get("isDiary") == &JValue::Bool(true)
         || frame.get("project").get("diaryTainted") == &JValue::Bool(true)
-    {
+}
+
+fn is_temporary_frame(frame: &JValue) -> bool {
+    frame.get("record") == &JValue::Bool(false)
+        || frame.get("turn").get("record") == &JValue::Bool(false)
+        || frame.get("temporary") == &JValue::Bool(true)
+}
+
+/// Returns `true` when the frame MUST be skipped entirely by shadow mode:
+/// - Temporary chats (`record: false` on frame or `turn`)
+/// - Diary / journal / Diary-tainted chats (production `turn.spaceId`, `diaryJournal`,
+///   `cowork-diary-extras`, taint flags, or message mention)
+#[must_use]
+pub fn should_skip_frame(frame: &JValue) -> bool {
+    if is_temporary_frame(frame) {
         return true;
     }
-
-    let space_is_private = |val: &JValue| {
-        val.as_str().is_some_and(|s| {
-            let low = s.to_lowercase();
-            low.starts_with("diary") || low.starts_with("journal")
-        })
-    };
-    if space_is_private(frame.get("space"))
-        || space_is_private(frame.get("chat").get("space"))
-        || space_is_private(frame.get("project").get("space"))
-        || space_is_private(frame.get("project").get("kind"))
-    {
-        return true;
-    }
-
     let text = frame.get("turn").get("message").as_str().unwrap_or("");
-    if !text.is_empty() && extract_features(text).has_diary_mention {
-        return true;
-    }
-
-    false
+    let features = extract_features(text);
+    is_diary_or_journal_frame(frame, &features)
 }
 
 /// Extract a counts-only `ShadowWorkItem` from `&frame`, returning `None` if the frame
@@ -166,12 +192,16 @@ pub fn build_work_item(
     frame: &JValue,
     thinking_off_role_names: &[String],
 ) -> Option<ShadowWorkItem> {
-    if should_skip_frame(frame) {
+    if is_temporary_frame(frame) {
         return None;
     }
 
     let text = frame.get("turn").get("message").as_str().unwrap_or("");
     let features = extract_features(text);
+    let diary_flag = is_diary_or_journal_frame(frame, &features);
+    if diary_flag {
+        return None;
+    }
 
     let has_images = match frame.get("messages") {
         JValue::Arr(list) => list.iter().any(|m| match m.get("content") {
@@ -197,8 +227,8 @@ pub fn build_work_item(
         },
         history: HistorySummary::default(),
         project: ProjectContext {
-            is_diary: false,
-            is_diary_tainted: false,
+            is_diary: diary_flag,
+            is_diary_tainted: diary_flag,
             local_only_policy: local_engine,
             has_rag_sources: false,
             has_custom_tools: needs_tools,
@@ -233,22 +263,36 @@ pub fn build_work_item(
     })
 }
 
+fn enqueue_if_enabled(
+    enabled: bool,
+    frame: &JValue,
+    thinking_off_role_names: &[String],
+    tx: &mpsc::Sender<ShadowWorkItem>,
+    dropped_full_total: &AtomicU64,
+) {
+    if !enabled {
+        return;
+    }
+    let Some(item) = build_work_item(frame, thinking_off_role_names) else {
+        return;
+    };
+    if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(item) {
+        dropped_full_total.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Non-blocking, fire-and-forget shadow hook called from `chat_native.rs`.
 ///
 /// Does nothing when `NOEVIA_AUTOROUTER_V2_SHADOW` is off, when the frame is Diary/journal/
 /// temporary (`record: false`), or when the bounded shadow channel is full.
 pub fn spawn(app: &crate::App, frame: &JValue) {
-    if !app.config.autorouter_v2_shadow {
-        return;
-    }
-    let Some(item) = build_work_item(frame, &app.config.thinking_off_roles) else {
-        return;
-    };
-    if global_sender().try_send(item).is_err() {
-        global_state()
-            .dropped_full_total
-            .fetch_add(1, Ordering::Relaxed);
-    }
+    enqueue_if_enabled(
+        app.config.autorouter_v2_shadow,
+        frame,
+        &app.config.thinking_off_roles,
+        global_sender(),
+        &global_state().dropped_full_total,
+    );
 }
 
 fn parse_role(raw: Option<&str>) -> Option<Role> {
@@ -267,99 +311,131 @@ fn parse_role(raw: Option<&str>) -> Option<Role> {
 mod tests {
     use super::*;
 
-    fn mk_frame(extra: Vec<(&str, JValue)>, message: &str) -> JValue {
-        let mut fields = vec![
+    fn prod_frame(
+        turn_extra: Vec<(&str, JValue)>,
+        top_extra: Vec<(&str, JValue)>,
+        message: &str,
+    ) -> JValue {
+        let mut turn_fields = vec![("message", JValue::from(message))];
+        turn_fields.extend(turn_extra);
+        let mut top_fields = vec![
             ("role", JValue::from("fast")),
-            ("turn", JValue::obj([("message", JValue::from(message))])),
+            ("turn", JValue::obj(turn_fields)),
             (
                 "provider",
                 JValue::obj([("localEngine", JValue::Bool(true))]),
             ),
         ];
-        fields.extend(extra);
-        JValue::obj(fields)
+        top_fields.extend(top_extra);
+        JValue::obj(top_fields)
     }
 
     #[test]
-    fn diary_and_temporary_frames_emit_nothing() {
+    fn diary_and_temporary_production_frames_emit_nothing_end_to_end() {
+        let (tx, mut rx) = mpsc::channel::<ShadowWorkItem>(8);
+        let dropped = AtomicU64::new(0);
         let state = ShadowState::new();
         let off_roles = vec!["fast".to_owned()];
 
         let skipped_frames = vec![
-            // Temporary chat: record=false on top-level frame
-            mk_frame(vec![("record", JValue::Bool(false))], "Hello world"),
-            // Temporary chat: record=false inside turn
-            JValue::obj([
-                ("role", JValue::from("fast")),
-                (
-                    "turn",
-                    JValue::obj([
-                        ("message", JValue::from("Hello world")),
-                        ("record", JValue::Bool(false)),
-                    ]),
-                ),
-            ]),
-            // Diary space
-            mk_frame(
-                vec![("space", JValue::from("diary/2026"))],
-                "Today was quiet",
+            // Production Diary spaceId with completely neutral message + record: true
+            prod_frame(
+                vec![
+                    ("spaceId", JValue::from("diary/2026")),
+                    ("record", JValue::Bool(true)),
+                ],
+                vec![("record", JValue::Bool(true))],
+                "Summarize my week",
             ),
-            // Journal space
-            mk_frame(
-                vec![("space", JValue::from("journal"))],
-                "Evening reflection",
+            // Production journal spaceId with neutral message
+            prod_frame(
+                vec![("spaceId", JValue::from("journal"))],
+                vec![("record", JValue::Bool(true))],
+                "Evening notes",
             ),
-            // Diary-tainted flag
-            mk_frame(
-                vec![("diaryTainted", JValue::Bool(true))],
-                "Summarize notes",
+            // Production Diary extras project id (cowork-diary-extras) with neutral message
+            prod_frame(
+                vec![("projectId", JValue::from("cowork-diary-extras"))],
+                vec![
+                    (
+                        "project",
+                        JValue::obj([("id", JValue::from("cowork-diary-extras"))]),
+                    ),
+                    ("record", JValue::Bool(true)),
+                ],
+                "Reflect on recent events",
             ),
-            // Project isDiary flag
-            mk_frame(
-                vec![("project", JValue::obj([("isDiary", JValue::Bool(true))]))],
-                "Draft reflection",
+            // Production diaryJournal handle on frame
+            prod_frame(
+                vec![],
+                vec![(
+                    "diaryJournal",
+                    JValue::obj([("handle", JValue::from("h1"))]),
+                )],
+                "Summarize my week",
             ),
+            // Temporary chat: top-level record: false
+            prod_frame(vec![], vec![("record", JValue::Bool(false))], "Hello world"),
+            // Temporary chat: turn.record: false
+            prod_frame(vec![("record", JValue::Bool(false))], vec![], "Hello world"),
             // Explicit diary mention in message
-            mk_frame(vec![("record", JValue::Bool(true))], "Summarize the diary"),
+            prod_frame(
+                vec![],
+                vec![("record", JValue::Bool(true))],
+                "Summarize the diary",
+            ),
         ];
 
+        // Exercise the exact enqueue gate used by spawn() with enabled = true.
         for frame in &skipped_frames {
             assert!(should_skip_frame(frame));
-            let item = build_work_item(frame, &off_roles);
-            assert!(item.is_none(), "skipped frame must produce no work item");
-            if let Some(w) = item {
-                state.process(w);
-            }
+            enqueue_if_enabled(true, frame, &off_roles, &tx, &dropped);
         }
 
+        // Also verify disabled flag emits nothing even for a normal frame.
+        let normal = prod_frame(
+            vec![("spaceId", JValue::from("free"))],
+            vec![("record", JValue::Bool(true))],
+            "What is the capital of Norway?",
+        );
+        enqueue_if_enabled(false, &normal, &off_roles, &tx, &dropped);
+
+        assert!(
+            rx.try_recv().is_err(),
+            "Diary, temporary, and disabled-flag turns must enqueue nothing"
+        );
         let turns = state
             .shadow_metrics
             .lock()
             .map(|m| m.turns_total)
             .unwrap_or(u64::MAX);
-        assert_eq!(turns, 0, "Diary and temporary frames must emit nothing");
+        assert_eq!(turns, 0);
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
     }
 
     #[test]
-    fn normal_frame_records_counts_only_and_bounded_channel_drops_when_full() {
+    fn normal_frame_enqueues_counts_only_and_drops_when_channel_full() {
+        let (tx, mut rx) = mpsc::channel::<ShadowWorkItem>(1);
+        let dropped = AtomicU64::new(0);
         let state = ShadowState::new();
         let off_roles = vec!["fast".to_owned()];
         let sentinel = "PRIVATE_TEXT_SENTINEL_776655";
-        let frame = mk_frame(
+        let frame = prod_frame(
+            vec![("spaceId", JValue::from("free"))],
             vec![("record", JValue::Bool(true))],
             &format!("What is the capital of Norway? {sentinel}"),
         );
 
         assert!(!should_skip_frame(&frame));
-        let item = build_work_item(&frame, &off_roles);
-        assert!(item.is_some());
-        if let Some(w) = item {
-            state.process(w.clone());
+        // 1st enqueue succeeds; 2nd drops because capacity is 1.
+        enqueue_if_enabled(true, &frame, &off_roles, &tx, &dropped);
+        enqueue_if_enabled(true, &frame, &off_roles, &tx, &dropped);
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
 
-            // Verify bounded channel drops cleanly when full without blocking.
-            let (tx, _rx) = mpsc::channel::<ShadowWorkItem>(1);
-            assert!(tx.try_send(w.clone()).is_ok());
-            assert!(tx.try_send(w).is_err());
+        let received = rx.try_recv();
+        assert!(received.is_ok());
+        if let Ok(item) = received {
+            state.process(item);
         }
 
         let (turns, json_ok, leaked) = state
