@@ -384,6 +384,11 @@ executor = "node"
 path = "/api/chat-framing/preferences"
 owner = "rust"
 
+# Brain v2 PR 4: the account's Brain memory switches (GET and PUT; each other method answers its own 405).
+[[route]]
+path = "/api/memory/settings"
+owner = "rust"
+
 # Chat port S4: every method of exactly this path is the front's (bins/noevia-server
 # chat_framing_suggest.rs); core refuses the POST (rust-chat-framing-suggest.cjs) and keeps only the
 # user's lists and the decision behind its loopback /internal/chat-framing/suggest.

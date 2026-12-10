@@ -2119,3 +2119,13 @@ provider or storage address, and loopback and private addresses pass the address
 loopback origins (`http://127.0.0.1:…`, `http://localhost:…`) or the origin of any service meant for
 administrators only (the model loader, the inference engine's admin port, the Diary sidecar, the
 database, the host's own panels): a member could then send requests to it.
+
+## Brain memory settings (Brain v2 PR 4)
+
+`GET` and `PUT /api/memory/settings` (owner = rust, any signed-in account; other methods 405 with `Allow: GET, PUT`; the front answers `HEAD` as `GET`). The account\x27s own
+`memory-settings.json`: `master` (off), `paused` (off), `chats` (on), `projects` (on), `agents` (off), `cloudOk` (off), `diary` (off),
+`brainContextChars` (12000; whole number 0 to 200000, 0 = off) and `projectSettings.<projectId>` with `memoryOn` (on),
+`includeGlobal` (on), `learningLogs` (off). A PUT changes only the keys it names (a project's entry set to `null` is forgotten) and answers the whole record; a stored value of the wrong type makes the whole file unreadable; a bad value is a
+400 and nothing is written. A missing file is the all-off default; a file that cannot be read answers the defaults with
+`unreadable: true`, and the Brain gate treats it as a denial. It maps onto `chat_graph_writer::scope::Settings`
+(`server_account::memory_settings::gate_settings`). No other account can read or change it.
