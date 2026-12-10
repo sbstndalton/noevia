@@ -165,7 +165,7 @@ impl ShadowState {
                     thinking_policy: &policy,
                     router_telemetry: &mut *rm,
                 },
-                &mut *sm,
+                &mut sm,
             );
             if sm.turns_total > 0 && sm.turns_total % LOG_INTERVAL_TURNS == 0 {
                 let dropped = self.dropped_full_total.load(Ordering::Relaxed);

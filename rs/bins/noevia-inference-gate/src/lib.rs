@@ -79,6 +79,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify, Semaphore};
 
+/// How long after an accepted stop a router that has no row for the session is believed to have
+/// stopped it.
+const STOP_GRACE: Duration = Duration::from_secs(1);
+
+/// Seconds between the gate's lookups of its detached sessions.
+pub const SESSION_CHECK_SECONDS: u64 = 5;
+
 /// The gate's configuration.
 #[derive(Clone)]
 pub struct GateConfig {
@@ -164,7 +171,7 @@ impl GateConfig {
             header_read_timeout: Duration::from_secs(30),
             max_connections: 512,
             reload_timeout: Duration::from_secs(120),
-            session_check_interval: Duration::from_secs(5),
+            session_check_interval: Duration::from_secs(SESSION_CHECK_SECONDS),
             maintenance_idle: Duration::from_secs(60),
             default_class: Priority::Background,
             user_token: None,
@@ -461,6 +468,36 @@ impl Gate {
         self.kick.notify_one();
     }
 
+    /// Asks the router about the sessions `ids` (one answer for each, in order): `None` when it could
+    /// not be asked or did not answer as expected.
+    async fn lookup_states(self: &Arc<Self>, ids: &[String]) -> Option<Vec<SessionState>> {
+        let body = serde_json::json!({ "conversation_ids": ids }).to_string();
+        let request = axum::http::Request::builder()
+            .method(Method::POST)
+            .uri(format!("{}/v1/streams/lookup", self.cfg.upstream))
+            .header("content-type", "application/json")
+            .body(Body::from(body));
+        let Ok(request) = request else {
+            return None;
+        };
+        let Ok(Ok(response)) =
+            tokio::time::timeout(Duration::from_secs(5), self.client.request(request)).await
+        else {
+            return None;
+        };
+        if !response.status().is_success() {
+            return None;
+        }
+        use http_body_util::BodyExt;
+        let limited = http_body_util::Limited::new(response.into_body(), 1024 * 1024);
+        let Ok(Ok(collected)) =
+            tokio::time::timeout(Duration::from_secs(5), limited.collect()).await
+        else {
+            return None;
+        };
+        session_states(&collected.to_bytes(), ids)
+    }
+
     /// Asks the router which held detached session generations still run. Only an explicit
     /// answer counts: a generation reported running has its hold renewed, one reported done
     /// (`is_done: true`, which the router keeps listed for minutes) releases its hold. An id the
@@ -478,31 +515,7 @@ impl Gate {
             return;
         }
         let ids: Vec<String> = held.iter().map(|(c, _)| c.clone()).collect();
-        let body = serde_json::json!({ "conversation_ids": ids }).to_string();
-        let request = axum::http::Request::builder()
-            .method(Method::POST)
-            .uri(format!("{}/v1/streams/lookup", self.cfg.upstream))
-            .header("content-type", "application/json")
-            .body(Body::from(body));
-        let Ok(request) = request else {
-            return;
-        };
-        let Ok(Ok(response)) =
-            tokio::time::timeout(Duration::from_secs(5), self.client.request(request)).await
-        else {
-            return;
-        };
-        if !response.status().is_success() {
-            return;
-        }
-        use http_body_util::BodyExt;
-        let limited = http_body_util::Limited::new(response.into_body(), 1024 * 1024);
-        let Ok(Ok(collected)) =
-            tokio::time::timeout(Duration::from_secs(5), limited.collect()).await
-        else {
-            return;
-        };
-        let Some(states) = session_states(&collected.to_bytes(), &ids) else {
+        let Some(states) = self.lookup_states(&ids).await else {
             return;
         };
         let mut released = Vec::new();
@@ -533,6 +546,43 @@ impl Gate {
     }
 
     /// The session `conv_id` was stopped or its generation ended: its hold ends now.
+    /// After the router accepted a stop: the session keeps its slot until the router says the
+    /// generation ended (the cancel is asynchronous). Asks about that session every quarter second:
+    /// `done` ends the hold at once; a router that has forgotten the stopped session (no row) or cannot be asked is taken
+    /// to have stopped it after [`STOP_GRACE`]; one that says `running` keeps the hold. Whatever
+    /// this does not settle in ten seconds, the regular check (or the hold running out) does.
+    pub(crate) async fn confirm_stopped(self: &Arc<Self>, conv_id: &str) {
+        let started = tokio::time::Instant::now();
+        let ids = [conv_id.to_owned()];
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let still = {
+                let now = self.now();
+                self.lock()
+                    .sched
+                    .held_sessions(now)
+                    .iter()
+                    .any(|(c, _)| c == conv_id)
+            };
+            if !still {
+                return;
+            }
+            let state = self
+                .lookup_states(&ids)
+                .await
+                .and_then(|states| states.first().copied());
+            match state {
+                Some(SessionState::Done) => {}
+                // No row, or a router that cannot be asked: the accepted stop is believed after
+                // the grace. Only an explicit `running` keeps the hold.
+                Some(SessionState::Unknown) | None if started.elapsed() >= STOP_GRACE => {}
+                _ => continue,
+            }
+            self.end_session(conv_id, "stopped");
+            return;
+        }
+    }
+
     pub(crate) fn end_session(self: &Arc<Self>, conv_id: &str, why: &'static str) {
         let model = self.with(|inner, _| {
             if inner.sched.release_session(conv_id) {

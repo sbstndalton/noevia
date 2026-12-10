@@ -141,13 +141,14 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
         Class::Stop { conv_id } => {
             // The router cancels the session's generation. Its 2xx answer accepts the stop but
             // does not confirm that the generation has stopped (the cancel is asynchronous, and a
-            // router in front of several children answers before the child has acted), so a
-            // switch right after it may cut the last moments of a generation the user asked to
-            // stop. That is accepted: the session no longer holds its model.
+            // router in front of several children answers before the child has acted), so the
+            // session keeps its slot until the router says the generation ended.
             match forward(&gate, &parts, outgoing, permit, gate.cfg.header_timeout).await {
                 Ok(upstream) => {
                     if upstream.status().is_success() {
-                        gate.end_session(&conv_id, "stopped");
+                        let gate = Arc::clone(&gate);
+                        let conv_id = conv_id.clone();
+                        tokio::spawn(async move { gate.confirm_stopped(&conv_id).await });
                     }
                     respond_with(upstream, None)
                 }

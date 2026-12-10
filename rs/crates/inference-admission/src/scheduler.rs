@@ -1038,7 +1038,16 @@ impl Scheduler {
         let by_hold = self.is_holder(hold_key);
         let id = self.canon(model);
         if lease.is_some() {
-            return self.arrive_by(now, &id, WaitKind::Request, lease, max_wait_ms, hold_key);
+            // The class and ticket go with it: a leased generation is claimed and yields like any other.
+            return self.arrive_meta(
+                now,
+                &id,
+                WaitKind::Request,
+                lease,
+                max_wait_ms,
+                hold_key,
+                meta.clone(),
+            );
         }
         let resident_here = self.holder.as_deref() == Some(id.as_str())
             || (self.exempt(&id)

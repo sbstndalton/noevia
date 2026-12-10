@@ -113,10 +113,12 @@ impl TokenScanner {
         for piece in chunk.split_inclusive(|b| *b == b'\n') {
             let ends = piece.last() == Some(&b'\n');
             if !self.overflow {
-                self.line.extend_from_slice(piece);
-                if self.line.len() > MAX_LINE {
+                // Never past the cap, whatever the frame's size: a line that would not fit is dropped.
+                if self.line.len().saturating_add(piece.len()) > MAX_LINE {
                     self.overflow = true;
                     self.line.clear();
+                } else {
+                    self.line.extend_from_slice(piece);
                 }
             }
             if !ends {
@@ -401,6 +403,25 @@ mod tests {
             end > newline,
             "not before its line was complete ({end} <= {newline})"
         );
+    }
+
+    #[test]
+    fn the_scanner_buffer_never_passes_its_cap() {
+        let mut s = TokenScanner::default();
+        // Frames without a newline, each fitting alone but not together.
+        let big = vec![b'x'; 200 * 1024];
+        assert!(!s.feed(&big));
+        assert!(s.line.len() <= MAX_LINE);
+        assert!(!s.feed(&big));
+        assert!(
+            s.line.len() <= MAX_LINE,
+            "dropped, not overshot: {}",
+            s.line.len()
+        );
+        // The overlong line ends at its newline and the next one is read normally.
+        let token = b"\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n";
+        assert!(s.feed(token));
+        assert!(s.line.len() <= MAX_LINE);
     }
 
     #[test]
