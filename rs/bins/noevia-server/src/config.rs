@@ -23,6 +23,8 @@ pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
 pub const PER_CHAT_MODEL: &str = "NOEVIA_FEATURE_PER_CHAT_MODEL";
 pub const AI_PROVIDERS: &str = "NOEVIA_FEATURE_AI_PROVIDERS";
 pub const AI_SLOTS: &str = "NOEVIA_FEATURE_AI_SLOTS";
+/// The `aiPane` flag (see [`Config::ai_pane`]): the single AI surface in the web client. Operator switch only, default off.
+pub const AI_PANE: &str = "NOEVIA_FEATURE_AI_PANE";
 /// The `cliSignIn` flag (subscription sign-in slice 1, see [`Config::cli_sign_in`]): not one of the
 /// pinned 23-flag catalog (that catalog and the front/core feature wire are fixed to noevia-core's
 /// registry), so like `aiProviders` it is this operator switch only.
@@ -114,6 +116,9 @@ pub struct Config {
     /// 9-slot configuration. Parsed and published as `flags.aiSlots` only (9-slot PR1); needs
     /// `aiProviders`, which gates `/api/providers/slots*`.
     pub ai_slots: bool,
+    /// `NOEVIA_FEATURE_AI_PANE` (the `aiPane` flag, default off): published as `flags.aiPane` only. The web client
+    /// shows the single AI surface when `aiPane` and `aiProviders` are both on; the server refuses `aiPane` without `aiProviders`.
+    pub ai_pane: bool,
     /// `NOEVIA_GATEWAY` (default off): the inbound OpenAI-compatible `/v1/*` gateway (gateway.rs).
     pub gateway: bool,
     /// `NOEVIA_GATEWAY_RPM`: requests a minute per service token (gateway.rs).
@@ -867,6 +872,9 @@ impl Config {
         let ai_slots = server_features::parse_env(get(AI_SLOTS).as_deref())
             .map_err(|e| format!("{AI_SLOTS}: {e}"))?
             .unwrap_or(false);
+        let ai_pane = server_features::parse_env(get(AI_PANE).as_deref())
+            .map_err(|e| format!("{AI_PANE}: {e}"))?
+            .unwrap_or(false);
         let gateway = crate::gateway::parse_switch(get(crate::gateway::SWITCH).as_deref())?;
         // The rate is read only when the gateway is on: a bad value must not stop a front that does not use it.
         let gateway_rpm = if gateway {
@@ -907,6 +915,9 @@ impl Config {
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
+        if ai_pane && !ai_providers {
+            return Err(format!("{AI_PANE}=1 requires {AI_PROVIDERS}=1"));
+        }
         let provider_status_interval_secs = match get(PROVIDER_STATUS_INTERVAL_SECS)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -930,6 +941,7 @@ impl Config {
             per_chat_model,
             ai_providers,
             ai_slots,
+            ai_pane,
             gateway,
             gateway_rpm,
             gateway_max_wait_s,

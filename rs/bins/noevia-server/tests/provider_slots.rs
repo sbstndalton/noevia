@@ -313,6 +313,32 @@ async fn the_ai_slots_flag_is_published_and_needs_ai_providers() {
 }
 
 #[tokio::test]
+async fn the_ai_pane_flag_is_published_default_off_and_needs_ai_providers() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let on = front_with(dir.path(), true, false, &[("NOEVIA_FEATURE_AI_PANE", "1")]).await;
+    for cookie in [ADMIN, MEMBER] {
+        let features = get(&on, "/api/features", cookie).await;
+        assert_eq!(features.body["flags"]["aiPane"], true, "{}", features.body);
+    }
+    let dir2 = tempfile::tempdir().unwrap();
+    seed(dir2.path());
+    let off = front(dir2.path(), true, false).await;
+    assert_ne!(
+        get(&off, "/api/features", MEMBER).await.body["flags"]["aiPane"],
+        true
+    );
+    let addr: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+    let mut env = env_map(dir.path(), addr, false, false);
+    env.insert("NOEVIA_FEATURE_AI_PANE", "1".to_string());
+    let refused = Config::from_lookup(|k| env.get(k).cloned()).err().unwrap();
+    assert!(refused.contains("NOEVIA_FEATURE_AI_PANE"), "{refused}");
+    env.insert("NOEVIA_FEATURE_AI_PANE", "yes".to_string());
+    let bad = Config::from_lookup(|k| env.get(k).cloned()).err().unwrap();
+    assert!(bad.contains("NOEVIA_FEATURE_AI_PANE"), "{bad}");
+}
+
+#[tokio::test]
 async fn auth_and_methods() {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
