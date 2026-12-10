@@ -2,7 +2,7 @@
 //! invalid one is an error naming the variable (never its value, which may be a secret).
 
 use crate::GateConfig;
-use inference_admission::Config;
+use inference_admission::{Config, Priority, QueuePolicy};
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -94,6 +94,56 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
                 .into(),
         );
     }
+    let default_class = match read("INFERENCE_GATE_DEFAULT_CLASS") {
+        None => Priority::Background,
+        Some(word) => Priority::parse(&word)
+            .ok_or("INFERENCE_GATE_DEFAULT_CLASS must be exactly user, agent or background")?,
+    };
+    let lane_token = |name: &str| -> Result<Option<String>, String> {
+        match read(name) {
+            None => Ok(None),
+            Some(token) => {
+                if token.len() > 256 || !token.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+                    return Err(format!("{name} must be 1 to 256 printable characters"));
+                }
+                Ok(Some(token))
+            }
+        }
+    };
+    let user_token = lane_token("INFERENCE_GATE_USER_TOKEN")?;
+    let agent_token = lane_token("INFERENCE_GATE_AGENT_TOKEN")?;
+    // One secret for both lanes would let an agent claim the user lane.
+    if user_token.is_some() && user_token == agent_token {
+        return Err(
+            "INFERENCE_GATE_USER_TOKEN and INFERENCE_GATE_AGENT_TOKEN must be different secrets"
+                .into(),
+        );
+    }
+    let slots = match read("INFERENCE_GATE_SLOTS") {
+        None => 0,
+        Some(v) => v
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n <= 64)
+            .ok_or("INFERENCE_GATE_SLOTS must be a whole number from 0 (no limit) to 64")?,
+    };
+    // A waiter is promoted one class per this long, so background reaches the user class after
+    // twice it: that must come before the wait limit ends it, or background could starve forever.
+    // Worked out in milliseconds, so a 2 s wait limit gives 500 ms, not zero.
+    let max_background_wait_ms = match read("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S") {
+        None => (admission.max_wait_ms / 4).max(1),
+        Some(_) => seconds("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", 1, 86_400)? * 1000,
+    };
+    if max_background_wait_ms.saturating_mul(2) >= admission.max_wait_ms {
+        return Err(
+            "INFERENCE_GATE_MAX_BACKGROUND_WAIT_S must be less than half of GATE_MAX_WAIT_SECONDS"
+                .into(),
+        );
+    }
+    let policy = QueuePolicy {
+        slots,
+        max_background_wait_ms,
+    };
     Ok(GateConfig {
         listen,
         upstream,
@@ -116,6 +166,10 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         )?),
         max_connections: usize::try_from(count("GATE_MAX_CONNECTIONS", 512, 100_000)?)
             .unwrap_or(512),
+        default_class,
+        user_token,
+        agent_token,
+        policy,
         ..GateConfig::defaults(listen, String::new())
     })
 }
@@ -146,6 +200,76 @@ mod tests {
         assert_eq!(c.admission.session_hold_ms, 120_000);
         assert_eq!(c.max_connections, 512);
         assert_eq!(c.header_read_timeout, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn queue_settings_default_to_the_old_behaviour() {
+        let c = from_env(env(&[("GATE_UPSTREAM", "http://router:8080")])).unwrap();
+        assert_eq!(c.default_class, Priority::Background);
+        assert!(c.user_token.is_none() && c.agent_token.is_none());
+        assert_eq!(c.policy.slots, 0, "no slot limit: as before");
+        assert_eq!(
+            c.policy.max_background_wait_ms, 150_000,
+            "a quarter of the 600 s wait limit"
+        );
+    }
+
+    #[test]
+    fn a_short_wait_limit_still_starts_with_a_proportionate_aging_limit() {
+        let c = from_env(env(&[
+            ("GATE_UPSTREAM", "http://router:8080"),
+            ("GATE_MAX_WAIT_SECONDS", "2"),
+        ]))
+        .unwrap();
+        assert_eq!(c.policy.max_background_wait_ms, 500);
+        assert!(c.policy.max_background_wait_ms * 2 < c.admission.max_wait_ms);
+    }
+
+    #[test]
+    fn the_two_lane_tokens_must_differ() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_USER_TOKEN", "same-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "same-secret"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("different"), "{err}");
+        assert!(!err.contains("same-secret"), "{err}");
+    }
+
+    #[test]
+    fn queue_settings_are_read_and_strict() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let c = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_DEFAULT_CLASS", "Agent"),
+            ("INFERENCE_GATE_USER_TOKEN", "a-user-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "an-agent-secret"),
+            ("INFERENCE_GATE_SLOTS", "2"),
+            ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "30"),
+        ]))
+        .unwrap();
+        assert_eq!(c.default_class, Priority::Agent);
+        assert_eq!(c.user_token.as_deref(), Some("a-user-secret"));
+        assert_eq!(c.agent_token.as_deref(), Some("an-agent-secret"));
+        assert_eq!(c.policy.slots, 2);
+        assert_eq!(c.policy.max_background_wait_ms, 30_000);
+        for bad in [
+            ("INFERENCE_GATE_DEFAULT_CLASS", "admin"),
+            ("INFERENCE_GATE_DEFAULT_CLASS", "user,agent"),
+            ("INFERENCE_GATE_SLOTS", "65"),
+            ("INFERENCE_GATE_SLOTS", "-1"),
+            ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "abc"),
+            // Aging must come before the wait limit (600 s by default): twice 300 s is not less.
+            ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "300"),
+            ("INFERENCE_GATE_USER_TOKEN", "has space"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "has space"),
+        ] {
+            let err = from_env(env(&[base, bad])).unwrap_err();
+            assert!(err.contains(bad.0), "{err}");
+            assert!(!err.contains(bad.1), "{err}");
+        }
     }
 
     #[test]

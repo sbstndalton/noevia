@@ -41,6 +41,9 @@ const GATE_HEADERS: &[&str] = &[
     "x-noevia-max-wait-ms",
     "x-noevia-client",
     "x-noevia-gate-admin",
+    "x-noevia-class",
+    "x-noevia-class-token",
+    "x-noevia-ticket",
 ];
 
 enum Outgoing {
@@ -95,7 +98,12 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 Ok(wait) => wait,
                 Err(refusal) => return refuse(&gate, refusal),
             };
-            match admit_request(&gate, &model, autoload, lease, max_wait, body_kib, by_hold).await {
+            let meta = crate::queue::meta_of(&gate, &parts.headers);
+            match admit_request(
+                &gate, &model, autoload, lease, max_wait, body_kib, by_hold, meta,
+            )
+            .await
+            {
                 Ok(Some(mut guard)) => {
                     // A session request: the router maps its conversation id to the model and
                     // may keep generating for a resume after the client leaves.
@@ -455,6 +463,7 @@ fn respond_with(
     let body = match guard {
         Some(guard) => Body::new(GuardedBody {
             inner: up_body,
+            scanner: event_stream.then(crate::queue::TokenScanner::default),
             guard: Some(guard),
         }),
         None => Body::new(up_body),
@@ -477,6 +486,8 @@ fn respond_with(
 /// (the client went away, which also closes the router connection and stops the generation).
 struct GuardedBody {
     inner: Incoming,
+    /// Reads the event stream for the first real answer token; `None` once seen (or never needed).
+    scanner: Option<crate::queue::TokenScanner>,
     guard: Option<InflightGuard>,
 }
 
@@ -489,6 +500,14 @@ impl HttpBody for GuardedBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
         let poll = Pin::new(&mut self.inner).poll_frame(cx);
+        if let (Some(scanner), Poll::Ready(Some(Ok(frame)))) = (self.scanner.as_mut(), &poll) {
+            if frame.data_ref().is_some_and(|d| scanner.feed(d)) {
+                self.scanner = None;
+                if let Some(guard) = self.guard.as_mut() {
+                    guard.mark_streaming();
+                }
+            }
+        }
         match &poll {
             Poll::Ready(None) => {
                 if let Some(mut guard) = self.guard.take() {

@@ -8,7 +8,9 @@
 # printed (no values). --keep-switches keeps them (only when the old image is known to read them). Every other .env line
 # (web keys, web switches) is kept as it is. Then: untag cowork-diary:<DIARY_VERSION> (the candidate keeps its own tag),
 # recreate only the Diary with the release's up.sh call, wait healthy on the old image, web -> Diary health, and compare
-# the data with the backup's stop manifest (names only).
+# the data with the backup's stop manifest (names only). Since noevia#3586 the manifests and the plain copy of a
+# backup-diary.sh backup are on the SSD (B/ssd-copy.path; lib.sh kit_diary_copy): both layouts are read, nothing on the
+# backup disk is decrypted, and the override backup goes to DIARY_FLIPS_DIR/bak/ on the SSD, not into B.
 #   --restore        ONLY when that comparison shows an UNEXPLAINED file and no user data changed (exit 3): the backup's copy is staged beside the
 #                    data and proved equal to the stop manifest first; only then the Diary stops, the current data is
 #                    moved aside (kept, never deleted), the staged copy takes its place (a rename) and the Diary starts.
@@ -33,7 +35,8 @@ kit_env_readable "$config" || { echo "rollback_error=env_unreadable (the live .e
 install -d -m 0700 "$F"; exec </dev/null > >(tee -p -a "$F/rollback-diary-$(kit_stamp).log") 2>&1
 log "rollback-diary ${V:0:7} -> $OLD_TAG dry=${DRY:-0} keep_switches=$KEEP restore=$RESTORE start $(kit_now)"
 kit_clock rollback || exit 1
-[ -f "$B/manifest-stop.sha" ] || die no_manifest-stop.sha_in_backup
+DF=${CONF_DIARY_FLIPS_DIR:-$F/diary}
+M=$(kit_diary_copy "$B" "$DF") || die no_manifest-stop.sha_in_backup
 exec 8>>"$F/.switch.lock"; flock -n 8 || die locked_by_a_flip
 [ "$(kit_running cutover.sh cutover-diary.sh rollback-web.sh backup-diary.sh)" = 0 ] || die release_step_running
 health_ok() { [ "$(docker inspect "$DI" --format '{{.Image}} {{.State.Health.Status}}' 2>/dev/null)" = "$OLD_ID healthy" ]; }
@@ -57,7 +60,8 @@ if [ "$(docker inspect "$DI" --format '{{.Image}}' 2>/dev/null)" != "$OLD_ID" ] 
     exit 0
   fi
   log "ROLLING BACK to cowork-diary:$OLD_TAG (backup $B)"
-  cp -p "$config" "$config.bak.before-diary-rollback-$(kit_stamp)"; cp -p "$OVR" "$B/override.before-diary-rollback-$(kit_stamp).yml"
+  install -d -m 0700 "$DF/bak"
+  cp -p "$config" "$config.bak.before-diary-rollback-$(kit_stamp)"; cp -p "$OVR" "$DF/bak/override.before-diary-rollback-$(kit_stamp).yml"
   T=$(mktemp "$A/config/.rbd.XXXXXX"); cp "$W/env" "$T"; chmod --reference="$config" "$T"; chown --reference="$config" "$T"; mv -Tf "$T" "$config"
   if ! cmp -s "$OVR" "$W/ovr"; then TO=$(mktemp "$C/.rbd.XXXXXX"); cp "$W/ovr" "$TO"; chmod --reference="$OVR" "$TO"; chown --reference="$OVR" "$TO"; mv -Tf "$TO" "$OVR"; fi
   [ -z "$dropped" ] || log "switch lines removed with the image rollback: [$dropped] (update LIVE-SWITCHES.md: off)"
@@ -80,12 +84,12 @@ if [ $RESTORE != 0 ]; then
     [ "$rc" = 0 ] && log "no UNEXPLAINED file: restore refused (not needed)" || log "user data changed since the backup (saved): restore refused; it would lose those saves (--restore-force only on the owner's decision)"
     exit 0
   fi
-  [ -d "$B/state-diary" ] || die "backup_has_no_state-diary_copy (nothing was stopped or moved)"
+  [ -d "$M/state-diary" ] || die "backup_has_no_state-diary_copy (nothing was stopped or moved)"
   stage="$state.restore-$(kit_stamp)"; aside="$state.before-restore-$(kit_stamp)"
   [ ! -e "$stage" ] && [ ! -e "$aside" ] || die "restore_paths_exist ($stage or $aside; nothing was stopped or moved)"
   log "staging the backup copy at $stage"
-  cp -a "$B/state-diary" "$stage" || { rm -rf "$stage"; die "staging_copy_failed (nothing was stopped or moved)"; }
-  (cd "$stage" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum) | cmp -s - "$B/manifest-stop.sha" \
+  cp -a "$M/state-diary" "$stage" || { rm -rf "$stage"; die "staging_copy_failed (nothing was stopped or moved)"; }
+  (cd "$stage" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum) | cmp -s - "$M/manifest-stop.sha" \
     || { rm -rf "$stage"; die "staged_copy_differs_from_the_stop_manifest (nothing was stopped or moved)"; }
   moved=0
   # Whatever stops this run (an error, a signal), the data directory is never left missing and the Diary is started.
