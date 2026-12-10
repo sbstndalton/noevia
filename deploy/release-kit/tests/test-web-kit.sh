@@ -478,7 +478,7 @@ HV=qa-held-value-9
 # PB22: the shipped table releases SUPERVISOR and ACK and keeps NODE held. The mechanism tests below run on the historical three-key
 # table (held3) so they keep proving what a held key does; the shipped table has its own checks (setup h0).
 held3() { printf '%s\n' '# fixture: the three-key table of the #3200 release (tests the mechanism, not the shipped table)' NOEVIA_RUST_SUPERVISOR NOEVIA_RUST_SUPERVISOR_ACK NOEVIA_RUST_SUPERVISOR_NODE >"$K/held-switches.txt"; }
-setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps only NODE (and the new Agents S1 switch) held" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_AGENTS_FEED NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
+setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps only NODE held" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
 for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR_ACK=1"; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
   check "PB22: with the shipped table [${line%%=*}] is no longer held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'; run bash "$K/check-env-values.sh" "$A/config/.env"
@@ -491,12 +491,21 @@ cp "$S/env.keep" "$A/config/.env"; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST
 check "PB22: with the shipped table switch.sh may now plan SUPERVISOR (DRY, nothing committed)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web NOEVIA_RUST_SUPERVISOR=\[1\]" <<<"$out" && ! grep -q switch_error=held_switch_refused <<<"$out"'
 run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_SUPERVISOR_NODE 1 -
 check "PB22: with the shipped table switch.sh still refuses the NODE key (held, and no row)" '[ $rc = 64 ] && grep -qE "switch_error=(held_switch_refused|key_refused)" <<<"$out"'
-check "Agents S1: NOEVIA_AGENTS_FEED has its ^1\$ front row and its config.rs code row once, and is held" '[ "$(grep -cxF "NOEVIA_AGENTS_FEED ^1\$ front" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_AGENTS_FEED " "$kit/switch-code.txt")" = 1 ] && grep -qx NOEVIA_AGENTS_FEED "$kit/held-switches.txt"'
-run env DRY=1 bash "$K/switch.sh" NOEVIA_AGENTS_FEED 1 -
-check "Agents S1: with the shipped table switch.sh refuses to set NOEVIA_AGENTS_FEED (held)" '[ $rc = 64 ] && grep -q "switch_error=held_switch_refused" <<<"$out"'
+check "Agents S1: NOEVIA_AGENTS_FEED has its ^1\$ front row and its config.rs code row once, and is no longer held" '[ "$(grep -cxF "NOEVIA_AGENTS_FEED ^1\$ front" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_AGENTS_FEED " "$kit/switch-code.txt")" = 1 ] && ! grep -qx NOEVIA_AGENTS_FEED "$kit/held-switches.txt"'
 cp "$A/config/.env" "$S/env.keep"; printf 'NOEVIA_AGENTS_FEED=1\n' >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
-check "Agents S1: a .env carrying NOEVIA_AGENTS_FEED is refused as held, named, value never echoed" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_AGENTS_FEED]" <<<"$out"'
+check "Agents S1: a .env carrying NOEVIA_AGENTS_FEED=1 is no longer refused as held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "Agents S1: NOEVIA_AGENTS_FEED=1 passes the strict value check" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+run bash "$K/check-env-values.sh" "$A/config/.env"; sed -i 's/^NOEVIA_AGENTS_FEED=1$/NOEVIA_AGENTS_FEED=true/' "$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "Agents S1: NOEVIA_AGENTS_FEED=true is refused by the strict value check" '[ $rc != 0 ] && ! grep -qx env_values=ok <<<"$out"'
 cp "$S/env.keep" "$A/config/.env"
+# The flip and its rollback, end to end on the fixture (what the PB runbook does): DRY, confirmed flip, rollback to byte-identical files.
+setup ag; agbefore=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_AGENTS_FEED 1 -; agdg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+check "Agents S1: switch.sh plans NOEVIA_AGENTS_FEED=1 (DRY, nothing changed)" '[ $rc = 0 ] && grep -q "^> NOEVIA_AGENTS_FEED=1" <<<"$out" && [ -n "$agdg" ] && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$agbefore" ]'
+tick 61; run env CONFIRM_DRY=$agdg bash "$K/switch.sh" NOEVIA_AGENTS_FEED 1 -
+check "Agents S1: the confirmed flip verifies and the container sees NOEVIA_AGENTS_FEED=1" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_AGENTS_FEED=\[1\]" <<<"$out" && [ "$(cenv NOEVIA_AGENTS_FEED)" = 1 ]'
+run bash "$K/rollback-switch.sh" NOEVIA_AGENTS_FEED
+check "Agents S1: rollback-switch.sh removes it and both files are byte-identical to before the flip" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_AGENTS_FEED=\[-\]" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$agbefore" ] && [ "$(cenv NOEVIA_AGENTS_FEED)" = - ]'
 setup h1; held3; check "#3200: the held table fixture carries the supervisor keys and check-env-held.sh is executable" '[ -f "$K/held-switches.txt" ] && grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
 run bash "$K/check-env-held.sh" "$A/config/.env"
 check "#3200: check-env-held.sh passes a .env without a held key" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'
