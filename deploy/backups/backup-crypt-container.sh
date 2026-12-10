@@ -47,5 +47,6 @@ if crypt_file "$arch" "$set/encrypt.log"; then
 else
   crypt_mark ENCRYPT-FAILED "Backup NOT encrypted" "post-container $name: $(basename -- "$arch") $CRYPT_WHY; plaintext kept in $(basename -- "$set")"
 fi
+for lf in "$arch" "$arch.age"; do [ -f "$lf" ] && { chown root:root -- "$lf" 2>/dev/null || true; chmod 0600 -- "$lf"; }; done
 crypt_sweep_end
 exit 0

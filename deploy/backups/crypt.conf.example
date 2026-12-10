@@ -1,6 +1,6 @@
 # crypt.conf (noevia#3586): KEY=VALUE lines, read and never sourced; an unknown or repeated key, or a value outside
 # [A-Za-z0-9_./:@+,=%-], makes every hook refuse loudly. install-backup-crypt.sh writes the real one (0600).
-AGE=/usr/local/bin/age
+AGE=/usr/local/bin/age-3586
 # sha256 of the age v1.3.2 linux-amd64 binary
 AGE_SHA256=eb7dd1b518f0a307c99cd97782623c5321da049154b04acd2d98d21aa7bc9b2c
 RECIPIENTS=/boot/config/age/recipients.txt

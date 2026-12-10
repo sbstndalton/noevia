@@ -6,8 +6,8 @@
 # key-before.sha256 and SHA256SUMS; rollback-diary.sh and manifest-compare.sh read the SSD copy (ssd-copy.path).
 #
 #   env <live .env>   : instead of a copy of the .env: env.sha256 (sha256 of its bytes) and release-keys.env (only the
-#                       RELEASE_KEYS lines of kit.conf, e.g. COWORK_VERSION=<sha>: refused for a name that looks like a
-#                       secret or a value that is not a plain id). Nothing is encrypted at this stage.
+#                       RELEASE_KEYS lines of kit.conf, e.g. COWORK_VERSION=<sha>: refused unless the name is on the fixed
+#                       allow list (COWORK_VERSION, DIARY_VERSION) and the value is a version or a git id). Nothing is encrypted at this stage.
 #   envcheck <file>   : exit 0 when <file> hashes to env.sha256 (the .env did not change since the backup started).
 #   preflight         : exit 0 when crypt.conf, the pinned age binary and the pinned public recipients are in place
 #                       (run it before a step stops anything; <backup dir> may be any existing directory).
@@ -27,7 +27,11 @@ LIB=$HERE/encrypt-lib.sh; [ -f "$LIB" ] || LIB=$HERE/../backups/encrypt-lib.sh
 B=${1:-}; STAGE=${2:-}
 [ -n "$B" ] && [ -d "$B" ] && [ ! -L "$B" ] || { echo "seal_error=backup_dir_missing"; exit 64; }
 die() { echo "seal_error=$1"; exit 1; }
-secretish() { [[ "$1" =~ (TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|PRIVATE|CREDENTIAL|API_KEY|APIKEY|_KEY$|^KEY$) ]]; }
+# Only these exact variable names may be copied out of the .env, and only with a value that is a version or a git id.
+# Anything else (a new name, a secret-looking value) is refused: no name blacklist, no guessing.
+RELEASE_KEY_ALLOW=" COWORK_VERSION DIARY_VERSION "
+RELEASE_VALUE_RE='^([0-9a-f]{7,64}|v?[0-9]+(\.[0-9]+){1,3}([-+][0-9A-Za-z.]{1,32})?)$'
+key_allowed() { [[ "$RELEASE_KEY_ALLOW" == *" $1 "* ]]; }
 
 case "$STAGE" in
 env)
@@ -37,9 +41,9 @@ env)
   t=$(mktemp "$B/.rk.XXXXXX") || die backup_dir_unwritable
   for k in ${RK//,/ }; do
     [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ ]] || { rm -f "$t"; die release_key_name_unreadable; }
-    secretish "$k" && { rm -f "$t"; die "release_key_looks_like_a_secret:$k"; }
+    key_allowed "$k" || { rm -f "$t"; die "release_key_not_on_the_allow_list:$k"; }
     v=$(env_get "$E" "$k")
-    [[ "$v" =~ ^[A-Za-z0-9_.:/@+-]{0,128}$ ]] || { rm -f "$t"; die "release_key_value_not_a_plain_id:$k"; }
+    [[ "$v" =~ $RELEASE_VALUE_RE ]] || { rm -f "$t"; die "release_key_value_not_a_version_or_git_id:$k"; }
     printf '%s=%s\n' "$k" "$v" >>"$t"
   done
   chmod 0600 "$t"; mv -T "$t" "$B/release-keys.env"
@@ -72,6 +76,7 @@ backup | final)
     crypt_plain_ok "$(crypt_kind "$(basename -- "$B")")" "$n" || crypt_pending "$B" "$B/$CRYPT_LOGNAME" "$n" || left="$left$n "
   done
   [ -z "$left" ] || die "plaintext_left:[$left]"
+  crypt_lock_set "$B"   # root-only folder and files; the kit's own later reads run as root
   echo "seal $STAGE: $(basename -- "$B") encrypted=$CRYPT_N_ENC delete=$CRYPT_DELETE"
   ;;
 *) echo "usage: seal-backup.sh <backup dir> env <.env>|envcheck <file>|preflight|backup|final"; exit 64 ;;

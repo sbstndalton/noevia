@@ -54,6 +54,7 @@ sweep() {
     nenc=$((nenc + CRYPT_N_ENC)); nfail=$((nfail + CRYPT_N_FAIL))
     [ "$CRYPT_N_FAIL" = 0 ] || crypt_mark ENCRYPT-FAILED "Backup NOT encrypted" "post-run $(basename -- "$d"): $CRYPT_FAILED_NAMES(plaintext kept)"
     if [ -f "$d/encrypt.log" ]; then crypt_plainsums "$d" checksums.plain.sha256; crypt_rewrite_checksums "$d"; fi
+    crypt_lock_set "$d"
     crypt_sweep_end
   done
   crypt_log "post-run sweep done: encrypted=$nenc failed=$nfail sets=${#list[@]} took=$(( $(date +%s) - t0 ))s"

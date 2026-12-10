@@ -28,7 +28,7 @@ CRYPT_KEYS='AGE AGE_SHA256 RECIPIENTS RECIPIENTS_SHA256 MIN_RECIPIENTS DELETE ST
 # crypt_load_conf [file]: sets CRYPT_<KEY> from the file over the defaults. Returns 1 (CRYPT_WHY) on a bad file.
 crypt_load_conf() {
   local f=${1:-${CRYPT_CONF:-$CRYPT_HOME_DEFAULT/crypt.conf}} line k v seen=' '
-  CRYPT_AGE=/usr/local/bin/age; CRYPT_AGE_SHA256=; CRYPT_RECIPIENTS=/boot/config/age/recipients.txt
+  CRYPT_AGE=/usr/local/bin/age-3586; CRYPT_AGE_SHA256=; CRYPT_RECIPIENTS=/boot/config/age/recipients.txt
   CRYPT_RECIPIENTS_SHA256=; CRYPT_MIN_RECIPIENTS=2; CRYPT_DELETE=0; CRYPT_STATE=$CRYPT_HOME_DEFAULT/state
   CRYPT_BACKUP_ROOT=/mnt/disk3/noevia-backups; CRYPT_SMALL_MAX=2147483648
   CRYPT_BORG=/mnt/docker/appdata/media-stack-maintenance/replicate-nextcloud-borg.sh
@@ -158,7 +158,7 @@ crypt_fsync_dir() { sync -- "$1" 2>/dev/null || sync; }
 # crypt_file <plaintext> <encrypt-log>: <plaintext>.age per the safe-delete rule above. 0 = done (CRYPT_DONE says
 # encrypted|verified_existing, CRYPT_DELETED 0/1), 1 = failed (CRYPT_WHY; the plaintext is kept).
 crypt_file() {
-  local p=$1 log=$2 d n out tmp pn pm pn2 pm2 hp hc fifo hpid hrc hdr sz exp hp_v hc_v rb rbm ok rcs
+  local p=$1 log=$2 d n out old tmp pn pm pn2 pm2 hp hc fifo hpid hrc hdr sz exp hp_v hc_v rb rbm ok rcs
   CRYPT_WHY=; CRYPT_DONE=; CRYPT_DELETED=0
   d=$(dirname -- "$p"); n=$(basename -- "$p"); out=$p.age; tmp=$d/.$n.age.part
   [ -f "$p" ] && [ ! -L "$p" ] && [ -r "$p" ] || { CRYPT_WHY=not_a_readable_plain_file; return 1; }
@@ -172,11 +172,19 @@ crypt_file() {
     if [ -n "$ok" ] && [ "$(crypt_field "$ok" plain_size)" = "$pn" ] && [ "$(crypt_field "$ok" plain_mtime)" = "$pm" ] \
       && crypt_verify_age "$out" "$pn" "$(crypt_field "$ok" age_sha)"; then
       CRYPT_DONE=verified_existing
-      if [ "$CRYPT_DELETE" = 1 ]; then rm -f -- "$p"; crypt_fsync_dir "$d"; CRYPT_DELETED=1; printf '%s deleted %s\n' "$(crypt_now)" "$n" >>"$log"; fi
+      if [ "$CRYPT_DELETE" = 1 ]; then
+        # Same size and mtime is not the same file: the plaintext must hash to what this ciphertext was made from.
+        [ "$(crypt_sha "$p")" = "$(crypt_field "$ok" plain_sha)" ] || { CRYPT_WHY=plaintext_differs_from_record; CRYPT_DONE=; printf '%s FAIL %s reason=plaintext_differs_from_record\n' "$(crypt_now)" "$n" >>"$log" 2>/dev/null; return 1; }
+        sync -- "$out" "$log" 2>/dev/null || true; crypt_fsync_dir "$d"
+        rm -f -- "$p"; crypt_fsync_dir "$d"; CRYPT_DELETED=1; printf '%s deleted %s\n' "$(crypt_now)" "$n" >>"$log"
+      fi
       return 0
     fi
-    # No matching record (or it fails): never trust it; it is encrypted again over it below.
-    printf '%s redo %s reason=%s\n' "$(crypt_now)" "$n" "${CRYPT_WHY:-no_matching_record}" >>"$log"
+    # No matching record (or it fails): never trust it, but never destroy it either (it may be the only older
+    # ciphertext). It is kept under a new name and the fresh one is published without overwriting anything.
+    old=$d/$n.old.$(date +%s).$$.age
+    mv -T -- "$out" "$old" || { CRYPT_WHY=cannot_keep_existing_ciphertext; return 1; }
+    printf '%s redo %s reason=%s kept_old=%s\n' "$(crypt_now)" "$n" "${CRYPT_WHY:-no_matching_record}" "$(basename -- "$old")" >>"$log"
   fi
   rm -f -- "$tmp"
   hp=$(mktemp "$CRYPT_STATE/.hp.XXXXXX") && hc=$(mktemp "$CRYPT_STATE/.hc.XXXXXX") && fifo=$(mktemp -u "$CRYPT_STATE/.fifo.XXXXXX") \
@@ -202,10 +210,15 @@ crypt_file() {
   printf '%s ok %s plain_size=%s plain_mtime=%s plain_sha=%s age_size=%s age_sha=%s readback=%s\n' \
     "$(crypt_now)" "$n" "$pn" "$pm" "$hp_v" "$sz" "$hc_v" "$rbm" >>"$log" || { _crypt_fail log_write_failed; return 1; }
   sync -- "$log" 2>/dev/null || true
-  mv -T -- "$tmp" "$out" || { _crypt_fail rename_failed; return 1; }
-  crypt_fsync_dir "$d"
+  # Publish by hard link: it fails when the final name exists, so nothing is ever overwritten.
+  ln -T -- "$tmp" "$out" || { _crypt_fail publish_failed_name_exists; return 1; }
+  rm -f -- "$tmp"; sync -- "$out" 2>/dev/null || true; crypt_fsync_dir "$d"
   CRYPT_DONE=encrypted
-  if [ "$CRYPT_DELETE" = 1 ]; then rm -f -- "$p"; crypt_fsync_dir "$d"; CRYPT_DELETED=1; printf '%s deleted %s\n' "$(crypt_now)" "$n" >>"$log"; fi
+  if [ "$CRYPT_DELETE" = 1 ]; then
+    [ "$(crypt_sha "$p")" = "$hp_v" ] || { CRYPT_WHY=plaintext_changed_before_delete; printf '%s FAIL %s reason=plaintext_changed_before_delete\n' "$(crypt_now)" "$n" >>"$log" 2>/dev/null; return 1; }
+    sync -- "$log" 2>/dev/null || true
+    rm -f -- "$p"; crypt_fsync_dir "$d"; CRYPT_DELETED=1; printf '%s deleted %s\n' "$(crypt_now)" "$n" >>"$log"
+  fi
   return 0
 }
 
@@ -220,11 +233,12 @@ crypt_kind() {
   esac
 }
 # crypt_plain_ok <kind> <file name>: 0 when the name may stay plain. Every entry is a name list, a hash list, a
-# record of names/modes/ids/counts, or the plugin's own log and settings (config.json keys checked: no secret).
+# record of names/modes/ids/counts. The plugin's own backup.log, config.json, my-*.xml and debug log are raw metadata
+# (container environments, paths): they are sealed like every archive, never allow-listed by name.
 # Rollbacks and post.sh read the release records; none of them holds a value of the .env or a key.
 crypt_plain_ok() {
   case "$1:$2" in
-    set:backup.log | set:checksums.sha256 | set:checksums.plain.sha256 | set:config.json | set:encrypt.log | set:.flash-only) return 0 ;;
+    set:checksums.sha256 | set:checksums.plain.sha256 | set:encrypt.log | set:.flash-only) return 0 ;;
     release:SHA256SUMS | release:SHA256SUMS.plain | release:env.sha256 | release:release-keys.env | release:encrypt.log | release:encrypt-final.log) return 0 ;;
     release:key-before.sha256 | release:keydir-before.sha256 | release:keydir-before.stat | release:keydir-after.stat | release:keydir-failed.stat) return 0 ;;
     release:identity-before.txt | release:identity-after.txt | release:identity-failed.txt | release:identity-post.txt) return 0 ;;
@@ -309,6 +323,18 @@ crypt_rewrite_checksums() {
   mv -T -- "$t" "$cs"; sync -- "$cs" 2>/dev/null || true
 }
 
+# crypt_lock_set <dir>: the folder and every file in it root:root, 0700 / 0600. The plugin makes a set nobody:users with
+# group read; a kept plaintext (DELETE=0) or a ciphertext does not need that, and the backup root is root-only anyway.
+crypt_lock_set() {
+  local d=$1 f
+  [ -d "$d" ] && [ ! -L "$d" ] || return 1
+  for f in "$d"/* "$d"/.[!.]*; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    chown root:root -- "$f" 2>/dev/null || true; chmod 0600 -- "$f"
+  done
+  chown root:root -- "$d" 2>/dev/null || true; chmod 0700 -- "$d"
+}
+
 # ---- scanning (read-only; never reads archive contents) ----
 # crypt_scan_dir <dir>: prints "problem <folder>/<name> <reason>" lines; sets CRYPT_S_FILES CRYPT_S_AGE
 # CRYPT_S_PENDING CRYPT_S_PROBLEMS.
@@ -318,7 +344,7 @@ crypt_scan_dir() {
   CRYPT_S_FILES=0; CRYPT_S_AGE=0; CRYPT_S_PENDING=0; CRYPT_S_PROBLEMS=0
   _crypt_p() { echo "problem $base/$1 $2"; CRYPT_S_PROBLEMS=$((CRYPT_S_PROBLEMS + 1)); }
   [ -d "$dir" ] && [ ! -L "$dir" ] || { _crypt_p . not_a_directory; return 0; }
-  mode=$(stat -c %a "$dir"); [ $((8#$mode & 8#007)) = 0 ] || _crypt_p . others_can_read_the_folder
+  mode=$(stat -c %a "$dir"); [ $((8#$mode & 8#077)) = 0 ] || _crypt_p . group_or_others_can_access_the_folder
   for f in "$dir"/* "$dir"/.[!.]*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     n=$(basename -- "$f"); CRYPT_S_FILES=$((CRYPT_S_FILES + 1))
@@ -332,7 +358,7 @@ crypt_scan_dir() {
          elif crypt_pending "$dir" - "$n"; then CRYPT_S_PENDING=$((CRYPT_S_PENDING + 1))
          else _crypt_p "$n" plaintext; fi ;;
     esac
-    mode=$(stat -c %a "$f"); [ $((8#$mode & 8#007)) = 0 ] || _crypt_p "$n" others_can_read_the_file
+    mode=$(stat -c %a "$f"); [ $((8#$mode & 8#077)) = 0 ] || _crypt_p "$n" group_or_others_can_access_the_file
   done
   return 0
 }

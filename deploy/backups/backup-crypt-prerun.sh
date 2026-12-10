@@ -41,6 +41,7 @@ for d in $(ls -1d "$CRYPT_BACKUP_ROOT"/ab_[0-9]* 2>/dev/null | LC_ALL=C sort -r 
   [ -z "$CRYPT_BIG_NAMES" ] || big="$big$(basename -- "$d"):[$CRYPT_BIG_NAMES] "
   [ "$CRYPT_N_FAIL" = 0 ] || crypt_mark ENCRYPT-FAILED "Backup NOT encrypted" "pre-run catch-up $(basename -- "$d"): $CRYPT_FAILED_NAMES"
   if [ "$CRYPT_N_ENC" -gt 0 ]; then crypt_plainsums "$d" checksums.plain.sha256; crypt_rewrite_checksums "$d"; fi
+  crypt_lock_set "$d"
   crypt_sweep_end
 done
 [ -z "$big" ] || crypt_alert "Backup encryption: plaintext left in older sets" "pre-run left these for the post-run wrapper: $big"

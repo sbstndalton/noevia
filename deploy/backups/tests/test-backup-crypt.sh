@@ -129,7 +129,7 @@ check "post-run: nothing plain is left but the plugin's lists/logs and ours" '[ 
 check "the plugin's checksums.sha256 still verifies (rewritten for the .age names)" '(cd "$R/$SET1" && sha256sum -c --quiet checksums.sha256) && grep -q " jellyfin.tar.zst.age$" "$R/$SET1/checksums.sha256" && ! grep -q " jellyfin.tar.zst$" "$R/$SET1/checksums.sha256"'
 check "the owner decrypts every file (either key) and checksums.plain.sha256 matches" 'decall "$SET1" "$FIX_ID1" && decall "$SET1" "$FIX_ID2"'
 check "the flash zip decrypts to the same bytes" '[ "$(head -n1 "$work/dec-$SET1-id2.txt/flashhost-flash-backup.zip")" = "$MARK flash" ]'
-check "last-sweep records this set as done; scanner clean; no alert" 'grep -q " set=$SET1 sweep=done encrypted=5 failed=0 scan_rc=0 " "$ST/last-sweep" && [ ! -e "$D/notify.log" ] && [ ! -e "$ST/ENCRYPT-FAILED" ]'
+check "last-sweep records this set as done; scanner clean; no alert" 'grep -q " set=$SET1 sweep=done encrypted=7 failed=0 scan_rc=0 " "$ST/last-sweep" && [ ! -e "$D/notify.log" ] && [ ! -e "$ST/ENCRYPT-FAILED" ]'
 check "no plaintext marker and no private key in any log or state file" 'nolog_leak'
 run bash "$H/backup-crypt-scan.sh"; check "scan: ok, exit 0" '[ $rc = 0 ] && grep -q "^scan=ok folders=1 " <<<"$out"'
 
@@ -137,21 +137,21 @@ run bash "$H/backup-crypt-scan.sh"; check "scan: ok, exit 0" '[ $rc = 0 ] && gre
 cp -a "$R/$SET1" "$R/$SET2"; echo "$MARK" >"$R/$SET2/leaked.tar"
 run bash "$H/backup-crypt-scan.sh" --loud
 check "scan: a planted plaintext is a problem, exit 1, loud (marker + alert), no content in the alert" '[ $rc = 1 ] && grep -q "^problem $SET2/leaked.tar plaintext" <<<"$out" && [ -s "$ST/SECURITY-SCAN-FAILED" ] && grep -q "SECURITY: backup scan FAILED" "$D/notify.log" && ! grep -qF "$MARK" "$D/notify.log"'
-del "$R/$SET2/leaked.tar"; mkdir "$R/$SET2/sub"; ln -s /etc/hostname "$R/$SET2/link"; : >"$R/$SET2/.x.age.part"; printf 'not age\n' >"$R/$SET2/bad.age"; chmod 644 "$R/$SET2/config.json"; echo "$MARK" >"$R/loose.txt"
+del "$R/$SET2/leaked.tar"; mkdir "$R/$SET2/sub"; ln -s /etc/hostname "$R/$SET2/link"; : >"$R/$SET2/.x.age.part"; printf 'not age\n' >"$R/$SET2/bad.age"; chmod 644 "$R/$SET2/checksums.sha256"; echo "$MARK" >"$R/loose.txt"
 run bash "$H/backup-crypt-scan.sh"
-check "scan: subdirectory, symlink, partial, bad header, world-readable file, loose file all named" '[ $rc = 1 ] && grep -q "$SET2/sub subdirectory" <<<"$out" && grep -q "$SET2/link symlink" <<<"$out" && grep -q "$SET2/.x.age.part partial" <<<"$out" && grep -q "$SET2/bad.age not_a_valid_age_file" <<<"$out" && grep -q "$SET2/config.json others_can_read_the_file" <<<"$out" && grep -q "loose.txt loose_file_in_backup_root" <<<"$out"'
+check "scan: subdirectory, symlink, partial, bad header, world-readable file, loose file all named" '[ $rc = 1 ] && grep -q "$SET2/sub subdirectory" <<<"$out" && grep -q "$SET2/link symlink" <<<"$out" && grep -q "$SET2/.x.age.part partial" <<<"$out" && grep -q "$SET2/bad.age not_a_valid_age_file" <<<"$out" && grep -q "$SET2/checksums.sha256 group_or_others_can_access_the_file" <<<"$out" && grep -q "loose.txt loose_file_in_backup_root" <<<"$out"'
 del "$R/$SET2" "$R/loose.txt"; : >"$TMPDIR/.hp.qa"; run bash "$H/backup-crypt-scan.sh"
 check "scan: a hash temp file outside STATE is a problem" '[ $rc = 1 ] && grep -q "temp_file_outside_state" <<<"$out"'; del "$TMPDIR/.hp.qa"
 mkdir -m 700 "$R/release_old"; echo "$MARK" >"$R/release_old/.env"; echo release_old >"$ST/baseline.txt"
 run bash "$H/backup-crypt-scan.sh"; check "scan: a baseline (pre-cut-over) folder is skipped" '[ $rc = 0 ] && grep -q "baseline_skipped=1" <<<"$out"'
-run bash "$H/backup-crypt-scan.sh" --all; check "scan --all: baseline problems are counted, never failing" '[ $rc = 0 ] && grep -q "baseline_problems=1" <<<"$out"'
+run bash "$H/backup-crypt-scan.sh" --all; check "scan --all: baseline problems are counted, never failing" '[ $rc = 0 ] && grep -q "baseline_problems=2" <<<"$out"'
 del "$R/release_old"
 
 # DELETE=0 (the first nights): plaintext stays as a verified pending twin; then DELETE=1 removes it.
 env_ k1 0; mkset "$SET1"; finish "$SET1"
 run bash "$H/backup-crypt-postrun.sh" post-run "$R/$SET1" true
 run bash "$H/backup-crypt-scan.sh"
-check "DELETE=0: every file has its .age, the plaintext stays, scan counts it as pending (not a problem)" '[ $rc = 0 ] && grep -q "pending_plaintext=8 problems=0" <<<"$out" && [ -f "$R/$SET1/jellyfin.tar.zst" ] && [ -f "$R/$SET1/jellyfin.tar.zst.age" ]'
+check "DELETE=0: every file has its .age, the plaintext stays, scan counts it as pending (not a problem)" '[ $rc = 0 ] && grep -q "pending_plaintext=10 problems=0" <<<"$out" && [ -f "$R/$SET1/jellyfin.tar.zst" ] && [ -f "$R/$SET1/jellyfin.tar.zst.age" ]'
 check "DELETE=0: checksums.sha256 still verifies with both names" '(cd "$R/$SET1" && sha256sum -c --quiet checksums.sha256)'
 sed -i 's/^DELETE=0/DELETE=1/' "$D/crypt.conf"; del "$D/borg.args"
 run bash "$H/backup-crypt-postrun.sh" post-run "$R/$SET1" true; run bash "$H/backup-crypt-scan.sh"
@@ -216,16 +216,19 @@ mon; check "monitor: a finished set with no recorded sweep (post-run not set) is
 env_ r1; K=$D/kit; mkdir -p "$K"; cp "$kit/lib.sh" "$kit/seal-backup.sh" "$bk/encrypt-lib.sh" "$K/"
 V40=$(printf '1%.0s' {1..40})
 printf 'APPDATA=%s\nRELEASE_KEYS=COWORK_VERSION,DIARY_VERSION\n' "$D/a" >"$K/kit.conf"
-printf 'COWORK_VERSION=%s\nQA_TOKEN=%s\nDIARY_VERSION=qa-diary\n' "$V40" "$MARK" >"$D/env"
+printf 'COWORK_VERSION=%s\nQA_TOKEN=%s\nDIARY_VERSION=1.4.2\n' "$V40" "$MARK" >"$D/env"
 B=$R/release_1111111_20261208T150000Z; mkdir -m 700 "$B"
 run bash "$K/seal-backup.sh" "$B" env "$D/env"
-check "seal env: env.sha256 + release-keys.env (release keys only), no .env copy, no value printed" '[ $rc = 0 ] && [ "$(cat "$B/env.sha256")" = "$(sha256sum <"$D/env" | cut -c1-64)" ] && [ "$(cat "$B/release-keys.env")" = "$(printf "COWORK_VERSION=%s\nDIARY_VERSION=qa-diary" "$V40")" ] && [ ! -e "$B/.env" ] && ! grep -rqF "$MARK" "$B" && ! grep -qF "$MARK" <<<"$out"'
+check "seal env: env.sha256 + release-keys.env (release keys only), no .env copy, no value printed" '[ $rc = 0 ] && [ "$(cat "$B/env.sha256")" = "$(sha256sum <"$D/env" | cut -c1-64)" ] && [ "$(cat "$B/release-keys.env")" = "$(printf "COWORK_VERSION=%s\nDIARY_VERSION=1.4.2" "$V40")" ] && [ ! -e "$B/.env" ] && ! grep -rqF "$MARK" "$B" && ! grep -qF "$MARK" <<<"$out"'
 printf 'APPDATA=%s\nRELEASE_KEYS=COWORK_VERSION,QA_TOKEN\n' "$D/a" >"$K/kit2.conf"
 run env KIT_CONF="$K/kit2.conf" bash "$K/seal-backup.sh" "$B" env "$D/env"
-check "seal env refuses a release key whose name looks like a secret" '[ $rc = 1 ] && grep -q "release_key_looks_like_a_secret:QA_TOKEN" <<<"$out" && ! grep -qF "$MARK" <<<"$out"'
+check "seal env refuses a release key whose name looks like a secret" '[ $rc = 1 ] && grep -q "release_key_not_on_the_allow_list:QA_TOKEN" <<<"$out" && ! grep -qF "$MARK" <<<"$out"'
 printf 'APPDATA=%s\nRELEASE_KEYS=COWORK_VERSION,QA_NOTE\n' "$D/a" >"$K/kit2.conf"; cp "$D/env" "$D/env2"; echo 'QA_NOTE=two words' >>"$D/env2"
 run env KIT_CONF="$K/kit2.conf" bash "$K/seal-backup.sh" "$B" env "$D/env2"
-check "seal env refuses a release-key value that is not a plain id" '[ $rc = 1 ] && grep -q "release_key_value_not_a_plain_id:QA_NOTE" <<<"$out"'
+check "seal env refuses a release key that is not on the allow list" '[ $rc = 1 ] && grep -q "release_key_not_on_the_allow_list:QA_NOTE" <<<"$out"'
+printf 'APPDATA=%s\nRELEASE_KEYS=COWORK_VERSION\n' "$D/a" >"$K/kit3.conf"; printf 'COWORK_VERSION=hunter2-secret\n' >"$D/env3"
+run env KIT_CONF="$K/kit3.conf" bash "$K/seal-backup.sh" "$B" env "$D/env3"
+check "seal env refuses an allowed name whose value is not a version or git id, and never prints it" '[ $rc = 1 ] && grep -q "release_key_value_not_a_version_or_git_id:COWORK_VERSION" <<<"$out" && ! grep -q hunter2 <<<"$out"'
 run bash "$K/seal-backup.sh" "$B" envcheck "$D/env"; check "seal envcheck: the same .env -> ok" '[ $rc = 0 ]'
 run bash "$K/seal-backup.sh" "$B" envcheck "$D/env2"; check "seal envcheck: a changed .env -> refused" '[ $rc = 1 ] && grep -q env_differs_from_env.sha256 <<<"$out"'
 for f in web-state.tar.gz diary-state.tar.gz preflight-dir.tar.gz egress-control-dir.tar.gz cowork.db cowork.db-wal index.db base.yml override.yml; do { echo "$MARK $f"; head -c 2000 /dev/urandom; } >"$B/$f"; done
@@ -275,21 +278,46 @@ if [ -n "${AGE_TARBALL:-}" ] && [ -f "$AGE_TARBALL" ]; then
     printf '#!/bin/bash\necho borg "$@"\n' >"$I/borg.sh"; printf '#!/bin/bash\necho cron-updated >>%s/cron.log\n' "$I" >"$I/update_cron"; chmod 755 "$I/borg.sh" "$I/update_cron"
     { echo '# owner public lines'; "$FIX_KEYGEN" -y "$FIX_ID1"; "$FIX_KEYGEN" -y "$FIX_ID2"; } >"$I/rcpt.txt"; }
   inst() { run env CRYPT_INSTALL_BOOT="$I/boot/config" CRYPT_INSTALL_HOME="$I/home" CRYPT_INSTALL_BIN="$I/bin" CRYPT_INSTALL_ROOT="$I/root" \
-    CRYPT_INSTALL_UPDATE_CRON="$I/update_cron" CRYPT_INSTALL_BORG="$I/borg.sh" CRYPT_INSTALL_NO_WINDOW=1 CRYPT_INSTALL_EXTRA_CONF="NOTIFY=$I/notify" "$@"; }
+    CRYPT_INSTALL_UPDATE_CRON="$I/update_cron" CRYPT_INSTALL_BORG="$I/borg.sh" CRYPT_INSTALL_NO_WINDOW=1 CRYPT_INSTALL_LOCK="$I/lock" CRYPT_INSTALL_NO_LOCK=1 CRYPT_INSTALL_EXTRA_CONF="NOTIFY=$I/notify" "$@"; }
   inst_env i1; snap=$(cd "$I" && find . -printf '%p %s %m\n' | sort | sha256sum)
   inst bash "$bk/install-backup-crypt.sh" install --age-tarball "$AGE_TARBALL" --recipients "$I/rcpt.txt" --dry-run
   check "installer --dry-run: checks pins and recipients, prints every step, changes nothing" '[ $rc = 0 ] && grep -q "tarball+binary pins ok; recipients: 2 public" <<<"$out" && grep -q "^DRY install -m 0755" <<<"$out" && [ "$(cd "$I" && find . -printf "%p %s %m\n" | sort | sha256sum)" = "$snap" ]'
+  echo "pre-existing age" >"$I/bin/age"
   inst bash "$bk/install-backup-crypt.sh" install --age-tarball "$AGE_TARBALL" --recipients "$I/rcpt.txt"
-  check "installer: binary, recipients (public lines only), scripts 0700, crypt.conf DELETE=0, baseline, pins, cron; self-test ok" '[ $rc = 0 ] && grep -q "^selftest: " <<<"$out" && [ -x "$I/bin/age" ] && [ "$(stat -c %a "$I/home")" = 700 ] && [ "$(stat -c %a "$I/home/backup-crypt-postrun.sh")" = 700 ] && grep -qx DELETE=0 "$I/home/crypt.conf" && grep -qx release_old "$I/home/state/baseline.txt" && (cd / && sha256sum -c --quiet "$I/home/pins.sha256") && [ -f "$I/boot/config/plugins/dynamix/backup-crypt-monitor.cron" ] && grep -q cron-updated "$I/cron.log" && [ "$(grep -c "^age1pq1" "$I/boot/config/age/recipients.txt")" = 2 ] && ! grep -qi secret-key "$I/boot/config/age/recipients.txt"'
+  check "installer: binary, recipients (public lines only), scripts 0700, crypt.conf DELETE=0, baseline, pins, cron; self-test ok" '[ $rc = 0 ] && grep -q "^selftest: " <<<"$out" && [ -x "$I/bin/age-3586" ] && [ "$(cat "$I/bin/age")" = "pre-existing age" ] && [ "$(stat -c %a "$I/home")" = 700 ] && [ "$(stat -c %a "$I/home/backup-crypt-postrun.sh")" = 700 ] && grep -qx DELETE=0 "$I/home/crypt.conf" && grep -qx release_old "$I/home/state/baseline.txt" && (cd / && sha256sum -c --quiet "$I/home/pins.sha256") && [ -f "$I/boot/config/plugins/dynamix/backup-crypt-monitor.cron" ] && grep -q cron-updated "$I/cron.log" && [ "$(grep -c "^age1pq1" "$I/boot/config/age/recipients.txt")" = 2 ] && ! grep -qi secret-key "$I/boot/config/age/recipients.txt"'
   check "installer: no plugin hook was set; the go file got the block once; the hook paths are printed for step 6" '[ "$(cat "$I/boot/config/plugins/appdata.backup/config.json")" = "{}" ] && [ "$(grep -c "# >>> backup-crypt" "$I/boot/config/go")" = 1 ] && grep -q "Post-run script:.*backup-crypt-postrun.sh" <<<"$out"'
   sed -i 's/^DELETE=0/DELETE=1/' "$I/home/crypt.conf"; inst bash "$bk/install-backup-crypt.sh" install --age-tarball "$AGE_TARBALL" --recipients "$I/rcpt.txt"
   check "installer run again: DELETE kept, go block still once, baseline kept" '[ $rc = 0 ] && grep -qx DELETE=1 "$I/home/crypt.conf" && [ "$(grep -c "# >>> backup-crypt" "$I/boot/config/go")" = 1 ] && grep -q "baseline list kept" <<<"$out"'
   inst bash "$bk/install-backup-crypt.sh" verify
-  check "installer verify: pins ok, setup ok, no hooks" 'grep -q "^pins: ok" <<<"$out" && grep -q "^setup: ok delete=1" <<<"$out" && grep -q "naming backup-crypt: none" <<<"$out"'
+  check "installer verify: pins ok, setup ok, no hooks, exit 0" '[ $rc = 0 ] && grep -q "^pins: ok" <<<"$out" && grep -q "^setup: ok delete=1" <<<"$out" && grep -q "naming backup-crypt: none" <<<"$out" && grep -q "^verify: OK" <<<"$out"'
+  echo tamper >>"$I/home/backup-crypt-scan.sh"; inst bash "$bk/install-backup-crypt.sh" verify
+  check "installer verify exits non-zero when a pinned file changed" '[ $rc = 1 ] && grep -q "^pins: CHANGED" <<<"$out" && grep -q "^verify: FAILED" <<<"$out"'
+  cp "$bk/backup-crypt-scan.sh" "$I/home/backup-crypt-scan.sh"; chmod 700 "$I/home/backup-crypt-scan.sh"; (cd / && sha256sum "$I/bin/age-3586" "$I/boot/config/age/age" "$I/boot/config/age/recipients.txt" $(for x in encrypt-lib.sh backup-crypt-migrate.sh backup-crypt-prerun.sh backup-crypt-container.sh backup-crypt-postrun.sh backup-crypt-scan.sh backup-crypt-monitor.sh; do echo "$I/home/$x"; done) "$I/home/crypt.conf" >"$I/home/pins.sha256")
+  # hooks: set remembers the plugin's values and restore puts them back exactly (needs php, as the host has)
+  if command -v jq >/dev/null 2>&1; then
+    echo '{"postRunScript":"/x/replicate.sh","deleteBackupsOlderThan":"30","keepMinBackups":"7","other":1}' >"$I/boot/config/plugins/appdata.backup/config.json"
+    inst bash "$bk/install-backup-crypt.sh" hooks-set
+    check "hooks-set: the three fields name backup-crypt, other settings kept, the old value remembered" '[ $rc = 0 ] && grep -q backup-crypt-postrun.sh "$I/boot/config/plugins/appdata.backup/config.json" && grep -q "backup-crypt-prerun.sh" "$I/boot/config/plugins/appdata.backup/config.json" && grep -q "backup-crypt-container.sh" "$I/boot/config/plugins/appdata.backup/config.json" && grep -q "\"other\": *1" "$I/boot/config/plugins/appdata.backup/config.json" && grep -q "/x/replicate.sh" "$I/home/state/hooks-before.json"'
+    inst bash "$bk/install-backup-crypt.sh" verify
+    check "verify sees the hooks and prints the retention" 'grep -q "naming backup-crypt: backup-crypt-" <<<"$out" && grep -q "^retention: older_than=30 days keep_min=7" <<<"$out"'
+    inst bash "$bk/install-backup-crypt.sh" hooks-restore
+    check "hooks-restore: the plugin config says what it said before (postRunScript back, the others empty)" '[ $rc = 0 ] && grep -q "/x/replicate.sh" "$I/boot/config/plugins/appdata.backup/config.json" && ! grep -q backup-crypt "$I/boot/config/plugins/appdata.backup/config.json" && grep -q "\"deleteBackupsOlderThan\": *\"30\"" "$I/boot/config/plugins/appdata.backup/config.json"'
+    printf '# baseline\nab_%s_041000\n' "$(date -u -d '-29 days' +%Y%m%d)" >>"$I/home/state/baseline.txt"; echo '{"deleteBackupsOlderThan":"30"}' >"$I/boot/config/plugins/appdata.backup/config.json"
+    inst bash "$bk/install-backup-crypt.sh" verify
+    check "verify FAILS when the plugin retention would delete a legacy set that has no migrated copy yet" '[ $rc = 1 ] && grep -q "retention RISK" <<<"$out"'
+    echo '{}' >"$I/boot/config/plugins/appdata.backup/config.json"; sed -i "/^ab_/d" "$I/home/state/baseline.txt"
+  else skip "hooks-set / hooks-restore (jq missing)"; fi
+  # the plugin's run lock: while a backup (or restore, or check) holds it, uninstall and the L5 wrapper refuse
+  exec 8>>"$I/lock"; flock -n 8
+  inst env CRYPT_INSTALL_NO_LOCK=0 CRYPT_INSTALL_LOCK_WAIT=1 bash "$bk/install-backup-crypt.sh" uninstall
+  check "uninstall refuses while the plugin's run lock is held (a running backup)" '[ $rc = 1 ] && grep -q appdata_backup_holds_the_run_lock <<<"$out"'
+  run env CRYPT_L5_ALLOW_NONROOT=1 CRYPT_INSTALL_LOCK="$I/lock" CRYPT_INSTALL_LOCK_WAIT=1 CRYPT_INSTALL_NO_WINDOW=1 bash "$bk/backup-crypt-l5.sh" rollback
+  check "the L5 wrapper (apply/rollback) refuses while the run lock is held" '[ $rc = 1 ] && grep -q "run lock is held" <<<"$out"'
+  exec 8>&-
   head -c 300000 /dev/urandom >"$I/root/sample.tar.zst"; inst bash "$bk/install-backup-crypt.sh" timing "$I/root/sample.tar.zst" --dry-run
   check "timing --dry-run says what it would do and writes nothing" '[ $rc = 0 ] && grep -q "^DRY encrypt sample.tar.zst (300000 bytes)" <<<"$out" && ! ls -A "$I/root" | grep -q crypt-timing'
   echo '{"postRunScript":"/x/backup-crypt-postrun.sh"}' >"$I/boot/config/plugins/appdata.backup/config.json"
-  inst bash "$bk/install-backup-crypt.sh" uninstall; check "uninstall refuses while a plugin hook names backup-crypt" '[ $rc = 1 ] && grep -q "a plugin hook still names backup-crypt" <<<"$out" && [ -x "$I/bin/age" ]'
+  inst bash "$bk/install-backup-crypt.sh" uninstall; check "uninstall refuses while a plugin hook names backup-crypt" '[ $rc = 1 ] && grep -q "a plugin hook still names backup-crypt" <<<"$out" && [ -x "$I/bin/age-3586" ]'
   echo '{}' >"$I/boot/config/plugins/appdata.backup/config.json"; inst bash "$bk/install-backup-crypt.sh" uninstall
   check "uninstall: go block and cron removed, scripts and state kept" '[ $rc = 0 ] && ! grep -q backup-crypt "$I/boot/config/go" && grep -q emhttp "$I/boot/config/go" && [ ! -e "$I/boot/config/plugins/dynamix/backup-crypt-monitor.cron" ] && [ -f "$I/home/encrypt-lib.sh" ]'
   inst_env i2; cat "$FIX_ID1" >>"$I/rcpt.txt"; inst bash "$bk/install-backup-crypt.sh" install --age-tarball "$AGE_TARBALL" --recipients "$I/rcpt.txt"
@@ -302,13 +330,27 @@ if [ -n "${AGE_TARBALL:-}" ] && [ -f "$AGE_TARBALL" ]; then
 else skip "installer cases (AGE_TARBALL unset)"; fi
 
 
+
+# ---- review round: sealed metadata, locked sets, no clobber, rehash before delete
+env_ rv1 1; mkset "$SET1"; finish "$SET1"; run bash "$H/backup-crypt-postrun.sh" post-run "$R/$SET1" true
+check "raw plugin metadata (backup.log, config.json) is sealed, never allow-listed by name" '[ -f "$R/$SET1/backup.log.age" ] && [ -f "$R/$SET1/config.json.age" ] && [ ! -e "$R/$SET1/backup.log" ] && [ ! -e "$R/$SET1/config.json" ]'
+check "the set is locked: folder 0700, every file 0600 (no group read)" '[ "$(stat -c %a "$R/$SET1")" = 700 ] && [ -z "$(find "$R/$SET1" -type f ! -perm 0600)" ]'
+chmod 640 "$R/$SET1/checksums.sha256"; run bash "$H/backup-crypt-scan.sh"
+check "the scanner flags group read" '[ $rc = 1 ] && grep -q "checksums.sha256 group_or_others_can_access_the_file" <<<"$out"'
+env_ rv2 0; S=$R/ab_20261210_041000; mkdir -m 700 "$S"; head -c 100 /dev/zero | tr '\0' a >"$S/f.bin"; touch -d '2026-12-01 00:00:00' "$S/f.bin"
+out=$(libx 'CRYPT_DELETE=0; crypt_file "$1" "$2"; echo "rc=$? $CRYPT_DONE"' "$S/f.bin" "$S/encrypt.log"); check "first encrypt keeps the plaintext (DELETE=0)" 'grep -q "rc=0 encrypted" <<<"$out" && [ -f "$S/f.bin" ] && [ -f "$S/f.bin.age" ]'
+head -c 100 /dev/zero | tr '\0' b >"$S/f.bin"; touch -d '2026-12-01 00:00:00' "$S/f.bin"
+out=$(libx 'CRYPT_DELETE=1; crypt_file "$1" "$2"; echo "rc=$? $CRYPT_WHY"' "$S/f.bin" "$S/encrypt.log"); check "a DIFFERENT plaintext with the same size and mtime is NOT deleted (rehash before unlink)" 'grep -q "rc=1 plaintext_differs_from_record" <<<"$out" && [ -f "$S/f.bin" ] && [ "$(head -c 1 "$S/f.bin")" = b ]'
+head -c 100 /dev/zero | tr '\0' c >"$S/g.bin"; printf 'junk-not-age' >"$S/g.bin.age"
+out=$(libx 'CRYPT_DELETE=0; crypt_file "$1" "$2"; echo "rc=$? $CRYPT_DONE"' "$S/g.bin" "$S/encrypt.log"); check "an unverifiable existing .age is KEPT under another name and the new one published beside it" 'grep -q "rc=0 encrypted" <<<"$out" && [ "$(cat "$S"/g.bin.old.*.age)" = junk-not-age ] && [ "$("$FIX_AGE" -d -i "$FIX_ID1" "$S/g.bin.age" 2>/dev/null | head -c 1)" = c ]'
+
 # ---- migration of the OLD plain entries (copies only, never a delete) and the L5 wrapper
 env_ mig1 1   # crypt.conf says DELETE=1: the migration must still never delete
 for e in release_aaa_20261001T000000Z diary_bbb_20261002T000000Z; do mkdir -m 700 "$R/$e"; { echo "$MARK $e"; head -c 40000 /dev/urandom; } >"$R/$e/data.tar"; echo "$MARK env" >"$R/$e/.env.copy"; done
 printf '# baseline\nrelease_aaa_20261001T000000Z\ndiary_bbb_20261002T000000Z\n' >"$ST/baseline.txt"
 run bash "$H/backup-crypt-migrate.sh" list;  check "migrate list shows names and sizes, changes nothing" '[ $rc = 0 ] && grep -q release_aaa <<<"$out" && ! grep -q "$MARK" <<<"$out" && [ -z "$(find "$R" -name "*.age")" ]'
 run bash "$H/backup-crypt-migrate.sh" dry;   check "migrate dry changes nothing" '[ $rc = 0 ] && grep -q "nothing changed" <<<"$out" && [ -z "$(find "$R" -name "*.age")" ]'
-run bash "$H/backup-crypt-migrate.sh" run --budget 120
+run bash "$H/backup-crypt-migrate.sh" run --reserve-gib 0 --budget 120
 check "migrate run: a verified .age copy of every file, originals untouched even with DELETE=1" '[ $rc = 0 ] && grep -q "originals untouched" <<<"$out" && [ "$(find "$R" -name "*.age" | wc -l)" = 4 ] && [ -f "$R/release_aaa_20261001T000000Z/data.tar" ] && [ -f "$R/diary_bbb_20261002T000000Z/.env.copy" ]'
 ok=1; for f in "$R"/release_aaa_20261001T000000Z/data.tar "$R"/diary_bbb_20261002T000000Z/data.tar; do
   for id in "$FIX_ID1" "$FIX_ID2"; do cmp -s <("$FIX_AGE" -d -i "$id" "$f.age" 2>/dev/null) "$f" || ok=0; done
@@ -318,9 +360,21 @@ f=$R/release_aaa_20261001T000000Z/data.tar.age; head -c $(( $(stat -c %s "$f") -
 cp "$f" "$work/flip.age"; printf '\377' | dd of="$work/flip.age" bs=1 seek=$(( $(stat -c %s "$f") - 50 )) conv=notrunc 2>/dev/null
 tr_ok=1; "$FIX_AGE" -d -i "$FIX_ID1" "$work/trunc.age" >/dev/null 2>&1 && tr_ok=0; "$FIX_AGE" -d -i "$FIX_ID1" "$work/flip.age" >/dev/null 2>&1 && tr_ok=0
 check "a truncated or bit-flipped archive fails to decrypt (no silent bad restore)" '[ $tr_ok = 1 ]'
-run bash "$H/backup-crypt-migrate.sh" run --budget 120
+run bash "$H/backup-crypt-migrate.sh" run --reserve-gib 0 --budget 120
 check "migrate run again resumes with nothing to do" '[ $rc = 0 ] && grep -q "migrated copies: 0 files" <<<"$out"'
 check "migrate output never contains file contents" '! grep -q "$MARK" <<<"$out"'
+
+printf 'junk' >"$R/release_aaa_20261001T000000Z/data.tar.age"
+run bash "$H/backup-crypt-migrate.sh" run --reserve-gib 0 --budget 120 release_aaa_20261001T000000Z
+check "migrate does not trust an existing .age: a bad one is kept aside and redone, then verified" '[ $rc = 0 ] && ls "$R/release_aaa_20261001T000000Z"/data.tar.old.*.age >/dev/null 2>&1 && cmp -s <("$FIX_AGE" -d -i "$FIX_ID1" "$R/release_aaa_20261001T000000Z/data.tar.age" 2>/dev/null) "$R/release_aaa_20261001T000000Z/data.tar"'
+run bash "$H/backup-crypt-migrate.sh" run --reserve-gib 99999999 diary_bbb_20261002T000000Z
+check "migrate stops when free space would fall below the reserve, and says so" 'grep -q "stopped: free space" <<<"$out"'
+env_ mig2 1; mkdir -m 700 "$R/release_c_20261003T000000Z"; echo "$MARK x" >"$R/release_c_20261003T000000Z/a.tar"; printf '# baseline\nrelease_c_20261003T000000Z\n' >"$ST/baseline.txt"
+run bash "$H/backup-crypt-migrate.sh" run --reserve-gib 0 --budget 120
+check "a fully copied entry leaves the baseline to-do list" '[ $rc = 0 ] && ! grep -qx release_c_20261003T000000Z "$ST/baseline.txt"'
+mkdir -m 700 "$R/release_d_20261004T000000Z"; echo "$MARK y" >"$R/release_d_20261004T000000Z/b.tar"; printf "# baseline\nrelease_d_20261004T000000Z\n" >"$ST/baseline.txt"
+run bash "$H/backup-crypt-migrate.sh" run --reserve-gib 0 --budget 5
+check "migrate with too little time left stops at once and leaves no partial" 'grep -q "stopped: budget or window cutoff" <<<"$out" && [ -z "$(find "$R" -name "*.age.part")" ]'
 check "l5 wrapper refuses an unknown mode" 'run bash "$bk/backup-crypt-l5.sh" nonsense; [ $rc = 64 ]'
 
 check "nothing of this test is left in TMPDIR" '[ -z "$(ls -A "$TMPDIR" | grep -v "^crypt-test-ids")" ]'
