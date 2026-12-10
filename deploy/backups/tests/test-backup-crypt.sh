@@ -63,6 +63,12 @@ for n in 0 1 65535 65536 65537 200000; do
   check "  ... both recipients decrypt it to the same bytes, the record names the plaintext hash" \
     '[ "$("$FIX_AGE" -d -i "$FIX_ID1" "$D/f$n.age" | sha256sum | cut -c1-64)" = "$h0" ] && [ "$("$FIX_AGE" -d -i "$FIX_ID2" "$D/f$n.age" | sha256sum | cut -c1-64)" = "$h0" ] && grep -q " ok f$n plain_size=$n .*plain_sha=$h0 " "$D/enc.log"'
 done
+# 2026-12-10: the backup host's tail failed on `tail -c +N` reading stdin and the installer self-test stopped. A shim that
+# fails on any `tail -c` (and on `tail` options of the +N kind) stands in for that host: the header length must still be right.
+mkdir -p "$D/shim"; printf '#!/bin/sh\ncase "$*" in *-c*|*--bytes*) echo "tail: invalid option on this host" >&2; exit 1;; esac\nexec /usr/bin/tail "$@"\n' >"$D/shim/tail"; chmod +x "$D/shim/tail"
+[ -x /usr/bin/tail ] || sed -i 's#/usr/bin/tail#/bin/tail#' "$D/shim/tail"
+hl_norm=$(lib crypt_hdr_len "$D/f65537.age"); hl_shim=$(PATH="$D/shim:$PATH" lib crypt_hdr_len "$D/f65537.age")
+check "crypt_hdr_len reading a pipe never calls tail -c (a tail that rejects it still gives the same header length)" '[ -n "$hl_norm" ] && [ "$hl_norm" = "$hl_shim" ] && ! grep -nE "tail +(-c|--bytes)" "$bk/encrypt-lib.sh" | grep -v "^[0-9]*: *#"'
 run "$FIX_AGE" -d -i "$FIX_ID3" -o "$D/wrong.out" "$D/f1.age"
 check "a wrong identity cannot decrypt (loud: age exits non-zero, writes nothing)" '[ $rc != 0 ] && [ ! -s "$D/wrong.out" ]'
 check "every ciphertext has one mlkem768x25519 stanza per recipient and nothing classic" '[ "$(head -c 20000 "$D/f1.age" | grep -ac "^-> mlkem768x25519 ")" = 2 ] && ! head -c 20000 "$D/f1.age" | grep -aq "^-> X25519 "'
