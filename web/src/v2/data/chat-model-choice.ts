@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fetchProviders } from '../../shared/api';
+import { safeLocal } from '../../shared/safe-storage';
 import type { Project } from '../../shared/types';
 import { modelSource } from '../lib/model-pick';
 import { ROLE_ID, choiceOf, clearedFields, metaFields, sameModel, type ChatModelChoice } from '../lib/chat-model-choice';
@@ -11,7 +12,7 @@ import { useWorkspace, type ChatRow } from './workspace';
 const ROLE_KEY = 'noevia.v2.chatRoles';
 type RoleMap = Record<string, { model: string; role: string }>;
 function readRoles(): RoleMap {
-  try { const v = JSON.parse(window.localStorage.getItem(ROLE_KEY) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v as RoleMap : {}; } catch { return {}; }
+  try { const v = JSON.parse(safeLocal.getItem(ROLE_KEY) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v as RoleMap : {}; } catch { return {}; }
 }
 function writeRole(chatId: string, entry: { model: string; role: string } | null): void {
   try {
@@ -19,7 +20,7 @@ function writeRole(chatId: string, entry: { model: string; role: string } | null
     if (entry) map[chatId] = entry; else delete map[chatId];
     const keys = Object.keys(map);
     for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete map[k]; // oldest first: the list stays small
-    window.localStorage.setItem(ROLE_KEY, JSON.stringify(map));
+    safeLocal.setItem(ROLE_KEY, JSON.stringify(map));
   } catch { /* storage unavailable: the pick still works, without the role */ }
 }
 /** The saved choice with its role put back, when this device remembers the chat picking that very model through a role. */

@@ -65,12 +65,13 @@ function modelFacts(m: InstalledModel, t: ReturnType<typeof useT>, params: strin
 /** The role rows the picker offers, in this order, each only when the role holds a model that is installed. */
 export const PICKER_ROLES = ['fast', 'smart', 'code', 'creative'] as const;
 const ROLE_LABEL = { fast: 'chat.model.role.fast', smart: 'chat.model.role.smart', code: 'chat.model.role.code', creative: 'chat.model.role.creative' } as const satisfies Record<(typeof PICKER_ROLES)[number], V2Key>;
-export function roleRows(roles: Partial<Record<string, string | undefined>> | null | undefined, models: InstalledModel[] | null): { id: (typeof PICKER_ROLES)[number]; model: string }[] {
+export function roleRows(roles: object | null | undefined, models: InstalledModel[] | null): { id: (typeof PICKER_ROLES)[number]; model: string }[] {
   if (!roles || !models) return [];
-  return PICKER_ROLES.flatMap((id) => { const model = roles[id]; return typeof model === 'string' && model !== '' && models.some((m) => m.name === model) ? [{ id, model }] : []; });
+  const held = roles as Partial<Record<string, unknown>>;
+  return PICKER_ROLES.flatMap((id) => { const model = held[id]; return typeof model === 'string' && model !== '' && models.some((m) => m.name === model) ? [{ id, model }] : []; });
 }
 
-function ChatModelRows({ models, roles = null, choice, inherits = false, projectName, query = '', onChoose, onClear }: { models: InstalledModel[] | null; /** The roles and the model each holds (GET /api/auto-roles): their rows come first. */ roles?: Partial<Record<string, string | undefined>> | null; choice: ChatModelChoice | null; inherits?: boolean; projectName?: string; query?: string; onChoose: (choice: ChatModelChoice) => void; onClear?: () => void }) {
+function ChatModelRows({ models, roles = null, choice, inherits = false, projectName, query = '', onChoose, onClear }: { models: InstalledModel[] | null; /** The roles and the model each holds (GET /api/auto-roles): their rows come first. */ roles?: object | null; choice: ChatModelChoice | null; inherits?: boolean; projectName?: string; query?: string; onChoose: (choice: ChatModelChoice) => void; onClear?: () => void }) {
   const t = useT();
   const paramsOf = useParamsText();
   const labelFor = displayNamer(models?.map((m) => m.name) ?? []);
