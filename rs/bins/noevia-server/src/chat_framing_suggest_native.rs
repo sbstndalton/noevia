@@ -549,7 +549,10 @@ fn http() -> Option<&'static Http> {
 }
 
 /// core `rag.embed(texts, {kind})` for the suggestion: `None` on any failure.
-async fn embed_texts(app: &Arc<App>, texts: Vec<(Kind, String)>) -> Option<Vec<Vec<f32>>> {
+pub(crate) async fn embed_texts(
+    app: &Arc<App>,
+    texts: Vec<(Kind, String)>,
+) -> Option<Vec<Vec<f32>>> {
     if texts.is_empty() {
         return None;
     }
@@ -581,6 +584,35 @@ async fn embed_texts(app: &Arc<App>, texts: Vec<(Kind, String)>) -> Option<Vec<V
         .collect();
     let vectors = http()?.embed_framed(&target, &framed).await.ok()?;
     (vectors.len() == texts.len()).then_some(vectors)
+}
+
+/// Whether an embedding can be asked for now: no swap holds the engine, a target is configured and it is not off.
+/// Reads the configuration file only; it makes no network call.
+pub(crate) async fn embedding_ready(app: &Arc<App>) -> bool {
+    if app.config.maint.maintenance_held() {
+        return false;
+    }
+    let Some(root) = app.config.data_dir.clone() else {
+        return false;
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        // Only an embedding model the administrator configured counts (its own file); a built-in default does not.
+        if !root.join("embedding-config.json").is_file() {
+            return None;
+        }
+        let seed =
+            runtime::seed(|k| std::env::var(k).ok()).unwrap_or_else(|_| runtime::invalid_seed());
+        let config = runtime::load_config(&root, &seed).ok()?;
+        let status: Option<serde_json::Value> =
+            std::fs::read(root.join("embedding-worker-status.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok());
+        Some((config.active, status))
+    })
+    .await
+    .ok()
+    .flatten();
+    read.is_some_and(|(target, status)| !off(app, &target, status.as_ref()))
 }
 
 /// rag.cjs `embeddingOff(target)` over this process's observation of the embedding service.

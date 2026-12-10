@@ -326,7 +326,7 @@ async fn unknown_paths_wrong_methods_and_unbuilt_endpoints_answer_in_the_openai_
     let r = status(addr, "GET", "/v1/chat/completions", &token, "").await;
     assert!(is_openai_error(&r, 405, "method_not_allowed"), "{}", r.body);
     let r = status(addr, "POST", "/v1/embeddings", &token, "{}").await;
-    assert!(is_openai_error(&r, 501, "not_implemented"), "{}", r.body);
+    assert!(is_openai_error(&r, 400, "missing_model"), "{}", r.body);
 }
 
 #[tokio::test]
@@ -511,6 +511,23 @@ async fn stub_engine(
                 }
                 let reply = match mode {
                     "busy" => "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nqa-engine-secret-detail".to_owned(),
+                    "embed" => {
+                        let n = serde_json::from_str::<Value>(
+                            log.lock().unwrap().reqs.last().map(|r| r.1.as_str()).unwrap_or("{}"),
+                        )
+                        .ok()
+                        .and_then(|v| match &v["input"] {
+                            Value::Array(a) => Some(a.len()),
+                            Value::String(_) => Some(1),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                        let rows: Vec<Value> = (0..n)
+                            .map(|i| json!({"index": i, "embedding": [0.5, i as f64]}))
+                            .collect();
+                        let b = json!({"data": rows, "model": "qa-embed-real"}).to_string();
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    }
                     "sse_error" => "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: error\ndata: {\"error\":{\"message\":\"qa-engine-secret-detail\"}}\n\ndata: qa-engine-secret-plain\n\ndata: [DONE]\n\n".to_owned(),
                     "sse" => {
                         let c1 = json!({"model":"qa-smart-real","choices":[{"delta":{"reasoning_content":"hmm","content":"Hel"}}]});
@@ -1211,4 +1228,100 @@ async fn provider_ids_and_the_models_list_make_no_outbound_call() {
         0,
         "a gateway request must never probe a provider"
     );
+}
+
+fn write_embedding_config(dir: &Path, base: SocketAddr) {
+    std::fs::write(
+        dir.join("embedding-config.json"),
+        json!({"version": 1, "active": {"model": "qa-embed-real", "profile": "embeddinggemma-2",
+            "baseUrl": format!("http://{base}")}})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn embeddings_answer_in_the_openai_shape_and_name_only_embed() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (chat_engine, _s) = stub_engine("json", 0).await;
+    let (embed_engine, seen) = stub_engine("embed", 0).await;
+    write_embedding_config(dir.path(), embed_engine);
+    let (addr, _stop, token) = chat_app(dir.path(), chat_engine, &[]).await;
+    let list = status(addr, "GET", "/v1/models", &token, "").await;
+    assert!(
+        list.body.contains(r#""id":"embed""#) && list.body.contains("embeddings"),
+        "{}",
+        list.body
+    );
+    let b =
+        json!({"model": "embed", "input": ["alpha", "beta"], "input_type": "query"}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["object"], "list");
+    assert_eq!(v["model"], "embed");
+    assert_eq!(v["data"].as_array().unwrap().len(), 2);
+    assert_eq!(v["data"][1]["index"], 1);
+    assert_eq!(v["data"][1]["embedding"], json!([0.5, 1.0]));
+    assert!(!r.body.contains("qa-embed-real"), "{}", r.body);
+    // The profile's own framing was applied to what the engine saw.
+    let sent = seen.lock().unwrap().reqs.last().unwrap().1.clone();
+    let sent: Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["input"][0], "task: search result | query: alpha");
+    assert_eq!(sent["input"][1], "task: search result | query: beta");
+    // base64 floats.
+    let b = json!({"model": "embed", "input": "x", "encoding_format": "base64"}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.json()["data"][0]["embedding"].is_string());
+    // Bad requests never reach the engine.
+    let before = seen.lock().unwrap().reqs.len();
+    for bad in [
+        json!({"model": "embed"}),
+        json!({"model": "embed", "input": [1, 2]}),
+        json!({"model": "embed", "input": "x", "dimensions": 8}),
+    ] {
+        let r = status(addr, "POST", "/v1/embeddings", &token, &bad.to_string()).await;
+        assert_eq!(r.status, 400, "{}", r.body);
+    }
+    let r = status(
+        addr,
+        "POST",
+        "/v1/embeddings",
+        &token,
+        &json!({"model": "fast", "input": "x"}).to_string(),
+    )
+    .await;
+    assert!(is_openai_error(&r, 404, "model_not_found"), "{}", r.body);
+    assert_eq!(seen.lock().unwrap().reqs.len(), before);
+    // No key: refused.
+    let r = send(
+        addr,
+        "POST",
+        "/v1/embeddings",
+        &["Content-Type: application/json".to_string()],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 401);
+}
+
+#[tokio::test]
+async fn without_an_embedding_model_embed_is_not_listed_and_the_call_is_a_busy_503() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, _s) = stub_engine("json", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let list = status(addr, "GET", "/v1/models", &token, "").await;
+    assert!(!list.body.contains(r#""id":"embed""#), "{}", list.body);
+    let b = json!({"model": "embed", "input": "x"}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert!(
+        is_openai_error(&r, 503, "embedding_unavailable"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    assert!(r.header("retry-after").is_some());
 }

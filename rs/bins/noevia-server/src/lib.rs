@@ -28,6 +28,7 @@ pub mod calibration_routes;
 pub mod chat_activity;
 pub mod gateway;
 pub mod gateway_chat;
+pub mod gateway_embed;
 // sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
 pub mod bearer;
 pub mod chat_admission;
