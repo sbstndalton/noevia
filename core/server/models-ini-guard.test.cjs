@@ -32,6 +32,9 @@ test('parity: first ] ends the name, C1 controls refused',()=>{
   assert.deepEqual(check('[a] # see [example]\nmodel = x\n'),[]);
   assert.deepEqual(check('[a]\nmodel=\u0085\n'),[[2,'control character']]);
 });
+test('an empty second spelling still counts as a duplicate',()=>{
+  assert.ok(check('[a]\nctx-size = 1\nc =\n').some(([n,m])=>n===3&&m==='duplicate key c = ctx-size (first at line 2)'));
+});
 test('summary names lines, never values',()=>{assert.equal(summary(GOOD),null);const s=summary('[a]\nmodel = /secret/path.gguf\n[a]\n');assert.match(s,/duplicate section \[a\]/);assert.doesNotMatch(s,/secret/);});
 test('the preset store refuses to write an unsound text and leaves the file and backups alone',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ini-guard-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

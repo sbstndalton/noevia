@@ -428,6 +428,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     if(!kept.length)for(const id of loaded)await post('/models/unload',{model:id},60000).catch(()=>null);
     const result=await routerReload(120000,{expectText});
     if(result.refused)return refuse(kept,result.refused);
+    if(result.status===422&&!result.ok)return {ok:false,status:422,body:result.body};
     if(!result.ok)return {ok:false,status:502,body:{error:'The engine did not reload its settings. Check the Hardware tab.'}};
     return {ok:true,status:200,body:{reloaded:true,unloaded:kept.length?[]:loaded,...(kept.length?{kept}:{})}};
   }

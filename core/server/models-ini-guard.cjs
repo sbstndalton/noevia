@@ -27,7 +27,11 @@ function check(text){
     if(eq<0){out.push([n,'not a section header or key = value']);return;}
     const key=s.slice(0,eq).trim(),value=s.slice(eq+1).trim();
     if(!KEY.test(key)){out.push([n,'bad key']);return;}
-    if(!value){out.push([n,`empty value for ${key}`]);return;}
+    if(!value){
+      out.push([n,`empty value for ${key}`]);
+      if(inSection){const k=fold(key);if(keys.has(k))out.push([n,`duplicate key ${key}${k===key?'':' = '+k} (first at line ${keys.get(k)})`]);else keys.set(k,n);}
+      return;
+    }
     if(!inSection){
       if(key==='version'&&!seenVersion&&/^[0-9]{1,6}$/.test(value))seenVersion=true;else out.push([n,`${key} outside a section`]);
       return;

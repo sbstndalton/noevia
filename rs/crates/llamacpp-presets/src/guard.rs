@@ -103,6 +103,19 @@ pub fn check(text: &str) -> Vec<Problem> {
         }
         if value.is_empty() {
             p(format!("empty value for {key}"));
+            if in_section {
+                let k = fold(key);
+                if keys.iter().all(|(s, _)| s != k) {
+                    keys.push((k.to_owned(), n));
+                } else if let Some((_, first)) = keys.iter().find(|(s, _)| s == k) {
+                    let same = if k == key {
+                        String::new()
+                    } else {
+                        format!(" = {k}")
+                    };
+                    p(format!("duplicate key {key}{same} (first at line {first})"));
+                }
+            }
             continue;
         }
         if !in_section {
@@ -192,6 +205,12 @@ mod tests {
         let t = "[env.TOKEN = synthetic-secret]\n[env.TOKEN = synthetic-secret]\n";
         let s = summary(t).unwrap();
         assert!(!s.contains("synthetic-secret"), "{s}");
+    }
+
+    #[test]
+    fn an_empty_second_spelling_still_counts_as_a_duplicate() {
+        let w = whats("[a]\nctx-size = 1\nc =\n");
+        assert!(w.contains(&(3, "duplicate key c = ctx-size (first at line 2)".to_owned())));
     }
 
     #[test]

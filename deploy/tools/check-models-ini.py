@@ -88,6 +88,12 @@ def check(text):
             continue
         if not value:
             problems.append((n, "empty value for %s" % key))
+            if in_section:
+                k = fold(key)
+                if k in keys:
+                    problems.append((n, "duplicate key %s%s (first at line %d)" % (key, "" if k == key else " = " + k, keys[k])))
+                else:
+                    keys[k] = n
             continue
         if not in_section:
             if key == "version" and not seen_version and re.fullmatch(r"[0-9]{1,6}", value):

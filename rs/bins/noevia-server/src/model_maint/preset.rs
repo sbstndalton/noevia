@@ -549,7 +549,10 @@ impl Maint {
                 if let Some(t) = tx.take() {
                     let _ = t.send(outcome);
                 }
-                if matches!(outcome, Recovered::Restored | Recovered::NotOurs) {
+                if matches!(outcome, Recovered::Restored | Recovered::NotOurs)
+                    // The text to put back is invalid (the guard never writes it): another attempt cannot differ.
+                    || llamacpp_presets::guard::summary(&restore.text).is_some()
+                {
                     break;
                 }
                 tokio::time::sleep(wait).await;

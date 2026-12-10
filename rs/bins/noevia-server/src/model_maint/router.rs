@@ -153,6 +153,9 @@ impl Router {
         {
             if let Some(file) = self.budget_preset.clone() {
                 let bad = tokio::task::spawn_blocking(move || {
+                    if !std::fs::metadata(&file).ok()?.is_file() {
+                        return None;
+                    }
                     let bytes = std::fs::read(file).ok()?;
                     match String::from_utf8(bytes) {
                         Ok(text) => llamacpp_presets::guard::summary(&text),

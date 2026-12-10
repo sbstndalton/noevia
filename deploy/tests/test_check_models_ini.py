@@ -78,6 +78,9 @@ class Guard(unittest.TestCase):
             r = subprocess.run([sys.executable, str(TOOL), str(p)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 1)
 
+    def test_empty_second_spelling_is_a_duplicate(self):
+        self.assertIn((3, "duplicate key c = ctx-size (first at line 2)"), whats("[a]\nctx-size = 1\nc =\n"))
+
     def test_command_line_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:
             good, bad = pathlib.Path(d, "good.ini"), pathlib.Path(d, "bad.ini")

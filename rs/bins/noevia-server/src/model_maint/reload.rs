@@ -1730,6 +1730,10 @@ impl Maint {
                 "The presets file is invalid, so the router was not reloaded.",
             ),
             Err(why) => refuse(&kept, Some(why)),
+            Ok(reply) if !reply.ok && reply.status == 422 => message(
+                422,
+                "The presets file is invalid, so the router was not reloaded.",
+            ),
             Ok(reply) if !reply.ok => message(502, NOT_RELOADED),
             Ok(_) => {
                 let unloaded: Vec<String> = if kept.is_empty() { loaded } else { Vec::new() };

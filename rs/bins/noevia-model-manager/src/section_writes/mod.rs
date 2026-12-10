@@ -1133,13 +1133,12 @@ pub fn models_ini_body(body: &Json) -> Result<(String, bool, Option<Fence>), Out
         Ok(_) => {}
         Err(ParseError::Duplicate(names)) => {
             // The legacy message names the duplicated section; when that name is outside the charset it is never echoed.
-            if let Some(problems) = llamacpp_presets::guard::summary(&text) {
-                if problems.contains("bad section name") {
-                    return Err(detail(
-                        400,
-                        &format!("models.ini would be invalid, nothing was written: {problems}"),
-                    ));
-                }
+            let found = llamacpp_presets::guard::check(&text);
+            if found.iter().any(|p| p.what == "bad section name") {
+                return Err(detail(
+                    400,
+                    "models.ini would be invalid, nothing was written: a section name is not allowed",
+                ));
             }
             return Err(detail(
                 400,
