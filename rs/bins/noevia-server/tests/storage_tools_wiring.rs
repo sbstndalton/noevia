@@ -312,6 +312,7 @@ mod rate_limit {
             write: true,
             nextcloud: None,
             write_fence: None,
+            local_turn: None,
         }
     }
 

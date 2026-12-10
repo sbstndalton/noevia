@@ -37,6 +37,7 @@ pub mod chat_framing_native;
 pub mod chat_grants;
 pub mod chat_model;
 // Track R14: core's toolbox chat facts built here (NOEVIA_RUST_CHAT_FACTS); part of the MCP discovery.
+pub mod brain_path_deny;
 #[cfg(feature = "rust-storage-reads")]
 pub mod chat_facts_native;
 pub mod chat_framing_suggest;
@@ -96,7 +97,6 @@ pub mod inference_machines;
 pub mod js_pow;
 pub mod kiwix_tools;
 pub mod legacy_proxy;
-pub mod workspace_proxy;
 #[cfg(feature = "rust-storage-reads")]
 pub mod legacy_webdav;
 pub mod load_model;
@@ -134,6 +134,7 @@ pub mod model_downloads_native;
 pub mod model_downloads_read;
 pub mod model_facts_native;
 pub(crate) mod model_files_fit;
+pub mod workspace_proxy;
 /// Seams for the integration tests of noevia#3551 only.
 #[doc(hidden)]
 pub mod model_files_fit_testing {

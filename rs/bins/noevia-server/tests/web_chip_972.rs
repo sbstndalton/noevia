@@ -90,6 +90,7 @@ fn request(user: &str, name: &str) -> Request {
         write: false,
         nextcloud: None,
         write_fence: None,
+        local_turn: None,
     }
 }
 
