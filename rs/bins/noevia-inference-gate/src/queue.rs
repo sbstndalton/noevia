@@ -5,14 +5,17 @@
 //! `[A-Za-z0-9_-]`) by which its place in the queue is read back with `GET /internal/queue?ticket=`.
 //! `GET /internal/queue` answers for the whole queue (counts only, every lane).
 //!
-//! When `INFERENCE_GATE_CLASS_TOKEN` is set, a request is honoured as `user` or `agent` only if it
-//! also carries that secret in `x-noevia-class-token`; without it the request is served as the
-//! default class (`INFERENCE_GATE_DEFAULT_CLASS`, `background` unless set). The secret is never
-//! logged.
+//! Credentials are bound to a lane: `user` is honoured only with `INFERENCE_GATE_USER_TOKEN` in
+//! `x-noevia-class-token`, `agent` with `INFERENCE_GATE_AGENT_TOKEN` (or the user token). A lane
+//! whose token is not set cannot be asked for in a header; the request is served as the default
+//! class (`INFERENCE_GATE_DEFAULT_CLASS`, `background` unless set). The secrets are never logged.
 //!
-//! Background work yields to people by polling the web server's `GET /api/inference/queue` (the
-//! same global counts): `waiting > 0` means somebody is queued, so a long job should pause between
-//! steps. Nothing else is needed on the agent side.
+//! Background work yields to people two ways. The gate itself: while a `user` request waits, a
+//! `background` request does not ride along on the loaded model, it queues behind them. And an agent
+//! that runs many steps polls the web server's `GET /api/inference/queue`: `userWaiting > 0` means a
+//! person is queued (only the gate's `user` credential makes one, so it cannot be forged by an
+//! agent), so pause before the next generation. `waiting` counts every lane and is for display.
+//! Routing background work to a CPU engine is not part of this queue.
 
 use crate::{respond, Gate};
 use axum::http::HeaderMap;
@@ -42,20 +45,34 @@ fn token_matches(given: &str, token: &str) -> bool {
 }
 
 /// The class a request is served as. A word that is not exactly one of the three, a repeated
-/// header, or `user`/`agent` without the right token when one is configured, is `default`.
-pub(crate) fn class_of(headers: &HeaderMap, default: Priority, token: Option<&str>) -> Priority {
+/// header, or a lane without its credential, is `default`. A lane is never granted without a
+/// credential: `user` needs the user token, `agent` the agent token (or the user token), and a lane
+/// whose token is not configured cannot be asked for at all. `background` is always allowed.
+pub(crate) fn class_of(
+    headers: &HeaderMap,
+    default: Priority,
+    user_token: Option<&str>,
+    agent_token: Option<&str>,
+) -> Priority {
     let Some(asked) = single(headers, CLASS_HEADER).and_then(Priority::parse) else {
         return default;
     };
     if asked == Priority::Background {
         return asked;
     }
-    match token {
-        None => asked,
-        Some(token) => match single(headers, CLASS_TOKEN_HEADER) {
-            Some(given) if token_matches(given, token) => asked,
-            _ => default,
-        },
+    let Some(given) = single(headers, CLASS_TOKEN_HEADER) else {
+        return default;
+    };
+    let is_user = user_token.is_some_and(|t| token_matches(given, t));
+    let is_agent = agent_token.is_some_and(|t| token_matches(given, t));
+    let allowed = match asked {
+        Priority::User => is_user,
+        _ => is_user || is_agent,
+    };
+    if allowed {
+        asked
+    } else {
+        default
     }
 }
 
@@ -72,7 +89,8 @@ pub(crate) fn meta_of(gate: &Gate, headers: &HeaderMap) -> ArrivalMeta {
         class: class_of(
             headers,
             gate.cfg.default_class,
-            gate.cfg.class_token.as_deref(),
+            gate.cfg.user_token.as_deref(),
+            gate.cfg.agent_token.as_deref(),
         ),
         ticket: ticket_of(headers),
     }
@@ -104,6 +122,7 @@ pub(crate) fn queue_endpoint(gate: &Arc<Gate>, query: Option<&str>) -> Response 
                 200,
                 &serde_json::json!({
                     "waiting": q.waiting,
+                    "userWaiting": q.user_waiting,
                     "running": q.running,
                     "swapping": q.swapping,
                     "etaS": eta_seconds(q.eta_ms),
@@ -176,18 +195,18 @@ mod tests {
     #[test]
     fn class_words_are_exact_and_case_insensitive() {
         let bg = Priority::Background;
-        assert_eq!(class_of(&headers(&[]), bg, None), bg);
+        assert_eq!(class_of(&headers(&[]), bg, None, None), bg);
         assert_eq!(
-            class_of(&headers(&[(CLASS_HEADER, "user")]), bg, None),
-            Priority::User
+            class_of(&headers(&[(CLASS_HEADER, "user")]), bg, None, None),
+            bg
         );
         assert_eq!(
-            class_of(&headers(&[(CLASS_HEADER, "AGENT")]), bg, None),
-            Priority::Agent
+            class_of(&headers(&[(CLASS_HEADER, "AGENT")]), bg, None, None),
+            bg
         );
         for bad in ["", "admin", "user ", " user", "users", "user,agent"] {
             assert_eq!(
-                class_of(&headers(&[(CLASS_HEADER, bad)]), bg, None),
+                class_of(&headers(&[(CLASS_HEADER, bad)]), bg, None, None),
                 bg,
                 "{bad:?}"
             );
@@ -197,6 +216,7 @@ mod tests {
             class_of(
                 &headers(&[(CLASS_HEADER, "user"), (CLASS_HEADER, "user")]),
                 bg,
+                None,
                 None
             ),
             bg
@@ -206,13 +226,14 @@ mod tests {
     #[test]
     fn the_default_class_applies_when_nothing_valid_is_asked() {
         assert_eq!(
-            class_of(&headers(&[]), Priority::Agent, None),
+            class_of(&headers(&[]), Priority::Agent, None, None),
             Priority::Agent
         );
         assert_eq!(
             class_of(
                 &headers(&[(CLASS_HEADER, "nonsense")]),
                 Priority::Agent,
+                None,
                 None
             ),
             Priority::Agent
@@ -220,35 +241,62 @@ mod tests {
     }
 
     #[test]
-    fn user_and_agent_need_the_token_when_one_is_set() {
+    fn lanes_are_bound_to_their_credential() {
         let bg = Priority::Background;
-        let secret = Some("s3cret-token");
-        let none = headers(&[(CLASS_HEADER, "user")]);
-        assert_eq!(class_of(&none, bg, secret), bg);
-        let wrong = headers(&[(CLASS_HEADER, "user"), (CLASS_TOKEN_HEADER, "nope")]);
-        assert_eq!(class_of(&wrong, bg, secret), bg);
-        let right = headers(&[(CLASS_HEADER, "user"), (CLASS_TOKEN_HEADER, "s3cret-token")]);
-        assert_eq!(class_of(&right, bg, secret), Priority::User);
-        let agent = headers(&[
-            (CLASS_HEADER, "agent"),
-            (CLASS_TOKEN_HEADER, "s3cret-token"),
-        ]);
-        assert_eq!(class_of(&agent, bg, secret), Priority::Agent);
-        // Asking for background needs nothing, and a token alone changes nothing.
-        let low = headers(&[(CLASS_HEADER, "background")]);
+        let (user, agent) = (Some("user-token"), Some("agent-token"));
+        let ask = |class: &str, token: Option<&str>, u, a| {
+            let mut pairs = vec![(CLASS_HEADER, class)];
+            if let Some(t) = token {
+                pairs.push((CLASS_TOKEN_HEADER, t));
+            }
+            class_of(&headers(&pairs), bg, u, a)
+        };
+        // No credential, a wrong one: the default.
+        assert_eq!(ask("user", None, user, agent), bg);
+        assert_eq!(ask("user", Some("nope"), user, agent), bg);
+        assert_eq!(ask("agent", None, user, agent), bg);
+        // Each lane with its own credential; the user token may also ask for agent.
+        assert_eq!(ask("user", Some("user-token"), user, agent), Priority::User);
         assert_eq!(
-            class_of(&low, Priority::Agent, secret),
+            ask("agent", Some("agent-token"), user, agent),
+            Priority::Agent
+        );
+        assert_eq!(
+            ask("agent", Some("user-token"), user, agent),
+            Priority::Agent
+        );
+        // The agent credential never enters the user lane.
+        assert_eq!(ask("user", Some("agent-token"), user, agent), bg);
+        // A lane without a configured token cannot be asked for, with any value.
+        assert_eq!(ask("user", Some("user-token"), None, agent), bg);
+        assert_eq!(ask("agent", Some("agent-token"), user, None), bg);
+        assert_eq!(ask("user", Some("anything"), None, None), bg);
+        // Background needs nothing, and a token alone changes nothing.
+        assert_eq!(
+            class_of(
+                &headers(&[(CLASS_HEADER, "background")]),
+                Priority::Agent,
+                user,
+                agent
+            ),
             Priority::Background
         );
-        let only = headers(&[(CLASS_TOKEN_HEADER, "s3cret-token")]);
-        assert_eq!(class_of(&only, bg, secret), bg);
+        assert_eq!(
+            class_of(
+                &headers(&[(CLASS_TOKEN_HEADER, "user-token")]),
+                bg,
+                user,
+                agent
+            ),
+            bg
+        );
         // Two token headers are ambiguous.
         let twice = headers(&[
             (CLASS_HEADER, "user"),
-            (CLASS_TOKEN_HEADER, "s3cret-token"),
-            (CLASS_TOKEN_HEADER, "s3cret-token"),
+            (CLASS_TOKEN_HEADER, "user-token"),
+            (CLASS_TOKEN_HEADER, "user-token"),
         ]);
-        assert_eq!(class_of(&twice, bg, secret), bg);
+        assert_eq!(class_of(&twice, bg, user, agent), bg);
     }
 
     #[test]

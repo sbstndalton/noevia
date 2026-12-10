@@ -14,15 +14,19 @@ use std::time::{Duration, Instant};
 use support::*;
 
 const CODE: &str = "route-code";
-const SECRET: &str = "synthetic-class-secret";
+const USER_SECRET: &str = "synthetic-user-secret";
+const AGENT_SECRET: &str = "synthetic-agent-secret";
 
-async fn setup(token: bool) -> (FakeRouter, GateHandle) {
+async fn setup() -> (FakeRouter, GateHandle) {
+    setup_with(Some(USER_SECRET), Some(AGENT_SECRET)).await
+}
+
+async fn setup_with(user: Option<&str>, agent: Option<&str>) -> (FakeRouter, GateHandle) {
     let router = FakeRouter::start(&[(CODE, St::Loaded, false)], FakeConfig::default()).await;
     let mut cfg = test_config(router.url());
     cfg.policy.slots = 1;
-    if token {
-        cfg.class_token = Some(SECRET.into());
-    }
+    cfg.user_token = user.map(str::to_owned);
+    cfg.agent_token = agent.map(str::to_owned);
     let gate = start_gate(cfg).await;
     (router, gate)
 }
@@ -97,9 +101,9 @@ async fn flood_then(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_user_request_overtakes_queued_background_work_but_not_the_running_one() {
-    let (router, gate) = setup(false).await;
+    let (router, gate) = setup().await;
     let gate = Arc::new(gate);
-    let (running, queued, user) = flood_then(&gate, (Some("user"), None)).await;
+    let (running, queued, user) = flood_then(&gate, (Some("user"), Some(USER_SECRET))).await;
     assert!(user > running, "the running generation was not cut");
     for q in queued {
         assert!(
@@ -112,7 +116,7 @@ async fn a_user_request_overtakes_queued_background_work_but_not_the_running_one
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn without_a_class_the_late_request_waits_its_turn() {
-    let (_router, gate) = setup(false).await;
+    let (_router, gate) = setup().await;
     let gate = Arc::new(gate);
     let (_running, queued, late) = flood_then(&gate, (None, None)).await;
     for q in queued {
@@ -122,9 +126,14 @@ async fn without_a_class_the_late_request_waits_its_turn() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_class_header_without_the_right_token_counts_as_the_default() {
-    let (_router, gate) = setup(true).await;
+    let (_router, gate) = setup().await;
     let gate = Arc::new(gate);
-    for (token, honoured) in [(None, false), (Some("wrong"), false), (Some(SECRET), true)] {
+    for (token, honoured) in [
+        (None, false),
+        (Some("wrong"), false),
+        (Some(AGENT_SECRET), false),
+        (Some(USER_SECRET), true),
+    ] {
         let (_running, queued, late) = flood_then(&gate, (Some("user"), token)).await;
         for q in queued {
             assert_eq!(late < q, honoured, "token {token:?}");
@@ -133,12 +142,35 @@ async fn a_class_header_without_the_right_token_counts_as_the_default() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_agent_credential_cannot_enter_the_user_lane_and_no_token_means_no_lane() {
+    // Lanes are bound to credentials: the agent token is never a user token.
+    let (_router, gate) = setup().await;
+    let gate = Arc::new(gate);
+    let (_running, queued, late) = flood_then(&gate, (Some("user"), Some(AGENT_SECRET))).await;
+    for q in queued {
+        assert!(
+            late > q,
+            "agent credential asked for the user lane: default class"
+        );
+    }
+    // With no token configured for a lane, no header can raise a request into it.
+    let (_router, gate) = setup_with(None, None).await;
+    let gate = Arc::new(gate);
+    for token in [None, Some(USER_SECRET), Some(AGENT_SECRET)] {
+        let (_running, queued, late) = flood_then(&gate, (Some("user"), token)).await;
+        for q in queued {
+            assert!(late > q, "token {token:?}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_queue_endpoint_counts_every_lane_and_reads_one_ticket() {
-    let (_router, gate) = setup(false).await;
+    let (_router, gate) = setup().await;
     let gate = Arc::new(gate);
     let running = spawn_chat(&gate, None, None, Some("t-run"), 20);
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let first = spawn_chat(&gate, Some("agent"), None, Some("t-agent"), 2);
+    let first = spawn_chat(&gate, Some("agent"), Some(AGENT_SECRET), Some("t-agent"), 2);
     tokio::time::sleep(Duration::from_millis(30)).await;
     let second = spawn_chat(&gate, Some("background"), None, Some("t-bg"), 2);
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -148,13 +180,17 @@ async fn the_queue_endpoint_counts_every_lane_and_reads_one_ticket() {
         assert_eq!(r.status().as_u16(), 200);
         let q = json_of(r).await;
         assert_eq!(q["waiting"], 2, "{q}");
+        assert_eq!(
+            q["userWaiting"], 0,
+            "agent and background are not people: {q}"
+        );
         assert_eq!(q["running"], 1, "{q}");
         assert_eq!(q["swapping"], false);
         assert!(q["etaS"].is_null(), "no data yet: {q}");
         assert!(q["updatedAt"].as_u64().unwrap() > 0);
         // Counts only: nothing about models or other people's requests.
         let keys: Vec<&String> = q.as_object().unwrap().keys().collect();
-        assert_eq!(keys.len(), 5, "{keys:?}");
+        assert_eq!(keys.len(), 6, "{keys:?}");
     }
     let one = |ticket: &'static str| {
         let url = gate.url(&format!("/internal/queue?ticket={ticket}"));
@@ -192,9 +228,17 @@ async fn the_queue_endpoint_counts_every_lane_and_reads_one_ticket() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_finished_request_gives_the_next_estimate_some_data() {
-    let (_router, gate) = setup(false).await;
+    let (_router, gate) = setup().await;
     let gate = Arc::new(gate);
-    let (status, _) = classed_chat(Arc::clone(&gate), Some("user"), None, None, 4, 10).await;
+    let (status, _) = classed_chat(
+        Arc::clone(&gate),
+        Some("user"),
+        Some(USER_SECRET),
+        None,
+        4,
+        10,
+    )
+    .await;
     assert_eq!(status, 200);
     let running = spawn_chat(&gate, None, None, None, 20);
     tokio::time::sleep(Duration::from_millis(100)).await;

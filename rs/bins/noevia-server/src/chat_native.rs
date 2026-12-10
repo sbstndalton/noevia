@@ -1010,7 +1010,7 @@ async fn drive_prepared(
         approved_at: AtomicI64::new(0),
         egress,
         detach: detach.clone(),
-        first_token: AtomicBool::new(false),
+        first_token: Arc::new(AtomicBool::new(false)),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1510,7 +1510,7 @@ pub(crate) struct FrontHost {
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
     detach: Option<Arc<crate::chat_detach::Detach>>,
     /// The turn's first answer token (`delta`, `reasoning` or `token` event) went out: no queue event follows.
-    first_token: AtomicBool,
+    first_token: Arc<AtomicBool>,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -1625,6 +1625,39 @@ fn engine_headers(
 }
 
 impl FrontHost {
+    /// After the lease: the gate keeps the turn's ticket (`prefill`) while the model loads and reads the
+    /// prompt. Reports that on the turn's stream until the first answer token (or the client leaves, or
+    /// 15 minutes pass). Runs on its own, so it never delays the turn.
+    fn watch_prefill(&self, queued: &crate::inference_queue::Queued, model: &str) {
+        let Some(gate) = self.app.config.maint.gate.clone() else {
+            return;
+        };
+        let (tx, counter) = (self.tx.clone(), Arc::clone(&self.queued));
+        let first_token = Arc::clone(&self.first_token);
+        let (lane, ticket, model) = (queued.lane, queued.ticket.clone(), model.to_owned());
+        tokio::spawn(async move {
+            let mut reporter = crate::inference_queue::Reporter::default();
+            for _ in 0..900 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if first_token.load(Ordering::Acquire) || tx.is_closed() {
+                    return;
+                }
+                let answer = gate
+                    .queue_ticket(&ticket)
+                    .await
+                    .as_ref()
+                    .and_then(crate::inference_queue::parse_ticket);
+                let sent = first_token.load(Ordering::Acquire);
+                if let Some(event) = reporter.offer(answer, lane, Some(&model), sent) {
+                    let line = Bytes::from(format!("{}\n", js::stringify(&event)));
+                    if !push(&tx, &counter, line) {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
     /// While the turn waits for the gate to admit it: reads its place in the gate's queue about once a second
     /// and puts a `queue` event on the turn's stream when it changed. Never after the first token, never when
     /// the gate has no such route or says nothing is queued. Runs until it is dropped.
@@ -2010,13 +2043,10 @@ impl Host for FrontHost {
     async fn lease(&self, model: &str) -> Result<Option<Vec<(String, String)>>, GateRefusal> {
         // A card answered after the client left runs its one call, never another model round (#2936).
         self.end_hold();
-        // The turn's first lease is a person waiting for their answer; a lease taken again in the middle of
-        // the turn (a renewal after a tool round) is the turn's continuation, an agent request.
-        let lane = if self.lease_model.lock().is_ok_and(|m| m.is_some()) {
-            crate::inference_queue::Lane::Agent
-        } else {
-            crate::inference_queue::Lane::User
-        };
+        // This front serves the person's chat: every lease it takes, a renewal after a tool round included,
+        // is that person's turn. The lane comes from the ingress, never from what the turn did before; agent
+        // and background callers reach the gate through their own paths with their own credentials.
+        let lane = crate::inference_queue::Lane::User;
         if let Ok(mut m) = self.lease_model.lock() {
             *m = Some(model.to_owned());
         }
@@ -2070,7 +2100,11 @@ impl Host for FrontHost {
         };
         match entered {
             Ok(lease) => {
-                let headers = lease.headers().to_vec();
+                let mut headers = lease.headers().to_vec();
+                // The generation names the same ticket as the lease request, so the gate keeps
+                // tracking it (`prefill`) until its first token.
+                headers.push(("x-noevia-ticket".to_owned(), queued.ticket.clone()));
+                self.watch_prefill(&queued, model);
                 let token = headers
                     .iter()
                     .find(|(k, _)| k.eq_ignore_ascii_case("x-noevia-lease"))
@@ -4019,7 +4053,7 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress: false,
             detach: None,
-            first_token: AtomicBool::new(false),
+            first_token: Arc::new(AtomicBool::new(false)),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -4197,7 +4231,7 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress,
             detach: None,
-            first_token: AtomicBool::new(false),
+            first_token: Arc::new(AtomicBool::new(false)),
         };
         (host, rx)
     }

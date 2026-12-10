@@ -202,17 +202,149 @@ fn an_old_background_waiter_is_promoted_one_class() {
 }
 
 #[test]
-fn promotion_never_lifts_background_over_a_user() {
+fn aging_is_bounded_so_background_is_served_under_sustained_user_arrivals() {
     let mut s = one_slot();
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 1_000,
     });
     let running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
-    let _bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
-    let user = queued(arrive(&mut s, 1_500, CODE, Priority::User, ""));
-    s.finish(2_000, &running);
-    assert_eq!(granted(&s.poll(2_001))[0].0, user);
+    let bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
+    // One limit old: an agent request, still behind a newer user request.
+    let user = queued(arrive(&mut s, 1_100, CODE, Priority::User, ""));
+    let mut early = s.clone();
+    early.finish(1_200, &running);
+    assert_eq!(granted(&early.poll(1_201))[0].0, user);
+    // Two limits old: it counts as a user request and came first.
+    let late_user = queued(arrive(&mut s, 2_050, CODE, Priority::User, ""));
+    s.finish(2_100, &running);
+    let g = granted(&s.poll(2_101));
+    assert_eq!(
+        g[0].0, bg,
+        "background is next once it waited twice the limit"
+    );
+    // The user requests follow, first come first served.
+    s.finish(2_200, &g[0].1);
+    let g = granted(&s.poll(2_201));
+    assert_eq!(g[0].0, user);
+    s.finish(2_300, &g[0].1);
+    assert_eq!(granted(&s.poll(2_301))[0].0, late_user);
+}
+
+#[test]
+fn a_sustained_user_backlog_cannot_starve_a_background_request() {
+    let mut s = one_slot();
+    s.set_policy(QueuePolicy {
+        slots: 1,
+        max_background_wait_ms: 1_000,
+    });
+    let mut running = admitted(arrive(&mut s, 0, CODE, Priority::User, ""));
+    let bg = queued(arrive(&mut s, 1, CODE, Priority::Background, ""));
+    let mut now = 10;
+    let mut served_bg_at = None;
+    for _ in 0..40 {
+        // A new user request arrives while the one running ends: always a user waiting.
+        let _fresh = queued(arrive(&mut s, now, CODE, Priority::User, ""));
+        now += 200;
+        s.finish(now, &running);
+        let g = granted(&s.poll(now + 1));
+        let (key, ticket) = g[0].clone();
+        if key == bg {
+            served_bg_at = Some(now);
+            break;
+        }
+        running = ticket;
+        now += 1;
+    }
+    let at = served_bg_at.expect("background was served under a user backlog");
+    assert!(
+        at <= 1 + 2 * 1_000 + 400,
+        "served within about twice the limit, at {at}"
+    );
+}
+
+#[test]
+fn the_oldest_request_of_a_class_goes_first_across_models() {
+    // The group of the model that happens to sit first in the queue must not win a tie: the
+    // older request does, whatever its model.
+    let mut s = with_loaded(CODE);
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
+    let smart = queued(arrive(&mut s, 10, SMART, Priority::Agent, ""));
+    let third = queued(arrive(&mut s, 20, THIRD, Priority::Agent, ""));
+    // A newer SMART request joins the first group; THIRD's group is still second.
+    let _smart2 = queued(arrive(&mut s, 30, SMART, Priority::Agent, ""));
+    assert_eq!(s.position(smart), Some(1));
+    assert_eq!(s.position(third), Some(2));
+    // Now THIRD gets an older request than SMART's best: it moves ahead.
+    let mut s2 = with_loaded(CODE);
+    let running2 = admitted(arrive(&mut s2, 0, CODE, Priority::Agent, ""));
+    let smart_late = queued(arrive(&mut s2, 50, SMART, Priority::Agent, ""));
+    let third_early = queued(arrive(&mut s2, 20, THIRD, Priority::Agent, ""));
+    assert_eq!(s2.position(third_early), Some(1), "20 came before 50");
+    assert_eq!(s2.position(smart_late), Some(2));
+    let _ = (running, running2);
+}
+
+#[test]
+fn with_one_slot_a_lease_runs_one_generation_at_a_time() {
+    let mut s = one_slot();
+    let lease = match s.arrive_meta(
+        0,
+        CODE,
+        WaitKind::Lease,
+        None,
+        50_000,
+        None,
+        meta(Priority::User, ""),
+    ) {
+        Arrival::Admitted(Admission::Lease(key)) => key,
+        other => panic!("expected a lease, got {other:?}"),
+    };
+    let first = match s.arrive_meta(
+        1,
+        CODE,
+        WaitKind::Request,
+        Some(lease),
+        50_000,
+        None,
+        meta(Priority::User, ""),
+    ) {
+        Arrival::Admitted(Admission::Request(t)) => t,
+        other => panic!("expected admitted, got {other:?}"),
+    };
+    // A second generation on the same lease is refused while the first runs.
+    let second = s.arrive_meta(
+        2,
+        CODE,
+        WaitKind::Request,
+        Some(lease),
+        50_000,
+        None,
+        meta(Priority::User, ""),
+    );
+    assert!(matches!(second, Arrival::Refused(_)), "{second:?}");
+    s.finish(3, &first);
+    let third = s.arrive_meta(
+        4,
+        CODE,
+        WaitKind::Request,
+        Some(lease),
+        50_000,
+        None,
+        meta(Priority::User, ""),
+    );
+    assert!(matches!(third, Arrival::Admitted(_)), "{third:?}");
+}
+
+#[test]
+fn with_one_slot_a_resident_no_autoload_request_cannot_exceed_the_limit() {
+    let mut s = one_slot();
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::User, ""));
+    let extra = s.arrive_without_autoload(1, CODE, None, 50_000);
+    assert!(matches!(extra, Arrival::Refused(_)), "{extra:?}");
+    s.finish(2, &running);
+    let again = s.arrive_without_autoload(3, CODE, None, 50_000);
+    assert!(matches!(again, Arrival::Admitted(_)), "{again:?}");
 }
 
 #[test]
@@ -443,4 +575,36 @@ fn a_switch_time_is_part_of_the_estimate_once_one_was_measured() {
     queued(arrive(&mut s, 2_200, THIRD, Priority::User, "next"));
     let eta = s.waiter_status(2_300, "next").unwrap().eta_ms.unwrap();
     assert!(eta >= 1_000, "{eta}");
+}
+
+#[test]
+fn background_work_does_not_ride_along_while_a_person_waits() {
+    // No slot limit: everything on the loaded model normally runs at once.
+    let mut s = with_loaded(CODE);
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
+    // A person waits for another model: user_waiting says so, trusted (class user only).
+    let _person = queued(arrive(&mut s, 10, SMART, Priority::User, ""));
+    assert_eq!(s.queue_status(11).user_waiting, 1);
+    assert_eq!(s.queue_status(11).waiting, 1);
+    // An agent request still rides along on the holder, as before.
+    let _agent = admitted(arrive(&mut s, 20, CODE, Priority::Agent, ""));
+    // A background generation takes its place in the queue behind the person instead.
+    let bg = arrive(&mut s, 30, CODE, Priority::Background, "");
+    assert!(matches!(bg, Arrival::Queued { .. }), "{bg:?}");
+    assert_eq!(s.queue_status(31).waiting, 2);
+    assert_eq!(
+        s.queue_status(31).user_waiting,
+        1,
+        "background is not a person"
+    );
+    let _ = running;
+}
+
+#[test]
+fn background_work_rides_along_when_no_person_waits() {
+    let mut s = with_loaded(CODE);
+    let _running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
+    let _other = queued(arrive(&mut s, 10, SMART, Priority::Agent, ""));
+    assert_eq!(s.queue_status(11).user_waiting, 0);
+    let _bg = admitted(arrive(&mut s, 30, CODE, Priority::Background, ""));
 }

@@ -120,9 +120,13 @@ pub struct GateConfig {
     /// The class of a request that names none (or none it may use): `background` unless set
     /// (`INFERENCE_GATE_DEFAULT_CLASS`).
     pub default_class: Priority,
-    /// When set (`INFERENCE_GATE_CLASS_TOKEN`), `user` and `agent` are honoured only with this secret
-    /// in `x-noevia-class-token`. Never logged.
-    pub class_token: Option<String>,
+    /// Credentials bound to a lane. `user` is honoured only with the user token
+    /// (`INFERENCE_GATE_USER_TOKEN`, held by the web server for chat turns); `agent` with the agent
+    /// token (`INFERENCE_GATE_AGENT_TOKEN`, for agents) or the user token. A lane whose token is not
+    /// set cannot be asked for in a header at all: such a request is served as the default class.
+    /// Neither is ever logged.
+    pub user_token: Option<String>,
+    pub agent_token: Option<String>,
     /// Slots per model and the starvation limit (`INFERENCE_GATE_SLOTS`,
     /// `INFERENCE_GATE_MAX_BACKGROUND_WAIT_S`).
     pub policy: QueuePolicy,
@@ -163,7 +167,8 @@ impl GateConfig {
             session_check_interval: Duration::from_secs(5),
             maintenance_idle: Duration::from_secs(60),
             default_class: Priority::Background,
-            class_token: None,
+            user_token: None,
+            agent_token: None,
             policy: QueuePolicy::default(),
         }
     }
@@ -931,7 +936,8 @@ pub async fn run(
             ("max_waiters", gate.cfg.admission.max_waiters.into()),
             ("admin", gate.cfg.admin_token.is_some().into()),
             ("default_class", gate.cfg.default_class.as_str().into()),
-            ("class_token", gate.cfg.class_token.is_some().into()),
+            ("user_token", gate.cfg.user_token.is_some().into()),
+            ("agent_token", gate.cfg.agent_token.is_some().into()),
             ("slots", gate.cfg.policy.slots.into()),
         ],
     );

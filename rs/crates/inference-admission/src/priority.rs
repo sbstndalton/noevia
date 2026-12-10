@@ -51,6 +51,12 @@ impl Priority {
             Self::Agent | Self::User => Self::User,
         }
     }
+
+    /// `levels` classes up, stopping at `User`.
+    #[must_use]
+    pub fn promoted_by(self, levels: u64) -> Self {
+        (0..levels.min(2)).fold(self, |class, _| class.promoted())
+    }
 }
 
 /// Longest ticket id the gate accepts.
@@ -80,7 +86,7 @@ pub struct QueuePolicy {
     /// the behaviour from before the priority queue (the engine's own parallel slots then queue
     /// whatever the gate lets through, first come first served).
     pub slots: usize,
-    /// A waiter this old is promoted one class, so a flood of better work cannot starve it.
+    /// A waiter is promoted one class for every this-long it has waited (up to `user`), and among equals the oldest goes first, so a flood of better work delays but cannot starve it: a background request is served ahead of newer work after twice this long.
     pub max_background_wait_ms: u64,
 }
 

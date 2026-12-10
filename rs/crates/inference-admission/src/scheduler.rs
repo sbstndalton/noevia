@@ -396,6 +396,9 @@ pub struct WaiterStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueStatus {
     pub waiting: usize,
+    /// Waiters of the `user` class: people. Only the gate's `user` credential makes one, so this
+    /// is a trusted signal that background work should give way.
+    pub user_waiting: usize,
     pub running: usize,
     pub swapping: bool,
     pub eta_ms: Option<u64>,
@@ -619,37 +622,34 @@ impl Scheduler {
             .map(|i| i + 1)
     }
 
-    /// The class a waiter is served as at `now`: its own, or one up once it waited past the
-    /// starvation limit.
+    /// The class a waiter is served as at `now`: its own, one up for every starvation limit it has
+    /// waited (so background reaches the `user` class after twice the limit, and then goes by
+    /// arrival like any request there).
     fn effective(&self, waiter: &Waiter, now: u64) -> Priority {
-        if now.saturating_sub(waiter.arrived) >= self.policy.max_background_wait_ms {
-            waiter.class.promoted()
-        } else {
-            waiter.class
-        }
+        let limit = self.policy.max_background_wait_ms.max(1);
+        waiter
+            .class
+            .promoted_by(now.saturating_sub(waiter.arrived) / limit)
     }
 
-    /// The best class among a group's waiters.
-    fn group_class(&self, group: &Group, now: u64) -> Priority {
-        group
-            .waiters
-            .iter()
-            .filter_map(|k| self.waiters.get(k))
-            .map(|w| self.effective(w, now))
-            .max()
-            .unwrap_or_default()
+    /// The sort key of a waiter: best class first, then arrival (older first), then its key.
+    fn waiter_key(&self, key: WaiterKey, now: u64) -> (std::cmp::Reverse<Priority>, u64, u64) {
+        self.waiters.get(&key).map_or(
+            (std::cmp::Reverse(Priority::Background), u64::MAX, key.0),
+            |w| (std::cmp::Reverse(self.effective(w, now)), w.arrived, key.0),
+        )
     }
 
-    /// Indices into the queue, in the order the groups are served: best class first, then the
-    /// group that has been queued longest (its place in the queue).
+    /// Indices into the queue, in the order the groups are served: by the group's best waiter (best
+    /// class, then the oldest arrival among those), so no model is served ahead of an older request of
+    /// the same class only because of where its group sits in the queue.
     fn group_order(&self, now: u64) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.queue.len()).collect();
         order.sort_by_key(|i| {
-            let class = self
-                .queue
+            self.queue
                 .get(*i)
-                .map_or(Priority::Background, |g| self.group_class(g, now));
-            (std::cmp::Reverse(class), *i)
+                .and_then(|g| g.waiters.iter().map(|k| self.waiter_key(*k, now)).min())
+                .unwrap_or((std::cmp::Reverse(Priority::Background), u64::MAX, 0))
         });
         order
     }
@@ -658,14 +658,16 @@ impl Scheduler {
     /// class.
     fn group_waiters(&self, group: &Group, now: u64) -> Vec<WaiterKey> {
         let mut keys: Vec<WaiterKey> = group.waiters.clone();
-        keys.sort_by_key(|k| {
-            let class = self
-                .waiters
-                .get(k)
-                .map_or(Priority::Background, |w| self.effective(w, now));
-            std::cmp::Reverse(class)
-        });
+        keys.sort_by_key(|k| self.waiter_key(*k, now));
         keys
+    }
+
+    /// Waiters that are people (the `user` class as they arrived, before any aging).
+    pub fn user_waiting(&self) -> usize {
+        self.waiters
+            .values()
+            .filter(|w| w.class == Priority::User)
+            .count()
     }
 
     /// Slots `model` uses: its leases and its requests that run without one.
@@ -813,6 +815,13 @@ impl Scheduler {
                 self.end_leases(|k, _| k == key, LeaseEnd::Forced);
                 return self.refuse(Refusal::LeaseUnknown);
             }
+            // With a slot limit a lease is one slot: its generations run one at a time.
+            if self.policy.slots > 0
+                && !self.exempt(model)
+                && self.leases.get(&key).is_some_and(|l| l.active > 0)
+            {
+                return self.refuse(Refusal::EngineBusy);
+            }
             let Some(held) = self.leases.get_mut(&key) else {
                 return self.refuse(Refusal::LeaseUnknown);
             };
@@ -846,7 +855,10 @@ impl Scheduler {
         if self.stuck() {
             return self.refuse(Refusal::SwitchStuck);
         }
-        if self.may_admit_now(now, model) {
+        // Background work gives way to a person who waits: it does not ride along on the holder
+        // before its next generation, it takes its place in the queue behind them.
+        let yields = meta.class == Priority::Background && self.user_waiting() > 0;
+        if !yields && self.may_admit_now(now, model) {
             self.holder = Some(model.to_owned());
             return match kind {
                 WaitKind::Request => self.admit_request(model, None),
@@ -949,6 +961,10 @@ impl Scheduler {
             return self.refuse(Refusal::EngineUnavailable);
         }
         if self.in_maintenance() || self.switch_model() == Some(id.as_str()) {
+            return self.refuse(Refusal::EngineBusy);
+        }
+        // A request that loads nothing still takes a slot on a model with a slot limit.
+        if self.policy.slots > 0 && !self.exempt(&id) && self.slot_use(&id) >= self.policy.slots {
             return self.refuse(Refusal::EngineBusy);
         }
         if by_hold {
@@ -1940,6 +1956,7 @@ impl Scheduler {
         let order = self.service_order(now);
         QueueStatus {
             waiting: order.len(),
+            user_waiting: self.user_waiting(),
             running: self.running(),
             swapping: matches!(self.switch, Switch::Unloading { .. }),
             eta_ms: order

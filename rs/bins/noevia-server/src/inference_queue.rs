@@ -14,7 +14,7 @@
 //! answer, or says nothing is queued produces no event at all.
 //!
 //! `GET /api/inference/queue` answers the same gate's global counts to any signed-in user (`waiting`,
-//! `running`, `swapping`, `etaS`, `updatedAt`; nothing about models or other people's turns), so a
+//! `userWaiting`, `running`, `swapping`, `etaS`, `updatedAt`; nothing about models or other people's turns), so a
 //! background agent can see that somebody waits and pause between steps. A gate that cannot be reached
 //! answers all zeros.
 
@@ -85,9 +85,11 @@ pub fn parse_ticket(answer: &Value) -> Option<TicketState> {
 
 /// The stream event for a request in the gate's queue: `None` once it is past waiting (`prefill`).
 pub fn queue_event(state: &TicketState, lane: Lane, model: Option<&str>) -> Option<JValue> {
+    // `prefill`: admitted and reading the prompt, the answer has not started.
     let (name, reason) = match state.state.as_str() {
-        "queued" => ("queued", "busy"),
-        "switching" => ("swapping", "swap"),
+        "queued" => ("queued", js::s("busy")),
+        "switching" => ("swapping", js::s("swap")),
+        "prefill" => ("prefill", JValue::Null),
         _ => return None,
     };
     #[allow(clippy::cast_precision_loss)]
@@ -98,7 +100,7 @@ pub fn queue_event(state: &TicketState, lane: Lane, model: Option<&str>) -> Opti
         ("position", number(state.position)),
         ("etaS", state.eta_s.map_or(JValue::Null, number)),
         ("model", model.map_or(JValue::Null, js::s)),
-        ("reason", js::s(reason)),
+        ("reason", reason),
         ("lane", js::s(lane.as_str())),
     ]))
 }
@@ -132,11 +134,12 @@ impl Reporter {
 }
 
 /// The body of `GET /api/inference/queue`: the gate's global counts, or all zeros when the gate
-/// cannot be reached or did not answer as expected. Exactly these five fields, whatever the gate
+/// cannot be reached or did not answer as expected. Exactly these six fields, whatever the gate
 /// adds.
 pub fn global_body(answer: Option<&Value>, now_ms: u64) -> Value {
     let zeros = json!({
         "waiting": 0,
+        "userWaiting": 0,
         "running": 0,
         "swapping": false,
         "etaS": null,
@@ -154,6 +157,7 @@ pub fn global_body(answer: Option<&Value>, now_ms: u64) -> Value {
     };
     json!({
         "waiting": waiting,
+        "userWaiting": a.get("userWaiting").and_then(Value::as_u64).unwrap_or(0),
         "running": running,
         "swapping": swapping,
         "etaS": a.get("etaS").and_then(Value::as_u64),
@@ -199,8 +203,12 @@ mod tests {
             js::stringify(&e),
             r#"{"type":"queue","state":"swapping","position":1,"etaS":null,"model":null,"reason":"swap","lane":"agent"}"#
         );
-        // A request the gate already runs is not waiting any more.
-        assert!(queue_event(&state("prefill", 0, None), Lane::User, None).is_none());
+        // Admitted and reading the prompt: reported as `prefill` until the first token.
+        let e = queue_event(&state("prefill", 0, None), Lane::User, Some("Model A")).unwrap();
+        assert_eq!(
+            js::stringify(&e),
+            r#"{"type":"queue","state":"prefill","position":0,"etaS":null,"model":"Model A","reason":null,"lane":"user"}"#
+        );
     }
 
     #[test]
@@ -246,9 +254,15 @@ mod tests {
         let mut r = Reporter::default();
         // 404, unreachable or not queued: no answer, no event.
         assert!(r.offer(None, Lane::User, None, false).is_none());
-        // Once running (prefill) there is nothing to report either.
+        // Once running, the prefill is reported once, and nothing after the first token.
         assert!(r
             .offer(Some(state("prefill", 0, None)), Lane::User, None, false)
+            .is_some());
+        assert!(r
+            .offer(Some(state("prefill", 0, None)), Lane::User, None, false)
+            .is_none());
+        assert!(r
+            .offer(Some(state("prefill", 0, None)), Lane::User, None, true)
             .is_none());
     }
 
@@ -278,27 +292,26 @@ mod tests {
     }
 
     #[test]
-    fn the_global_answer_has_exactly_five_fields() {
+    fn the_global_answer_has_exactly_six_fields() {
         let gate = json!({
-            "waiting": 2, "running": 1, "swapping": true, "etaS": 15, "updatedAt": 99,
+            "waiting": 2, "userWaiting": 1, "running": 1, "swapping": true, "etaS": 15, "updatedAt": 99,
             "model": "leak-a", "tickets": ["leak-b"],
         });
         let body = global_body(Some(&gate), 5);
         assert_eq!(
             body,
-            json!({"waiting": 2, "running": 1, "swapping": true, "etaS": 15, "updatedAt": 99})
+            json!({"waiting": 2, "userWaiting": 1, "running": 1, "swapping": true, "etaS": 15, "updatedAt": 99})
         );
         let no_eta = json!({"waiting": 0, "running": 1, "swapping": false, "etaS": null});
         assert_eq!(
             global_body(Some(&no_eta), 5),
-            json!({"waiting": 0, "running": 1, "swapping": false, "etaS": null, "updatedAt": 5})
+            json!({"waiting": 0, "userWaiting": 0, "running": 1, "swapping": false, "etaS": null, "updatedAt": 5})
         );
     }
 
     #[test]
     fn an_unreachable_or_odd_gate_answers_zeros() {
-        let zeros =
-            json!({"waiting": 0, "running": 0, "swapping": false, "etaS": null, "updatedAt": 7});
+        let zeros = json!({"waiting": 0, "userWaiting": 0, "running": 0, "swapping": false, "etaS": null, "updatedAt": 7});
         assert_eq!(global_body(None, 7), zeros);
         assert_eq!(global_body(Some(&json!({"error": "x"})), 7), zeros);
         assert_eq!(

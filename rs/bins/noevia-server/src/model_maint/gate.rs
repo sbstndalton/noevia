@@ -98,8 +98,10 @@ pub struct Gate {
     client: reqwest::Client,
     base: String,
     token: Option<String>,
-    /// `INFERENCE_GATE_CLASS_TOKEN`: the secret the gate wants beside a `user` or `agent` class.
-    class_token: Option<String>,
+    /// `INFERENCE_GATE_USER_TOKEN` and `INFERENCE_GATE_AGENT_TOKEN`: the secrets the gate wants
+    /// beside a `user` or an `agent` class. A lane is sent only with its own secret.
+    user_token: Option<String>,
+    agent_token: Option<String>,
     absent_at: Mutex<Option<Instant>>,
 }
 
@@ -108,7 +110,8 @@ impl std::fmt::Debug for Gate {
         f.debug_struct("Gate")
             .field("base", &self.base)
             .field("admin", &self.token.is_some())
-            .field("class_token", &self.class_token.is_some())
+            .field("user_token", &self.user_token.is_some())
+            .field("agent_token", &self.agent_token.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -145,19 +148,23 @@ impl Gate {
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .map(str::to_owned),
-            class_token: None,
+            user_token: None,
+            agent_token: None,
             absent_at: Mutex::new(None),
         })
     }
 
-    /// The gate's class secret (`INFERENCE_GATE_CLASS_TOKEN`), sent beside the class of a lease
-    /// request. Blank is none. It is never logged or shown.
+    /// The gate's lane secrets (`INFERENCE_GATE_USER_TOKEN`, `INFERENCE_GATE_AGENT_TOKEN`), each
+    /// sent only beside its own lane. Blank is none. Never logged or shown.
     #[must_use]
-    pub fn with_class_token(mut self, token: Option<&str>) -> Self {
-        self.class_token = token
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned);
+    pub fn with_lane_tokens(mut self, user: Option<&str>, agent: Option<&str>) -> Self {
+        let clean = |t: Option<&str>| {
+            t.map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        };
+        self.user_token = clean(user);
+        self.agent_token = clean(agent);
         self
     }
 
@@ -171,11 +178,12 @@ impl Gate {
             "x-noevia-class",
             HeaderValue::from_static(queued.lane.as_str()),
         )];
-        if let Some(token) = self
-            .class_token
-            .as_deref()
-            .and_then(|t| HeaderValue::from_str(t).ok())
-        {
+        let secret = match queued.lane {
+            crate::inference_queue::Lane::User => self.user_token.as_deref(),
+            crate::inference_queue::Lane::Agent => self.agent_token.as_deref(),
+            crate::inference_queue::Lane::Background => None,
+        };
+        if let Some(token) = secret.and_then(|t| HeaderValue::from_str(t).ok()) {
             let mut token = token;
             token.set_sensitive(true);
             out.push(("x-noevia-class-token", token));
@@ -2468,7 +2476,7 @@ mod queue_tests {
                     let body = if r.uri().query() == Some("ticket=t-1") {
                         r#"{"state":"queued","position":2,"etaS":9,"lane":"user","updatedAt":1}"#
                     } else {
-                        r#"{"waiting":3,"running":1,"swapping":false,"etaS":null,"updatedAt":5}"#
+                        r#"{"waiting":3,"userWaiting":1,"running":1,"swapping":false,"etaS":null,"updatedAt":5}"#
                     };
                     return Response::builder()
                         .status(200)
@@ -2493,12 +2501,12 @@ mod queue_tests {
     }
 
     #[tokio::test]
-    async fn a_lease_request_names_its_class_and_ticket_and_carries_the_secret() {
+    async fn a_lease_request_names_its_class_and_ticket_and_carries_its_lanes_secret() {
         let (base, seen) = fake_gate(200).await;
         let gate = Arc::new(
             Gate::new(&base, None)
                 .unwrap()
-                .with_class_token(Some("  synthetic-secret ")),
+                .with_lane_tokens(Some("  synthetic-secret "), Some("agent-secret")),
         );
         let queued = Queued {
             lane: Lane::User,
@@ -2518,9 +2526,34 @@ mod queue_tests {
     }
 
     #[tokio::test]
+    async fn an_agent_lease_request_carries_the_agent_secret_never_the_user_one() {
+        let (base, seen) = fake_gate(200).await;
+        let gate = Arc::new(
+            Gate::new(&base, None)
+                .unwrap()
+                .with_lane_tokens(Some("user-secret"), Some("agent-secret")),
+        );
+        let queued = Queued {
+            lane: Lane::Agent,
+            ticket: "t-3".into(),
+        };
+        let _ = QUEUED.scope(queued, gate.lease("model-a")).await;
+        let seen = seen.lock().unwrap();
+        assert_eq!(header(&seen[0], "x-noevia-class"), Some("agent"));
+        assert_eq!(
+            header(&seen[0], "x-noevia-class-token"),
+            Some("agent-secret")
+        );
+    }
+
+    #[tokio::test]
     async fn work_that_names_no_lane_sends_no_class() {
         let (base, seen) = fake_gate(200).await;
-        let gate = Arc::new(Gate::new(&base, None).unwrap().with_class_token(Some("s")));
+        let gate = Arc::new(
+            Gate::new(&base, None)
+                .unwrap()
+                .with_lane_tokens(Some("s"), Some("a")),
+        );
         let _ = gate.lease("model-a").await.unwrap().unwrap();
         let seen = seen.lock().unwrap();
         for name in ["x-noevia-class", "x-noevia-class-token", "x-noevia-ticket"] {

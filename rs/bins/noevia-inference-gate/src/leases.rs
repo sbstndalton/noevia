@@ -178,7 +178,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
                     ("maintenance", true.into()),
                 ],
             );
-            let (tx, events) = mpsc::channel::<Bytes>(4);
+            let (tx, events) = events_channel();
             tokio::spawn(lease_after_hold(
                 gate, tx, model, holder, max_wait, by_hold, meta, waiting,
             ));
@@ -248,7 +248,7 @@ fn answer_lease(
                     ("lease", true.into()),
                 ],
             );
-            let (tx, events) = mpsc::channel::<Bytes>(4);
+            let (tx, events) = events_channel();
             let guard = WaitGuard {
                 gate: Arc::clone(&gate),
                 key: waiter,
@@ -265,7 +265,7 @@ fn answer_lease(
 async fn wait_for_lease(
     gate: Arc<Gate>,
     mut guard: WaitGuard,
-    tx: mpsc::Sender<Bytes>,
+    tx: Events,
     model: String,
     holder: String,
     first_position: usize,
@@ -292,13 +292,9 @@ async fn wait_for_lease(
                 match outcome {
                     Some(Outcome::Granted(Grant::Lease(lease), waited)) => {
                         let token = issue_token(&gate, lease);
-                        if tx.send(granted_event(&gate, &model, &token, waited)).await.is_err() {
-                            // The client left as it was granted: give the lease back.
-                            gate.with(|inner, _| {
-                                inner.sched.release_lease(lease);
-                                forget_lease(inner, lease);
-                            });
-                        } else {
+                        // The lease goes back unless the body hands the grant to the client: both a
+                        // client already gone and one that leaves with the grant still buffered.
+                        if tx.send_grant(&gate, lease, granted_event(&gate, &model, &token, waited)).await {
                             log("gate.lease", &[("model", model.as_str().into()), ("holder", holder.as_str().into()), ("waited_ms", waited.into())]);
                         }
                     }
@@ -333,7 +329,7 @@ async fn wait_for_lease(
 #[allow(clippy::too_many_arguments)]
 async fn lease_after_hold(
     gate: Arc<Gate>,
-    tx: mpsc::Sender<Bytes>,
+    tx: Events,
     model: String,
     holder: String,
     max_wait: u64,
@@ -404,15 +400,9 @@ async fn lease_after_hold(
             Arrival::Admitted(Admission::Lease(lease)) => {
                 let token = issue_token(&gate, lease);
                 if tx
-                    .send(granted_event(&gate, &model, &token, waited))
+                    .send_grant(&gate, lease, granted_event(&gate, &model, &token, waited))
                     .await
-                    .is_err()
                 {
-                    gate.with(|inner, _| {
-                        inner.sched.release_lease(lease);
-                        forget_lease(inner, lease);
-                    });
-                } else {
                     log(
                         "gate.lease",
                         &[
@@ -737,13 +727,68 @@ fn granted_now(gate: &Arc<Gate>, lease: LeaseKey, granted: Bytes) -> Response {
     with_sse_headers(Response::new(Body::from_stream(stream)))
 }
 
-fn stream_response(events: mpsc::Receiver<Bytes>) -> Response {
-    let stream = futures_util::stream::unfold(events, |mut events| async move {
-        events
-            .recv()
-            .await
-            .map(|chunk| (Ok::<Bytes, std::io::Error>(chunk), events))
-    });
+/// The sending side of a lease request's event stream, and the lease a grant buffered in it holds
+/// until the response body hands the grant to the client.
+struct Events {
+    tx: mpsc::Sender<Bytes>,
+    handoff: Handoff,
+}
+
+type Handoff = Arc<std::sync::Mutex<Option<Undelivered>>>;
+
+impl std::ops::Deref for Events {
+    type Target = mpsc::Sender<Bytes>;
+    fn deref(&self) -> &Self::Target {
+        &self.tx
+    }
+}
+
+impl Events {
+    /// Sends the `granted` event of `lease`. The lease goes back when the body (and with it the
+    /// stream) is dropped before it consumed the event, as well as when the channel is closed
+    /// already. Returns whether the event was queued.
+    async fn send_grant(&self, gate: &Arc<Gate>, lease: LeaseKey, granted: Bytes) -> bool {
+        if let Ok(mut slot) = self.handoff.lock() {
+            *slot = Some(Undelivered {
+                gate: Arc::clone(gate),
+                lease: Some(lease),
+            });
+        }
+        if self.tx.send(granted).await.is_ok() {
+            return true;
+        }
+        // Dropping the guard gives the lease back.
+        let released = self.handoff.lock().ok().and_then(|mut slot| slot.take());
+        drop(released);
+        false
+    }
+}
+
+fn events_channel() -> (Events, (mpsc::Receiver<Bytes>, Handoff)) {
+    let (tx, rx) = mpsc::channel::<Bytes>(4);
+    let handoff: Handoff = Arc::new(std::sync::Mutex::new(None));
+    (
+        Events {
+            tx,
+            handoff: Arc::clone(&handoff),
+        },
+        (rx, handoff),
+    )
+}
+
+fn stream_response((events, handoff): (mpsc::Receiver<Bytes>, Handoff)) -> Response {
+    let stream =
+        futures_util::stream::unfold((events, handoff), |(mut events, handoff)| async move {
+            let chunk = events.recv().await?;
+            // The grant leaves with the body: from here the client's lease is the client's.
+            if chunk.starts_with(b"event: granted") {
+                let taken = handoff.lock().ok().and_then(|mut slot| slot.take());
+                if let Some(mut pending) = taken {
+                    pending.lease = None;
+                }
+            }
+            Some((Ok::<Bytes, std::io::Error>(chunk), (events, handoff)))
+        });
     with_sse_headers(Response::new(Body::from_stream(stream)))
 }
 
@@ -805,4 +850,87 @@ fn metrics(gate: &Arc<Gate>) -> Response {
 
 fn escape_label(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod handoff_tests {
+    use super::*;
+    use futures_util::StreamExt;
+
+    fn gate() -> Arc<Gate> {
+        let cfg = crate::GateConfig::defaults(
+            "127.0.0.1:0".parse().unwrap(),
+            "http://127.0.0.1:1".into(),
+        );
+        Gate::new(cfg)
+    }
+
+    fn a_lease(gate: &Arc<Gate>) -> LeaseKey {
+        let (arrival, _) = arrive_lease(gate, "model-a", 1_000, None, ArrivalMeta::default());
+        match arrival {
+            Arrival::Admitted(Admission::Lease(lease)) => lease,
+            other => panic!("expected a lease, got {other:?}"),
+        }
+    }
+
+    fn alive(gate: &Arc<Gate>, lease: LeaseKey) -> bool {
+        gate.lock().sched.lease_model(lease).is_some()
+    }
+
+    #[tokio::test]
+    async fn a_grant_buffered_when_the_client_leaves_gives_the_lease_back() {
+        let gate = gate();
+        let lease = a_lease(&gate);
+        let (tx, parts) = events_channel();
+        assert!(
+            tx.send_grant(&gate, lease, event("granted", &serde_json::json!({})))
+                .await
+        );
+        assert!(
+            alive(&gate, lease),
+            "held while the grant waits in the channel"
+        );
+        // The body never took the event and the connection went away.
+        drop(parts);
+        drop(tx);
+        assert!(
+            !alive(&gate, lease),
+            "the buffered grant never reached the client"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_grant_for_a_client_already_gone_gives_the_lease_back() {
+        let gate = gate();
+        let lease = a_lease(&gate);
+        let (tx, parts) = events_channel();
+        drop(parts);
+        assert!(
+            !tx.send_grant(&gate, lease, event("granted", &serde_json::json!({})))
+                .await
+        );
+        assert!(!alive(&gate, lease));
+    }
+
+    #[tokio::test]
+    async fn a_grant_the_body_consumed_keeps_its_lease() {
+        let gate = gate();
+        let lease = a_lease(&gate);
+        let (tx, parts) = events_channel();
+        assert!(
+            tx.send_grant(&gate, lease, event("granted", &serde_json::json!({})))
+                .await
+        );
+        let response = stream_response(parts);
+        let mut body = response.into_body().into_data_stream();
+        let first = body.next().await.unwrap().unwrap();
+        assert!(first.starts_with(b"event: granted"));
+        drop(body);
+        drop(tx);
+        assert!(
+            alive(&gate, lease),
+            "delivered: the client owns the lease now"
+        );
+    }
 }

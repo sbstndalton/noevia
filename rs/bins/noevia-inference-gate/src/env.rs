@@ -99,17 +99,19 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         Some(word) => Priority::parse(&word)
             .ok_or("INFERENCE_GATE_DEFAULT_CLASS must be exactly user, agent or background")?,
     };
-    let class_token = match read("INFERENCE_GATE_CLASS_TOKEN") {
-        None => None,
-        Some(token) => {
-            if token.len() > 256 || !token.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
-                return Err(
-                    "INFERENCE_GATE_CLASS_TOKEN must be 1 to 256 printable characters".into(),
-                );
+    let lane_token = |name: &str| -> Result<Option<String>, String> {
+        match read(name) {
+            None => Ok(None),
+            Some(token) => {
+                if token.len() > 256 || !token.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+                    return Err(format!("{name} must be 1 to 256 printable characters"));
+                }
+                Ok(Some(token))
             }
-            Some(token)
         }
     };
+    let user_token = lane_token("INFERENCE_GATE_USER_TOKEN")?;
+    let agent_token = lane_token("INFERENCE_GATE_AGENT_TOKEN")?;
     let slots = match read("INFERENCE_GATE_SLOTS") {
         None => 0,
         Some(v) => v
@@ -146,7 +148,8 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         max_connections: usize::try_from(count("GATE_MAX_CONNECTIONS", 512, 100_000)?)
             .unwrap_or(512),
         default_class,
-        class_token,
+        user_token,
+        agent_token,
         policy,
         ..GateConfig::defaults(listen, String::new())
     })
@@ -184,7 +187,7 @@ mod tests {
     fn queue_settings_default_to_the_old_behaviour() {
         let c = from_env(env(&[("GATE_UPSTREAM", "http://router:8080")])).unwrap();
         assert_eq!(c.default_class, Priority::Background);
-        assert!(c.class_token.is_none());
+        assert!(c.user_token.is_none() && c.agent_token.is_none());
         assert_eq!(c.policy.slots, 0, "no slot limit: as before");
         assert_eq!(c.policy.max_background_wait_ms, 600_000);
     }
@@ -195,13 +198,15 @@ mod tests {
         let c = from_env(env(&[
             base,
             ("INFERENCE_GATE_DEFAULT_CLASS", "Agent"),
-            ("INFERENCE_GATE_CLASS_TOKEN", "a-shared-secret"),
+            ("INFERENCE_GATE_USER_TOKEN", "a-user-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "an-agent-secret"),
             ("INFERENCE_GATE_SLOTS", "2"),
             ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "30"),
         ]))
         .unwrap();
         assert_eq!(c.default_class, Priority::Agent);
-        assert_eq!(c.class_token.as_deref(), Some("a-shared-secret"));
+        assert_eq!(c.user_token.as_deref(), Some("a-user-secret"));
+        assert_eq!(c.agent_token.as_deref(), Some("an-agent-secret"));
         assert_eq!(c.policy.slots, 2);
         assert_eq!(c.policy.max_background_wait_ms, 30_000);
         for bad in [
@@ -210,7 +215,8 @@ mod tests {
             ("INFERENCE_GATE_SLOTS", "65"),
             ("INFERENCE_GATE_SLOTS", "-1"),
             ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "abc"),
-            ("INFERENCE_GATE_CLASS_TOKEN", "has space"),
+            ("INFERENCE_GATE_USER_TOKEN", "has space"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "has space"),
         ] {
             let err = from_env(env(&[base, bad])).unwrap_err();
             assert!(err.contains(bad.0), "{err}");
