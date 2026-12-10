@@ -1,7 +1,7 @@
 //! A structural guard for a llama.cpp router `models.ini`, the same rules as `deploy/tools/check-models-ini.py`
 //! (keep them in step): no duplicate section, no duplicate key inside a section (a key's aliases count as the same key:
 //! `c`, `ctx-size`, `LLAMA_ARG_CTX_SIZE`), no malformed line, no key outside a section (one `version = <digits>` line before
-//! the first section aside), no section name or key outside its character set, no empty value, no control character.
+//! the first section aside), no section name or key outside its character set, no control character. An empty value (`cache-ram =`, "inherit") is allowed.
 //! Unknown keys are allowed (the router passes any llama.cpp flag through), and the writers' own value rules
 //! ([`crate::valid`]) are not applied: real files use flag values those rules do not allow (`split-mode = tensor`).
 //! Every writer checks the text it is about to write, and every reload checks the file it is about to make the router read.
@@ -99,23 +99,6 @@ pub fn check(text: &str) -> Vec<Problem> {
         let (key, value) = (key.trim(), value.trim());
         if !key_ok(key) {
             p("bad key".to_owned());
-            continue;
-        }
-        if value.is_empty() {
-            p(format!("empty value for {key}"));
-            if in_section {
-                let k = fold(key);
-                if keys.iter().all(|(s, _)| s != k) {
-                    keys.push((k.to_owned(), n));
-                } else if let Some((_, first)) = keys.iter().find(|(s, _)| s == k) {
-                    let same = if k == key {
-                        String::new()
-                    } else {
-                        format!(" = {k}")
-                    };
-                    p(format!("duplicate key {key}{same} (first at line {first})"));
-                }
-            }
             continue;
         }
         if !in_section {
@@ -272,9 +255,9 @@ mod tests {
         );
         assert_eq!(whats("[a b]\n"), vec![(1, "bad section name".to_owned())]);
         assert_eq!(whats("[a]\nbad key = 1\n"), vec![(2, "bad key".to_owned())]);
-        assert_eq!(
-            whats("[a]\nmodel =\n"),
-            vec![(2, "empty value for model".to_owned())]
+        assert!(
+            whats("[a]\nmodel =\n").is_empty(),
+            "an empty value is the editors' inherit marker"
         );
         assert_eq!(
             whats("[a]\nmodel = x\u{1}y\n"),
