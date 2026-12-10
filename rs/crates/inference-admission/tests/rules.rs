@@ -848,6 +848,7 @@ fn a_finish_without_admission_is_counted_and_ignored() {
     s.finish(
         0,
         &Ticket {
+            claimed: None,
             model: CODE.into(),
             lease: None,
             read_only: false,

@@ -1000,6 +1000,7 @@ async fn drive_prepared(
         lease: Mutex::new(None),
         lease_token: Mutex::new(None),
         lease_model: Mutex::new(None),
+        ticket_current: Mutex::new(None),
         approvals,
         client,
         #[cfg(feature = "rust-storage-reads")]
@@ -1482,6 +1483,8 @@ pub(crate) struct FrontHost {
     lease_token: Mutex<Option<String>>,
     /// The model the turn's lease was taken for: a lease the gate no longer knows is taken again for it.
     lease_model: Mutex<Option<String>>,
+    /// The ticket of the request that took the turn's current lease: a renewed lease brings a new one.
+    ticket_current: Mutex<Option<String>>,
     approvals: Arc<dyn Approvals>,
     client: reqwest::Client,
     /// noevia#2996 R2: the default row's deployment key for this turn's `upstreamUrl` (switch on only).
@@ -1588,6 +1591,47 @@ impl Drop for TurnMark {
     }
 }
 
+/// Reports the turn's `prefill` on its stream until the first answer token, the turn's end (its stream
+/// has no sender left but this one, which is weak) or `rounds` polls. `read` asks the gate about the
+/// turn's ticket.
+#[allow(clippy::too_many_arguments)]
+async fn prefill_loop<F, Fut>(
+    tx: mpsc::WeakUnboundedSender<Bytes>,
+    counter: Arc<Queued>,
+    first_token: Arc<AtomicBool>,
+    lane: crate::inference_queue::Lane,
+    model: String,
+    period: Duration,
+    rounds: u32,
+    mut read: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<serde_json::Value>>,
+{
+    let mut reporter = crate::inference_queue::Reporter::default();
+    for _ in 0..rounds {
+        tokio::time::sleep(period).await;
+        // Never hold a strong sender across a wait: the stream ends when the turn's own ones go.
+        if first_token.load(Ordering::Acquire) || tx.upgrade().is_none_or(|t| t.is_closed()) {
+            return;
+        }
+        let answer = read()
+            .await
+            .as_ref()
+            .and_then(crate::inference_queue::parse_ticket);
+        let sent = first_token.load(Ordering::Acquire);
+        if let Some(event) = reporter.offer(answer, lane, Some(&model), sent) {
+            let line = Bytes::from(format!("{}\n", js::stringify(&event)));
+            let Some(strong) = tx.upgrade() else {
+                return;
+            };
+            if !push(&strong, &counter, line) {
+                return;
+            }
+        }
+    }
+}
+
 /// An engine answer being read.
 pub(crate) struct EngineBody {
     response: Option<reqwest::Response>,
@@ -1602,6 +1646,7 @@ fn engine_headers(
     mut r: reqwest::RequestBuilder,
     headers: &[(String, String)],
     current: Option<String>,
+    ticket: Option<String>,
     bearer: Option<HeaderValue>,
 ) -> (reqwest::RequestBuilder, Option<String>) {
     let mut sent = None;
@@ -1610,6 +1655,15 @@ fn engine_headers(
             let value = current.clone().unwrap_or_else(|| v.clone());
             r = r.header(k, &value);
             sent = Some(value);
+        } else if k.eq_ignore_ascii_case(crate::inference_queue::TICKET_HEADER) {
+            // The ticket goes with the lease: a renewed lease's request carries its own, never the
+            // first one's (the gate binds a ticket to the lease that took it).
+            if let Some(value) = ticket
+                .as_deref()
+                .or(current.is_none().then_some(v.as_str()))
+            {
+                r = r.header(k, value);
+            }
         } else if k.eq_ignore_ascii_case(header::AUTHORIZATION.as_str()) {
             if bearer.is_none() {
                 r = crate::bearer::with_authorization(r, v);
@@ -1632,30 +1686,25 @@ impl FrontHost {
         let Some(gate) = self.app.config.maint.gate.clone() else {
             return;
         };
-        let (tx, counter) = (self.tx.clone(), Arc::clone(&self.queued));
+        // A weak sender: the watcher never keeps the turn's stream open. When the turn ends, with or
+        // without a token (an upstream error before the first one), the stream closes with it.
+        let tx = self.tx.downgrade();
+        let counter = Arc::clone(&self.queued);
         let first_token = Arc::clone(&self.first_token);
         let (lane, ticket, model) = (queued.lane, queued.ticket.clone(), model.to_owned());
-        tokio::spawn(async move {
-            let mut reporter = crate::inference_queue::Reporter::default();
-            for _ in 0..900 {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                if first_token.load(Ordering::Acquire) || tx.is_closed() {
-                    return;
-                }
-                let answer = gate
-                    .queue_ticket(&ticket)
-                    .await
-                    .as_ref()
-                    .and_then(crate::inference_queue::parse_ticket);
-                let sent = first_token.load(Ordering::Acquire);
-                if let Some(event) = reporter.offer(answer, lane, Some(&model), sent) {
-                    let line = Bytes::from(format!("{}\n", js::stringify(&event)));
-                    if !push(&tx, &counter, line) {
-                        return;
-                    }
-                }
-            }
-        });
+        tokio::spawn(prefill_loop(
+            tx,
+            counter,
+            first_token,
+            lane,
+            model,
+            Duration::from_secs(1),
+            900,
+            move || {
+                let (gate, ticket) = (gate.clone(), ticket.clone());
+                async move { gate.queue_ticket(&ticket).await }
+            },
+        ));
     }
 
     /// While the turn waits for the gate to admit it: reads its place in the gate's queue about once a second
@@ -1700,7 +1749,8 @@ impl FrontHost {
             .and_then(|k| k.header(&request.url));
         #[cfg(not(feature = "rust-storage-reads"))]
         let bearer = None;
-        let (mut r, sent) = engine_headers(r, &request.headers, current, bearer);
+        let ticket = self.ticket_current.lock().ok().and_then(|t| t.clone());
+        let (mut r, sent) = engine_headers(r, &request.headers, current, ticket, bearer);
         if let Some(ms) = request.timeout_ms {
             r = r.timeout(Duration::from_millis(ms));
         }
@@ -1726,6 +1776,9 @@ impl FrontHost {
         };
         Host::release_lease(self);
         if let Ok(mut t) = self.lease_token.lock() {
+            *t = None;
+        }
+        if let Ok(mut t) = self.ticket_current.lock() {
             *t = None;
         }
         eprintln!("[inference-gate] {{\"event\":\"lease-renew\"}}");
@@ -2101,7 +2154,10 @@ impl Host for FrontHost {
                 let mut headers = lease.headers().to_vec();
                 // The generation names the same ticket as the lease request, so the gate keeps
                 // tracking it (`prefill`) until its first token.
-                headers.push(("x-noevia-ticket".to_owned(), queued.ticket.clone()));
+                headers.push((
+                    crate::inference_queue::TICKET_HEADER.to_owned(),
+                    queued.ticket.clone(),
+                ));
                 self.watch_prefill(&queued, model);
                 let token = headers
                     .iter()
@@ -2109,6 +2165,9 @@ impl Host for FrontHost {
                     .map(|(_, v)| v.clone());
                 if let Ok(mut t) = self.lease_token.lock() {
                     *t = token;
+                }
+                if let Ok(mut t) = self.ticket_current.lock() {
+                    *t = Some(queued.ticket.clone());
                 }
                 if let Ok(mut slot) = self.lease.lock() {
                     *slot = Some(lease);
@@ -3418,6 +3477,85 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    /// A renewed lease brings its own ticket: the request carries the current lease and the current
+    /// ticket, never the first lease's ticket beside the new lease.
+    #[test]
+    fn a_renewed_lease_replaces_the_ticket_with_the_lease() {
+        let c = reqwest::Client::new();
+        let headers: Vec<(String, String)> = [
+            ("x-noevia-lease", "lease-1"),
+            ("x-noevia-ticket", "ticket-1"),
+        ]
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+        let value = |r: reqwest::RequestBuilder, name: &str| {
+            r.build()
+                .unwrap()
+                .headers()
+                .get(name)
+                .map(|v| v.to_str().unwrap().to_owned())
+        };
+        let (r, sent) = engine_headers(
+            c.post("http://127.0.0.1:9/x"),
+            &headers,
+            Some("lease-2".into()),
+            Some("ticket-2".into()),
+            None,
+        );
+        assert_eq!(sent.as_deref(), Some("lease-2"));
+        assert_eq!(value(r, "x-noevia-ticket").as_deref(), Some("ticket-2"));
+        // Between a release and the new lease there is no current lease or ticket: the request keeps what
+        // it was built with.
+        let (r, _) = engine_headers(c.post("http://127.0.0.1:9/x"), &headers, None, None, None);
+        assert_eq!(value(r, "x-noevia-ticket").as_deref(), Some("ticket-1"));
+        // With a current lease but no ticket recorded, no stale ticket goes out.
+        let (r, _) = engine_headers(
+            c.post("http://127.0.0.1:9/x"),
+            &headers,
+            Some("lease-2".into()),
+            None,
+            None,
+        );
+        assert_eq!(value(r, "x-noevia-ticket"), None);
+    }
+
+    /// An upstream error before the first token ends the turn; its stream must close then, not stay
+    /// open for the prefill watcher.
+    #[tokio::test]
+    async fn the_prefill_watcher_does_not_hold_the_stream_open() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+        let counter = Arc::new(Queued::default());
+        let first = Arc::new(AtomicBool::new(false));
+        let watcher = tokio::spawn(prefill_loop(
+            tx.downgrade(),
+            counter,
+            first,
+            crate::inference_queue::Lane::User,
+            "m".into(),
+            Duration::from_millis(5),
+            1_000,
+            || async { Some(serde_json::json!({"state": "prefill", "position": 0, "etaS": null})) },
+        ));
+        // It reports the prefill while the turn runs.
+        let line = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&line).contains("\"prefill\""));
+        // The turn ends (its senders go) without any token: the stream closes.
+        drop(tx);
+        let end = tokio::time::timeout(Duration::from_secs(2), async {
+            while rx.recv().await.is_some() {}
+        })
+        .await;
+        assert!(end.is_ok(), "the stream stayed open for the watcher");
+        tokio::time::timeout(Duration::from_secs(2), watcher)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     /// sbstndalton/noevia-rs#843 R-c and N1: a provider row's `Authorization` goes out sensitive; with
     /// the default row's bearer it is sent once, that bearer, last; the lease is the current one.
     #[test]
@@ -3433,7 +3571,7 @@ mod tests {
             ("Content-Type", "application/json"),
             ("Authorization", "Bearer sk-qa-row"),
         ]);
-        let (r, sent) = engine_headers(c.post("http://127.0.0.1:9/x"), &row, None, None);
+        let (r, sent) = engine_headers(c.post("http://127.0.0.1:9/x"), &row, None, None, None);
         let req = r.build().unwrap();
         let auth: Vec<_> = req
             .headers()
@@ -3455,6 +3593,7 @@ mod tests {
             c.post("http://127.0.0.1:9/x"),
             &with_lease,
             Some("T2".into()),
+            None,
             deploy,
         );
         let req = r.build().unwrap();
@@ -4042,6 +4181,7 @@ mod tests {
             lease: Mutex::new(None),
             lease_token: Mutex::new(None),
             lease_model: Mutex::new(None),
+            ticket_current: Mutex::new(None),
             client: reqwest::Client::new(),
             #[cfg(feature = "rust-storage-reads")]
             default_key: None,
@@ -4219,6 +4359,7 @@ mod tests {
             lease: Mutex::new(None),
             lease_token: Mutex::new(None),
             lease_model: Mutex::new(None),
+            ticket_current: Mutex::new(None),
             client: reqwest::Client::new(),
             #[cfg(feature = "rust-storage-reads")]
             default_key: None,

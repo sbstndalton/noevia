@@ -1015,6 +1015,15 @@ impl Drop for QueuedBytes {
     }
 }
 
+/// The class of an admitted request with the ticket the scheduler gave it (`None` when the ticket it
+/// named was not free: such a request is not tracked by it).
+fn claimed_meta(meta: &ArrivalMeta, ticket: &inference_admission::Ticket) -> ArrivalMeta {
+    ArrivalMeta {
+        class: meta.class,
+        ticket: ticket.claimed.clone(),
+    }
+}
+
 /// Admits a request that may load or run on `model` (waiting if it must), or refuses it.
 /// `Ok(None)`: it cannot load or use the slot and is forwarded without being counted.
 /// `body_kib` is its buffered body: waiting requests may hold at most half of the gate's body
@@ -1099,9 +1108,12 @@ pub(crate) async fn admit_request(
     };
     match arrival {
         Arrival::Pass => Ok(None),
-        Arrival::Admitted(inference_admission::Admission::Request(ticket)) => Ok(Some(
-            InflightGuard::new(Arc::clone(gate), ticket).with_meta(meta),
-        )),
+        Arrival::Admitted(inference_admission::Admission::Request(ticket)) => {
+            let meta = claimed_meta(&meta, &ticket);
+            Ok(Some(
+                InflightGuard::new(Arc::clone(gate), ticket).with_meta(meta),
+            ))
+        }
         Arrival::Admitted(inference_admission::Admission::Lease(_)) => Err(Refusal::InvalidLease),
         Arrival::Refused(refusal) => Err(refusal),
         Arrival::Queued { waiter, position } => {
@@ -1120,9 +1132,12 @@ pub(crate) async fn admit_request(
             let limit = Duration::from_millis(max_wait_ms.min(gate.cfg.admission.max_wait_ms))
                 + Duration::from_secs(1);
             match guard.wait(limit).await {
-                Some(Outcome::Granted(Grant::Request(ticket), _)) => Ok(Some(
-                    InflightGuard::new(Arc::clone(gate), ticket).with_meta(meta),
-                )),
+                Some(Outcome::Granted(Grant::Request(ticket), _)) => {
+                    let meta = claimed_meta(&meta, &ticket);
+                    Ok(Some(
+                        InflightGuard::new(Arc::clone(gate), ticket).with_meta(meta),
+                    ))
+                }
                 Some(Outcome::Granted(Grant::Lease(lease), _)) => {
                     gate.with(|inner, _| {
                         inner.sched.release_lease(lease);

@@ -9,7 +9,7 @@
 
 use inference_admission::{
     Action, Admission, Arrival, ArrivalMeta, Config, Grant, Listing, ModelRow, Priority,
-    QueuePolicy, RowStatus, Scheduler, Ticket, UnloadOutcome, WaitKind, WaiterKey,
+    QueuePolicy, Refusal, RowStatus, Scheduler, Ticket, UnloadOutcome, WaitKind, WaiterKey,
 };
 
 const CODE: &str = "route-code";
@@ -828,4 +828,136 @@ fn background_is_granted_before_its_own_wait_limit_when_aging_is_under_half_of_i
         at <= 21_000,
         "granted soon after twice the aging limit, at {at}"
     );
+}
+
+#[test]
+fn a_kept_lease_does_not_start_a_second_generation_while_a_detached_one_runs() {
+    let mut s = one_slot();
+    let (lease, generation) = leased_generation(&mut s);
+    // The client leaves mid-stream: the gate ends the request but the lease is kept and the router
+    // may go on generating for a resume.
+    s.finish(10, &generation);
+    s.hold_session(10, "conv-1", CODE);
+    let second = s.arrive_meta(
+        11,
+        CODE,
+        WaitKind::Request,
+        Some(lease),
+        50_000,
+        None,
+        meta(Priority::User, ""),
+    );
+    assert!(
+        matches!(second, Arrival::Refused(r) if r == Refusal::EngineBusy && r.retryable()),
+        "{second:?}"
+    );
+    // The detached generation ends: the lease may generate again.
+    assert!(s.release_session("conv-1"));
+    let third = s.arrive_meta(
+        12,
+        CODE,
+        WaitKind::Request,
+        Some(lease),
+        50_000,
+        None,
+        meta(Priority::User, ""),
+    );
+    assert!(matches!(third, Arrival::Admitted(_)), "{third:?}");
+}
+
+fn lease_with_ticket(s: &mut Scheduler, ticket: &str) -> inference_admission::LeaseKey {
+    match s.arrive_meta(
+        0,
+        CODE,
+        WaitKind::Lease,
+        None,
+        50_000,
+        None,
+        meta(Priority::User, ticket),
+    ) {
+        Arrival::Admitted(Admission::Lease(key)) => key,
+        other => panic!("expected a lease, got {other:?}"),
+    }
+}
+
+fn request_under(
+    s: &mut Scheduler,
+    now: u64,
+    lease: inference_admission::LeaseKey,
+    ticket: &str,
+) -> Ticket {
+    match s.arrive_meta(
+        now,
+        CODE,
+        WaitKind::Request,
+        Some(lease),
+        50_000,
+        None,
+        meta(Priority::User, ticket),
+    ) {
+        Arrival::Admitted(Admission::Request(t)) => t,
+        other => panic!("expected admitted, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_ticket_is_claimed_by_one_request_until_its_generation_ends() {
+    let mut s = with_loaded(CODE);
+    let lease = lease_with_ticket(&mut s, "t-a");
+    // Only the lease's own ticket is kept for a generation under it.
+    assert_eq!(request_under(&mut s, 1, lease, "t-other").claimed, None);
+    let first = request_under(&mut s, 2, lease, "t-a");
+    assert_eq!(first.claimed.as_deref(), Some("t-a"));
+    // A second generation naming it while the first runs does not get it.
+    assert_eq!(request_under(&mut s, 3, lease, "t-a").claimed, None);
+    // A request without a lease cannot take a ticket in use (the lease holds it).
+    assert_eq!(
+        admitted(arrive(&mut s, 4, CODE, Priority::Agent, "t-a")).claimed,
+        None
+    );
+    // Not until the first token: the claim lasts until the generation ends.
+    s.finish(5, &first);
+    assert_eq!(
+        request_under(&mut s, 6, lease, "t-a").claimed.as_deref(),
+        Some("t-a")
+    );
+}
+
+#[test]
+fn two_arrivals_with_one_ticket_cannot_both_get_it() {
+    let mut s = with_loaded(CODE);
+    let a = admitted(arrive(&mut s, 0, CODE, Priority::Agent, "t-x"));
+    let b = admitted(arrive(&mut s, 0, CODE, Priority::Agent, "t-x"));
+    assert_eq!(a.claimed.as_deref(), Some("t-x"));
+    assert_eq!(b.claimed, None);
+    s.finish(1, &a);
+    let c = admitted(arrive(&mut s, 2, CODE, Priority::Agent, "t-x"));
+    assert_eq!(
+        c.claimed.as_deref(),
+        Some("t-x"),
+        "free again once the first ended"
+    );
+    // A waiting request holds its ticket too, and passes it to its generation when granted.
+    let mut s = one_slot();
+    let running = admitted(arrive(&mut s, 0, CODE, Priority::Agent, ""));
+    let waiter = queued(arrive(&mut s, 1, CODE, Priority::Agent, "t-w"));
+    let dup = admitted_or_queued_ticket(&mut s, 2, "t-w");
+    assert_eq!(dup, None, "a waiting request's ticket is taken");
+    s.finish(5, &running);
+    let g = granted(&s.poll(6));
+    assert_eq!(g[0].0, waiter);
+    assert_eq!(g[0].1.claimed.as_deref(), Some("t-w"));
+}
+
+/// The ticket a new unleased request on the loaded model would get while `ticket` is in use.
+fn admitted_or_queued_ticket(s: &mut Scheduler, now: u64, ticket: &str) -> Option<String> {
+    match arrive(s, now, CODE, Priority::Agent, ticket) {
+        Arrival::Admitted(Admission::Request(t)) => t.claimed,
+        // Queued behind the slot: the waiter holds whatever it was allowed to keep.
+        Arrival::Queued { waiter, .. } => {
+            let _ = waiter;
+            None
+        }
+        other => panic!("unexpected {other:?}"),
+    }
 }

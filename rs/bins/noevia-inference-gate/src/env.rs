@@ -129,12 +129,11 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
     };
     // A waiter is promoted one class per this long, so background reaches the user class after
     // twice it: that must come before the wait limit ends it, or background could starve forever.
-    let aging_default = (admission.max_wait_ms / 1000 / 4).max(1);
-    let max_background_wait_ms = seconds(
-        "INFERENCE_GATE_MAX_BACKGROUND_WAIT_S",
-        aging_default,
-        86_400,
-    )? * 1000;
+    // Worked out in milliseconds, so a 2 s wait limit gives 500 ms, not zero.
+    let max_background_wait_ms = match read("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S") {
+        None => (admission.max_wait_ms / 4).max(1),
+        Some(_) => seconds("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", 1, 86_400)? * 1000,
+    };
     if max_background_wait_ms.saturating_mul(2) >= admission.max_wait_ms {
         return Err(
             "INFERENCE_GATE_MAX_BACKGROUND_WAIT_S must be less than half of GATE_MAX_WAIT_SECONDS"
@@ -213,6 +212,17 @@ mod tests {
             c.policy.max_background_wait_ms, 150_000,
             "a quarter of the 600 s wait limit"
         );
+    }
+
+    #[test]
+    fn a_short_wait_limit_still_starts_with_a_proportionate_aging_limit() {
+        let c = from_env(env(&[
+            ("GATE_UPSTREAM", "http://router:8080"),
+            ("GATE_MAX_WAIT_SECONDS", "2"),
+        ]))
+        .unwrap();
+        assert_eq!(c.policy.max_background_wait_ms, 500);
+        assert!(c.policy.max_background_wait_ms * 2 < c.admission.max_wait_ms);
     }
 
     #[test]

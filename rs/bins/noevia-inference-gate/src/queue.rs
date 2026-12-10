@@ -74,49 +74,71 @@ pub(crate) fn ticket_of(headers: &HeaderMap) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether a chunk of the router's answer carries a real answer token: a non-empty `content`,
-/// `reasoning_content`, `reasoning` or `text` string. A role-only first chunk, an empty delta, a
-/// comment or `[DONE]` is not one. Chunks are read as they arrive, so a token split across two
-/// chunks counts when its text starts in the second.
-pub(crate) fn has_token(chunk: &[u8]) -> bool {
-    const KEYS: [&[u8]; 4] = [
-        b"\"content\":\"",
-        b"\"reasoning_content\":\"",
-        b"\"reasoning\":\"",
-        b"\"text\":\"",
-    ];
-    KEYS.iter().any(|key| {
-        chunk
-            .windows(key.len())
-            .enumerate()
-            .any(|(at, w)| w == *key && chunk.get(at + key.len()).is_some_and(|b| *b != b'\"'))
-    })
+/// Finds the first real answer token in a server-sent-event stream, across frames. Bytes are
+/// buffered up to a line end; a `data:` line (with or without the space after the colon) is read as
+/// JSON and counts when a choice carries a non-empty `delta.content`, `delta.reasoning_content`,
+/// `delta.reasoning` or `text`. A role-only chunk, an empty delta, a comment line or `[DONE]` does
+/// not.
+#[derive(Default)]
+pub(crate) struct TokenScanner {
+    line: Vec<u8>,
+    overflow: bool,
 }
 
-/// A ticket is claimed by one request. It is kept only when nothing known uses it yet (a request
-/// that waits, holds a lease or is in its prefill), and, for a generation under a lease, only when
-/// it is the ticket of the request that took that lease: a different caller cannot read or
-/// disturb another's ticket.
-pub(crate) fn claim_ticket(
-    gate: &Gate,
-    lease: Option<inference_admission::LeaseKey>,
-    mut meta: ArrivalMeta,
-) -> ArrivalMeta {
-    let Some(ticket) = meta.ticket.clone() else {
-        return meta;
+/// A longer line than this is not scanned (it is dropped to its end).
+const MAX_LINE: usize = 256 * 1024;
+
+fn is_token(payload: &[u8]) -> bool {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) else {
+        return false;
     };
-    let inner = gate.lock();
-    let ok = match lease {
-        Some(lease) => {
-            inner.sched.lease_ticket(lease) == Some(ticket.as_str())
-                && !inner.prefill.contains(&ticket)
+    let text =
+        |x: Option<&serde_json::Value>| x.and_then(|s| s.as_str()).is_some_and(|s| !s.is_empty());
+    v.get("choices")
+        .and_then(|c| c.as_array())
+        .is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                let delta = choice.get("delta");
+                text(delta.and_then(|d| d.get("content")))
+                    || text(delta.and_then(|d| d.get("reasoning_content")))
+                    || text(delta.and_then(|d| d.get("reasoning")))
+                    || text(choice.get("text"))
+            })
+        })
+}
+
+impl TokenScanner {
+    /// Feeds the next frame; true once a token has been seen in what has arrived so far.
+    pub(crate) fn feed(&mut self, chunk: &[u8]) -> bool {
+        for piece in chunk.split_inclusive(|b| *b == b'\n') {
+            let ends = piece.last() == Some(&b'\n');
+            if !self.overflow {
+                self.line.extend_from_slice(piece);
+                if self.line.len() > MAX_LINE {
+                    self.overflow = true;
+                    self.line.clear();
+                }
+            }
+            if !ends {
+                continue;
+            }
+            let line = std::mem::take(&mut self.line);
+            let overflowed = std::mem::replace(&mut self.overflow, false);
+            if overflowed {
+                continue;
+            }
+            let line = line.strip_suffix(b"\n").unwrap_or(&line);
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let Some(rest) = line.strip_prefix(b"data:") else {
+                continue;
+            };
+            let payload = rest.strip_prefix(b" ").unwrap_or(rest);
+            if is_token(payload) {
+                return true;
+            }
         }
-        None => !inner.prefill.contains(&ticket) && !inner.sched.ticket_in_use(&ticket),
-    };
-    if !ok {
-        meta.ticket = None;
+        false
     }
-    meta
 }
 
 /// Class and ticket of a request.
@@ -233,7 +255,7 @@ fn unix_ms() -> u64 {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
@@ -338,104 +360,46 @@ mod tests {
 
     #[test]
     fn only_a_real_answer_token_ends_the_prefill() {
-        for yes in [
-            r#"data: {"choices":[{"delta":{"content":"Hi"}}]}"#,
-            r#"data: {"choices":[{"delta":{"reasoning_content":"hm"}}]}"#,
-            r#"{"choices":[{"message":{"content":"All of it"}}]}"#,
+        let mut yes = TokenScanner::default();
+        assert!(yes.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"));
+        // `data:` without the space, reasoning text, a plain `text` choice.
+        for line in [
+            "data:{\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\r\n",
+            "data: {\"choices\":[{\"text\":\"Hi\"}]}\n",
         ] {
-            assert!(has_token(yes.as_bytes()), "{yes}");
+            assert!(TokenScanner::default().feed(line.as_bytes()), "{line}");
         }
-        for no in [
-            r#"data: {"choices":[{"delta":{"role":"assistant","content":""}}]}"#,
-            r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#,
+        for line in [
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n",
             ": keep-alive\n\n",
-            "data: [DONE]",
+            "event: ping\ndata: {}\n\n",
+            "data: [DONE]\n\n",
+            "data: {not json\n",
             "",
         ] {
-            assert!(!has_token(no.as_bytes()), "{no}");
-        }
-    }
-
-    fn a_gate() -> Arc<Gate> {
-        Gate::new(crate::GateConfig::defaults(
-            "127.0.0.1:0".parse().unwrap(),
-            "http://127.0.0.1:1".into(),
-        ))
-    }
-
-    fn with_ticket(t: &str) -> ArrivalMeta {
-        ArrivalMeta {
-            class: Priority::Background,
-            ticket: Some(t.to_owned()),
+            assert!(!TokenScanner::default().feed(line.as_bytes()), "{line}");
         }
     }
 
     #[test]
-    fn a_ticket_belongs_to_the_request_that_took_it() {
-        use inference_admission::{Admission, Arrival, WaitKind};
-        let gate = a_gate();
-        let lease = gate.with(|inner, now| {
-            match inner.sched.arrive_meta(
-                now,
-                "m",
-                WaitKind::Lease,
-                None,
-                1_000,
-                None,
-                with_ticket("t-a"),
-            ) {
-                Arrival::Admitted(Admission::Lease(k)) => k,
-                other => panic!("expected a lease, got {other:?}"),
+    fn a_token_split_across_frames_is_found_once_its_line_is_complete() {
+        let mut s = TokenScanner::default();
+        let whole: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n";
+        let newline = whole.iter().position(|b| *b == b'\n').unwrap();
+        let mut found_at = None;
+        for (i, piece) in whole.chunks(7).enumerate() {
+            let end = ((i + 1) * 7).min(whole.len());
+            if s.feed(piece) {
+                found_at = Some(end);
+                break;
             }
-        });
-        // The generation under that lease may name the lease's ticket, and no other.
-        assert_eq!(
-            claim_ticket(&gate, Some(lease), with_ticket("t-a"))
-                .ticket
-                .as_deref(),
-            Some("t-a")
-        );
-        assert_eq!(
-            claim_ticket(&gate, Some(lease), with_ticket("t-b")).ticket,
-            None
-        );
-        assert_eq!(
-            claim_ticket(&gate, Some(lease), ArrivalMeta::default()).ticket,
-            None
-        );
-        // A request without a lease cannot take a ticket that a lease holds.
-        assert_eq!(claim_ticket(&gate, None, with_ticket("t-a")).ticket, None);
-        // A fresh ticket passes, until it is in its prefill.
-        assert_eq!(
-            claim_ticket(&gate, None, with_ticket("t-c"))
-                .ticket
-                .as_deref(),
-            Some("t-c")
-        );
-        gate.lock().prefill.insert("t-c".into());
-        assert_eq!(claim_ticket(&gate, None, with_ticket("t-c")).ticket, None);
-        assert_eq!(
-            claim_ticket(&gate, Some(lease), with_ticket("t-c")).ticket,
-            None
-        );
-        // A lease of another caller is not reachable with this ticket either.
-        let other = gate.with(|inner, now| {
-            match inner.sched.arrive_meta(
-                now,
-                "m",
-                WaitKind::Lease,
-                None,
-                1_000,
-                None,
-                with_ticket("t-z"),
-            ) {
-                Arrival::Admitted(Admission::Lease(k)) => k,
-                other => panic!("expected a lease, got {other:?}"),
-            }
-        });
-        assert_eq!(
-            claim_ticket(&gate, Some(other), with_ticket("t-a")).ticket,
-            None
+        }
+        let end = found_at.expect("the split token was found");
+        assert!(
+            end > newline,
+            "not before its line was complete ({end} <= {newline})"
         );
     }
 

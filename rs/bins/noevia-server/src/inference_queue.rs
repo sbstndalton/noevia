@@ -27,6 +27,9 @@ use serde_json::{json, Value};
 
 pub const PATH: &str = "/api/inference/queue";
 
+/// The header that names a turn's ticket to the gate.
+pub const TICKET_HEADER: &str = "x-noevia-ticket";
+
 /// The class a request is sent to the gate in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {

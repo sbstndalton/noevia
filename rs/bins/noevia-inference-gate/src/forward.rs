@@ -98,11 +98,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 Ok(wait) => wait,
                 Err(refusal) => return refuse(&gate, refusal),
             };
-            let meta = crate::queue::claim_ticket(
-                &gate,
-                lease,
-                crate::queue::meta_of(&gate, &parts.headers),
-            );
+            let meta = crate::queue::meta_of(&gate, &parts.headers);
             match admit_request(
                 &gate, &model, autoload, lease, max_wait, body_kib, by_hold, meta,
             )
@@ -467,7 +463,7 @@ fn respond_with(
     let body = match guard {
         Some(guard) => Body::new(GuardedBody {
             inner: up_body,
-            marked: false,
+            scanner: event_stream.then(crate::queue::TokenScanner::default),
             guard: Some(guard),
         }),
         None => Body::new(up_body),
@@ -490,8 +486,8 @@ fn respond_with(
 /// (the client went away, which also closes the router connection and stops the generation).
 struct GuardedBody {
     inner: Incoming,
-    /// The first real answer token went by: the request is out of its prefill.
-    marked: bool,
+    /// Reads the event stream for the first real answer token; `None` once seen (or never needed).
+    scanner: Option<crate::queue::TokenScanner>,
     guard: Option<InflightGuard>,
 }
 
@@ -504,13 +500,11 @@ impl HttpBody for GuardedBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
         let poll = Pin::new(&mut self.inner).poll_frame(cx);
-        if !self.marked {
-            if let Poll::Ready(Some(Ok(frame))) = &poll {
-                if frame.data_ref().is_some_and(|d| crate::queue::has_token(d)) {
-                    self.marked = true;
-                    if let Some(guard) = self.guard.as_mut() {
-                        guard.mark_streaming();
-                    }
+        if let (Some(scanner), Poll::Ready(Some(Ok(frame)))) = (self.scanner.as_mut(), &poll) {
+            if frame.data_ref().is_some_and(|d| scanner.feed(d)) {
+                self.scanner = None;
+                if let Some(guard) = self.guard.as_mut() {
+                    guard.mark_streaming();
                 }
             }
         }

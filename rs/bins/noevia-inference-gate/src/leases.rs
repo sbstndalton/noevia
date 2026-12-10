@@ -158,7 +158,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
         Ok(by_hold) => by_hold,
         Err(refusal) => return respond::refusal(refusal),
     };
-    let meta = crate::queue::claim_ticket(&gate, None, crate::queue::meta_of(&gate, &headers));
+    let meta = crate::queue::meta_of(&gate, &headers);
     let (arrival, rx) = arrive_lease(&gate, &model, max_wait, by_hold, meta.clone());
     match arrival {
         // Another client holds the engine for maintenance: the stream reports the wait (as a

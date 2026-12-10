@@ -174,6 +174,9 @@ pub struct Ticket {
     /// leaves no residency grace, so a client polling such reads never keeps its model from a
     /// switch.
     pub read_only: bool,
+    /// The ticket id this generation holds (it is unique among running generations, waiting
+    /// requests and leases); given back when the generation ends ([`Scheduler::finish`]).
+    pub claimed: Option<String>,
 }
 
 /// What an admission gives.
@@ -467,6 +470,8 @@ pub struct Scheduler {
     policy: QueuePolicy,
     /// Requests running on a model without a lease (leases count on their own).
     unleased: BTreeMap<String, u32>,
+    /// Ticket ids held by running generations.
+    generation_tickets: std::collections::BTreeSet<String>,
     /// Recent service times (ms) of completed requests, per class, newest last.
     service: BTreeMap<Priority, VecDeque<u64>>,
     /// How long the last model switch took (ms), as far as the scheduler's clock could tell.
@@ -506,6 +511,7 @@ impl Scheduler {
             counters: Counters::default(),
             policy: QueuePolicy::default(),
             unleased: BTreeMap::new(),
+            generation_tickets: std::collections::BTreeSet::new(),
             service: BTreeMap::new(),
             swap_ms: None,
             clock: 0,
@@ -667,6 +673,21 @@ impl Scheduler {
         keys
     }
 
+    /// The ticket a request may hold: the one it named when nothing known uses it (and, under a
+    /// lease, when it is the ticket of the request that took the lease and no generation holds it).
+    /// Checked and, by the caller, taken within one `&mut self` call, so two requests naming the
+    /// same ticket cannot both get it.
+    fn claimable(&self, ticket: Option<&str>, lease: Option<LeaseKey>) -> Option<String> {
+        let ticket = ticket?;
+        let ok = match lease {
+            Some(key) => {
+                self.lease_ticket(key) == Some(ticket) && !self.generation_tickets.contains(ticket)
+            }
+            None => !self.ticket_in_use(ticket),
+        };
+        ok.then(|| ticket.to_owned())
+    }
+
     /// The ticket the request that took `lease` named, if any.
     pub fn lease_ticket(&self, lease: LeaseKey) -> Option<&str> {
         self.leases.get(&lease)?.ticket.as_deref()
@@ -675,9 +696,11 @@ impl Scheduler {
     /// Whether `ticket` names a request the scheduler knows now: one that waits or one that holds
     /// a lease.
     pub fn ticket_in_use(&self, ticket: &str) -> bool {
-        self.waiters
-            .values()
-            .any(|w| w.ticket.as_deref() == Some(ticket))
+        self.generation_tickets.contains(ticket)
+            || self
+                .waiters
+                .values()
+                .any(|w| w.ticket.as_deref() == Some(ticket))
             || self
                 .leases
                 .values()
@@ -830,6 +853,7 @@ impl Scheduler {
         self.counters.arrivals += 1;
         let id = self.canon(model);
         let model = id.as_str();
+        let ticket = self.claimable(meta.ticket.as_deref(), lease);
         if let Some(key) = lease {
             let Some(held) = self.leases.get(&key) else {
                 return self.refuse(Refusal::LeaseUnknown);
@@ -861,19 +885,22 @@ impl Scheduler {
             {
                 return self.refuse(Refusal::EngineBusy);
             }
-            // With a slot limit a lease is one slot: its generations run one at a time.
-            if self.policy.slots > 0
-                && !self.exempt(model)
-                && self.leases.get(&key).is_some_and(|l| l.active > 0)
-            {
-                return self.refuse(Refusal::EngineBusy);
+            // With a slot limit a generation under a lease may start only if the model has a slot for
+            // it: the lease's own idle slot counts as one, every running generation and every
+            // detached session generation as another, so a generation that outlived its client
+            // (the lease being kept) still blocks the next one.
+            if self.policy.slots > 0 && !self.exempt(model) {
+                let own_idle = usize::from(self.leases.get(&key).is_some_and(|l| l.active == 0));
+                if self.slot_use(model).saturating_sub(own_idle) >= self.policy.slots {
+                    return self.refuse(Refusal::EngineBusy);
+                }
             }
             let Some(held) = self.leases.get_mut(&key) else {
                 return self.refuse(Refusal::LeaseUnknown);
             };
             held.active += 1;
             held.last = now;
-            return self.admit_request(model, Some(key));
+            return self.admit_request(model, Some(key), ticket);
         }
         if self.router_down() {
             return self.refuse(Refusal::EngineUnavailable);
@@ -894,8 +921,8 @@ impl Scheduler {
         }
         if self.exempt(model) {
             return match kind {
-                WaitKind::Request => self.admit_request(model, None),
-                WaitKind::Lease => self.admit_lease(now, model, meta.class, meta.ticket.clone()),
+                WaitKind::Request => self.admit_request(model, None, ticket.clone()),
+                WaitKind::Lease => self.admit_lease(now, model, meta.class, ticket.clone()),
             };
         }
         if self.stuck() {
@@ -907,8 +934,8 @@ impl Scheduler {
         if !yields && self.may_admit_now(now, model) {
             self.holder = Some(model.to_owned());
             return match kind {
-                WaitKind::Request => self.admit_request(model, None),
-                WaitKind::Lease => self.admit_lease(now, model, meta.class, meta.ticket.clone()),
+                WaitKind::Request => self.admit_request(model, None, ticket.clone()),
+                WaitKind::Lease => self.admit_lease(now, model, meta.class, ticket.clone()),
             };
         }
         if self.waiters.len() >= self.cfg.max_waiters
@@ -926,7 +953,7 @@ impl Scheduler {
                 arrived: now,
                 deadline: now.saturating_add(wait),
                 class: meta.class,
-                ticket: meta.ticket,
+                ticket,
             },
         );
         match self.queue.iter().position(|g| g.model == model) {
@@ -1040,7 +1067,8 @@ impl Scheduler {
         if by_hold {
             self.touch_hold(now);
         }
-        match self.admit_request(&id, None) {
+        let ticket = self.claimable(meta.ticket.as_deref(), None);
+        match self.admit_request(&id, None, ticket) {
             Arrival::Admitted(Admission::Request(mut ticket)) => {
                 ticket.read_only = true;
                 Arrival::Admitted(Admission::Request(ticket))
@@ -1078,8 +1106,16 @@ impl Scheduler {
         self.touched_at.insert(model.to_owned(), self.epoch);
     }
 
-    fn admit_request(&mut self, model: &str, lease: Option<LeaseKey>) -> Arrival {
+    fn admit_request(
+        &mut self,
+        model: &str,
+        lease: Option<LeaseKey>,
+        claimed: Option<String>,
+    ) -> Arrival {
         self.touch(model);
+        if let Some(ticket) = &claimed {
+            self.generation_tickets.insert(ticket.clone());
+        }
         *self.in_flight.entry(model.to_owned()).or_insert(0) += 1;
         if lease.is_none() {
             *self.unleased.entry(model.to_owned()).or_insert(0) += 1;
@@ -1089,6 +1125,7 @@ impl Scheduler {
             model: model.to_owned(),
             lease,
             read_only: false,
+            claimed,
         }))
     }
 
@@ -1141,6 +1178,9 @@ impl Scheduler {
     /// a lease leaves its model the residency grace.
     pub fn finish(&mut self, now: u64, ticket: &Ticket) {
         self.clock = self.clock.max(now);
+        if let Some(claimed) = &ticket.claimed {
+            self.generation_tickets.remove(claimed);
+        }
         match self.in_flight.get_mut(&ticket.model) {
             Some(count) if *count > 0 => {
                 *count -= 1;
@@ -1302,6 +1342,7 @@ impl Scheduler {
             model: id,
             lease: None,
             read_only: false,
+            claimed: None,
         })
     }
 
@@ -1881,10 +1922,14 @@ impl Scheduler {
                 WaitKind::Request => {
                     *self.in_flight.entry(waiter.model.clone()).or_insert(0) += 1;
                     *self.unleased.entry(waiter.model.clone()).or_insert(0) += 1;
+                    if let Some(ticket) = &waiter.ticket {
+                        self.generation_tickets.insert(ticket.clone());
+                    }
                     Grant::Request(Ticket {
                         model: waiter.model.clone(),
                         lease: None,
                         read_only: false,
+                        claimed: waiter.ticket.clone(),
                     })
                 }
                 WaitKind::Lease => {
