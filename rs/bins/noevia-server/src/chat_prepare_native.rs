@@ -2964,12 +2964,18 @@ async fn serve(
             inference_base_url: base_env.as_deref(),
         },
     );
-    // An explicit pick of a role whose thinking is configured off (`NOEVIA_THINKING_OFF_ROLES`, default `fast`): the
-    // chat's own model is the one that role holds. A project's own reasoning effort still wins, as it does for the
-    // Automatic route, so a chat the user set to think keeps thinking.
+    // An explicit pick of a role whose thinking is configured off (`NOEVIA_THINKING_OFF_ROLES`, default `fast`): decided
+    // by the ROLE the request names (`role`), never by the model, because several roles can hold one model. No role
+    // named, or one that is not saved, changes nothing. A project's own reasoning effort still wins, as it does for
+    // the Automatic route, so a chat the user set to think keeps thinking.
     let explicit_role_off = !wants_auto
         && !effort::valid_effort(project_effort)
-        && role_holds_model(&roles, &model, &app.config.thinking_off_roles);
+        && explicit_role_thinking_off(
+            &roles,
+            body.get("role").as_str(),
+            &model,
+            &app.config.thinking_off_roles,
+        );
     let thinking_off = (effort::fast_route_thinking_off(wants_auto, role_str, project_effort)
         || explicit_role_off)
         && local_engine;
@@ -3739,13 +3745,27 @@ pub(crate) async fn load_project_code_tasks(
     )
 }
 
-/// Whether `model` is the one a role in `roles_off` holds (`roles` is the `{ role: model }` object): the turn is an
-/// explicit pick of that role's model. Names come from the configuration and the roles object, never from here.
-fn role_holds_model(roles: &JValue, model: &str, roles_off: &[String]) -> bool {
+/// Whether the request's explicit `role` is one in `roles_off` and the model the chat runs on is the one that role
+/// holds (`roles` is the saved `{ role: model }` object). The role is the decision; the model only confirms it, so a
+/// stale or forged role cannot switch thinking off on a model it does not hold. Names come from the configuration
+/// and the request, never from here.
+fn explicit_role_thinking_off(
+    roles: &JValue,
+    role: Option<&str>,
+    model: &str,
+    roles_off: &[String],
+) -> bool {
+    let Some(role) = role.filter(|r| {
+        !r.is_empty()
+            && r.len() <= 32
+            && r.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    }) else {
+        return false;
+    };
     !model.is_empty()
-        && roles_off
-            .iter()
-            .any(|r| roles.get(r.as_str()).as_str() == Some(model))
+        && roles_off.iter().any(|r| r == role)
+        && roles.get(role).as_str() == Some(model)
 }
 
 #[cfg(test)]
@@ -4096,25 +4116,72 @@ mod toolbox_ready_tests {
 mod explicit_role_thinking_tests {
     use super::*;
 
+    fn roles() -> JValue {
+        // The default account: every role holds the same model.
+        wtf16::parse(r#"{"fast":"m","smart":"m","code":"m","creative":"m"}"#).unwrap()
+    }
+
     #[test]
-    fn an_explicit_pick_of_a_configured_role_turns_thinking_off_and_other_picks_do_not() {
-        let roles =
-            wtf16::parse(r#"{"fast":"model-f","smart":"model-s","vision":"model-v"}"#).unwrap();
+    fn with_all_roles_on_one_model_only_an_explicit_fast_pick_turns_thinking_off() {
         let off = vec!["fast".to_owned()];
-        assert!(role_holds_model(&roles, "model-f", &off));
-        assert!(
-            !role_holds_model(&roles, "model-s", &off),
-            "a role not configured off keeps thinking"
-        );
-        assert!(!role_holds_model(&roles, "other", &off));
-        assert!(!role_holds_model(&roles, "", &off));
-        assert!(
-            !role_holds_model(&roles, "model-f", &[]),
-            "empty list: none"
-        );
-        let more = vec!["fast".to_owned(), "vision".to_owned()];
-        assert!(role_holds_model(&roles, "model-v", &more));
-        // Roles that were never saved: nothing matches.
-        assert!(!role_holds_model(&JValue::Null, "model-f", &off));
+        assert!(explicit_role_thinking_off(
+            &roles(),
+            Some("fast"),
+            "m",
+            &off
+        ));
+        for other in ["smart", "code", "creative"] {
+            assert!(
+                !explicit_role_thinking_off(&roles(), Some(other), "m", &off),
+                "{other} keeps thinking"
+            );
+        }
+        // No role named (today's UI sends only the model): unchanged.
+        assert!(!explicit_role_thinking_off(&roles(), None, "m", &off));
+    }
+
+    #[test]
+    fn an_unknown_or_inconsistent_role_leaves_thinking_unchanged() {
+        let off = vec!["fast".to_owned(), "vision".to_owned()];
+        // Not saved in the roles.
+        assert!(!explicit_role_thinking_off(
+            &roles(),
+            Some("vision"),
+            "m",
+            &off
+        ));
+        // Saved, but the chat runs on a different model than the role holds.
+        assert!(!explicit_role_thinking_off(
+            &roles(),
+            Some("fast"),
+            "other",
+            &off
+        ));
+        assert!(!explicit_role_thinking_off(
+            &roles(),
+            Some("fast"),
+            "",
+            &off
+        ));
+        // Malformed role names are ignored, never matched.
+        for bad in ["", "Fast", "fast ", "fa st", &"x".repeat(33)] {
+            assert!(
+                !explicit_role_thinking_off(&roles(), Some(bad), "m", &off),
+                "{bad:?}"
+            );
+        }
+        // Roles never saved, or nothing configured off.
+        assert!(!explicit_role_thinking_off(
+            &JValue::Null,
+            Some("fast"),
+            "m",
+            &off
+        ));
+        assert!(!explicit_role_thinking_off(
+            &roles(),
+            Some("fast"),
+            "m",
+            &[]
+        ));
     }
 }
