@@ -66,7 +66,8 @@ const pop = (d) => d.q('[data-slot="popover-content"]');
 const chatRows = (d) => d.qa('[data-slot="popover-content"] [role="menuitemradio"]');
 const rowText = (el) => el.querySelector('span span').textContent.trim();
 const chatRow = (d, name) => chatRows(d).find((r) => rowText(r) === name);
-const group = (d) => d.q('[data-slot="popover-content"] [role="group"]');
+// The project's own section; the picker's Roles group (a free chat's Fast / Smart rows) is a group too, and is not the project section.
+const group = (d) => d.q('[data-slot="popover-content"] [role="group"]:not([data-model-roles])');
 const projectButton = (d, text) => [...group(d).querySelectorAll('button')].find((b) => b.textContent.includes(text));
 const headings = (d) => d.qa('[data-slot="popover-content"] h3').map((h) => h.textContent.trim());
 async function openList(d) { await d.click(chip(d)); await d.settle(300); }
