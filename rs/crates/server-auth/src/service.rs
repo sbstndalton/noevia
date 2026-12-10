@@ -35,14 +35,22 @@ pub enum Scope {
     Chat,
     /// Reserved for the inbound `/v1/*` gateway; grants nothing on the generic routes.
     Inference,
+    /// The gateway's local-only form of `inference`: the same endpoints, but a cloud provider's models are neither
+    /// listed nor reachable. Satisfies a check for `Inference`; holders are told apart by `ServiceTokenInfo::scopes`.
+    InferenceLocal,
+    /// The gateway's allow-swap grant (default off): a `local:` pin may name a model that is not loaded, which makes
+    /// the engine swap (and flush its cache). Held beside `inference` or `inference:local`.
+    InferenceSwap,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 4] = [
+    pub const ALL: [Scope; 6] = [
         Scope::Agent,
         Scope::BrainRead,
         Scope::Chat,
         Scope::Inference,
+        Scope::InferenceLocal,
+        Scope::InferenceSwap,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -51,6 +59,8 @@ impl Scope {
             Scope::Agent => "agent",
             Scope::BrainRead => "brain_read",
             Scope::Inference => "inference",
+            Scope::InferenceLocal => "inference:local",
+            Scope::InferenceSwap => "inference:swap",
         }
     }
 
@@ -278,7 +288,9 @@ pub fn verify_service_bearer(
             if !gt(js::number(&token_exp), at) || !gt(js::number(&grant_exp), at) {
                 return Ok(Err(ServiceTokenDenied::Expired));
             }
-            if !parsed.scopes.contains(&required) {
+            let holds = parsed.scopes.contains(&required)
+                || (required == Scope::Inference && parsed.scopes.contains(&Scope::InferenceLocal));
+            if !holds {
                 return Ok(Err(ServiceTokenDenied::WrongScope));
             }
             let touch = js::number(&last_used).is_some_and(|l| at - l >= GRANT_TOUCH_MS as f64);

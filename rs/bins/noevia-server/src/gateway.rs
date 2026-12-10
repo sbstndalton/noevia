@@ -188,9 +188,145 @@ async fn authenticate(
     .unwrap_or(Err(ServiceTokenDenied::Unavailable))
 }
 
-/// `GET /v1/models`: `auto` and every role the account has configured. Each entry says what it can do; none names
-/// a model, a file or a machine.
-pub fn models_body(roles: &JValue) -> serde_json::Value {
+/// What a caller may name besides the roles: the served local models and, for a full `inference` token only, the
+/// models of the account's connected cloud providers. Built for each request from what is installed and connected
+/// then, never kept.
+#[derive(Debug, Default, Clone)]
+pub struct Catalog {
+    /// Names of the served local chat models (an id is `local:<name>`).
+    pub served: Vec<String>,
+    /// `(row id, model id)` of connected providers' chat models (an id is `provider:<row>/<model>`).
+    pub providers: Vec<(String, String)>,
+}
+
+/// Whether `name` is safe to publish as an id: a plain model name, not a path, file name or odd text.
+pub fn public_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 120
+        && !name.contains(['/', '\\'])
+        && !name.to_ascii_lowercase().ends_with(".gguf")
+        && !name.chars().any(|c| c.is_control())
+}
+
+fn row_id_ok(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Reads the catalogue for `info`'s account. No network call is made: a `provider` entry comes only from the status
+/// cache, for a full `inference` token and only when the providers flag is on; the front's own engine row is never one.
+pub async fn catalog(app: &Arc<App>, info: &ServiceTokenInfo) -> Catalog {
+    let mut out = Catalog::default();
+    let Some(data) = app.config.data_dir.clone() else {
+        return out;
+    };
+    let dir = data.clone();
+    let local = tokio::task::spawn_blocking(move || {
+        crate::auto_roles_routes::published(&dir, identity::now_ms()).catalogue
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    out.served = local
+        .into_iter()
+        .filter(|n| public_name_ok(n))
+        // Embedders and rerankers are not chat models: they appear only under their own endpoints.
+        .filter(|n| {
+            crate::model_header_kind::cached_row_kind(n).is_none_or(|k| k.as_str() == "chat")
+        })
+        .collect();
+    out.served.sort();
+    out.served.dedup();
+    if info.scopes.contains(&Scope::Inference) && app.config.ai_providers {
+        out.providers = cached_provider_models(app, data, &info.user_id).await;
+    }
+    out
+}
+
+/// A provider-supplied model id is published only when it is plain: `[A-Za-z0-9._:/-]`, at most 128, and nothing that
+/// reads as a URL or a path (`://`, `//`, a leading `/`, `..`).
+pub fn provider_model_ok(m: &str) -> bool {
+    !m.is_empty()
+        && m.len() <= 128
+        && m.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+        && !m.starts_with('/')
+        && !m.contains("//")
+        && !m.contains("..")
+}
+
+/// A provider row id as it may appear in a public id.
+pub fn row_id_public_ok(id: &str) -> bool {
+    row_id_ok(id)
+}
+
+/// `provider:<row>/<model>` taken apart strictly (the part after `provider:`): both halves must pass their checks.
+pub fn parse_provider_id(rest: &str) -> Option<(&str, &str)> {
+    let (row, model) = rest.split_once('/')?;
+    (row_id_ok(row) && provider_model_ok(model)).then_some((row, model))
+}
+
+/// The chat models of one provider row's CACHED status: ready, chat kind, not failed, plain ids.
+pub fn models_of(
+    row_id: &str,
+    status: &crate::provider_status::CachedStatus,
+) -> Vec<(String, String)> {
+    if status.status != "ready" {
+        return Vec::new();
+    }
+    status
+        .models
+        .iter()
+        .filter(|m| m.kind == "chat" && m.failed_reason.is_none() && provider_model_ok(&m.id))
+        .map(|m| (row_id.to_owned(), m.id.clone()))
+        .collect()
+}
+
+/// Provider models from what the front already knows: the account's rows and the status cache. It NEVER probes a
+/// provider; a row that has no cached status is simply not listed (the app's own providers page fills the cache).
+async fn cached_provider_models(
+    app: &Arc<App>,
+    data: std::path::PathBuf,
+    user: &str,
+) -> Vec<(String, String)> {
+    let app = Arc::clone(app);
+    let user = user.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let dep = crate::provider_routes::deployment();
+        let mut out = Vec::new();
+        for row in crate::provider_routes::view(&data, &user, None, &dep) {
+            let id = row.raw.get("id").as_str().unwrap_or("").to_owned();
+            if id == dep.id || !row_id_ok(&id) || crate::provider_routes::is_chatgpt(&row.raw) {
+                continue;
+            }
+            if !server_reasoning_settings::read::is_provider_enabled(
+                &row.raw,
+                app.config.ai_providers,
+            ) {
+                continue;
+            }
+            let owner = if crate::provider_routes::is_shared(&row) {
+                None
+            } else {
+                Some(user.as_str())
+            };
+            if let Some(cached) = app.provider_status.get(owner, &id) {
+                out.extend(models_of(&id, &cached));
+            }
+        }
+        out
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// `GET /v1/models`: `auto`, every role the account has configured, every served local model and (full token only)
+/// every connected provider model. Each entry says what it can do; none names a file, a path, a machine, a key or a
+/// provider's address.
+pub fn models_body(roles: &JValue, catalog: &Catalog) -> serde_json::Value {
     let configured: Vec<&str> = ROLES
         .iter()
         .copied()
@@ -216,6 +352,24 @@ pub fn models_body(roles: &JValue) -> serde_json::Value {
             &["chat", "tools", "streaming"]
         };
         data.push(entry(role, capabilities));
+    }
+    for name in &catalog.served {
+        data.push(json!({
+            "id": format!("local:{name}"),
+            "object": "model",
+            "created": 0,
+            "owned_by": "noevia",
+            "noevia": {"kind": "local", "capabilities": ["chat", "tools", "streaming"]},
+        }));
+    }
+    for (row, model) in &catalog.providers {
+        data.push(json!({
+            "id": format!("provider:{row}/{model}"),
+            "object": "model",
+            "created": 0,
+            "owned_by": "provider",
+            "noevia": {"kind": "provider", "capabilities": ["chat", "streaming"]},
+        }));
     }
     json!({"object": "list", "data": data})
 }
@@ -384,7 +538,10 @@ pub async fn serve(
     let path = path.trim_end_matches('/').to_owned();
     match (method, path.as_str()) {
         (Method::GET, "/v1/models") => match roles_of(app, info).await {
-            Some(roles) => reply::json(StatusCode::OK, &models_body(&roles), true),
+            Some(roles) => {
+                let catalog = catalog(app, info).await;
+                reply::json(StatusCode::OK, &models_body(&roles, &catalog), true)
+            }
             None => unavailable(),
         },
         (_, "/v1/models") => method_not_allowed("GET"),
@@ -393,7 +550,8 @@ pub async fn serve(
             let Some(roles) = roles_of(app, info).await else {
                 return unavailable();
             };
-            let body = models_body(&roles);
+            let catalog = catalog(app, info).await;
+            let body = models_body(&roles, &catalog);
             let found = body
                 .get("data")
                 .and_then(|d| d.as_array())
@@ -429,7 +587,9 @@ pub async fn serve(
             let Some(roles) = roles_of(app, info).await else {
                 return unavailable();
             };
-            crate::gateway_chat::chat(app, &info.user_id, &roles, &body).await
+            let catalog = catalog(app, info).await;
+            let swap = info.scopes.contains(&Scope::InferenceSwap);
+            crate::gateway_chat::chat(app, &info.user_id, &roles, &catalog, swap, &body).await
         }
         (Method::POST, "/v1/embeddings") => error(
             StatusCode::NOT_IMPLEMENTED,
@@ -508,11 +668,14 @@ mod tests {
 
     #[test]
     fn the_list_has_auto_and_the_configured_roles_and_names_no_model() {
-        let body = models_body(&roles(&[
-            ("fast", "qa-secret-model-a.gguf"),
-            ("smart", ""),
-            ("vision", "qa-secret-model-b"),
-        ]));
+        let body = models_body(
+            &roles(&[
+                ("fast", "qa-secret-model-a.gguf"),
+                ("smart", ""),
+                ("vision", "qa-secret-model-b"),
+            ]),
+            &Catalog::default(),
+        );
         let ids: Vec<&str> = body["data"]
             .as_array()
             .unwrap()
@@ -529,6 +692,95 @@ mod tests {
 
     #[test]
     fn with_no_role_set_the_list_is_empty() {
-        assert_eq!(models_body(&roles(&[]))["data"], json!([]));
+        assert_eq!(
+            models_body(&roles(&[]), &Catalog::default())["data"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn local_and_provider_models_are_listed_by_stable_ids_and_never_by_path_or_address() {
+        let catalog = Catalog {
+            served: vec!["qa-local-a".into(), "qa-local-b".into()],
+            providers: vec![("qa-row".into(), "qa-vendor/model-1".into())],
+        };
+        let body = models_body(&roles(&[("fast", "qa-local-a")]), &catalog);
+        let ids: Vec<&str> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "auto",
+                "fast",
+                "local:qa-local-a",
+                "local:qa-local-b",
+                "provider:qa-row/qa-vendor/model-1"
+            ]
+        );
+        assert_eq!(body["data"][4]["owned_by"], "provider");
+        // Names that are paths or files are not published.
+        for bad in ["/srv/models/x", "a\\b", "qwen.GGUF", "", "x\ny"] {
+            assert!(!public_name_ok(bad), "{bad:?}");
+        }
+        assert!(public_name_ok("qwen-3.5-35b-a3b"));
+    }
+
+    #[test]
+    fn provider_ids_are_plain_text_or_not_published() {
+        for ok in ["gpt-4o", "anthropic/claude-3.5", "m:latest", "a.b_c-d"] {
+            assert!(provider_model_ok(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "/etc/passwd",
+            "http://x/y",
+            "a//b",
+            "a/../b",
+            "m with space",
+            "m\u{e9}",
+            &"x".repeat(129),
+            "m?x=1",
+            "m#frag",
+        ] {
+            assert!(!provider_model_ok(bad), "{bad:?}");
+        }
+        assert_eq!(parse_provider_id("r1/vendor/m"), Some(("r1", "vendor/m")));
+        for bad in ["", "r1", "r1/", "/m", "r 1/m", "r1/../m"] {
+            assert_eq!(parse_provider_id(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_ready_cached_status_lists_its_chat_models() {
+        use crate::provider_status::{CachedStatus, ModelStatus};
+        let model = |id: &str, kind: &'static str, failed: bool| ModelStatus {
+            id: id.into(),
+            kind,
+            failed_reason: failed.then(|| "x".to_owned()),
+        };
+        let status = |s: &'static str| CachedStatus {
+            id: "r".into(),
+            status: s,
+            reason: None,
+            checked_at: 0,
+            version: None,
+            models: vec![
+                model("good", "chat", false),
+                model("emb", "embedding", false),
+                model("broken", "chat", true),
+                model("http://evil/x", "chat", false),
+            ],
+            error: None,
+        };
+        assert_eq!(
+            models_of("r", &status("ready")),
+            vec![("r".to_owned(), "good".to_owned())]
+        );
+        assert!(models_of("r", &status("error")).is_empty());
+        assert!(models_of("r", &status("disabled")).is_empty());
     }
 }
