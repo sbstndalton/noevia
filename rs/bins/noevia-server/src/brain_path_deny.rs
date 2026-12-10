@@ -155,10 +155,11 @@ fn decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
-                .ok()
+    while let Some(&byte) = b.get(i) {
+        if byte == b'%' {
+            if let Some(v) = b
+                .get(i + 1..i + 3)
+                .and_then(|h| std::str::from_utf8(h).ok())
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
             {
                 out.push(v);
@@ -166,7 +167,7 @@ fn decode(s: &str) -> String {
                 continue;
             }
         }
-        out.push(b[i]);
+        out.push(byte);
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -232,9 +233,12 @@ fn real_root(dir: &Path) -> PathBuf {
 fn resolve_os(path: &Path) -> PathBuf {
     let parts: Vec<Component<'_>> = path.components().collect();
     for cut in (1..=parts.len()).rev() {
-        let head: PathBuf = parts[..cut].iter().collect();
+        let (Some(done), Some(rest)) = (parts.get(..cut), parts.get(cut..)) else {
+            continue;
+        };
+        let head: PathBuf = done.iter().collect();
         if let Ok(mut real) = std::fs::canonicalize(&head) {
-            for c in &parts[cut..] {
+            for c in rest {
                 match c {
                     Component::ParentDir => {
                         real.pop();
