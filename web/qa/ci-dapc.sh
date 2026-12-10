@@ -6,7 +6,7 @@
 #
 # The ref is fetched from GitHub (private repo, read-only token file on MODELHOST), laid out in the same noevia-shaped
 # workspace the workflow builds, and the steps run on Buildhost. Prints a PASS/FAIL/SKIP table; the full log goes to
-# scratch-v2-qa/ci-buildhost/<ref>-<timestamp>.log. Exit: 0 all passed, 1 a step failed, 2 usage/setup error,
+# scratch-v2-qa/ci-<host>/<ref>-<timestamp>.log. Exit: 0 all passed, 1 a step failed, 2 usage/setup error,
 # 75 Buildhost refused (PC off, paused or low on memory): wait, or use n5run; this script never falls back to GitHub.
 set -uo pipefail
 

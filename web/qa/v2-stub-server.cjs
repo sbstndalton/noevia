@@ -959,6 +959,7 @@ function cliRoute(req, res, p, url, b, user, json) {
   return err(404, null, 'Not found.'), true;
 }
 
+// QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (see the route).
 // QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ (the switcher's health check and its frame); POST /api/qa-workspaces {down:['hermes']} stops one, {up:['hermes']} starts it again.
 const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((x) => ['hermes', 'n8n'].includes(x)));
 
@@ -1667,6 +1668,36 @@ http.createServer(async (req, res) => {
     return json({ allTime: sum(days), last7: sum(days.slice(-7)), last30: sum(days), days, models: [{ name: 'Synthetic-Chat', ...sum(days) }], timeZone: 'UTC', activeDays: days.length, currentStreak: days.length, longestStreak: days.length, retentionDays: 365,
       costs: { currency: 'USD', configured: false, allTime: cost(1000), last7: cost(500), last30: cost(1000) },
       ...(p === '/api/usage/aggregate' ? { aggregate: { accounts: 1, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
+  }
+  // QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (administrators; a member gets 403): the model library tree, synthetic names only. Unset: the route does not
+  // exist (404), as on a server that has not got it yet. archive-down: the archive root is unreachable (ok false, its models absent); fail: 500; empty: nothing in the library.
+  if (p === '/api/model-library' && req.method === 'GET' && process.env.QA_LIBRARY) {
+    if (USER.role !== 'admin') return json({ error: 'forbidden' }, 403);
+    const mode = process.env.QA_LIBRARY;
+    if (mode === 'fail') return json({ error: 'boom' }, 500);
+    const GB = 1073741824;
+    const m = (name, folder, state, extra = {}) => ({ name, path: `${folder ? folder + '/' : ''}${name}`, folder, sizeBytes: Math.round((extra.gb ?? 4.2) * GB), quant: extra.quant === undefined ? 'Q4_K_M' : extra.quant,
+      location: extra.location || 'local', state, held: !!extra.held, onArchive: !!extra.onArchive, iniSection: state === 'loaded' ? name : null, files: 1, modifiedAt: Date.now() - 86400000 });
+    const arc = (name, folder, extra = {}) => m(name, folder, 'archived', { ...extra, location: 'archive' });
+    const sp = (specialtyId, specialty, models) => ({ specialtyId, specialty, models });
+    const down = mode === 'archive-down';
+    const types = mode === 'empty' ? [] : [
+      { typeId: 'language-models', type: 'Language models', specialties: [
+        sp('general', 'General', [m('synth-chat-large', 'models', 'loaded', { gb: 17.1 }), m('synth-chat-small', 'models', 'ready', { gb: 2.3, quant: 'Q8_0' }), ...(down ? [] : [arc('synth-chat-retired', 'llm', { gb: 9.8 })])]),
+        sp('code', 'Code', [m('synth-coder-mid', 'models', 'ready', { gb: 8.4 })]),
+      ] },
+      { typeId: 'embeddings', type: 'embeddings', specialties: [sp('general', 'General', [m('synth-embed-a', 'models', 'loaded', { gb: 0.6, quant: 'F16' }), m('synth-embed-held', 'library/held-models', 'ready', { gb: 1.1, held: true })])] },
+      { typeId: 'reranking', type: 'reranking', specialties: [sp('general', 'General', [m('synth-rerank-a', 'models', 'ready', { gb: 0.7 })])] },
+      { typeId: 'routing', type: 'routing', specialties: [sp('general', 'General', [m('synth-router-a', 'models', 'loaded', { gb: 1.2 })])] },
+      { typeId: 'vision', type: 'Vision and omni', specialties: [sp('general', 'General', [m('synth-vision-a', 'models', 'ready', { gb: 5.5, onArchive: !down })])] },
+      ...(down ? [] : [
+        { typeId: 'audio', type: 'audio', specialties: [sp('transcription', 'transcription', [arc('synth-listen-a', 'specialists/audio/transcription', { gb: 1.5 })]), sp('tts', 'tts', [arc('synth-voice-a', 'specialists/audio/tts', { gb: 0.4 }), arc('synth-voice-b', 'specialists/audio/tts', { gb: 0.9 })])] },
+        { typeId: 'image', type: 'image', specialties: [sp('generation', 'generation', [arc('synth-paint-a', 'specialists/image/generation', { gb: 6.9, quant: null })]), sp('upscaling', 'upscaling', [arc('synth-sharp-a', 'specialists/image/upscaling', { gb: 0.1, quant: null })])] },
+        { typeId: 'other', type: 'Other', specialties: [sp('general', 'General', [arc('synth-misc-a', 'other-models', { gb: 3.3, quant: null })])] },
+      ]),
+    ];
+    const count = (loc) => types.reduce((n, t) => n + t.specialties.reduce((k, x) => k + x.models.filter((y) => y.location === loc).length, 0), 0);
+    return json({ generatedAt: Date.now(), stale: mode === 'stale', sources: [{ id: 'local', ok: true, error: null, models: count('local') }, { id: 'archive', ok: !down, error: down ? 'unreachable' : null, models: down ? null : count('archive') }], types });
   }
   // Engine > Live device readings (synthetic; GET /api/engine/devices, the Backend plan's #8). "This server" carries measured readings, its built-in graphics share the RAM,
   // a second graphics card reports only a temperature, and the machines that run the engine have no reader yet (source "none"). A member gets the reduced device fields.

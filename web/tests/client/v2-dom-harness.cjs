@@ -17,7 +17,9 @@ const BODY_DEADLINE_MS = Number(process.env.NOEVIA_TEST_BODY_MS) || 100000;
 const MAX_REQUESTS = Number(process.env.NOEVIA_TEST_MAX_REQUESTS) || 5000;
 let guard = null;
 let guardWorker = null;
+// What the process is doing right now, so a tripped guard names the culprit: the caller of the open withDom, and how many requests its fetch stub has recorded.
 const running = new Set();
+// A React act() livelock on fast usePolled intervals keeps the main thread busy for ever, so the interval above never runs; this thread does not share that loop.
 const WATCHDOG_SRC = `'use strict';
 const { workerData } = require('node:worker_threads');
 const fs = require('node:fs');
@@ -33,18 +35,15 @@ function startMemoryGuard() {
   if (guard) return;
   guard = setInterval(() => {
     const mb = Math.round(process.memoryUsage().rss / 1048576);
-    if (mb > RSS_CAP_MB) {
-      const what = [...running].map((r) => `${r.where} (${r.requests.length} requests, ${Math.round((Date.now() - r.at) / 1000)} s open)`).join('; ') || 'no DOM open';
-      process.stderr.write(`test memory guard: ${mb} MB resident is over the ${RSS_CAP_MB} MB cap; open: ${what}; stopping this test process\n`);
-      process.exit(1);
-    }
+    if (mb > RSS_CAP_MB) { const what = [...running].map((r) => `${r.where} (${r.requests.length} requests, ${Math.round((Date.now() - r.at) / 1000)} s open)`).join('; ') || 'no DOM open';
+      process.stderr.write(`test memory guard: ${mb} MB resident is over the ${RSS_CAP_MB} MB cap; open: ${what}; stopping this test process\n`); process.exit(1); }
   }, 1000);
   guard.unref();
   if (!guardWorker) {
     try {
       guardWorker = new Worker(WATCHDOG_SRC, { eval: true, execArgv: [], workerData: { capMb: RSS_CAP_MB, pid: process.pid } });
       guardWorker.unref();
-    } catch { /* fall back to main-thread interval if worker creation is unavailable */ }
+    } catch { /* fall back to the main-thread interval if a worker cannot be created */ }
   }
 }
 
@@ -132,15 +131,11 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
     running.delete(entry);
     for (const id of rafIds) clearTimeout(id);
     rafIds.clear();
+    // A bounded unmount: a livelocked act() must not hold the teardown (and with it the whole test process) for ever.
     let unmountTimer;
     try {
-      await Promise.race([
-        act(async () => { root.unmount(); }),
-        new Promise((resolve) => { unmountTimer = setTimeout(resolve, 5000); }),
-      ]);
-    } catch { /* proceed to window teardown so timers and DOM cannot leak */ } finally {
-      clearTimeout(unmountTimer);
-    }
+      await Promise.race([act(async () => { root.unmount(); }), new Promise((resolve) => { unmountTimer = setTimeout(resolve, 5000); })]);
+    } catch { /* go on to the window teardown so timers and the DOM cannot leak */ } finally { clearTimeout(unmountTimer); }
     for (const id of rafIds) clearTimeout(id);
     rafIds.clear();
     for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(global, k, d); else delete global[k]; }
