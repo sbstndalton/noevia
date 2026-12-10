@@ -135,6 +135,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "autorouter"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "autotune-plan"
 version = "0.1.0"
 dependencies = [
@@ -2627,6 +2635,7 @@ name = "noevia-server"
 version = "0.1.0"
 dependencies = [
  "autoengine-link",
+ "autorouter",
  "autotune-plan",
  "autotune-runner",
  "autotune-start",

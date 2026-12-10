@@ -12,6 +12,7 @@ pub mod approval_registry;
 pub mod approval_revocation;
 pub mod auto_roles_routes;
 pub mod autoengine_tune;
+pub mod autorouter_shadow;
 pub mod autotune_cancel_routes;
 pub mod autotune_clear_routes;
 pub mod autotune_queue_routes;

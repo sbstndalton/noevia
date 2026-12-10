@@ -6,7 +6,7 @@
 #
 # The ref is fetched from GitHub (private repo, read-only token file on MODELHOST), laid out in the same noevia-shaped
 # workspace the workflow builds, and the steps run on Buildhost. Prints a PASS/FAIL/SKIP table; the full log goes to
-# scratch-v2-qa/ci-buildhost/<ref>-<timestamp>.log. Exit: 0 all passed, 1 a step failed, 2 usage/setup error,
+# scratch-v2-qa/ci-<host>/<ref>-<timestamp>.log. Exit: 0 all passed, 1 a step failed, 2 usage/setup error,
 # 75 Buildhost refused (PC off, paused or low on memory): wait, or use n5run; this script never falls back to GitHub.
 set -uo pipefail
 
@@ -53,11 +53,26 @@ export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://gi
 export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $b64"
 unset b64
 mkdir -p "$C" "$D"
+# Test what GitHub would test (refs/pull/N/merge): the ref MERGED with current main. A ref that is behind main must not
+# run main's old harness (2026-12-09: a PR branch without the v2 harness watchdog fix ran a stale test file for 38 GB).
+merge_main() { # repo : merges origin/main into the checked-out ref in the cache clone; failure fails the layout
+  local d="$C/$1" ref_sha; ref_sha=$(git -C "$d" rev-parse --short=9 HEAD); REF_SHA=$ref_sha
+  git -C "$d" fetch -q --depth 500 origin main 2>&1 | sed 's/^/  fetch '"$1"' main: /' ; [ "${PIPESTATUS[0]}" = 0 ] || return 1
+  if git -C "$d" -c user.name=ci -c user.email=ci@invalid merge -q --no-edit --no-verify FETCH_HEAD >/dev/null 2>&1; then
+    echo "ci-buildhost: $1 ref $ref_sha merged with main $(git -C "$d" rev-parse --short=9 FETCH_HEAD) -> testing $(git -C "$d" rev-parse --short=9 HEAD)"
+  else
+    git -C "$d" merge --abort >/dev/null 2>&1
+    echo "ci-buildhost: $1 ref $ref_sha does not merge cleanly with main (conflict, or no common history within 500 commits); rebase it on main"
+    return 1
+  fi
+}
 fetch() { # repo ref -> checks the commit out clean in the cache clone
   local d="$C/$1"
   [ -d "$d/.git" ] || { mkdir -p "$d"; git -C "$d" init -q; git -C "$d" remote add origin "https://github.com/sbstndalton/$1.git"; }
-  git -C "$d" fetch -q --depth 1 origin "$2" 2>&1 | sed 's/^/  fetch '"$1"': /' ; [ "${PIPESTATUS[0]}" = 0 ] || return 1
-  git -C "$d" checkout -q -f --detach FETCH_HEAD && git -C "$d" clean -qfdx
+  local depth=1; [ "$1" = noevia-web ] && [ "$2" != main ] && depth=500 # a merge with main needs the history
+  git -C "$d" fetch -q --depth "$depth" origin "$2" 2>&1 | sed 's/^/  fetch '"$1"': /' ; [ "${PIPESTATUS[0]}" = 0 ] || return 1
+  git -C "$d" checkout -q -f --detach FETCH_HEAD && git -C "$d" clean -qfdx || return 1
+  [ "$depth" = 1 ] || merge_main "$1"
 }
 for spec in "noevia main" "noevia-core main" "noevia-services main" "noevia-web $REF"; do
   set -- $spec
@@ -92,7 +107,7 @@ if [ "$BROWSER" = 1 ]; then # the qa-browser.yml layout: app/ = the ref, core/ =
 fi
 set +e
 echo "noevia $(git -C "$C/noevia" rev-parse HEAD), noevia-core $(git -C "$C/noevia-core" rev-parse HEAD), noevia-services $(git -C "$C/noevia-services" rev-parse HEAD), $SELF $(git -C "$C/noevia-web" rev-parse HEAD)"
-echo "@@SHA $(git -C "$C/noevia-web" rev-parse --short=9 HEAD)"
+echo "@@SHA ${REF_SHA:-$(git -C "$C/noevia-web" rev-parse --short=9 HEAD)}"
 mark "fetch + layout (MS02)" PASS $(( $(now) - t0 ))
 
 # --- the Buildhost scripts -------------------------------------------------------------------------------------------------

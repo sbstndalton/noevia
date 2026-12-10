@@ -1,0 +1,142 @@
+name: ci-overflow
+
+# Manual overflow CI on GitHub-hosted runners (dispatched by a small scheduled script, 1-2 runs an hour).
+#
+# - No repository secrets are used anywhere in this file, only the read-only GITHUB_TOKEN, so it can be
+#   dispatched on any branch of this repository without exposing anything. The private host denylist is
+#   NOT available here: the hygiene job runs the generic public-pattern rules only; the full scan stays
+#   in host-hygiene.yml.
+# - Runner: the `runner` input `ubuntu-latest` forces a GitHub-hosted runner; `repo-default` uses the
+#   CI_RUNS_ON repository variable (a JSON array of labels, e.g. ["ubuntu-latest"]) or the fallback below.
+# - Never GPU, staging, production or Diary-data work.
+# - concurrency: one run per ref and job; a newer dispatch cancels the superseded one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Which job to run
+        type: choice
+        required: true
+        options:
+          - host-hygiene-public
+          - web-check
+      runner:
+        description: Runner (ubuntu-latest = GitHub-hosted overflow)
+        type: choice
+        required: true
+        default: ubuntu-latest
+        options:
+          - ubuntu-latest
+          - repo-default
+  # Proves this file on its own pull request (hygiene job only, nothing else is triggered).
+  pull_request:
+    paths:
+      - .github/workflows/ci-overflow.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-overflow-${{ github.ref }}-${{ inputs.job || 'self-test' }}
+  cancel-in-progress: true
+
+jobs:
+  host-hygiene-public:
+    name: Host hygiene (public rules only, no private denylist)
+    if: ${{ github.event_name == 'pull_request' || inputs.job == 'host-hygiene-public' }}
+    runs-on: ${{ fromJSON(inputs.runner != 'repo-default' && '["ubuntu-latest"]' || vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: scanner unit tests
+        run: python3 tools/host-hygiene/test_scan.py
+      # Only what this ref adds over main (the same unit the full scan gates), not the whole tree:
+      # existing synthetic fixtures legitimately contain private-looking addresses.
+      - name: scan the commits this ref adds over main (generic rules, output masked)
+        run: |
+          set -euo pipefail
+          git fetch -q origin main:refs/remotes/origin/main || true
+          base=$(git merge-base refs/remotes/origin/main HEAD)
+          [ "$base" != "$(git rev-parse HEAD)" ] || base=$(git rev-parse HEAD~1)
+          python3 tools/host-hygiene/scan.py --diff "$base..HEAD"
+
+  web-check:
+    name: Web typecheck, unit tests, build
+    if: ${{ inputs.job == 'web-check' }}
+    runs-on: ${{ fromJSON(inputs.runner != 'repo-default' && '["ubuntu-latest"]' || vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ws/apps/web
+    steps:
+      # A noevia-shaped workspace: noevia main (integration files: deploy/, docs/, tools/,
+      # release/versions.lock), the sibling split repos at main, then this checkout on top, each at
+      # its monorepo path (the inverse of tools/repo-split's map). Tests that cross repo lines
+      # (server tests reading src/, the OCR test reading server/pdf-reduce.cjs) run unchanged.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: self
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia
+          persist-credentials: false
+          path: ws
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          persist-credentials: false
+          path: sib/noevia-core
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          persist-credentials: false
+          path: sib/noevia-services
+      - name: Lay out the noevia-shaped workspace
+        # The job default (ws/apps/web or ws/services/...) only exists after this step: since the
+        # cutover noevia main has no apps/web or services/ (noevia #952).
+        working-directory: .
+        env:
+          SELF: noevia-web
+        run: |
+          set -euo pipefail
+          place() { rm -rf "ws/$3"; mkdir -p "$(dirname "ws/$3")"; cp -R "$1/$2" "ws/$3"; }
+          overlay() {
+            local repo="$1" d e t
+            if [ "$repo" = "$SELF" ]; then d=self; else d="sib/$repo"; fi
+            for e in $(git -C "$d" ls-tree --name-only HEAD); do
+              case "$repo:$e" in
+                *:.github|*:README.md) ;;
+                noevia-services:*) place "$d" "$e" "services/$e" ;;
+                noevia-core:code-sandbox) place "$d" "$e" services/code-sandbox ;;
+                *:tests) for t in $(git -C "$d" ls-tree --name-only HEAD:tests); do place "$d" "tests/$t" "apps/web/tests/$t"; done ;;
+                *) place "$d" "$e" "apps/web/$e" ;;
+              esac
+            done
+          }
+          for r in noevia-services noevia-core noevia-web; do [ "$r" = "$SELF" ] || overlay "$r"; done
+          overlay "$SELF"
+          echo "noevia $(git -C ws rev-parse HEAD), $SELF $(git -C self rev-parse HEAD)"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            ws/apps/web/package-lock.json
+            ws/apps/web/server/package-lock.json
+      - run: npm ci --no-fund --no-audit
+      - run: npm ci --no-fund --no-audit
+        working-directory: ws/apps/web/server
+      # Host-only assembly regression: Docker test stages have neither integration sources nor git.
+      - run: node --test tests/workflow/*.test.cjs
+      - run: npm run typecheck
+      # #897 boundary guard: src/ and server/ must not import each other.
+      - run: npm run check:boundaries
+      - run: npm run test:client
+      # The release build sets STAMP_VERSION (#317); re-run the stamp test with a SHA-shaped value.
+      - run: STAMP_VERSION=ci1234567 node --test tests/client/stamp-icons.test.cjs
+      - run: npm run build

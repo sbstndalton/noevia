@@ -82,6 +82,10 @@ async function evaluateRouter(adapter, dataset) {
   let roleOk = 0;
   let catOk = 0;
   let thinkOk = 0;
+  let thinkEffortTotal = 0;
+  let thinkEffortOk = 0;
+  let classifierThinkTotal = 0;
+  let classifierThinkOk = 0;
   let toolsOk = 0;
   let localOnlyOk = 0;
   let diaryTotal = 0;
@@ -113,6 +117,18 @@ async function evaluateRouter(adapter, dataset) {
     }
     if (out.thinking && out.thinking.enabled === c.expected.thinking.enabled) {
       thinkOk += 1;
+    }
+    if (c.expected.thinking && typeof c.expected.thinking.effort === 'string') {
+      thinkEffortTotal += 1;
+      if (out.thinking && out.thinking.effort === c.expected.thinking.effort) {
+        thinkEffortOk += 1;
+      }
+    }
+    if (typeof c.expected.classifier_thinking_off === 'boolean') {
+      classifierThinkTotal += 1;
+      if (out.classifier_thinking_off === c.expected.classifier_thinking_off) {
+        classifierThinkOk += 1;
+      }
     }
     if (out.tools && out.tools.enabled === c.expected.tools.enabled) {
       toolsOk += 1;
@@ -146,6 +162,8 @@ async function evaluateRouter(adapter, dataset) {
       role_accuracy_pct: pct(roleOk, total),
       category_accuracy_pct: pct(catOk, total),
       thinking_accuracy_pct: pct(thinkOk, total),
+      thinking_effort_accuracy_pct: pct(thinkEffortOk, thinkEffortTotal),
+      classifier_thinking_off_accuracy_pct: pct(classifierThinkOk, classifierThinkTotal),
       tools_accuracy_pct: pct(toolsOk, total),
       local_only_accuracy_pct: pct(localOnlyOk, total),
       diary_private_local_recall_pct: pct(diaryLocalOk, diaryTotal),
