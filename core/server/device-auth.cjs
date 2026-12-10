@@ -87,7 +87,22 @@ function createDeviceAuth({ db, publicUser, now = Date.now }) {
     };
   }
 
-  return { authenticate };
+  /**
+   * The identity of a service token's turn the Rust front already authenticated and relayed (rust-chat-turn.cjs; only
+   * behind the per-start secret). Node cannot check an `nvs_` bearer itself, so it takes the front's word for the user, as
+   * a device member, never an admin, and only while the account exists and is not disabled.
+   */
+  function serviceIdentity(userId) {
+    const user = typeof userId === 'string' && userId ? q.userRow.get(userId) : null;
+    if (!user || user.disabled_at) return null;
+    const account = publicUser(user);
+    return {
+      user: { ...account, role: 'member' }, session: null, legacy: false, accountRole: account.role,
+      device: { id: 'service', clientName: 'service', expiresAt: now() + 60000 },
+    };
+  }
+
+  return { authenticate, serviceIdentity };
 }
 
 /** The bearer value when it is a device access token, else ''. Never reads a query string. */
@@ -155,6 +170,8 @@ function createRequestAuth({ enabled, deviceAuth, authService }) {
       if (bearerToken(req) && enabled()) return hasSessionCookie(req) ? null : deviceAuth.authenticate(req);
       return authService.authenticate(req);
     },
+    /** A relayed service-token turn's identity, or null (see createDeviceAuth.serviceIdentity). */
+    serviceIdentity(userId) { return deviceAuth.serviceIdentity(userId); },
     /** A device token is not an ambient credential, so CSRF does not apply; a cookie never rides along. */
     csrfValid(req, authn) {
       if (authn?.device) return !hasSessionCookie(req);
