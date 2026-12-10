@@ -30,7 +30,7 @@ for e in "${dirs[@]}"; do
   b=$(basename -- "$e"); base=0
   if crypt_baseline_has "$b"; then [ "$ALL" = 1 ] || { nbase=$((nbase + 1)); continue; }; base=1; fi
   if [ "$BUSY" = 1 ] && [ -d "$e" ] && [ ! -L "$e" ]; then
-    if [ "$(crypt_kind "$b")" = set ] && { [ ! -e "$e/backup.log" ] || [ "$sweep_alive" = 1 ]; }; then nbusy=$((nbusy + 1)); continue; fi
+    if [ "$(crypt_kind "$b")" = set ] && { { [ ! -e "$e/backup.log" ] && [ ! -e "$e/backup.log.age" ]; } || [ "$sweep_alive" = 1 ]; }; then nbusy=$((nbusy + 1)); continue; fi
     if [ "$(crypt_kind "$b")" != set ] && [ -n "$(find "$e" -maxdepth 1 -newermt '-60 minutes' -print -quit 2>/dev/null)" ]; then nbusy=$((nbusy + 1)); continue; fi
   fi
   if [ ! -d "$e" ] || [ -L "$e" ]; then

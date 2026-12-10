@@ -4,7 +4,7 @@
 # A synthetic web state is built and run in the REAL web image, an owner account is made, a fake
 # provider key is stored through the API (the server seals it with secrets.key). The state is tarred
 # the way the backup plugin lays out a set, age-encrypted (ENCRYPT_CMD or the fallback), then
-# restored exactly like the owner runbook (cat X.age | age -d -i ID | tar -I zstd -x). A fresh
+# restored exactly like the owner runbook (cat X.age | age -d -i ID | tar -I zstd -x, and listed with tar -I zstd -tf). A fresh
 # container on the restored state must accept the restored UI_AUTH_TOKEN, refuse a wrong one and
 # open (unseal) the provider key with the restored secrets.key.
 #
@@ -225,6 +225,11 @@ check "decrypted stream is byte-identical to the tar (sha256)" test "$dec_sha" =
 cat "$AGEF" | "$AGE" -d -i "$IDENT" | tar -I zstd -x -C "$RESTORED"
 check "restore pipeline (cat X.age | age -d -i ID | tar -I zstd -x) exits 0" test "${PIPESTATUS[*]}" = "0 0 0"
 check "diff -r original state vs restored: equal" diff -r -q "$STATE" "$RESTORED"
+# The runbook's listing command, on the decrypted archive: it must list exactly the state that went in.
+exp_list="$(cd "$STATE" && find . | LC_ALL=C sort)"
+"$AGE" -d -i "$IDENT" -o "$W/dec.tar.zst" "$AGEF" 2>/dev/null
+got_list="$(tar -I zstd -tf "$W/dec.tar.zst" 2>/dev/null | sed 's|/$||' | LC_ALL=C sort)"; rm -f "$W/dec.tar.zst"
+check "tar -I zstd -tf on the decrypted archive lists exactly the state (the runbook's listing command)" test -n "$got_list" -a "$got_list" = "$exp_list"
 "$AGE_KEYGEN" -pq -o "$W/wrong-identity.txt" >/dev/null 2>&1
 rm -f "$W/wrong-out"
 "$AGE" -d -i "$W/wrong-identity.txt" -o "$W/wrong-out" "$AGEF" >/dev/null 2>&1; wrong_rc=$?

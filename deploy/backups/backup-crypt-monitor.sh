@@ -56,8 +56,10 @@ if st=$(crypt_sweep_stale); then add "a sweep stopped without finishing ($(basen
 elif [ -f "$CRYPT_STATE/sweep.running" ]; then
   read -r _ s0 _ <"$CRYPT_STATE/sweep.running"
   [ $(( $(date +%s) - s0 )) -le "$CRYPT_SWEEP_MAX_AGE" ] || add "a sweep has run longer than $CRYPT_SWEEP_MAX_AGE s"
-elif [ -n "$newest" ] && [ -e "$newest/backup.log" ]; then
-  if ! grep -q " set=$(basename -- "$newest") sweep=done" "$CRYPT_STATE/last-sweep" 2>/dev/null && [ $(( $(date +%s) - $(stat -c %Y "$newest/backup.log") )) -gt 600 ]; then
+elif [ -n "$newest" ] && { [ -e "$newest/backup.log" ] || [ -e "$newest/backup.log.age" ]; }; then
+  # The plugin's log is sealed after the sweep (backup.log.age + a one-line marker with the original mtime): either form counts as finished.
+  fin=$newest/backup.log; [ -e "$fin" ] || fin=$newest/backup.log.age
+  if ! grep -q " set=$(basename -- "$newest") sweep=done" "$CRYPT_STATE/last-sweep" 2>/dev/null && [ $(( $(date +%s) - $(stat -c %Y "$fin") )) -gt 600 ]; then
     add "set $(basename -- "$newest") finished but its encryption sweep is not recorded (post-run wrapper not set or not run)"
   fi
 fi

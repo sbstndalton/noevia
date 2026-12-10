@@ -5,7 +5,7 @@
 # the LIVE file can name exactly what ran. Never a hot copy: SQLite files are only copied while the Diary is stopped.
 # Steps: window and lock (shared with every flip and rollback), no release step running, Diary running and healthy,
 # enough space, the Diary idle (lib.sh diary_idle, retried up to 10 minutes; never proceeds when busy), record the
-# container identity (no environment), STOP the Diary, manifest of the data, copy, manifest of the copy, compare (files
+# container identity (no environment; of the labels only the image version and revision keys), STOP the Diary, manifest of the data, copy, manifest of the copy, compare (files
 # by type, mode, size and sha256; directories by type, mode and name), archive state/diary + config/.env, gzip test and
 # listing check, encrypt (noevia#3586), SHA256SUMS, START the same container (no recreate), wait healthy, web -> Diary
 # health, same image.
@@ -46,7 +46,7 @@ kit_clock forward || exit 1; steps
 [ "${DRY:-0}" != 1 ] || { log "DRY: checks and idle gate passed; the Diary was not stopped, nothing written $(kit_now)"; exit 0; }
 B="$root/${prefix}_$(kit_stamp)"; mkdir -m 700 "$B" || die "backup dir exists: $B"
 CP="$DF/copies/$(basename -- "$B")"; mkdir -m 700 "$CP" || die "ssd copy dir exists: $CP"
-docker inspect "$DI" | jq '.[0] | {Id, Name, Image, Created, RestartCount, State: (.State | {Status, StartedAt, Health: .Health.Status}), Config: (.Config | {Image, Labels}), Mounts: [.Mounts[] | {Type, Source, Destination, RW}]}' >"$B/identity-before.json"
+docker inspect "$DI" | jq '.[0] | {Id, Name, Image, Created, RestartCount, State: (.State | {Status, StartedAt, Health: .Health.Status}), Config: (.Config | {Image, Labels: ((.Labels // {}) | with_entries(select(.key | IN("org.opencontainers.image.version", "org.opencontainers.image.revision"))))}), Mounts: [.Mounts[] | {Type, Source, Destination, RW}]}' >"$B/identity-before.json"
 stopped=0
 # The start comes first: nothing (a closed terminal, a failing log line) may stand between an exit and the start.
 on_exit() { set +e; if [ "$stopped" = 1 ]; then docker start "$DI" >/dev/null 2>&1; r=$?; log "exit while the Diary was stopped: started $DI again (rc=$r)"; fi; }

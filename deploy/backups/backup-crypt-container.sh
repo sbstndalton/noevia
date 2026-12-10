@@ -17,7 +17,7 @@ crypt_load_conf || { echo "backup-crypt post-container: configuration unusable (
 name=$2
 [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { crypt_log "container name not usable: nothing done"; exit 0; }
 
-set_ok() { [ -d "$1" ] && [ ! -L "$1" ] && [[ "$(basename -- "$1")" =~ ^ab_[0-9]{8}_[0-9]{6}$ ]] && [ ! -e "$1/backup.log" ] && [ "$(dirname -- "$1")" -ef "$CRYPT_BACKUP_ROOT" ]; }
+set_ok() { [ -d "$1" ] && [ ! -L "$1" ] && [[ "$(basename -- "$1")" =~ ^ab_[0-9]{8}_[0-9]{6}$ ]] && [ ! -e "$1/backup.log" ] && [ ! -e "$1/backup.log.age" ] && [ "$(dirname -- "$1")" -ef "$CRYPT_BACKUP_ROOT" ]; }
 set=
 if [ -f "$CRYPT_STATE/current-set" ]; then read -r _ cand <"$CRYPT_STATE/current-set" || cand=; set_ok "${cand:-/nonexistent}" && set=$cand; fi
 if [ -z "$set" ]; then

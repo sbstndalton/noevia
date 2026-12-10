@@ -153,30 +153,72 @@ crypt_verify_age() {
   [ "$(crypt_readback "$1")" = "$3" ] || { CRYPT_WHY=readback_mismatch; return 1; }
 }
 
+# crypt_sync <path...>: fsync every named file or folder; non-zero when ANY fails. crypt_fsync_dir: the same for one
+# folder (falls back to a global sync where a folder cannot be opened). Every caller that is about to unlink a plaintext
+# checks the return code: a failed sync keeps the plaintext.
+crypt_sync() { sync -- "$@" 2>/dev/null; }
 crypt_fsync_dir() { sync -- "$1" 2>/dev/null || sync; }
+
+# crypt_rec <log> <line...>: append one record to an encrypt log. Refuses a symlink (or anything but a regular file)
+# in the log's place: the file is opened first, then the open file and the path must be the same file.
+crypt_rec() {
+  local log=$1 fd a b rc; shift
+  [ ! -L "$log" ] || return 1
+  exec {fd}>>"$log" || return 1
+  a=$(stat -L -c %d:%i "/proc/$BASHPID/fd/$fd" 2>/dev/null); b=$(stat -c %d:%i -- "$log" 2>/dev/null)
+  if [ -n "$a" ] && [ "$a" = "$b" ] && [ -f "$log" ] && [ ! -L "$log" ]; then printf '%s\n' "$*" >&"$fd"; rc=$?; else rc=1; fi
+  exec {fd}>&-
+  return "$rc"
+}
+crypt_log_usable() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
+
+# The plugin counts a finished set by its plaintext backup.log (keep-minimum and GFS retention, its own log view). The
+# raw log is metadata (container environments, paths), so it is sealed as backup.log.age and a one-line marker with the
+# original's mtime stays in its place. crypt_marker_ok <file>: that exact marker (nothing else may stay under that name).
+CRYPT_MARKER_HEAD='noevia-backup-crypt marker (noevia#3586): the plugin log of this set is sealed in backup.log.age; nothing else is kept in plain.'
+crypt_marker_ok() {
+  local f=${1:-}
+  [ -n "$f" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %s "$f")" -le 400 ] && [ "$(wc -l <"$f")" = 1 ] && [ "$(head -n 1 "$f")" = "$CRYPT_MARKER_HEAD" ]
+}
+# crypt_write_marker <set dir> <mtime epoch>: backup.log -> the marker, same mtime, atomically (the original is gone or sealed).
+crypt_write_marker() {
+  local d=$1 m=$2 t
+  [[ "$m" =~ ^[0-9]+$ ]] || return 1
+  t=$(mktemp "$d/.backup.log.XXXXXX") || return 1
+  printf '%s\n' "$CRYPT_MARKER_HEAD" >"$t" && chmod 0600 "$t" && touch -d "@$m" "$t" && mv -T -- "$t" "$d/backup.log" || { rm -f -- "$t"; return 1; }
+  crypt_sync "$d/backup.log" 2>/dev/null || true
+}
 
 # crypt_file <plaintext> <encrypt-log>: <plaintext>.age per the safe-delete rule above. 0 = done (CRYPT_DONE says
 # encrypted|verified_existing, CRYPT_DELETED 0/1), 1 = failed (CRYPT_WHY; the plaintext is kept).
 crypt_file() {
-  local p=$1 log=$2 d n out old tmp pn pm pn2 pm2 hp hc fifo hpid hrc hdr sz exp hp_v hc_v rb rbm ok rcs
+  local p=$1 log=$2 d n out old tmp pn pm pn2 pm2 hp hc fifo hpid hrc hdr sz exp hp_v hc_v rb rbm ok rcs good why
   CRYPT_WHY=; CRYPT_DONE=; CRYPT_DELETED=0
-  d=$(dirname -- "$p"); n=$(basename -- "$p"); out=$p.age; tmp=$d/.$n.age.part
+  d=$(dirname -- "$p"); n=$(basename -- "$p"); out=$p.age
   [ -f "$p" ] && [ ! -L "$p" ] && [ -r "$p" ] || { CRYPT_WHY=not_a_readable_plain_file; return 1; }
   case "$n" in *.age | *.age.part) CRYPT_WHY=already_ciphertext; return 1 ;; esac
   [[ "$n" != *[[:space:]]* ]] || { CRYPT_WHY=name_has_whitespace; return 1; }
+  crypt_log_usable "$log" || { CRYPT_WHY=encrypt_log_not_a_regular_file; return 1; }
   pn=$(stat -c %s "$p"); pm=$(stat -c %Y "$p")
   if [ -e "$out" ]; then
-    # The final name exists: an earlier run passed every check, logged, renamed (and was stopped before the delete),
-    # or deletion is off. Check it again against its record before trusting it.
-    ok=$(crypt_okline "$log" "$n")
-    if [ -n "$ok" ] && [ "$(crypt_field "$ok" plain_size)" = "$pn" ] && [ "$(crypt_field "$ok" plain_mtime)" = "$pm" ] \
-      && crypt_verify_age "$out" "$pn" "$(crypt_field "$ok" age_sha)"; then
-      CRYPT_DONE=verified_existing
+    # The final name exists: an earlier run passed every check, logged and renamed (and was stopped before the delete),
+    # or deletion is off. Trust nothing but the bytes: the record must exist, the CURRENT plaintext must hash to the
+    # record (size and mtime prove nothing), and the ciphertext must read back to its recorded hash.
+    ok=$(crypt_okline "$log" "$n"); good=0; why=no_matching_record
+    if [ -n "$ok" ] && [ "$(crypt_field "$ok" plain_size)" = "$pn" ]; then
+      if [ "$(crypt_sha "$p")" != "$(crypt_field "$ok" plain_sha)" ]; then why=plaintext_differs_from_record
+      elif crypt_verify_age "$out" "$pn" "$(crypt_field "$ok" age_sha)"; then good=1
+      else why=${CRYPT_WHY:-ciphertext_does_not_match_record}; fi
+    fi
+    if [ "$good" = 1 ]; then
+      CRYPT_DONE=verified_existing; CRYPT_WHY=
       if [ "$CRYPT_DELETE" = 1 ]; then
-        # Same size and mtime is not the same file: the plaintext must hash to what this ciphertext was made from.
-        [ "$(crypt_sha "$p")" = "$(crypt_field "$ok" plain_sha)" ] || { CRYPT_WHY=plaintext_differs_from_record; CRYPT_DONE=; printf '%s FAIL %s reason=plaintext_differs_from_record\n' "$(crypt_now)" "$n" >>"$log" 2>/dev/null; return 1; }
-        sync -- "$out" "$log" 2>/dev/null || true; crypt_fsync_dir "$d"
-        rm -f -- "$p"; crypt_fsync_dir "$d"; CRYPT_DELETED=1; printf '%s deleted %s\n' "$(crypt_now)" "$n" >>"$log"
+        # Every final sync must succeed BEFORE the unlink; one failure keeps the plaintext.
+        if ! { crypt_sync "$out" "$log" && crypt_fsync_dir "$d"; }; then CRYPT_WHY=fsync_failed_plaintext_kept; CRYPT_DONE=; crypt_rec "$log" "$(crypt_now) FAIL $n reason=fsync_failed" 2>/dev/null; return 1; fi
+        pn2=$(stat -c %s "$p" 2>/dev/null); pm2=$(stat -c %Y "$p" 2>/dev/null)
+        [ "$pn2" = "$pn" ] && [ "$pm2" = "$pm" ] || { CRYPT_WHY=plaintext_changed_before_delete; CRYPT_DONE=; return 1; }
+        rm -f -- "$p"; crypt_fsync_dir "$d" || crypt_log "WARN folder sync failed after removing $n"
+        CRYPT_DELETED=1; crypt_rec "$log" "$(crypt_now) deleted $n" || crypt_log "WARN could not record the removal of $n"
       fi
       return 0
     fi
@@ -184,11 +226,13 @@ crypt_file() {
     # ciphertext). It is kept under a new name and the fresh one is published without overwriting anything.
     old=$d/$n.old.$(date +%s).$$.age
     mv -T -- "$out" "$old" || { CRYPT_WHY=cannot_keep_existing_ciphertext; return 1; }
-    printf '%s redo %s reason=%s kept_old=%s\n' "$(crypt_now)" "$n" "${CRYPT_WHY:-no_matching_record}" "$(basename -- "$old")" >>"$log"
+    crypt_rec "$log" "$(crypt_now) redo $n reason=$why kept_old=$(basename -- "$old")" || { CRYPT_WHY=encrypt_log_not_writable; return 1; }
+    CRYPT_WHY=
   fi
-  rm -f -- "$tmp"
+  # A unique partial per writer (mktemp: another writer, or a planted name, can never be reused or followed).
+  tmp=$(mktemp "$d/.$n.XXXXXX.age.part") || { CRYPT_WHY=cannot_create_partial; return 1; }
   hp=$(mktemp "$CRYPT_STATE/.hp.XXXXXX") && hc=$(mktemp "$CRYPT_STATE/.hc.XXXXXX") && fifo=$(mktemp -u "$CRYPT_STATE/.fifo.XXXXXX") \
-    && mkfifo -m 600 "$fifo" || { rm -f -- "${hp:-}" "${hc:-}"; CRYPT_WHY=state_dir_unusable; return 1; }
+    && mkfifo -m 600 "$fifo" || { rm -f -- "${hp:-}" "${hc:-}" "$tmp"; CRYPT_WHY=state_dir_unusable; return 1; }
   sha256sum <"$fifo" >"$hp" & hpid=$!
   tee -- "$fifo" <"$p" | "$CRYPT_AGE" -e -R "$CRYPT_RECIPIENTS" | tee -- "$tmp" | sha256sum >"$hc"
   rcs="${PIPESTATUS[*]}"
@@ -196,10 +240,10 @@ crypt_file() {
   kill -0 "$hpid" 2>/dev/null && timeout 5 bash -c ': >"$1"' _ "$fifo" 2>/dev/null
   wait "$hpid"; hrc=$?; rm -f -- "$fifo"
   hp_v=$(cut -c1-64 "$hp"); hc_v=$(cut -c1-64 "$hc"); rm -f -- "$hp" "$hc"
-  _crypt_fail() { rm -f -- "$tmp"; CRYPT_WHY=$1; printf '%s FAIL %s reason=%s\n' "$(crypt_now)" "$n" "$1" >>"$log" 2>/dev/null; return 1; }
+  _crypt_fail() { rm -f -- "$tmp"; CRYPT_WHY=$1; crypt_rec "$log" "$(crypt_now) FAIL $n reason=$1" 2>/dev/null; return 1; }
   [ "$rcs" = '0 0 0 0' ] && [ "$hrc" = 0 ] || { _crypt_fail "pipeline_exit_$(tr ' ' _ <<<"$rcs")_$hrc"; return 1; }
   [[ "$hp_v" =~ ^[0-9a-f]{64}$ && "$hc_v" =~ ^[0-9a-f]{64}$ ]] || { _crypt_fail hash_unreadable; return 1; }
-  sync -- "$tmp" || { _crypt_fail fsync_failed; return 1; }
+  crypt_sync "$tmp" || { _crypt_fail fsync_failed; return 1; }
   hdr=$(crypt_hdr_len "$tmp") || { _crypt_fail bad_header; return 1; }
   sz=$(stat -c %s "$tmp"); exp=$(crypt_expected_size "$pn" "$hdr")
   [ "$sz" = "$exp" ] || { _crypt_fail "size_mismatch_${sz}_expected_$exp"; return 1; }
@@ -207,17 +251,19 @@ crypt_file() {
   [ "$pn2" = "$pn" ] && [ "$pm2" = "$pm" ] || { _crypt_fail plaintext_changed_while_read; return 1; }
   rbm=$(crypt_readback_mode "$tmp"); rb=$(crypt_readback "$tmp" "$rbm") || { _crypt_fail readback_failed; return 1; }
   [ "$rb" = "$hc_v" ] || { _crypt_fail readback_mismatch; return 1; }
-  printf '%s ok %s plain_size=%s plain_mtime=%s plain_sha=%s age_size=%s age_sha=%s readback=%s\n' \
-    "$(crypt_now)" "$n" "$pn" "$pm" "$hp_v" "$sz" "$hc_v" "$rbm" >>"$log" || { _crypt_fail log_write_failed; return 1; }
-  sync -- "$log" 2>/dev/null || true
+  crypt_rec "$log" "$(crypt_now) ok $n plain_size=$pn plain_mtime=$pm plain_sha=$hp_v age_size=$sz age_sha=$hc_v readback=$rbm" || { _crypt_fail log_write_failed; return 1; }
+  crypt_sync "$log" || { _crypt_fail fsync_failed_log; return 1; }
   # Publish by hard link: it fails when the final name exists, so nothing is ever overwritten.
   ln -T -- "$tmp" "$out" || { _crypt_fail publish_failed_name_exists; return 1; }
-  rm -f -- "$tmp"; sync -- "$out" 2>/dev/null || true; crypt_fsync_dir "$d"
+  rm -f -- "$tmp"
   CRYPT_DONE=encrypted
+  # The ciphertext and the folder entry must be on disk before any plaintext goes; if not, keep the plaintext and say so.
+  if ! { crypt_sync "$out" && crypt_fsync_dir "$d"; }; then CRYPT_WHY=fsync_failed_plaintext_kept; return 1; fi
   if [ "$CRYPT_DELETE" = 1 ]; then
-    [ "$(crypt_sha "$p")" = "$hp_v" ] || { CRYPT_WHY=plaintext_changed_before_delete; printf '%s FAIL %s reason=plaintext_changed_before_delete\n' "$(crypt_now)" "$n" >>"$log" 2>/dev/null; return 1; }
-    sync -- "$log" 2>/dev/null || true
-    rm -f -- "$p"; crypt_fsync_dir "$d"; CRYPT_DELETED=1; printf '%s deleted %s\n' "$(crypt_now)" "$n" >>"$log"
+    [ "$(crypt_sha "$p")" = "$hp_v" ] || { CRYPT_WHY=plaintext_changed_before_delete; crypt_rec "$log" "$(crypt_now) FAIL $n reason=plaintext_changed_before_delete" 2>/dev/null; return 1; }
+    crypt_sync "$log" "$out" && crypt_fsync_dir "$d" || { CRYPT_WHY=fsync_failed_plaintext_kept; return 1; }
+    rm -f -- "$p"; crypt_fsync_dir "$d" || crypt_log "WARN folder sync failed after removing $n"
+    CRYPT_DELETED=1; crypt_rec "$log" "$(crypt_now) deleted $n" || crypt_log "WARN could not record the removal of $n"
   fi
   return 0
 }
@@ -232,12 +278,13 @@ crypt_kind() {
     *) echo other ;;
   esac
 }
-# crypt_plain_ok <kind> <file name>: 0 when the name may stay plain. Every entry is a name list, a hash list, a
+# crypt_plain_ok <kind> <file name> [path]: 0 when the name may stay plain. Every entry is a name list, a hash list, a
 # record of names/modes/ids/counts. The plugin's own backup.log, config.json, my-*.xml and debug log are raw metadata
 # (container environments, paths): they are sealed like every archive, never allow-listed by name.
 # Rollbacks and post.sh read the release records; none of them holds a value of the .env or a key.
 crypt_plain_ok() {
   case "$1:$2" in
+    set:backup.log) crypt_marker_ok "${3:-}"; return ;;   # only the marker; the raw log is sealed
     set:checksums.sha256 | set:checksums.plain.sha256 | set:encrypt.log | set:.flash-only) return 0 ;;
     release:SHA256SUMS | release:SHA256SUMS.plain | release:env.sha256 | release:release-keys.env | release:encrypt.log | release:encrypt-final.log) return 0 ;;
     release:key-before.sha256 | release:keydir-before.sha256 | release:keydir-before.stat | release:keydir-after.stat | release:keydir-failed.stat) return 0 ;;
@@ -264,22 +311,27 @@ crypt_log_name() { echo "${CRYPT_LOGNAME:-encrypt.log}"; }
 # crypt_sweep_dir <dir> [max-bytes] [deadline-epoch]: encrypts every file of a folder that may not stay plain.
 # Sets CRYPT_N_ENC, CRYPT_N_FAIL, CRYPT_N_SKIPPED_BIG, CRYPT_FAILED_NAMES, CRYPT_BIG_NAMES. Never descends.
 crypt_sweep_dir() {
-  local dir=$1 max=${2:-} dl=${3:-} kind log f n sz
+  local dir=$1 max=${2:-} dl=${3:-} kind log f n sz bm
   kind=$(crypt_kind "$(basename -- "$dir")"); log=$dir/$(crypt_log_name)
   CRYPT_N_ENC=0; CRYPT_N_FAIL=0; CRYPT_N_SKIPPED_BIG=0; CRYPT_FAILED_NAMES=; CRYPT_BIG_NAMES=
   # A partial ciphertext left by a stopped run holds nothing readable; it is removed and that file is done again.
-  for f in "$dir"/.*.age.part; do [ -f "$f" ] && { rm -f -- "$f"; printf '%s removed_partial %s\n' "$(crypt_now)" "$(basename -- "$f")" >>"$log"; }; done
+  for f in "$dir"/.*.age.part; do [ -f "$f" ] && { rm -f -- "$f"; crypt_rec "$log" "$(crypt_now) removed_partial $(basename -- "$f")" 2>/dev/null; }; done
   for f in "$dir"/* "$dir"/.[!.]*; do
     [ -f "$f" ] && [ ! -L "$f" ] || continue
     n=$(basename -- "$f")
     case "$n" in *.age | *.age.part) continue ;; esac
-    crypt_plain_ok "$kind" "$n" && continue
+    crypt_plain_ok "$kind" "$n" "$f" && continue
     if [ "$CRYPT_DELETE" = 0 ] && crypt_pending "$dir" - "$n"; then continue; fi
     sz=$(stat -c %s "$f")
     if [ -n "$max" ] && [ "$sz" -gt "$max" ]; then CRYPT_N_SKIPPED_BIG=$((CRYPT_N_SKIPPED_BIG + 1)); CRYPT_BIG_NAMES="$CRYPT_BIG_NAMES$n "; continue; fi
     if [ -n "$dl" ] && [ "$(date +%s)" -ge "$dl" ]; then CRYPT_N_SKIPPED_BIG=$((CRYPT_N_SKIPPED_BIG + 1)); CRYPT_BIG_NAMES="$CRYPT_BIG_NAMES$n(time) "; continue; fi
+    bm=; [ "$kind:$n" = set:backup.log ] && bm=$(stat -c %Y -- "$f")
     if crypt_file "$f" "$log"; then
       CRYPT_N_ENC=$((CRYPT_N_ENC + 1)); crypt_log "encrypted $(basename -- "$dir")/$n bytes=$sz ($CRYPT_DONE, deleted=$CRYPT_DELETED)"
+      # The plugin log is gone (sealed): leave the marker with its mtime, so the plugin still counts the set as finished.
+      if [ -n "$bm" ] && [ "$CRYPT_DELETED" = 1 ] && [ ! -e "$f" ]; then
+        crypt_write_marker "$dir" "$bm" || { CRYPT_N_FAIL=$((CRYPT_N_FAIL + 1)); CRYPT_FAILED_NAMES="$CRYPT_FAILED_NAMES$n:marker_not_written "; }
+      fi
     else
       CRYPT_N_FAIL=$((CRYPT_N_FAIL + 1)); CRYPT_FAILED_NAMES="$CRYPT_FAILED_NAMES$n:$CRYPT_WHY "; crypt_log "FAILED $(basename -- "$dir")/$n reason=$CRYPT_WHY (plaintext kept)"
     fi
@@ -310,7 +362,10 @@ crypt_rewrite_checksums() {
     [[ "$line" =~ ^([0-9a-f]{64})\ [\ *]([^/]+)$ ]] || continue
     h=${BASH_REMATCH[1]}; n=${BASH_REMATCH[2]}
     case "$n" in encrypt.log | checksums.plain.sha256) continue ;; esac
-    if [ -f "$dir/$n" ]; then printf '%s  %s\n' "$h" "$n"; seen[$n]=1; fi
+    if [ -f "$dir/$n" ]; then
+      [ "$n" = backup.log ] && crypt_marker_ok "$dir/$n" && h=$(crypt_sha "$dir/$n")   # the marker replaced the raw log
+      printf '%s  %s\n' "$h" "$n"; seen[$n]=1
+    fi
   done <"$cs" >"$t"
   for f in "$dir"/*.age; do
     [ -f "$f" ] || continue; n=$(basename -- "$f"); [ -z "${seen[$n]:-}" ] || continue
@@ -354,7 +409,7 @@ crypt_scan_dir() {
     case "$n" in
       *.age.part) _crypt_p "$n" partial_ciphertext_left_by_a_stopped_run ;;
       *.age) if crypt_hdr_ok "$f"; then CRYPT_S_AGE=$((CRYPT_S_AGE + 1)); else _crypt_p "$n" not_a_valid_age_file; fi ;;
-      *) if crypt_plain_ok "$kind" "$n"; then :
+      *) if crypt_plain_ok "$kind" "$n" "$f"; then :
          elif crypt_pending "$dir" - "$n"; then CRYPT_S_PENDING=$((CRYPT_S_PENDING + 1))
          else _crypt_p "$n" plaintext; fi ;;
     esac

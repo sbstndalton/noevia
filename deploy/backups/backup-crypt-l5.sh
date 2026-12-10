@@ -22,7 +22,9 @@ if [ "$mode" != dry ]; then
   flock -w "${CRYPT_INSTALL_LOCK_WAIT:-120}" 9 || { echo "the Appdata Backup run lock is held (a backup, restore or check is running): try later"; exit 1; }
 fi
 case "$mode" in
-dry)      step "install (dry run)"; bash "$INST" install "$@" --dry-run; step "verify (read-only)"; bash "$INST" verify || echo "(verify fails before the install: expected in a dry run)" ;;
+dry)      step "install (dry run)"; bash "$INST" install "$@" --dry-run; step "verify (read-only)"; bash "$INST" verify || echo "(verify fails before the install: expected in a dry run; read every line above)"
+          step "plugin files that read backup.log (names only; the sealed log is replaced by a one-line marker)"
+          grep -rl 'backup\.log' /usr/local/emhttp/plugins/appdata.backup 2>/dev/null | head -n 20 || true ;;
 apply)    step "install"; inst install "$@"
           step "verify"; inst verify
           step "hooks-set"; inst hooks-set

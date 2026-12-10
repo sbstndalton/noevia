@@ -6,7 +6,8 @@
 #   list   names and sizes of the entries still holding files without a verified copy (read-only)
 #   dry    what `run` would do (read-only)
 #   run    encrypt copies, smallest entries first, at idle IO priority. A file that already has a .age is NOT trusted: it
-#          is checked against its record and re-read (hash); a bad one is kept under another name and redone. It stops at
+#          is checked against its record: the CURRENT plaintext is hashed and must equal the recorded hash, and the ciphertext
+#          is re-read (hash); a bad one is kept under another name and redone. A run holds the plugin run lock and the sweep lock. It stops at
 #          --budget seconds (default 3600), at the 07:20-09:30Z window (each file runs under a time limit that ends 30 s
 #          before it, a cut file's partial is removed), when the Appdata Backup plugin runs, or when free space on the
 #          backup disk would fall below --reserve-gib (default 120: room for the next two nightly sets). A fully copied
@@ -23,6 +24,7 @@ case "$mode" in list|dry|run) ;; *) echo "usage: backup-crypt-migrate.sh list|dr
 [[ "$BUDGET" =~ ^[0-9]+$ && "$MAXGIB" =~ ^[0-9]+$ && "$RESERVE" =~ ^[0-9]+$ ]] || { echo "bad number"; exit 64; }
 crypt_load_conf || { echo "configuration unusable ($CRYPT_WHY)"; exit 1; }
 CRYPT_DELETE=0   # forced: the migration never removes a plaintext
+PLUGIN_LOCK=${CRYPT_INSTALL_LOCK:-/tmp/appdata.backup/lock}   # the plugin's run lock: a backup, restore or check holds it
 ROOT=$CRYPT_BACKUP_ROOT
 TODO=0
 if [ ${#ENTRIES[@]} -eq 0 ]; then
@@ -46,6 +48,15 @@ if [ "$mode" != run ]; then
   for e in "${ORDER[@]}"; do printf '%s\t%s\n' "${SZ[$e]}" "$e"; done
   echo "entries with files to copy or check: ${#ORDER[@]}, bytes: $tot (mode $mode: nothing changed)"; exit 0
 fi
+# A run takes BOTH locks, so it never writes beside a plugin run or a sweep (post-run, post-container): the plugin's run
+# lock and the sweep lock. Either one held = stop, nothing is done (the next run resumes).
+if [ "$mode" = run ]; then
+  mkdir -p "$(dirname -- "$PLUGIN_LOCK")" 2>/dev/null || true
+  exec 8>>"$PLUGIN_LOCK" || { echo "cannot open the plugin run lock"; exit 1; }
+  flock -n 8 || { echo "stopped: the Appdata Backup run lock is held (a backup, restore or check is running)"; exit 0; }
+  exec 7>>"$CRYPT_STATE/sweep.lock" || { echo "cannot open the sweep lock"; exit 1; }
+  flock -n 7 || { echo "stopped: a sweep holds the sweep lock"; exit 0; }
+fi
 now_s() { date -u +%s; }
 secs_to_window() {  # seconds until the next 07:20Z
   local n t; n=$(now_s); t=$(date -u -d "07:20" +%s); [ "$t" -gt "$n" ] || t=$(date -u -d "tomorrow 07:20" +%s); echo $((t - n))
@@ -67,7 +78,7 @@ for e in "${ORDER[@]}"; do
     d=$(dirname -- "$f"); n=$(basename -- "$f")
     res=$(timeout --kill-after=15 "$lim" nice -n 19 ionice -c3 bash -c '. "$1"; crypt_load_conf && CRYPT_DELETE=0 && crypt_preflight && crypt_file "$2" "$3" && echo "$CRYPT_DONE"' _ "$HERE/encrypt-lib.sh" "$f" "$d/encrypt.log" 2>/dev/null)
     rc=$?
-    rm -f -- "$d/.$n.age.part" 2>/dev/null   # a cut or failed write leaves no partial behind
+    rm -f -- "$d"/."$n".??????.age.part 2>/dev/null   # a cut or failed write leaves no partial behind (partials are unique per writer)
     if [ $rc = 124 ] || [ $rc = 137 ]; then stopped="time limit reached while copying (partial removed)"; entry_ok=0; break 2; fi
     if [ $rc = 0 ]; then
       if [ "$res" = verified_existing ]; then same_n=$((same_n + 1)); else done_n=$((done_n + 1)); done_b=$((done_b + s)); fi

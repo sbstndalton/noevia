@@ -151,7 +151,10 @@ verify)
   bad=0
   if [ -x "$BIN/age-3586" ]; then av=$("$BIN/age-3586" --version 2>/dev/null) || av=; else av=; fi
   [ "$av" = "$AGE_VERSION" ] || { bad=1; av="${av:-missing}"; }
-  echo "age: $av flash_copy=$([ -f "$BOOT/age/age" ] && echo yes || { bad=1; echo no; }) go_block=$(grep -qF '# >>> backup-crypt' "$BOOT/go" 2>/dev/null && echo yes || { bad=1; echo no; })"
+  # (set the flags here, never inside $( ): a command substitution is a subshell and would lose them)
+  fc=yes; [ -f "$BOOT/age/age" ] || { fc=no; bad=1; }
+  gb=yes; grep -qF '# >>> backup-crypt' "$BOOT/go" 2>/dev/null || { gb=no; bad=1; }
+  echo "age: $av flash_copy=$fc go_block=$gb"
   nr=$(grep -c '^age1pq1' "$BOOT/age/recipients.txt" 2>/dev/null || true); nr=${nr:-0}
   [ "$nr" -ge 2 ] || bad=1
   echo "recipients: $nr public lines"
@@ -164,14 +167,39 @@ verify)
   [ -f "$CRON_DIR/backup-crypt-monitor.cron" ] && echo "monitor cron: yes" || { echo "monitor cron: no"; bad=1; }
   # The plugin deletes sets older than its retention BEFORE any hook runs. A legacy plain set that is still on the
   # migration to-do list (baseline.txt) and close to that age would be lost without an encrypted copy: refuse.
+  # Every rule that can remove a set counts: the age rule, and any grandfather-father-son style field the plugin
+  # config holds (its names and values are printed). Keep-minimum protects sets, but only sets it can SEE as finished
+  # (a plaintext backup.log, or the marker that replaces the sealed one): the newest keep_min sets must have one.
   rd=$(plugin_get deleteBackupsOlderThan); rk=$(plugin_get keepMinBackups)
-  echo "retention: older_than=${rd:-?} days keep_min=${rk:-?}"
-  if [[ "$rd" =~ ^[0-9]+$ ]] && [ "$rd" -gt 0 ] && [ -f "$HOMED/state/baseline.txt" ]; then
-    lim=$(date -u -d "-$((rd > 3 ? rd - 3 : 0)) days" +%Y%m%d); risk=
-    while IFS= read -r nm; do
-      [[ "$nm" =~ ^ab_([0-9]{8})_[0-9]{6}$ ]] && [ "${BASH_REMATCH[1]}" -le "$lim" ] && risk="$risk$nm "
-    done < <(grep -v '^#' "$HOMED/state/baseline.txt")
-    if [ -n "$risk" ]; then echo "retention RISK: legacy sets close to deletion with no migrated copy: $risk"; bad=1; fi
+  gfs=; if [ -f "$PLUGIN_CFG" ] && command -v jq >/dev/null 2>&1; then
+    gfs=$(jq -r 'to_entries[] | select(.key | test("gfs|grandfather|retain|retention|daily|weekly|monthly|yearly"; "i")) | "\(.key)=\(.value | tostring)"' "$PLUGIN_CFG" 2>/dev/null | tr '\n' ' ')
+  fi
+  echo "retention: older_than=${rd:-?} days keep_min=${rk:-?} other_rules=[${gfs:-none}]"
+  gfs_on=0; for kv in $gfs; do v=${kv#*=}; case "$v" in true | yes | on | [1-9]*) gfs_on=1 ;; esac; done
+  legacy=; if [ -f "$HOMED/state/baseline.txt" ]; then legacy=$(grep -E '^ab_[0-9]{8}_[0-9]{6}$' "$HOMED/state/baseline.txt" || true); fi
+  if [ -n "$legacy" ]; then
+    # With any rule that can delete (age > 0, or another rule on) a legacy set without an encrypted copy is at risk.
+    # Age rule alone: only those within 3 days of the limit; any other rule, or an unreadable age: all of them.
+    risk=
+    if [[ "$rd" =~ ^[0-9]+$ ]] && [ "$gfs_on" = 0 ]; then
+      if [ "$rd" -gt 0 ]; then
+        lim=$(date -u -d "-$((rd > 3 ? rd - 3 : 0)) days" +%Y%m%d)
+        while IFS= read -r nm; do [ "${nm:3:8}" -le "$lim" ] && risk="$risk$nm "; done <<<"$legacy"
+      fi
+    else
+      risk=$(tr '\n' ' ' <<<"$legacy")
+      echo "retention: the age rule is unreadable or another deleting rule is on: every legacy set counts as at risk"
+    fi
+    if [ -n "$risk" ]; then echo "retention RISK: legacy sets that retention may delete, no migrated copy: $risk"; bad=1; fi
+  fi
+  if [[ "$rk" =~ ^[1-9][0-9]*$ ]] && [ -d "$ROOT" ]; then
+    n=0; unseen=
+    for d in $(ls -1d "$ROOT"/ab_[0-9]* 2>/dev/null | LC_ALL=C sort -r); do
+      nm=$(basename -- "$d"); grep -qxF -- "$nm" "$HOMED/state/baseline.txt" 2>/dev/null && continue
+      n=$((n + 1)); [ "$n" -le "$rk" ] || break
+      [ -e "$d/backup.log" ] || unseen="$unseen$nm "
+    done
+    if [ -n "$unseen" ]; then echo "retention RISK: the newest keep_min sets have no backup.log (plaintext or marker), the plugin would not count them: $unseen"; bad=1; fi
   fi
   [ "$bad" = 0 ] && echo "verify: OK" || echo "verify: FAILED"
   exit "$bad"
@@ -190,13 +218,14 @@ hooks-set | hooks-restore)
     do_ cp -p "$PLUGIN_CFG" "$PLUGIN_CFG.bak-3586-$(date -u +%Y%m%dT%H%M%SZ)"
     say "remember the current hook fields in $HB and set pre-run, post-container and post-run to $HOMED/backup-crypt-*.sh"
     if [ $DRY = 0 ]; then
-      [ -f "$HB" ] || { jq '{preRunScript: (.preRunScript // ""), postContainerBackupScript: (.postContainerBackupScript // ""), postRunScript: (.postRunScript // "")}' "$PLUGIN_CFG" >"$HB" && chmod 0600 "$HB"; } || die cannot_remember_hooks
+      # The snapshot keeps each field exactly as it was: its value (null and false included) or its absence.
+      [ -f "$HB" ] || { jq '. as $c | ["preRunScript", "postContainerBackupScript", "postRunScript"] as $ks | {values: ($c | with_entries(select(.key as $k | $ks | index($k)))), absent: ($ks - ($c | keys))}' "$PLUGIN_CFG" >"$HB" && chmod 0600 "$HB"; } || die cannot_remember_hooks
       swap --arg h "$HOMED" '.preRunScript = $h + "/backup-crypt-prerun.sh" | .postContainerBackupScript = $h + "/backup-crypt-container.sh" | .postRunScript = $h + "/backup-crypt-postrun.sh"' || die hooks_set_failed
     fi
   else
     [ -f "$HB" ] || die no_remembered_hooks
     say "put the remembered hook fields back from $HB"
-    [ $DRY = 1 ] || swap --slurpfile b "$HB" '. + $b[0]' || die hooks_restore_failed
+    [ $DRY = 1 ] || swap --slurpfile b "$HB" 'del(.preRunScript, .postContainerBackupScript, .postRunScript) + $b[0].values' || die hooks_restore_failed
   fi
   echo "$CMD done$([ $DRY = 1 ] && echo " (DRY)")"
   ;;
