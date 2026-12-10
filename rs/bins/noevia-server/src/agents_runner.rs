@@ -241,10 +241,9 @@ impl Service {
         let now = crate::identity::now_ms();
         // Restart recovery only when no other front holds the run lock: a front that is starting
         // during a cutover must not end the other front's live run.
-        let free = match lock.as_deref() {
-            None => true,
-            Some(path) => open_lock(path, Duration::ZERO).is_ok(),
-        };
+        // The probe stays open until the recovery has run: no other front can start a run in between.
+        let probe = lock.as_deref().map(|path| open_lock(path, Duration::ZERO));
+        let free = probe.as_ref().is_none_or(Result::is_ok);
         if free {
             match store.recover(now) {
                 Ok(n) if n > 0 => eprintln!("[agents] {n} unfinished runs marked interrupted"),
@@ -254,6 +253,7 @@ impl Service {
         } else {
             eprintln!("[agents] another front holds a run: restart recovery skipped");
         }
+        drop(probe);
         let _ = store.prune(now);
         Arc::new(Service {
             store,
@@ -279,8 +279,8 @@ impl Service {
     /// body ended, a long stream included) and then for the quiet window.
     pub fn interactive_guard(self: &Arc<Self>) -> InflightGuard {
         self.inflight.fetch_add(1, Ordering::SeqCst);
-        self.note_interactive(crate::identity::now_ms());
-        InflightGuard(Arc::clone(self))
+        self.interactive.notify_waiters();
+        InflightGuard(Arc::clone(self), true)
     }
 
     /// Whether interactive inference is in flight or was asked for within the quiet window.
@@ -332,39 +332,94 @@ impl Service {
         );
     }
 
-    /// Creates a brief run and starts it: takes the run lock first (held until the run ends), lets a
-    /// run that only waits for a model make room (`superseded`), then makes the run. `Busy` when
-    /// another run is active or another front holds the lock. Blocking (the store, the lock wait).
+    /// Creates a brief run and starts it. Blocking (the store, the lock wait): call on a blocking thread.
+    ///
+    /// With no run live anywhere (the run lock is free) every unfinished row is an orphan of a dead
+    /// front and is recovered, then the run starts holding the lock. With a live run, one that only
+    /// waits for a model makes room: in the same transaction that admits the new run (not paused, no
+    /// cap used up) it ends `superseded`, and the new run takes the lock once that run's task lets go.
+    /// `Busy` when a live run is working or waiting for a quiet engine, or the lock does not come free.
     pub fn create(
         self: &Arc<Self>,
         user: &str,
         title: &str,
     ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
         let now = crate::identity::now_ms();
-        // First make room: a run that only waits for a model ends (its task lets go of the lock at
-        // once), then take the lock; a live run of another front keeps it and this is `Busy`.
-        for (u, id) in self.store.supersede_waiting(now)? {
-            self.signal(&id);
-            self.audit(
-                &u,
-                Some(&id),
-                "system",
-                "run.cancel",
-                "ok",
-                Some("superseded"),
-            );
-        }
-        let lock = match self.lock_file(Duration::from_secs(2)) {
-            Ok(l) => l,
-            Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
+        let Some(path) = self.lock.clone() else {
+            let made = self.store.create_run_with(
+                user,
+                "brief",
+                "manual",
+                BRIEF_CHANNEL,
+                title,
+                now,
+                true,
+            )?;
+            return Ok(made.map(|(id, _)| {
+                self.spawn_with(user.to_owned(), id.clone(), None);
+                id
+            }));
         };
-        let made = self
-            .store
-            .create_run(user, "brief", "manual", BRIEF_CHANNEL, title, now)?;
-        if let Ok(id) = &made {
-            self.spawn_with(user.to_owned(), id.clone(), lock);
+        match open_lock(&path, Duration::ZERO) {
+            Ok(lock) => {
+                // Nobody holds the lock: whatever is still unfinished was left by a dead front.
+                self.store.recover(now)?;
+                let made = self.store.create_run_with(
+                    user,
+                    "brief",
+                    "manual",
+                    BRIEF_CHANNEL,
+                    title,
+                    now,
+                    false,
+                )?;
+                Ok(made.map(|(id, _)| {
+                    self.spawn_with(user.to_owned(), id.clone(), Some(lock));
+                    id
+                }))
+            }
+            Err(Stop::Failed("other-front")) => {
+                let made = self.store.create_run_with(
+                    user,
+                    "brief",
+                    "manual",
+                    BRIEF_CHANNEL,
+                    title,
+                    now,
+                    true,
+                )?;
+                let (id, superseded) = match made {
+                    Ok(m) => m,
+                    Err(r) => return Ok(Err(r)),
+                };
+                for (u, sid) in superseded {
+                    self.signal(&sid);
+                    self.audit(
+                        &u,
+                        Some(&sid),
+                        "system",
+                        "run.cancel",
+                        "ok",
+                        Some("superseded"),
+                    );
+                }
+                // The ended run's task (ours, or another front's, which looks at its row every second)
+                // lets go of the lock.
+                match open_lock(&path, Duration::from_secs(3)) {
+                    Ok(lock) => {
+                        self.spawn_with(user.to_owned(), id.clone(), Some(lock));
+                        Ok(Ok(id))
+                    }
+                    Err(_) => {
+                        let _ = self
+                            .store
+                            .finish(user, &id, "cancelled", Some("other-front"), now);
+                        Ok(Err(server_agents::Refusal::Busy))
+                    }
+                }
+            }
+            Err(_) => Err(server_agents::Error::Unavailable),
         }
-        Ok(made)
     }
 
     /// Starts a queued run's task. Called once, right after `create_run`.
@@ -448,11 +503,14 @@ impl Service {
     /// The admin stop: agents turned off (`enabled=false`, kept until an administrator turns them on)
     /// and every active run of every user cancelled (each user's audit gets a row).
     pub fn stop_all(&self, admin: &str) -> Result<usize, server_agents::Error> {
-        // Persistent: agents are off until an administrator turns them on again.
-        let mut a = self.store.admin()?;
-        a.enabled = false;
-        self.store.put_admin(&a)?;
-        let n = self.cancel_all(None, "system")?;
+        // Persistent and one transaction: agents are off until an administrator turns them on again,
+        // and every active run is cancelled in the same commit (no run can be admitted or post between).
+        let ended = self.store.stop_all(crate::identity::now_ms())?;
+        for (u, id) in &ended {
+            self.signal(id);
+            self.audit(u, Some(id), "system", "run.cancel", "ok", Some("stop"));
+        }
+        let n = ended.len();
         self.audit(
             admin,
             None,
@@ -545,7 +603,9 @@ impl Service {
         }
     }
 
-    /// Waits until the engine is quiet and a chat model is loaded; the model id.
+    /// Waits until the engine is quiet and a chat model is loaded; the model id. The run's own row
+    /// (ended elsewhere? paused? no longer allowed?) is looked at every second at most, the router's
+    /// model list less and less often (backoff to `poll_max`).
     async fn wait_for_engine(
         &self,
         user: &str,
@@ -555,10 +615,9 @@ impl Service {
     ) -> Result<String, Stop> {
         let began = Instant::now();
         let mut reason = "";
-        // The router's model list is asked again after `look`, doubling to `poll_max`; reset once a
-        // model shows up or the engine is busy (a busy engine is not asked at all).
         let mut look = self.timing.poll;
-        // When the engine last had no chat model (the no-model failure counts from the first look).
+        let mut next_look = Instant::now();
+        // When the engine first had no chat model (the no-model failure counts from there).
         let mut no_model: Option<Instant> = None;
         loop {
             if *cancel.borrow() {
@@ -567,7 +626,7 @@ impl Service {
             if self.paused(user) {
                 return Err(Stop::Cancelled);
             }
-            // Ended elsewhere (a cancel, an admin stop, a newer front's restart recovery): stop here.
+            // Ended elsewhere (a cancel, an admin stop, a newer run, another front): stop here.
             if !self
                 .store
                 .run(user, run)
@@ -579,39 +638,49 @@ impl Service {
             }
             let now = crate::identity::now_ms();
             let next = if self.busy(now) {
+                look = self.timing.poll;
+                next_look = Instant::now();
                 "busy"
+            } else if reason == "no-model" && Instant::now() < next_look {
+                "no-model"
             } else {
-                match self.engine.as_ref() {
-                    None => "no-model",
+                let found = match self.engine.as_ref() {
+                    None => None,
                     Some(e) => match e.models().await {
-                        Some(rows) => match pick_model(&rows, e.preferred().as_deref()) {
-                            Some(m) => {
-                                // Look once more: a chat turn may have arrived during the listing.
-                                if !self.busy(crate::identity::now_ms()) {
-                                    return Ok(m);
-                                }
-                                "busy"
-                            }
-                            None => "no-model",
-                        },
-                        None => "no-model",
+                        Some(rows) => pick_model(&rows, e.preferred().as_deref()),
+                        None => None,
                     },
+                };
+                match found {
+                    Some(m) => {
+                        // Look once more: a chat turn may have arrived during the listing.
+                        if !self.busy(crate::identity::now_ms()) {
+                            return Ok(m);
+                        }
+                        "busy"
+                    }
+                    None => {
+                        next_look = Instant::now() + look;
+                        look = (look * 2).min(self.timing.poll_max);
+                        "no-model"
+                    }
                 }
             };
             if next != reason {
                 reason = next;
                 let _ = self.store.set_state(user, run, "queued", Some(reason), now);
             }
-            if reason == "no-model" && !*noticed && began.elapsed() >= self.timing.no_model_notice {
-                *noticed = true;
-                let _ = self.store.add_feed(user, server_agents::NewFeed { run_id: Some(run), kind: "update", channel: BRIEF_CHANNEL, title: "Brief delayed: no model loaded", body: &json!({"body": "The brief waits until a chat model is loaded. Noevia does not load one for it.", "links": [{"id": run, "title": "Brief run"}]}) }, now);
-            }
-            if reason == "no-model"
-                && no_model.get_or_insert_with(Instant::now).elapsed() >= self.timing.no_model_max
-            {
-                return Err(Stop::Failed("no-model"));
-            }
-            if reason != "no-model" {
+            if reason == "no-model" {
+                let since = *no_model.get_or_insert_with(Instant::now);
+                if !*noticed && began.elapsed() >= self.timing.no_model_notice {
+                    *noticed = true;
+                    // Only while the run still waits for a model (it may have been superseded meanwhile).
+                    let _ = self.store.add_feed_if_waiting(user, run, server_agents::NewFeed { run_id: Some(run), kind: "update", channel: BRIEF_CHANNEL, title: "Brief delayed: no model loaded", body: &json!({"body": "The brief waits until a chat model is loaded. Noevia does not load one for it.", "links": [{"id": run, "title": "Brief run"}]}) }, now);
+                }
+                if since.elapsed() >= self.timing.no_model_max {
+                    return Err(Stop::Failed("no-model"));
+                }
+            } else {
                 no_model = None;
             }
             if began.elapsed() >= self.timing.max_wait {
@@ -622,16 +691,34 @@ impl Service {
                 }));
             }
             let nap = if reason == "no-model" {
-                let nap = look;
-                look = (look * 2).min(self.timing.poll_max);
-                nap
+                next_look
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(1))
+                    .max(Duration::from_millis(1))
             } else {
-                look = self.timing.poll;
                 self.timing.poll
             };
             tokio::select! {
                 _ = cancel.changed() => {}
                 _ = tokio::time::sleep(nap) => {}
+            }
+        }
+    }
+
+    /// Resolves when the run's account is no longer allowed (or is paused) or the run ended: read
+    /// from the store, so it also sees an administrator's stop made by another front.
+    async fn revoked(&self, user: &str, run: &str) {
+        loop {
+            tokio::time::sleep(self.timing.poll).await;
+            if self.paused(user)
+                || !self
+                    .store
+                    .run(user, run)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.active())
+            {
+                return;
             }
         }
     }
@@ -741,6 +828,7 @@ impl Service {
             let answer = tokio::select! {
                 a = engine.complete(body, left) => Some(a),
                 () = self.interactive_arrives() => None,
+                () = self.revoked(user, run) => return Err(Stop::Cancelled),
                 _ = cancel.changed() => return Err(Stop::Cancelled),
                 () = tokio::time::sleep(left) => return Err(Stop::Failed("time")),
             };
@@ -893,12 +981,24 @@ fn open_lock(path: &std::path::Path, wait: Duration) -> Result<std::fs::File, St
 
 /// While alive, a model-using request is being answered (see [`Service::interactive_guard`]); on
 /// drop the quiet window starts from now.
-pub struct InflightGuard(Arc<Service>);
+pub struct InflightGuard(Arc<Service>, bool);
+
+impl InflightGuard {
+    /// Whether the quiet window starts when the request ends: false for a request that was refused
+    /// (no model work happened), true by default.
+    pub fn set_quiet(&mut self, quiet: bool) {
+        self.1 = quiet;
+    }
+}
 
 impl Drop for InflightGuard {
     fn drop(&mut self) {
+        // The window's start is published before the count drops, so a looking runner never sees
+        // an idle gap between the two.
+        if self.1 {
+            self.0.note_interactive(crate::identity::now_ms());
+        }
         self.0.inflight.fetch_sub(1, Ordering::SeqCst);
-        self.0.note_interactive(crate::identity::now_ms());
     }
 }
 

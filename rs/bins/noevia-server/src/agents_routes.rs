@@ -670,17 +670,18 @@ async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Bod
     };
     let now = identity::now_ms();
     let done = blocking(move || {
-        let mut a: Admin = svc.store.admin()?;
-        if let Some(e) = enabled {
-            a.enabled = e;
-        }
-        if let Some(c) = cap {
-            a.global_token_cap = c;
-        }
-        if let Some(u) = users {
-            a.allowed_users = u;
-        }
-        svc.store.put_admin(&a)?;
+        // One transaction: a stop that lands meanwhile is never overwritten with a stale copy.
+        let a: Admin = svc.store.update_admin(|a| {
+            if let Some(e) = enabled {
+                a.enabled = e;
+            }
+            if let Some(c) = cap {
+                a.global_token_cap = c;
+            }
+            if let Some(u) = users {
+                a.allowed_users = u;
+            }
+        })?;
         svc.store.audit(
             &admin,
             now,

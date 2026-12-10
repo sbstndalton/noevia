@@ -1147,14 +1147,42 @@ fn uses_model(method: &axum::http::Method, path: &str) -> bool {
     })
 }
 
+/// A response body that keeps an [`agents_runner::InflightGuard`] alive until the body is dropped
+/// (its end, an error, or the client going away), and otherwise is the body: frames (trailers
+/// included), size hint and end-of-stream are the inner body's.
+struct Guarded {
+    inner: Body,
+    _guard: agents_runner::InflightGuard,
+}
+
+impl http_body::Body for Guarded {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
 /// `handle`, with Agents S1's step-aside around it: a model-using request counts as in flight until
-/// its response body ends (a long chat stream included), not only while it arrives.
+/// its response body ends (a long chat stream included), not only while it arrives. A refused
+/// request (status 400 or more) does not start the quiet window.
 async fn handle(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
     req: Request<Body>,
 ) -> Response<Body> {
-    use futures_util::StreamExt;
     let guard = app.agents.as_ref().and_then(|agents| {
         let whatwg = identity::whatwg_pathname_of(req.uri());
         let path = whatwg.as_deref().unwrap_or_else(|| req.uri().path());
@@ -1163,13 +1191,16 @@ async fn handle(
     let res = handle_request(State(app), ConnectInfo(conn), req).await;
     match guard {
         None => res,
-        Some(guard) => {
+        Some(mut guard) => {
+            guard.set_quiet(res.status().as_u16() < 400);
             let (parts, body) = res.into_parts();
-            let stream = body.into_data_stream().map(move |chunk| {
-                let _alive = &guard;
-                chunk
-            });
-            Response::from_parts(parts, Body::from_stream(stream))
+            Response::from_parts(
+                parts,
+                Body::new(Guarded {
+                    inner: body,
+                    _guard: guard,
+                }),
+            )
         }
     }
 }

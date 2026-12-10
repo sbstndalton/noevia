@@ -628,8 +628,9 @@ async fn a_run_waiting_for_a_model_does_not_hold_the_slot() {
         svc.store.run(A, &first).unwrap().unwrap().reason.as_deref() == Some("no-model")
     })
     .await;
-    *mock.rows.lock().unwrap() = chat_rows();
     let second = svc.create(A, "Daily brief").unwrap().unwrap();
+    // Only now does a model show up: the superseded run cannot have used it.
+    *mock.rows.lock().unwrap() = chat_rows();
     assert_eq!(state(&svc, &first), "cancelled");
     assert_eq!(
         svc.store
@@ -785,4 +786,101 @@ fn an_in_flight_request_keeps_the_engine_busy_until_it_ends() {
         "the quiet window starts at its end"
     );
     assert!(!svc.busy(long), "quiet again later");
+    // A refused request (no model work) leaves no quiet window behind.
+    let mut refused = svc.interactive_guard();
+    refused.set_quiet(false);
+    drop(refused);
+    assert!(!svc.busy(crate::identity::now_ms() + 10 * 60_000));
+}
+
+#[tokio::test]
+async fn an_account_taken_off_the_list_while_the_model_answers_stops_the_call() {
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_secs(5),
+    );
+    let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let id = start(&svc);
+    until("completion in flight", || {
+        mock.complete_calls.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    // Another front's admin stop only changes the store: no signal reaches this process.
+    svc.store.stop_all(crate::identity::now_ms()).unwrap();
+    until("dropped", || mock.dropped.load(Ordering::SeqCst) == 1).await;
+    until("ended", || state(&svc, &id) == "cancelled").await;
+    assert!(svc.store.feed(A, None, None, 10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_ask_does_not_cancel_a_run_that_waits_for_a_model() {
+    let rows = vec![json!({"id": "qa-other-model", "status": {"value": "unloaded"}})];
+    let mock = Mock::new(
+        rows,
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_millis(1),
+    );
+    let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let first = start(&svc);
+    until("waiting for a model", || {
+        svc.store.run(A, &first).unwrap().unwrap().reason.as_deref() == Some("no-model")
+    })
+    .await;
+    let mut paused = svc.store.settings("qa-user-b").unwrap();
+    paused.paused = true;
+    svc.store.put_settings("qa-user-b", &paused).unwrap();
+    assert_eq!(
+        svc.create("qa-user-b", "Daily brief").unwrap(),
+        Err(server_agents::Refusal::Paused)
+    );
+    assert_eq!(
+        state(&svc, &first),
+        "queued",
+        "the waiting run is untouched"
+    );
+    svc.cancel(A, &first, "user");
+}
+
+#[tokio::test]
+async fn orphans_a_dead_front_left_are_recovered_when_the_lock_comes_free() {
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_millis(1),
+    );
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow(&store);
+    let orphan = store
+        .create_run(
+            A,
+            "brief",
+            "manual",
+            BRIEF_CHANNEL,
+            "t",
+            crate::identity::now_ms(),
+        )
+        .unwrap()
+        .unwrap();
+    // Another front is alive (holds the lock) when this one starts: no recovery, the run stays.
+    let other = open_lock(&d.path().join(LOCK_FILE), Duration::ZERO).unwrap();
+    let svc = Service::new(
+        Arc::clone(&store),
+        Some(mock as Arc<dyn Engine>),
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+    assert_eq!(state(&svc, &orphan), "queued");
+    assert_eq!(
+        svc.create(A, "Daily brief").unwrap(),
+        Err(server_agents::Refusal::Busy),
+        "a live front's run holds the slot"
+    );
+    // That front dies: the next ask finds the lock free, recovers its run and goes ahead.
+    drop(other);
+    let id = svc.create(A, "Daily brief").unwrap().unwrap();
+    assert_eq!(state(&svc, &orphan), "interrupted");
+    until("done", || state(&svc, &id) == "done").await;
 }
