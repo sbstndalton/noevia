@@ -544,6 +544,7 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "ai.page.navAria": "Sezioni IA",
   "ai.tab.providers": "Provider",
   "ai.tab.models": "Modelli",
+  "ai.libraryOnly.note": "Su questo server non sono configurati fornitori. Ecco i modelli della cartella dei modelli, per tipo e specialità.",
   "ai.tab.whoAnswers": "Chi risponde a cosa",
   "ai.tab.live": "Live",
   "ai.providers.title": "Provider",

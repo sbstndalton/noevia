@@ -1,5 +1,5 @@
 import { useAgentsAvailable } from '../data/agents-availability';
-import { useAiAvailable } from '../data/ai-availability';
+import { useAiAvailable, useLibraryAvailable } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { useSession } from '../data/session';
 import { useShowUnfinished } from '../lib/unfinished';
@@ -10,7 +10,8 @@ export function useNavFacts(): NavFacts {
   const unfinished = useShowUnfinished();
   const agentsAvailable = useAgentsAvailable();
   const aiAvailable = useAiAvailable();
+  const libraryAvailable = useLibraryAvailable();
   const areas = useAreas();
   const { user } = useSession();
-  return { unfinished, agentsAvailable, aiAvailable, isAdmin: user.role === 'admin', diaryEnabled: user.diaryEnabled !== false, spacesAvailable: areas.spaces, assistantsAvailable: areas.assistants };
+  return { unfinished, agentsAvailable, aiAvailable, libraryAvailable, isAdmin: user.role === 'admin', diaryEnabled: user.diaryEnabled !== false, spacesAvailable: areas.spaces, assistantsAvailable: areas.assistants };
 }
