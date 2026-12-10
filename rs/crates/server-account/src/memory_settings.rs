@@ -54,11 +54,36 @@ enum Stored {
 fn load(dir: &Path) -> Stored {
     match std::fs::read(dir.join(FILE)) {
         Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(Value::Object(map)) => Stored::Record(map),
+            Ok(Value::Object(map)) if well_typed(&map) => Stored::Record(map),
             _ => Stored::Unreadable,
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stored::Absent,
         Err(_) => Stored::Unreadable,
+    }
+}
+
+/// A stored value of the wrong type is damage, not a default: the whole file is unreadable (a denial),
+/// so a stray `"false"` can never read as an `on` default.
+fn well_typed(map: &Map<String, Value>) -> bool {
+    let flags_ok = |m: &Map<String, Value>, list: &[(&str, bool)]| {
+        list.iter()
+            .all(|(k, _)| m.get(*k).is_none_or(Value::is_boolean))
+    };
+    if !flags_ok(map, &FLAGS) {
+        return false;
+    }
+    if !map
+        .get("brainContextChars")
+        .is_none_or(|v| v.as_u64().is_some_and(|n| n <= CONTEXT_MAX))
+    {
+        return false;
+    }
+    match map.get("projectSettings") {
+        None => true,
+        Some(Value::Object(all)) => all
+            .values()
+            .all(|p| p.as_object().is_some_and(|p| flags_ok(p, &PROJECT_FLAGS))),
+        Some(_) => false,
     }
 }
 
@@ -192,8 +217,13 @@ fn merge(base: Map<String, Value>, body: &Value) -> Result<Map<String, Value>, F
             if !valid_project_id(id) {
                 return Err(bad("projectSettings has an invalid project id"));
             }
+            if patch.is_null() {
+                // `null` forgets the project's overrides (back to the defaults).
+                all.remove(id);
+                continue;
+            }
             let Value::Object(patch) = patch else {
-                return Err(bad("each project's settings must be an object"));
+                return Err(bad("each project's settings must be an object or null"));
             };
             let mut record = project_record(&out, id);
             for (key, value) in patch {
@@ -270,7 +300,9 @@ pub(crate) fn handle(
         return Ok(None);
     }
     if !matches!(req.method.as_str(), "GET" | "PUT") {
-        return Ok(Some(Reply::error(405, "method not allowed").into()));
+        let mut reply = Reply::error(405, "method not allowed");
+        reply.headers.push(("Allow".into(), "GET, PUT".into()));
+        return Ok(Some(reply.into()));
     }
     let dir = files::user_dir(acct, &authn.user.id)?;
     let body = if req.method == "PUT" {
@@ -411,6 +443,34 @@ mod tests {
         assert_eq!(brain_context_chars(dir.path()), 0);
         put(dir.path(), json!({"brainContextChars": 200_000})).unwrap();
         assert_eq!(brain_context_chars(dir.path()), 200_000);
+    }
+
+    #[test]
+    fn a_wrongly_typed_stored_value_makes_the_file_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        for text in [
+            r#"{"master":true,"projectSettings":{"p1":{"includeGlobal":"false"}}}"#,
+            r#"{"master":"true"}"#,
+            r#"{"master":true,"brainContextChars":-3}"#,
+            r#"{"master":true,"projectSettings":[]}"#,
+            r#"{"master":true,"projectSettings":{"p1":3}}"#,
+        ] {
+            std::fs::write(dir.path().join(FILE), text).unwrap();
+            assert_eq!(gate_settings(dir.path(), Some("p1")), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn null_forgets_a_projects_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        put(
+            dir.path(),
+            json!({"projectSettings": {"p1": {"memoryOn": false}}}),
+        )
+        .unwrap();
+        assert!(!gate_settings(dir.path(), Some("p1")).unwrap().project_on);
+        put(dir.path(), json!({"projectSettings": {"p1": null}})).unwrap();
+        assert!(gate_settings(dir.path(), Some("p1")).unwrap().project_on);
     }
 
     #[test]

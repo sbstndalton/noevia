@@ -3836,6 +3836,7 @@ name = "server-account"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "chat-graph-writer",
  "hmac",
  "icu_properties",
  "js-json",
