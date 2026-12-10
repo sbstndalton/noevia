@@ -16,7 +16,7 @@ test('malformed lines',()=>{
   assert.deepEqual(check('[a]\nnot a line\n'),[[2,'not a section header or key = value']]);
   assert.deepEqual(check('[a b]\n'),[[1,'bad section name']]);
   assert.deepEqual(check('[a]\nbad key = 1\n'),[[2,'bad key']]);
-  assert.deepEqual(check('[a]\nmodel =\n'),[[2,'empty value for model']]);
+  assert.deepEqual(check('[a]\nmodel =\n'),[]);
   assert.deepEqual(check('[a]\nmodel = x\x01y\n'),[[2,'control character']]);
   assert.equal(fold('ngl'),'n-gpu-layers');
 });

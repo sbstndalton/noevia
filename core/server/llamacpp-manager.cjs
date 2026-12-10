@@ -75,7 +75,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     // Every reload noevia sends (preset apply, calibration and auto-tune recovery) passes the models.ini guard first.
     if (String(path).includes('reload=1')) {
       const bad = rawIniProblem();
-      if (bad) return { ok: false, status: 422, body: { error: `models.ini is invalid, nothing was reloaded: ${bad}` } };
+      if (bad) return { ok: false, status: 422, body: { error: `The presets file is invalid, so the router was not reloaded: ${bad}` } };
     }
     return rawRequest(path, options, timeout);
   }
@@ -147,7 +147,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     return require('./models-ini-guard.cjs').summary(text);
   }
   async function routerReload(timeout=120000,{expectText=null}={}) {
-    {const bad=rawIniProblem();if(bad)return {ok:false,status:422,body:{error:`models.ini is invalid, nothing was reloaded: ${bad}`}};}
+    {const bad=rawIniProblem();if(bad)return {ok:false,status:422,body:{error:`The presets file is invalid, so the router was not reloaded: ${bad}`}};}
     let before=null;try{before=presets?.snapshot().text??null;}catch{}
     if(expectText!==null&&before!==expectText)return {ok:false,status:409,refused:'file_changed',body:{}};
     let ticket;
@@ -402,7 +402,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     maintenance.assertCovered(PRESET_STEP_MS);
     // The router would load a file with a duplicate section or key unpredictably: refuse before it is asked to reload.
     {const bad=rawIniProblem();
-      if(bad)return {ok:false,status:422,body:{error:`models.ini is invalid, nothing was reloaded: ${bad}`}};}
+      if(bad)return {ok:false,status:422,body:{error:`The presets file is invalid, so the router was not reloaded: ${bad}`}};}
     const {liveIds}=require('./preset-reload.cjs');
     const refuse=(ids,reason)=>({ok:false,status:409,body:{error:'A model is loaded. Unload it to apply the new settings.',loaded:ids,...(reason?{reason}:{})}});
     const listing=await rawModels();
