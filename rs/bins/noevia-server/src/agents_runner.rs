@@ -242,8 +242,13 @@ impl Service {
         // Restart recovery only when no other front holds the run lock: a front that is starting
         // during a cutover must not end the other front's live run.
         // The probe stays open until the recovery has run: no other front can start a run in between.
+        // The handoff lock is held meanwhile, so a create in another front is not caught half way.
+        let handoff = lock
+            .as_deref()
+            .map(|path| open_lock(&handoff_path(path), Duration::from_secs(2)));
+        let handoff_ok = handoff.as_ref().is_none_or(Result::is_ok);
         let probe = lock.as_deref().map(|path| open_lock(path, Duration::ZERO));
-        let free = probe.as_ref().is_none_or(Result::is_ok);
+        let free = handoff_ok && probe.as_ref().is_none_or(Result::is_ok);
         if free {
             match store.recover(now) {
                 Ok(n) if n > 0 => eprintln!("[agents] {n} unfinished runs marked interrupted"),
@@ -254,6 +259,7 @@ impl Service {
             eprintln!("[agents] another front holds a run: restart recovery skipped");
         }
         drop(probe);
+        drop(handoff);
         let _ = store.prune(now);
         Arc::new(Service {
             store,
@@ -345,6 +351,14 @@ impl Service {
         title: &str,
     ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
         let now = crate::identity::now_ms();
+        // Serialised with every other front's create and restart recovery until the run holds the lock.
+        let _handoff = match self.lock.as_deref() {
+            None => None,
+            Some(p) => match open_lock(&handoff_path(p), Duration::from_secs(5)) {
+                Ok(f) => Some(f),
+                Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
+            },
+        };
         let Some(path) = self.lock.clone() else {
             let made = self.store.create_run_with(
                 user,
@@ -353,6 +367,7 @@ impl Service {
                 BRIEF_CHANNEL,
                 title,
                 now,
+                true,
                 true,
             )?;
             return Ok(made.map(|(id, _)| {
@@ -372,6 +387,7 @@ impl Service {
                     title,
                     now,
                     false,
+                    true,
                 )?;
                 Ok(made.map(|(id, _)| {
                     self.spawn_with(user.to_owned(), id.clone(), Some(lock));
@@ -386,6 +402,7 @@ impl Service {
                     BRIEF_CHANNEL,
                     title,
                     now,
+                    true,
                     true,
                 )?;
                 let (id, superseded) = match made {
@@ -435,7 +452,9 @@ impl Service {
         self.audit(&user, Some(&run), "user", "run.start", "ok", Some("brief"));
         let svc = Arc::clone(self);
         tokio::spawn(async move {
-            let outcome = svc.run_brief(&user, &run, rx, lock).await;
+            // The run lock is kept until the terminal row is written (below), not dropped with the run.
+            let mut lock = lock;
+            let outcome = svc.run_brief(&user, &run, rx, &mut lock).await;
             let now = crate::identity::now_ms();
             match outcome {
                 Ok(()) => svc.audit(&user, Some(&run), "agent", "run.end", "done", None),
@@ -646,10 +665,16 @@ impl Service {
             } else {
                 let found = match self.engine.as_ref() {
                     None => None,
-                    Some(e) => match e.models().await {
-                        Some(rows) => pick_model(&rows, e.preferred().as_deref()),
-                        None => None,
-                    },
+                    Some(e) => {
+                        // A run that ended meanwhile (superseded, stopped) lets go at once: its lock
+                        // is not held for the router's timeout.
+                        let rows = tokio::select! {
+                            r = e.models() => r,
+                            _ = cancel.changed() => return Err(Stop::Cancelled),
+                            () = self.revoked(user, run) => return Err(Stop::Cancelled),
+                        };
+                        rows.and_then(|rows| pick_model(&rows, e.preferred().as_deref()))
+                    }
                 };
                 match found {
                     Some(m) => {
@@ -749,13 +774,12 @@ impl Service {
         user: &str,
         run: &str,
         mut cancel: watch::Receiver<bool>,
-        lock: Option<std::fs::File>,
+        lock: &mut Option<std::fs::File>,
     ) -> Result<(), Stop> {
         // The lock taken when the run was created, else (a run started by `spawn` alone) taken now.
-        let _lock = match lock {
-            Some(l) => Some(l),
-            None => self.lock_file(Duration::ZERO)?,
-        };
+        if lock.is_none() {
+            *lock = self.lock_file(Duration::ZERO)?;
+        }
         // 1. budgets
         self.step(user, run, "step.started", "budgets", None);
         if self.paused(user) {
@@ -977,6 +1001,12 @@ fn open_lock(path: &std::path::Path, wait: Duration) -> Result<std::fs::File, St
             Err(_) => return Err(Stop::Failed("other-front")),
         }
     }
+}
+
+/// The handoff lock file beside the run lock: taken around restart recovery and around a run's
+/// creation up to its taking the run lock, so one never marks the other's fresh run interrupted.
+fn handoff_path(run_lock: &std::path::Path) -> PathBuf {
+    run_lock.with_file_name("agents-handoff.lock")
 }
 
 /// While alive, a model-using request is being answered (see [`Service::interactive_guard`]); on

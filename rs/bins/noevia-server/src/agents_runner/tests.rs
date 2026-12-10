@@ -827,6 +827,13 @@ async fn a_refused_ask_does_not_cancel_a_run_that_waits_for_a_model() {
         svc.store.run(A, &first).unwrap().unwrap().reason.as_deref() == Some("no-model")
     })
     .await;
+    svc.store
+        .put_admin(&server_agents::Admin {
+            enabled: true,
+            allowed_users: vec![A.to_owned(), "qa-user-b".to_owned()],
+            ..server_agents::Admin::default()
+        })
+        .unwrap();
     let mut paused = svc.store.settings("qa-user-b").unwrap();
     paused.paused = true;
     svc.store.put_settings("qa-user-b", &paused).unwrap();

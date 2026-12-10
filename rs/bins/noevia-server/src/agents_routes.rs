@@ -449,6 +449,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             &json!({"runId": id}),
             true,
         )),
+        Err(server_agents::Refusal::NotAllowed) => Err(Box::new(not_found())),
         Err(r) => Ok(reply::json(
             StatusCode::CONFLICT,
             &json!({"error": refusal_text(r), "code": r.code()}),
@@ -462,6 +463,7 @@ fn refusal_text(r: server_agents::Refusal) -> &'static str {
         server_agents::Refusal::Paused => "Agents are paused.",
         server_agents::Refusal::Busy => "Another agent run is in progress.",
         server_agents::Refusal::Cap => "The agents' token budget for today is used up.",
+        server_agents::Refusal::NotAllowed => "not found",
     }
 }
 

@@ -410,7 +410,7 @@ fn a_refused_ask_never_supersedes_and_an_admitted_one_does_in_the_same_commit() 
     st.paused = true;
     s.put_settings("b", &st).unwrap();
     assert_eq!(
-        s.create_run_with("b", "brief", "manual", "brief", "t", 2_000, true)
+        s.create_run_with("b", "brief", "manual", "brief", "t", 2_000, true, false)
             .unwrap(),
         Err(Refusal::Paused)
     );
@@ -420,7 +420,7 @@ fn a_refused_ask_never_supersedes_and_an_admitted_one_does_in_the_same_commit() 
     st.daily_token_cap = 0;
     s.put_settings("c", &st).unwrap();
     assert_eq!(
-        s.create_run_with("c", "brief", "manual", "brief", "t", 2_000, true)
+        s.create_run_with("c", "brief", "manual", "brief", "t", 2_000, true, false)
             .unwrap(),
         Err(Refusal::Busy)
     );
@@ -433,7 +433,7 @@ fn a_refused_ask_never_supersedes_and_an_admitted_one_does_in_the_same_commit() 
     );
     // An admitted ask ends it and takes the slot.
     let (id, ended) = s
-        .create_run_with("d", "brief", "manual", "brief", "t", 3_000, true)
+        .create_run_with("d", "brief", "manual", "brief", "t", 3_000, true, false)
         .unwrap()
         .unwrap();
     assert_eq!(ended, vec![("a".to_owned(), waiting.clone())]);
@@ -475,6 +475,12 @@ fn the_admin_stop_is_one_commit_and_a_later_cap_change_does_not_undo_it() {
 #[test]
 fn the_waiting_notice_posts_only_while_the_run_waits_for_a_model() {
     let (_d, s) = store();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec!["a".to_owned()],
+        ..Admin::default()
+    })
+    .unwrap();
     let id = s
         .create_run("a", "brief", "manual", "brief", "t", 1_000)
         .unwrap()
@@ -501,4 +507,76 @@ fn the_waiting_notice_posts_only_while_the_run_waits_for_a_model() {
         "superseded: no stale notice"
     );
     assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn an_account_taken_off_the_list_is_refused_inside_admission_and_supersedes_nobody() {
+    let (_d, s) = store();
+    let waiting = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("a", &waiting, "queued", Some("no-model"), 1_100)
+        .unwrap());
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec!["a".to_owned()],
+        ..Admin::default()
+    })
+    .unwrap();
+    // B is not on the list (a removal committed while its request was in flight).
+    assert_eq!(
+        s.create_run_with("b", "brief", "manual", "brief", "t", 2_000, true, true)
+            .unwrap(),
+        Err(Refusal::NotAllowed)
+    );
+    assert_eq!(s.run("a", &waiting).unwrap().unwrap().state, "queued");
+    // Agents turned off: nobody is admitted.
+    s.stop_all(3_000).unwrap();
+    assert_eq!(
+        s.create_run_with("a", "brief", "manual", "brief", "t", 4_000, true, true)
+            .unwrap(),
+        Err(Refusal::NotAllowed)
+    );
+}
+
+#[test]
+fn the_waiting_notice_posts_nothing_for_a_paused_or_removed_account() {
+    let (_d, s) = store();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec!["a".to_owned()],
+        ..Admin::default()
+    })
+    .unwrap();
+    let id = s
+        .create_run("a", "brief", "manual", "brief", "t", 1_000)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("a", &id, "queued", Some("no-model"), 1_100)
+        .unwrap());
+    let body = serde_json::json!({"body": "x"});
+    let item = || NewFeed {
+        run_id: Some(&id),
+        kind: "update",
+        channel: "brief",
+        title: "n",
+        body: &body,
+    };
+    let mut st = s.settings("a").unwrap();
+    st.paused = true;
+    s.put_settings("a", &st).unwrap();
+    assert!(!s.add_feed_if_waiting("a", &id, item(), 2_000).unwrap());
+    st.paused = false;
+    s.put_settings("a", &st).unwrap();
+    s.put_admin(&Admin {
+        enabled: true,
+        allowed_users: vec![],
+        ..Admin::default()
+    })
+    .unwrap();
+    assert!(!s.add_feed_if_waiting("a", &id, item(), 2_000).unwrap());
+    assert!(s.feed("a", None, None, 10).unwrap().is_empty());
 }

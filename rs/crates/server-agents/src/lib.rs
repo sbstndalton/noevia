@@ -86,6 +86,9 @@ pub enum Refusal {
     Paused,
     /// Another run (of any user) holds the deployment's one run slot.
     Busy,
+    /// The administrator turned agents off or took the account off the list (decided inside the
+    /// admission transaction; the route answers its usual 404).
+    NotAllowed,
     /// The user's daily token cap, or the admin's deployment cap, is used up.
     Cap,
 }
@@ -96,6 +99,7 @@ impl Refusal {
             Refusal::Paused => "paused",
             Refusal::Busy => "busy",
             Refusal::Cap => "cap",
+            Refusal::NotAllowed => "not_allowed",
         }
     }
 }
@@ -492,14 +496,15 @@ impl Store {
         now: i64,
     ) -> Result<std::result::Result<String, Refusal>> {
         Ok(self
-            .create_run_with(user, kind, trigger, channel, title, now, false)?
+            .create_run_with(user, kind, trigger, channel, title, now, false, false)?
             .map(|(id, _)| id))
     }
 
     /// `create_run`, and with `supersede` a run that only waits for a chat model (`queued`, reason
     /// `no-model`) makes room: it ends `cancelled`/`superseded` in the SAME transaction, and only when
     /// the new run is admitted (not paused, no cap used up), so a refused ask never ends anyone's run.
-    /// Returns the new id and the `(user, id)` of each run it superseded.
+    /// With `check_allowed` the administrator's switch and list are read in the same transaction first
+    /// (`NotAllowed`). Returns the new id and the `(user, id)` of each run it superseded.
     #[allow(clippy::too_many_arguments)]
     pub fn create_run_with(
         &self,
@@ -510,9 +515,15 @@ impl Store {
         title: &str,
         now: i64,
         supersede: bool,
+        check_allowed: bool,
     ) -> Result<std::result::Result<Created, Refusal>> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Read in the same transaction as the insert and the supersede: a stop or a removal that
+            // committed while the request was in flight admits nothing and ends nobody's run.
+            if check_allowed && !admin_in(&tx)?.allows(user) {
+                return Ok(Err(Refusal::NotAllowed));
+            }
             let settings = settings_in(&tx, user)?;
             if settings.paused {
                 return Ok(Err(Refusal::Paused));
@@ -841,7 +852,7 @@ impl Store {
                 [user, run],
                 |r| r.get(0),
             )?;
-            if waiting == 0 {
+            if waiting == 0 || !admin_in(&tx)?.allows(user) || settings_in(&tx, user)?.paused {
                 return Ok(false);
             }
             tx.execute(
