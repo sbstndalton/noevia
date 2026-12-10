@@ -76,7 +76,7 @@ const chip = (p) => p.locator('button[aria-label^="Model"]').first();
 async function sendText(p, text) {
   await p.locator('textarea[aria-label="Message"]').fill(text);
   await p.locator('button[aria-label="Send"]').click();
-  await p.locator('text=/\\[routing=/').first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => undefined);
+  await p.locator('text=/\\[routing=[^\\]]*\\]/').first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => undefined);
 }
 
 async function walk(browser, size, scheme) {
@@ -94,7 +94,7 @@ async function walk(browser, size, scheme) {
   await shot(p, `roles-${size}-${scheme}`);
   await p.locator('[data-model-role="fast"]').click();
   await sendText(p, 'hello');
-  const said = await p.locator('text=/\\[routing=/').first().innerText().catch(() => '');
+  const said = await p.locator('text=/\\[routing=[^\\]]*\\]/').first().innerText().catch(() => '');
   check(/routing=manual model=Synthetic-Flash role=fast\]/.test(said), `${at}: a role pick sends the model and the role (${said.slice(-60)})`);
   check(seen.errors.length === 0, `${at}: no page errors (${seen.errors.join('; ')})`);
   await ctx.close();
@@ -106,14 +106,14 @@ async function plain(browser) {
   await p.locator('[data-model-roles]').waitFor({ state: 'visible', timeout: 20000 });
   await p.locator('[role="menu"] [role="menuitemradio"]:not([data-model-role])').filter({ hasText: 'Synthetic-Flash' }).first().click();
   await sendText(p, 'plain pick');
-  const said = await p.locator('text=/\\[routing=/').first().innerText().catch(() => '');
+  const said = await p.locator('text=/\\[routing=[^\\]]*\\]/').first().innerText().catch(() => '');
   check(/routing=manual model=Synthetic-Flash\]/.test(said) && !/role=/.test(said), `a plain pick of the same model sends no role (${said.slice(-50)})`);
   await ctx.close();
   const b = await open(browser, 'desktop', 'dark', '#/chat');
   await chip(b.p).click();
   await b.p.locator('[role="menu"] [role="menuitemradio"]').first().click();
   await sendText(b.p, 'auto pick');
-  const said2 = await b.p.locator('text=/\\[routing=/').first().innerText().catch(() => '');
+  const said2 = await b.p.locator('text=/\\[routing=[^\\]]*\\]/').first().innerText().catch(() => '');
   check(!/role=/.test(said2), `Auto sends no role (${said2.slice(-40)})`);
   await b.ctx.close();
 }
