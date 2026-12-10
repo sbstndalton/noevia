@@ -83,7 +83,10 @@ pub(crate) fn handle(
     }
     let done = acct.writer.write(|tx| {
         let row = tx.reader().row(
-            "SELECT client_name FROM device_grants WHERE id=?1 AND user_id=?2 AND substr(client_name,1,8)='service:'",
+            &format!(
+                "SELECT client_name FROM device_grants WHERE id=?1 AND user_id=?2 AND {}",
+                server_auth::service::REAL_GRANT_SQL
+            ),
             (id, uid),
             |x| x.get::<_, String>(0),
         )?;
@@ -126,12 +129,12 @@ fn list(acct: &Account, uid: &str, now: i64) -> Result<Option<Outcome>, Fault> {
     let rows = acct.writer.write(|tx| {
         // An expired token is gone from the list; it has not worked since it expired.
         tx.execute(
-            "DELETE FROM device_grants WHERE user_id=?1 AND substr(client_name,1,8)='service:' AND expires_at<=?2",
+            &format!("DELETE FROM device_grants WHERE user_id=?1 AND {} AND expires_at<=?2", server_auth::service::REAL_GRANT_SQL),
             (uid, now),
         )?;
         rows_js(
             &tx.reader(),
-            "SELECT id, client_name AS label, created_at AS createdAt, last_used_at AS lastUsedAt, expires_at AS expiresAt FROM device_grants WHERE user_id=?1 AND substr(client_name,1,8)='service:' ORDER BY created_at",
+            &format!("SELECT id, client_name AS label, created_at AS createdAt, last_used_at AS lastUsedAt, expires_at AS expiresAt FROM device_grants WHERE user_id=?1 AND {} ORDER BY created_at", server_auth::service::REAL_GRANT_SQL),
             [uid],
         )
     })?;
@@ -204,7 +207,7 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
         let r = tx.reader();
         let held: i64 = r
             .row(
-                "SELECT count(*) FROM device_grants WHERE user_id=?1 AND substr(client_name,1,8)='service:' AND expires_at>?2",
+                &format!("SELECT count(*) FROM device_grants WHERE user_id=?1 AND {} AND expires_at>?2", server_auth::service::REAL_GRANT_SQL),
                 (uid, now),
                 |x| x.get(0),
             )?
@@ -217,7 +220,7 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
         }
         let same: i64 = r
             .row(
-                "SELECT count(*) FROM device_grants WHERE user_id=?1 AND substr(client_name,1,length(?2))=?2 AND expires_at>?3",
+                &format!("SELECT count(*) FROM device_grants WHERE user_id=?1 AND substr(client_name,1,length(?2))=?2 AND {} AND expires_at>?3", server_auth::service::REAL_GRANT_SQL),
                 (uid, &same_label, now),
                 |x| x.get(0),
             )?

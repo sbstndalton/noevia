@@ -24,7 +24,7 @@ use crate::js;
 use crate::request::SERVICE_PREFIX;
 use crate::upkeep::GRANT_TOUCH_MS;
 use server_store::rusqlite::types::Value;
-use server_store::Writer;
+use server_store::{Store, Writer};
 
 /// One thing a service token may be allowed to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -186,16 +186,24 @@ fn gt(a: Option<f64>, b: f64) -> bool {
     a.is_some_and(|a| a > b)
 }
 
+/// SQL (over the unaliased `device_grants` table) true for a REAL service grant: its name starts `service:` AND it
+/// holds no refresh token. A grant made by the admin routes never has a refresh token; a device-flow grant always
+/// does, so a native client that names itself `service:…` is no service grant to the 5-token limit, the listing,
+/// the switch's revoke-all and the idle purge (it is purged and revoked like any other native sign-in).
+pub const REAL_GRANT_SQL: &str = "(substr(device_grants.client_name,1,8)='service:' AND NOT EXISTS (SELECT 1 FROM device_tokens rt WHERE rt.grant_id=device_grants.id AND rt.kind='refresh'))";
+
 /// The one function the inbound `/v1` gateway calls per request: whether `bearer` is a live service
 /// token holding `required`. `bearer` is the token (`nvs_…`) or the whole `Authorization` value
 /// (`Bearer nvs_…`).
 ///
-/// The token is looked up by its digest exactly as the auth layer looks up a device token (the stored
-/// digest is compared again in constant time), the grant's `last_used_at` moves to `now_ms` when the last
+/// The token is looked up on a reader connection (`store`) by its digest exactly as the auth layer looks up a
+/// device token (the stored digest is compared again in constant time), so an unknown or invalid token never
+/// reaches the writer's queue; only a token that passed takes `writer`, to move the grant's `last_used_at` moves to `now_ms` when the last
 /// use is at least a minute old, and the token is never logged or returned. A grant that was revoked is
 /// deleted, so it is `Invalid` (401), like any unknown token; `Revoked` is a live token whose account
 /// has been disabled.
 pub fn verify_service_bearer(
+    store: &Store,
     writer: &Writer,
     bearer: &str,
     required: Scope,
@@ -220,9 +228,11 @@ pub fn verify_service_bearer(
     }
     let at = now_ms as f64;
     let digest = js::digest(token);
-    writer
-        .write(|tx| {
-            let row = tx.reader().row(
+    // Everything is decided on a reader connection: an unknown or invalid token never reaches the writer's
+    // queue. The writer is taken only to move `last_used_at` of a token that passed (at most once a minute).
+    let verdict = store
+        .read(|r| {
+            let row = r.row(
                 "SELECT t.token_hash, t.kind, t.expires_at, g.id, g.user_id, g.client_name, g.expires_at, g.last_used_at, u.disabled_at, u.id
                  FROM device_tokens t JOIN device_grants g ON g.id=t.grant_id LEFT JOIN users u ON u.id=g.user_id
                  WHERE t.token_hash=?1",
@@ -271,20 +281,30 @@ pub fn verify_service_bearer(
             if !parsed.scopes.contains(&required) {
                 return Ok(Err(ServiceTokenDenied::WrongScope));
             }
-            if js::number(&last_used).is_some_and(|l| at - l >= GRANT_TOUCH_MS as f64) {
-                tx.execute(
-                    "UPDATE device_grants SET last_used_at=?1 WHERE id=?2",
-                    (now_ms, grant),
-                )?;
-            }
-            Ok(Ok(ServiceTokenInfo {
-                token_id: grant.to_string(),
-                name: parsed.label,
-                user_id: user.to_string(),
-                scopes: parsed.scopes,
-            }))
+            let touch = js::number(&last_used).is_some_and(|l| at - l >= GRANT_TOUCH_MS as f64);
+            Ok(Ok((
+                ServiceTokenInfo {
+                    token_id: grant.to_string(),
+                    name: parsed.label,
+                    user_id: user.to_string(),
+                    scopes: parsed.scopes,
+                },
+                touch,
+            )))
         })
-        .map_err(|_| ServiceTokenDenied::Unavailable)?
+        .map_err(|_| ServiceTokenDenied::Unavailable)??;
+    let (info, touch) = verdict;
+    if touch {
+        // A failed touch never refuses a valid token.
+        let _ = writer.write(|tx| {
+            tx.execute(
+                "UPDATE device_grants SET last_used_at=?1 WHERE id=?2",
+                (now_ms, info.token_id.as_str()),
+            )?;
+            Ok(())
+        });
+    }
+    Ok(info)
 }
 
 #[cfg(test)]
@@ -386,7 +406,7 @@ mod tests {
     }
 
     fn verify(f: &Fx, bearer: &str, scope: Scope) -> Result<ServiceTokenInfo, ServiceTokenDenied> {
-        verify_service_bearer(&f.writer, bearer, scope, NOW)
+        verify_service_bearer(&f.store, &f.writer, bearer, scope, NOW)
     }
 
     #[test]
@@ -640,9 +660,9 @@ mod tests {
         assert_eq!(used("g-chat"), NOW - 3 * 60_000);
         verify(&f, "nvs_chat", Scope::Chat).unwrap();
         assert_eq!(used("g-chat"), NOW);
-        verify_service_bearer(&f.writer, "nvs_chat", Scope::Chat, NOW + 30_000).unwrap();
+        verify_service_bearer(&f.store, &f.writer, "nvs_chat", Scope::Chat, NOW + 30_000).unwrap();
         assert_eq!(used("g-chat"), NOW, "not again within a minute");
-        verify_service_bearer(&f.writer, "nvs_chat", Scope::Chat, NOW + 60_000).unwrap();
+        verify_service_bearer(&f.store, &f.writer, "nvs_chat", Scope::Chat, NOW + 60_000).unwrap();
         assert_eq!(used("g-chat"), NOW + 60_000);
         // A refusal touches nothing.
         let before = used("g-all");

@@ -53,8 +53,26 @@ and it can do exactly what its scopes say:
 | `inference` | nothing yet (reserved for the future `/v1` gateway) |
 
 Every other request with the token (admin, Diary, settings, projects, files, devices, providers, an unknown
-route, another method, a path trick) is refused with one plain `403 {"error":"forbidden"}`. A chat turn made
-with it cannot open the Diary. The node needs `chat`, `agent` and `brain_read`.
+route, another method, a path trick) is refused with one plain `403 {"error":"forbidden"}`. The node needs
+`chat`, `agent` and `brain_read`.
+
+What a scope does and does not cover:
+
+- **The Diary is closed to the token.** A chat turn made with it never gets a Diary tool or the Diary space,
+  even when the account that made the token uses the Diary: a body that names the Diary or Cowork is refused
+  with the same `403`, and a turn that Node runs is marked by the front so Node offers no Diary tool for it.
+  The Brain pages (`brain_read`) are built from ordinary chats only; Diary chats never enter the graph, so no
+  Diary content can be read through it.
+- **`chat` is the account's chat, minus the Diary.** A turn with the token still gets the account's other tools
+  and connectors (web, files, the connected services, anything the account allows to chats). Writes still need
+  the browser approval card, so a workflow cannot change anything by chat that the account has not approved.
+- **`agent` needs the agents feed.** `POST /api/agents/runs` is served by the front only when the server runs
+  with `NOEVIA_AGENTS_FEED=1` and the administrator has allowed the account for agents. With the feed off the
+  answer is a plain `501 {"error":"agent runs are not enabled on this server"}` (never a silent `401`).
+- **Only real service tokens are limited and kept.** A device-flow sign-in that names itself `service:...` is
+  an ordinary native sign-in: it is revoked with the others when the native-client switch goes off, purged when
+  idle, and does not count toward the 5-token limit. Its name only narrows it on the routes the Rust front
+  gates; Node-owned routes see an ordinary device token (it never gets more than a device sign-in has).
 
 - **Create (administrator, signed-in browser session only).** `POST /api/admin/service-tokens` with
   `{"label":"n8n","scopes":["chat","agent","brain_read"],"days":90}` and the usual `X-CSRF-Token` header. The

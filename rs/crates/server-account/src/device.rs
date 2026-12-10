@@ -1079,10 +1079,7 @@ pub fn account(
     }
     if p == "/api/auth/devices" && m == "GET" {
         let list = acct.writer.write(|tx| {
-            tx.execute(
-                "DELETE FROM device_grants WHERE expires_at<=?1 OR (last_used_at<=?2 AND substr(client_name,1,8)<>'service:')",
-                (now, now - REFRESH_IDLE_MS),
-            )?;
+            purge_grants(tx, now)?;
             rows_js(&tx.reader(), "SELECT id,client_name AS clientName,created_at AS createdAt,last_used_at AS lastUsedAt,expires_at AS expiresAt,ip,user_agent AS userAgent FROM device_grants WHERE user_id=?1 AND expires_at>?2 ORDER BY last_used_at DESC", (uid, now))
         })?;
         let list = list
@@ -1202,6 +1199,20 @@ fn revoke(
         )?;
         Ok(true)
     })?)
+}
+
+/// Deletes expired grants and grants idle past the refresh window. A real service grant (the n8n node's token,
+/// `server_auth::service::REAL_GRANT_SQL`) is never idle-purged: it ends at its expiry or its revoke. A device-flow
+/// grant that merely names itself `service:...` holds a refresh token, so it is purged like any other sign-in.
+fn purge_grants(tx: &server_store::WriteTx<'_>, now: i64) -> Result<(), server_store::StoreError> {
+    tx.execute(
+        &format!(
+            "DELETE FROM device_grants WHERE expires_at<=?1 OR (last_used_at<=?2 AND NOT {})",
+            server_auth::service::REAL_GRANT_SQL
+        ),
+        (now, now - REFRESH_IDLE_MS),
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1359,6 +1370,56 @@ mod issuance_tests {
     fn refresh(f: &Fixture) -> Result<(), Error> {
         f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('synthetic-grant',?1,'Synthetic',?2,?2,?3,'127.0.0.1','Synthetic')",(UID,T0,T0+60_000))?;
         f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'synthetic-grant','refresh',?2,?3)",(util::digest("nvr_synthetic"),T0,T0+60_000))?;
+        Ok(())
+    }
+    #[test]
+    fn the_idle_purge_takes_a_device_flow_grant_named_service_and_spares_a_real_one(
+    ) -> Result<(), Error> {
+        let f = fixture()?;
+        let idle = 1;
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('named-grant',?1,'service:x:chat',?2,?3,?4,'127.0.0.1','Synthetic')",(UID,T0,idle,T0+90*86_400_000))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'named-grant','refresh',?2,?3)",(util::digest("nvr_named"),T0,T0+60_000))?;
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('real-grant',?1,'service:real:chat',?2,?3,?4,'127.0.0.1','Synthetic')",(UID,T0,idle,T0+90*86_400_000))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'real-grant','access',?2,?3)",(util::digest("nvs_real"),T0,T0+90*86_400_000))?;
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('plain-grant',?1,'Synthetic',?2,?3,?4,'127.0.0.1','Synthetic')",(UID,T0,idle,T0+90*86_400_000))?;
+        f.acct
+            .writer
+            .write(|tx| purge_grants(tx, T0 + 40 * 86_400_000))?;
+        let left: Vec<String> = f
+            .node
+            .prepare("SELECT id FROM device_grants ORDER BY id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(left, vec!["real-grant".to_string()]);
+        Ok(())
+    }
+    #[test]
+    fn revoke_all_ends_a_device_flow_grant_named_service_and_keeps_a_real_service_grant(
+    ) -> Result<(), Error> {
+        let f = fixture()?;
+        // A native client that chose the name `service:x:chat`: it holds a refresh token, like every device-flow grant.
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('named-grant',?1,'service:x:chat',?2,?2,?3,'127.0.0.1','Synthetic')",(UID,T0,T0+60_000))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'named-grant','access',?2,?3)",(util::digest("nva_named"),T0,T0+60_000))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'named-grant','refresh',?2,?3)",(util::digest("nvr_named"),T0,T0+60_000))?;
+        // A real service grant (the admin routes make one access token and no refresh token).
+        f.node.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('real-grant',?1,'service:real:chat',?2,?2,?3,'127.0.0.1','Synthetic')",(UID,T0,T0+60_000))?;
+        f.node.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'real-grant','access',?2,?3)",(util::digest("nvs_real"),T0,T0+60_000))?;
+        let admission = f.acct.writer.read(|r| f.controller.admission(r))?;
+        f.controller.mutate(&f.acct.writer, admission, true, |tx| {
+            tx.set_feature_enabled(
+                RustFeatureSettings::owned(),
+                server_features::Feature::NativeClientAuth,
+                false,
+            )?;
+            feature_context::startup::revoke_all(tx, Some(UID), T0)
+        })?;
+        let grants: Vec<String> = f
+            .node
+            .prepare("SELECT id FROM device_grants ORDER BY id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(grants, vec!["real-grant".to_string()]);
+        assert_eq!(count(&f, "device_tokens")?, 1);
         Ok(())
     }
     #[test]

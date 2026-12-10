@@ -131,6 +131,14 @@ fn seed(dir: &Path) -> Connection {
 }
 
 async fn start(dir: &Path, switch_on: bool) -> (SocketAddr, oneshot::Sender<()>) {
+    start_with(dir, switch_on, &[]).await
+}
+
+async fn start_with(
+    dir: &Path,
+    switch_on: bool,
+    more: &[(&str, &str)],
+) -> (SocketAddr, oneshot::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut env: HashMap<&str, String> = HashMap::from([
@@ -142,6 +150,9 @@ async fn start(dir: &Path, switch_on: bool) -> (SocketAddr, oneshot::Sender<()>)
     ]);
     if switch_on {
         env.insert("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "1".into());
+    }
+    for (k, v) in more {
+        env.insert(k, (*v).to_string());
     }
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     let (stop, rx) = oneshot::channel();
@@ -559,17 +570,35 @@ async fn everything_outside_the_scopes_is_the_same_403_whatever_the_token() {
 async fn a_token_reaches_exactly_the_routes_its_scopes_name() {
     let d = tempfile::tempdir().unwrap();
     seed(d.path());
-    let (addr, _stop) = start(d.path(), false).await;
-    // (scope, method, target, body): a let-in request is any answer but 401/403 (the relay is dead here).
+    // The agents feed is on and the account is allowed for agents: the agent run is really answered (202).
+    let (addr, _stop) = start_with(d.path(), false, &[("NOEVIA_AGENTS_FEED", "1")]).await;
+    allow_agents(addr).await;
+    // (scope, method, target, body, the status a let-in request is answered with): a chat turn reaches the relay
+    // (dead here: its 502), an agent run is accepted (202), a brain page with no page of that name is the handler's 404.
+    // None of these is a 401 or a 403, and the three differ from each other, so none passes by accident.
     let routes = [
-        ("chat", "POST", "/api/chat", "{"),
-        ("agent", "POST", "/api/agents/runs", r#"{"kind":"brief"}"#),
-        ("brain_read", "GET", "/api/brain/pages/Garden", ""),
+        ("chat", "POST", "/api/chat", "{", &[502][..]),
+        // 409: one run at a time, so every run after the first is "busy": also the agents handler's own answer.
+        (
+            "agent",
+            "POST",
+            "/api/agents/runs",
+            r#"{"kind":"brief"}"#,
+            &[202, 409][..],
+        ),
+        (
+            "brain_read",
+            "GET",
+            "/api/brain/pages/Garden",
+            "",
+            &[404][..],
+        ),
         (
             "brain_read",
             "GET",
             "/api/brain/pages/Plants/Tomato%20beds",
             "",
+            &[404][..],
         ),
     ];
     let mut tokens = Vec::new();
@@ -580,12 +609,12 @@ async fn a_token_reaches_exactly_the_routes_its_scopes_name() {
         ));
     }
     let all = token_of(&issue(addr, "everything", &["chat", "agent", "brain_read"]).await);
-    for (scope, method, target, body) in routes {
+    for (scope, method, target, body, expected) in routes {
         for (held, token) in &tokens {
             let r = status(addr, method, target, token, body).await;
             if *held == scope {
                 assert!(
-                    passed(&r),
+                    expected.contains(&r.status),
                     "{held} {method} {target}: {} {}",
                     r.status,
                     r.body
@@ -600,7 +629,12 @@ async fn a_token_reaches_exactly_the_routes_its_scopes_name() {
             }
         }
         let r = status(addr, method, target, &all, body).await;
-        assert!(passed(&r), "all {method} {target}: {} {}", r.status, r.body);
+        assert!(
+            expected.contains(&r.status),
+            "all {method} {target}: {} {}",
+            r.status,
+            r.body
+        );
     }
     // The brain handler answered its page (the let-in chat turn went on to the relay, dead here).
     let page = status(addr, "GET", "/api/brain/pages/Garden", &all, "").await;
@@ -888,4 +922,108 @@ fn the_token_never_reaches_the_logs() {
     assert!(!logs.contains(&outcome), "the token is in the logs");
     assert!(!logs.contains("nvs_"), "no service token text in the logs");
     assert!(!logs.contains("Bearer"), "no bearer value in the logs");
+}
+
+/// The administrator allows the agents feed for the administrator's own account.
+async fn allow_agents(addr: SocketAddr) {
+    let r = send(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        &cookie(addr, COOKIE_ADMIN),
+        &json!({"enabled": true, "allowedUsers": [ADMIN]}).to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[tokio::test]
+async fn an_agent_run_without_the_agents_feed_is_a_plain_501_never_a_silent_401() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    // The feed is off (as in production today): Node has no such route, so the front says so itself.
+    let (addr, _stop) = start(d.path(), false).await;
+    let agent = token_of(&issue(addr, "agents", &["agent"]).await);
+    let chat_only = token_of(&issue(addr, "chatty", &["chat"]).await);
+    let r = status(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        &agent,
+        r#"{"kind":"brief"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 501, "{}", r.body);
+    assert_eq!(
+        r.body,
+        r#"{"error":"agent runs are not enabled on this server"}"#
+    );
+    // A token without the scope is still the same 403. A bad token is not the front's to answer on this route: it goes on
+    // to Node, which refuses it 401 (here Node is dead, so 502). The 501 is for a live token that holds `agent`.
+    let r = status(addr, "POST", "/api/agents/runs", &chat_only, "{}").await;
+    assert!(is_forbidden(&r), "{} {}", r.status, r.body);
+    let r = status(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        "nvs_not-a-real-token",
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 502, "{}", r.body);
+}
+
+/// Grants and tokens the way a native client's device flow makes them: an access token and a refresh token.
+fn device_flow_grant(db: &Connection, id: &str, name: &str, last_used: i64) {
+    let n = now();
+    db.execute(
+        "INSERT INTO device_grants VALUES(?1,?2,?3,?4,?5,?6,'ip','ua')",
+        (id, ADMIN, name, n, last_used, n + DAY),
+    )
+    .unwrap();
+    for kind in ["access", "refresh"] {
+        db.execute(
+            "INSERT INTO device_tokens VALUES(?1,?2,?3,?4,?5,NULL,NULL)",
+            (hex(&format!("{id}-{kind}")), id, kind, n, n + DAY),
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_device_flow_grant_named_service_is_no_service_token_to_the_limit_the_label_check_and_the_list(
+) {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    // Six native sign-ins that named themselves like service tokens (one with the label we will ask for), idle for ages.
+    for i in 0..5 {
+        device_flow_grant(
+            &db,
+            &format!("fake{i}"),
+            &format!("service:fake{i}:chat"),
+            1,
+        );
+    }
+    device_flow_grant(&db, "samelabel", "service:n8n:chat", 1);
+    let (addr, _stop) = start(d.path(), false).await;
+    // They do not count toward the 5-token cap or the label check: a real token is still issued.
+    let v = issue(addr, "n8n", &["chat", "agent", "brain_read"]).await;
+    let real = v["id"].as_str().unwrap().to_string();
+    // They are not listed as service tokens.
+    let list = send(
+        addr,
+        "GET",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await
+    .json();
+    let ids: Vec<&str> = list["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![real.as_str()], "{list}");
 }

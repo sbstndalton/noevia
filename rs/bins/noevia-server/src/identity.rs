@@ -197,16 +197,36 @@ pub async fn service_scope_check(
     // whichever handler (or Node) would have served the route. A token that is no good goes on and the
     // gate refuses it 401.
     let layer = Arc::clone(&app.identity);
-    let denied = tokio::task::spawn_blocking(move || {
+    let (agent_run, request_path, request_method) =
+        (is_agent_run(&method, &path), path.clone(), method.clone());
+    let verdict = tokio::task::spawn_blocking(move || {
         let auth = layer.authenticator()?;
         let store = layer.store_blocking().ok()?;
         let who = auth.authenticate(&store, &creds, now_ms()).ok().flatten()?;
-        server_auth::identity::service_denied(&who, &path, &method).then_some(())
+        Some(server_auth::identity::service_denied(
+            &who,
+            &request_path,
+            &request_method,
+        ))
     })
     .await
     .ok()
     .flatten();
-    denied.map(|()| forbidden())
+    match verdict {
+        Some(true) => Some(forbidden()),
+        // A live token that holds the agent scope, with no agents feed to serve the run: Node has no such
+        // route, so say so plainly instead of the 404 or 401 a relay would bring back.
+        Some(false) if agent_run && !app.config.agents_feed => Some(reply::json(
+            StatusCode::NOT_IMPLEMENTED,
+            &serde_json::json!({"error": "agent runs are not enabled on this server"}),
+            true,
+        )),
+        _ => None,
+    }
+}
+
+fn is_agent_run(method: &str, path: &str) -> bool {
+    method == "POST" && path == "/api/agents/runs"
 }
 
 /// What [`service_scope_pre`] decided from the request alone.

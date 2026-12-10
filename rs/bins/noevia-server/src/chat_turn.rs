@@ -99,29 +99,13 @@ fn service_chat_refused(bytes: &[u8]) -> bool {
     })
 }
 
-/// Whether a service token's turn may go on to Node: not when the account has the Diary on, because Node
-/// reads the account's own setting (the service identity says off) and may offer its tools. Unreadable: no.
-async fn service_may_relay(app: &Arc<App>, user: &str) -> bool {
-    let layer = Arc::clone(&app.identity);
-    let user = user.to_string();
-    tokio::task::spawn_blocking(move || {
-        let store = layer.store_blocking().ok()?;
-        store
-            .read(|r| {
-                r.row(
-                    "SELECT diary_enabled FROM user_features WHERE user_id=?1",
-                    [&user],
-                    |row| row.get::<_, server_store::rusqlite::types::Value>(0),
-                )
-            })
-            .ok()
-            .map(|v| v.is_none_or(|d| !server_auth::js::truthy(&d)))
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(false)
-}
+/// Core rust-chat-turn.cjs `SERVICE_HEADER`: set by this front, and only on a relayed turn of a service token.
+/// Core then offers that turn no Diary tool whatever the account's own Diary setting says (the identity this
+/// front authenticated has the Diary off; core reads the account's row). A client's copy is always removed.
+pub const SERVICE_HEADER: &str = "x-noevia-chat-service";
+
+/// How long a service token's chat body may take to arrive.
+const SERVICE_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A service token's turn, before it is served (even by the in-process executor): its own gate, then the
 /// body, which must not ask for the Diary. The body is handed on unchanged.
@@ -145,7 +129,23 @@ async fn service_precheck(
         Ok(Err(rejection)) => return Err(Box::new(rejection.into_response())),
         Err(_) => return Err(Box::new(identity::Rejection::Unavailable.into_response())),
     }
-    let read = crate::account_routes::read_body(body, STORED_HISTORY_BYTES as usize).await;
+    // The same size cap as the ordinary chat read below, and a stalled upload does not hold this task: the body
+    // must arrive within SERVICE_BODY_WAIT.
+    let read = match tokio::time::timeout(
+        SERVICE_BODY_WAIT,
+        crate::account_routes::read_body(body, STORED_HISTORY_BYTES as usize),
+    )
+    .await
+    {
+        Ok(read) => read,
+        Err(_) => {
+            return Err(Box::new(reply::error(
+                StatusCode::REQUEST_TIMEOUT,
+                "the request body did not arrive in time",
+                true,
+            )))
+        }
+    };
     let bytes = match read {
         Ok(b) if !b.over => b.bytes,
         failed => {
@@ -401,10 +401,6 @@ async fn turn(
     // A turn that goes to Node carries the chat's choice with it: the body already holds `routing` /
     // `model`, and the choice header below tells Node to read them (chat_model.rs). The one choice refused
     // here is a model not provably served that core's routing mode could send to a cloud model (noevia#3556).
-    if authn.is_service() && !service_may_relay(app, &authn.user.id).await {
-        chat_edge::refund(app, &authn.user.id, charged.window);
-        return identity::forbidden();
-    }
     if app.config.front_only {
         // sbstndalton/noevia#3310: do not burn the user's chat allowance when the turn 502s.
         chat_edge::refund(app, &authn.user.id, charged.window);
@@ -457,6 +453,7 @@ async fn turn(
     let shadow =
         (native && crate::chat_prepare_shadow::wanted(app, &authn.user.id)).then(|| bytes.clone());
     crate::chat_native::strip_client_header(&mut parts.headers);
+    parts.headers.remove(SERVICE_HEADER);
     parts.headers.remove(header::TRANSFER_ENCODING);
     set_choice_header(&mut parts.headers, target, app.config.per_chat_model);
     // The wire is the front's to ask for: a turn gets NDJSON (chat_wire.rs), anything else nothing.
@@ -473,11 +470,14 @@ async fn turn(
         .headers
         .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
     let req = Request::from_parts(parts, Body::from(bytes));
-    let extra = [
+    let mut extra = vec![
         (crate::project_store::TOKEN_HEADER, token),
         (USER_HEADER, user),
         (chat_admission::LEASE_HEADER, lease_id),
     ];
+    if authn.is_service() {
+        extra.push((SERVICE_HEADER, HeaderValue::from_static("1")));
+    }
     // Review P2-1: a lease lost while Core works (Node ended it, or stopped hearing its renewals)
     // stops the call: Core no longer counts it, so maintenance may begin.
     // Track R8: the native executor's answer is core's NDJSON up to its hand-off, then the native turn's
