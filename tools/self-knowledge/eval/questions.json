@@ -1,0 +1,25 @@
+{
+ "comment": "20 synthetic 'how do I / how does Noevia ...' questions. `any` groups: an answer passes when it contains at least one term of EVERY group (case-insensitive). Facts come from the repo itself, so the score moves when the pack or the code does. No real data.",
+ "questions": [
+  {"id": "q01", "q": "How many tools and how many tokens of tool definitions is a chat offered by default?", "must": [["24"], ["8000", "8,000"]]},
+  {"id": "q02", "q": "What happens when the model calls a tool that is not a read tool?", "must": [["approval"], ["allow once", "decline"]]},
+  {"id": "q03", "q": "Which built-in tool should I use to find out the current date or a timezone conversion?", "must": [["get_current_time"]]},
+  {"id": "q04", "q": "How is the body of an instruction skill loaded into a chat, and what is in context all the time?", "must": [["read_project_file"], ["index", "metadata", "name"]]},
+  {"id": "q05", "q": "What does switching on NOEVIA_GATEWAY require in the environment, or the web service refuses to start?", "must": [["MODEL_MANAGER_KIND", "llamacpp"], ["INFERENCE_GATE_AGENT_TOKEN"]]},
+  {"id": "q06", "q": "Which switch must already be on before NOEVIA_RUST_CHAT_FENCE can be flipped?", "must": [["NOEVIA_RUST_TURN_FENCE", "TURN_FENCE"]]},
+  {"id": "q07", "q": "Which feature flags only take effect after a web restart?", "must": [["diaryMcpWrite", "DIARY_MCP_WRITE"], ["kiwix"]]},
+  {"id": "q08", "q": "What scopes can a service token (for n8n) carry, and what does brain_read allow?", "must": [["brain_read"], ["agent"], ["chat"]]},
+  {"id": "q09", "q": "While the brainContext flag is on, which two kinds of switches stay off?", "must": [["provider"], ["egress"]]},
+  {"id": "q10", "q": "Which Rust crate is the gateway in front of Hermes Agent API servers, and what does it never trust from clients?", "must": [["hermes-gateway", "hermes gateway"], ["identity", "header"]]},
+  {"id": "q11", "q": "Which tools does the Diary toolbox offer, and which of them is a write?", "must": [["diary_read_today"], ["diary_append"]]},
+  {"id": "q12", "q": "How does Noevia decide which model is the system routing (system-one) model?", "must": [["role"], ["system-routing", "models.roles.json", "roles file"]]},
+  {"id": "q13", "q": "Which switch must be on before NOEVIA_RUST_BUDGET_AUTO can be flipped?", "must": [["NOEVIA_RUST_INFERENCE_BUDGET", "INFERENCE_BUDGET"]]},
+  {"id": "q14", "q": "What language is the server written in, and what is the Node core still for?", "must": [["rust"], ["node", "core"]]},
+  {"id": "q15", "q": "Which flag does the nativeClientAuth feature need to be available?", "must": [["trustProxy", "trust proxy", "trust_proxy"]]},
+  {"id": "q16", "q": "Which compose file defines the n8n service?", "must": [["compose.n8n.yaml"]]},
+  {"id": "q17", "q": "How many tool rounds may a chat turn use by default?", "must": [["3", "three"]]},
+  {"id": "q18", "q": "Can an instruction skill enable a toolbox or grant approval for a write?", "must": [["no", "never", "not", "cannot"], ["toolbox", "permission", "approval"]]},
+  {"id": "q19", "q": "Is the Diary readable by agents, and how does a memory 'cloudOk' setting matter?", "must": [["cloud"], ["diary"]]},
+  {"id": "q20", "q": "Which release-kit file lists the switches the kit may set, and what happens to a key that is not in it?", "must": [["web-switches"], ["refus"]]}
+ ]
+}
