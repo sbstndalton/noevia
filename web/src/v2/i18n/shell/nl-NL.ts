@@ -115,6 +115,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.nav.ai": "AI",
   "settingsPage.providers": "Providers",
   "settingsPage.environments": "Omgevingen",
+  "settingsPage.agent": "Agent",
   "settingsPage.general": "Algemeen",
   "settingsPage.chat": "Chat",
   "settingsPage.keybindings": "Sneltoetsen",

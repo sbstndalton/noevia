@@ -137,6 +137,19 @@ async function walk(browser, size, scheme, user) {
     check(true, `${at}: a member is told the machines are for administrators`);
   }
   await shot(p, `settings-${user}-${size}-${scheme}-environments`);
+  // Agent (administrators only: a member's list does not offer it)
+  if (admin) {
+    await goPage(p, 'Agent');
+    await p.locator('[data-agent-pane]').waitFor({ state: 'visible', timeout: 15000 });
+    await p.locator('[data-agent-state]').waitFor({ state: 'visible', timeout: 15000 });
+    check((await p.locator('[data-agent-state]').getAttribute('data-agent-state')) === 'idle', `${at}: Agent shows the loop state`);
+    check((await p.locator('[data-agent-counts] > *').count()) === 6 && (await p.locator('[data-agent-recent] li').count()) === 3, `${at}: Agent shows its counts and recent actions`);
+    check(/Error/.test(await p.locator('[data-agent-recent] li').first().innerText()), `${at}: the newest action is first`);
+    await shot(p, `settings-${user}-${size}-${scheme}-agent`);
+  } else {
+    const names = size === 'phone' ? await p.locator('select[aria-label="Settings page"] option').allInnerTexts() : await p.locator('nav[aria-label="Settings pages"] button').allInnerTexts();
+    check(!names.includes('Agent'), `${at}: a member is not offered the Agent page`);
+  }
   // General, Chat, Keybindings, About, Archive
   await goPage(p, 'General');
   await p.locator('[data-general-pane]').waitFor({ state: 'visible', timeout: 15000 });
@@ -179,7 +192,7 @@ async function walk(browser, size, scheme, user) {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : { channel: 'chrome' });
     // The stub keeps one signed-in account at a time, so each account gets its own stub.
     for (const user of ['qa-v2', 'qa-member']) {
-      const server = await startStub({ QA_AI_PANE: '1', QA_CLI_RUNNER: '1' });
+      const server = await startStub({ QA_AI_PANE: '1', QA_CLI_RUNNER: '1', QA_AGENT: '1' });
       try { for (const size of ['desktop', 'phone']) for (const scheme of ['light', 'dark']) await walk(browser, size, scheme, user); } finally { await stopStub(server); }
     }
   } catch (e) { failed++; console.log(`FAIL: ${e.message}`); }
