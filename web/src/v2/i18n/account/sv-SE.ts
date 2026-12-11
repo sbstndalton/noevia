@@ -627,7 +627,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.brain.agents": "Agenter",
   "account.brain.agentsHint": "Låt dina agenter använda Brain och lägga till i det.",
   "account.brain.diary": "Dagbok",
-  "account.brain.diaryHint": "Låt Brain använda dina dagboksanteckningar.",
+  "account.brain.diaryHint": "Alltid av: dagboksanteckningar är förseglade och Brain läser dem aldrig.",
   "account.brain.cloudOk": "Molnmodeller",
-  "account.brain.cloudOkHint": "Molnmodeller får aldrig ditt Brain eller dina dagboksanteckningar.",
+  "account.brain.cloudOkHint": "Alltid av: molnmodeller får aldrig ditt Brain eller dina dagboksanteckningar.",
 };

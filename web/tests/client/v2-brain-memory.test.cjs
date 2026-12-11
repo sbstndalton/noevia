@@ -36,7 +36,7 @@ test('both roles see their own seven switches, all off, with the cloud line', as
       const names = d.qa('[data-brain-flag]').map((e) => e.getAttribute('data-brain-flag'));
       assert.deepEqual(names, ['master', 'paused', 'chats', 'projects', 'agents', 'diary', 'cloudOk'], role);
       assert.ok(d.qa('[data-brain-flag]').every((e) => e.getAttribute('aria-checked') === 'false'), `${role}: all off`);
-      assert.match(d.text(), /Cloud models never get your brain or Diary notes\./);
+      assert.match(d.text(), /cloud models never get your brain or Diary notes\./i);
       assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin/')), [], `${role}: no administrator request`);
     });
   }
@@ -60,8 +60,8 @@ test('a failed save keeps the switch as it was and says so', async () => {
   await withDom(server, { role: 'member', handler }, async (d) => {
     await mountPane(d);
     st.failWrite = true;
-    await d.click(flag(d, 'cloudOk')); await d.settle(); await d.settle();
-    assert.equal(flag(d, 'cloudOk').getAttribute('aria-checked'), 'false');
+    await d.click(flag(d, 'agents')); await d.settle(); await d.settle();
+    assert.equal(flag(d, 'agents').getAttribute('aria-checked'), 'false');
     assert.match(d.text(), /could not save that/i);
   });
 });
@@ -88,5 +88,38 @@ test('a read failure offers Try again; an unreadable record is flagged and shows
     await mountPane(d);
     assert.match(d.text(), /could not be read, so everything is treated as off/);
     assert.ok(d.qa('[data-brain-flag]').every((e) => e.getAttribute('aria-checked') === 'false'));
+  });
+});
+
+test('Diary and Cloud models are locked off: disabled, off even if the record says on, and never sent', async () => {
+  const { handler } = world({ rec: { diary: true, cloudOk: true, master: true } });
+  await withDom(server, { role: 'member', handler }, async (d) => {
+    await mountPane(d);
+    for (const name of ['diary', 'cloudOk']) {
+      const el = flag(d, name);
+      assert.equal(el.getAttribute('aria-checked'), 'false', `${name} reads off`);
+      assert.ok(el.disabled || el.getAttribute('data-disabled') !== null, `${name} is disabled`);
+      await d.click(el); await d.settle();
+    }
+    assert.equal(flag(d, 'master').getAttribute('aria-checked'), 'true', 'the other switches still follow the record');
+    assert.deepEqual(puts(d), [], 'a locked switch sends nothing');
+    assert.match(d.text(), /Diary notes are sealed/);
+    assert.match(d.text(), /cloud models never get your brain or Diary notes/i);
+  });
+});
+
+test('a damaged record (non-boolean values) renders every switch off', async () => {
+  const handler = (rel, method) => {
+    if (rel === '/api/features') return { flags: { memorySettings: true } };
+    if (rel === '/api/account/memory') return { memories: [], useProjectMemories: true, updatedAt: 1, maxItems: 50, maxItemChars: 300 };
+    if (rel === '/api/workspace') return { projects: [] };
+    if (rel === '/api/memory/settings' && method === 'GET') return { master: 'true', paused: 1, chats: 'yes', projects: {}, agents: [true], diary: 'on', cloudOk: 'true' };
+    return undefined;
+  };
+  await withDom(server, { role: 'member', handler }, async (d) => {
+    await mountPane(d);
+    const states = d.qa('[data-brain-flag]').map((e) => e.getAttribute('aria-checked'));
+    assert.equal(states.length, 7);
+    assert.ok(states.every((x) => x === 'false'), `every switch off: ${states.join(',')}`);
   });
 });

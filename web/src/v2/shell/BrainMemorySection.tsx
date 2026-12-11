@@ -12,6 +12,10 @@ import { useT } from '../i18n';
 // Settings > Memory > Brain memory: the signed-in person's own switches (GET and PUT /api/memory/settings). It only stores the
 // choice. Behind the `memorySettings` server flag (off unless the server says so). Every switch is one PUT; the answer is what is shown.
 
+/** Two switches are never the person's to turn on: Diary notes are sealed (nothing from the Diary reaches the Brain) and cloud models never get
+ *  the Brain or Diary notes. They are shown locked off, whatever the record holds, and never sent. The server enforces both regardless. */
+const LOCKED: readonly MemoryFlag[] = ['diary', 'cloudOk'];
+
 export function BrainMemorySection() {
   const { on } = useFeature('memorySettings');
   return on ? <BrainMemory /> : null;
@@ -61,8 +65,10 @@ function BrainMemory() {
         <div role="group" aria-label={t('account.brain.title')} data-brain-memory className="flex flex-col gap-2">
           {MEMORY_FLAGS.map((flag) => (
             <Row key={flag} label={t(`account.brain.${flag}`)} hint={t(`account.brain.${flag}Hint`)}>
-              <Switch aria-label={t(`account.brain.${flag}`)} data-brain-flag={flag} checked={settings[flag]} disabled={busy}
-                onCheckedChange={(v) => void flip(flag, v)} />
+              {LOCKED.includes(flag)
+                ? <Switch aria-label={t(`account.brain.${flag}`)} data-brain-flag={flag} data-brain-locked checked={false} disabled />
+                : <Switch aria-label={t(`account.brain.${flag}`)} data-brain-flag={flag} checked={settings[flag]} disabled={busy}
+                    onCheckedChange={(v) => void flip(flag, v)} />}
             </Row>
           ))}
         </div>

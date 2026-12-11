@@ -81,7 +81,8 @@ async function walk(browser, size, scheme, user) {
   check(names.join(',') === 'master,paused,chats,projects,agents,diary,cloudOk', `${at}: the seven switches (${names.join(',')})`);
   const states = await p.locator('[data-brain-flag]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-checked')));
   check(states.every((x) => x === 'false'), `${at}: all start off`);
-  check(/Cloud models never get your brain or Diary notes\./.test(await p.locator('[data-brain-memory]').innerText()), `${at}: the cloud line is shown`);
+  check(/cloud models never get your brain or Diary notes\./i.test(await p.locator('[data-brain-memory]').innerText()), `${at}: the cloud line is shown`);
+  check((await p.locator('[data-brain-locked]').count()) === 2 && (await flagEl(p, 'diary').isDisabled()) && (await flagEl(p, 'cloudOk').isDisabled()), `${at}: Diary and Cloud models are locked off`);
   check(await overflow(p) <= 0, `${at}: no sideways scroll`);
   await flagEl(p, 'cloudOk').scrollIntoViewIfNeeded();
   await shot(p, `brain-${user}-${size}-${scheme}-off`);

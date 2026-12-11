@@ -627,7 +627,7 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.brain.agents": "Agenten",
   "account.brain.agentsHint": "Deine Agenten dürfen das Brain nutzen und ergänzen.",
   "account.brain.diary": "Tagebuch",
-  "account.brain.diaryHint": "Deine Tagebuch-Notizen dürfen vom Brain genutzt werden.",
+  "account.brain.diaryHint": "Immer aus: Tagebuch-Notizen sind versiegelt, das Brain liest sie nie.",
   "account.brain.cloudOk": "Cloud-Modelle",
-  "account.brain.cloudOkHint": "Cloud-Modelle bekommen nie dein Brain oder deine Tagebuch-Notizen.",
+  "account.brain.cloudOkHint": "Immer aus: Cloud-Modelle bekommen nie dein Brain oder deine Tagebuch-Notizen.",
 };

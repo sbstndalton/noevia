@@ -627,7 +627,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.brain.agents": "Agents",
   "account.brain.agentsHint": "Laat je agents het Brain gebruiken en eraan toevoegen.",
   "account.brain.diary": "Dagboek",
-  "account.brain.diaryHint": "Laat het Brain je Dagboek-notities gebruiken.",
+  "account.brain.diaryHint": "Altijd uit: Dagboek-notities zijn verzegeld en het Brain leest ze nooit.",
   "account.brain.cloudOk": "Cloudmodellen",
-  "account.brain.cloudOkHint": "Cloudmodellen krijgen nooit je Brain of je Dagboek-notities.",
+  "account.brain.cloudOkHint": "Altijd uit: cloudmodellen krijgen nooit je Brain of je Dagboek-notities.",
 };
