@@ -199,7 +199,7 @@ test('Reset UI to default sits in Appearance and Layout behind an AlertDialog co
   assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Appearance', 'Layout'/, 'the page list lives in lib/settings-search.ts (one list for the dialog, its search and the rail search)');
   assert.match(settings, /cat === 'Appearance' \|\| cat === 'Layout'[\s\S]*<ResetUiButton onReset=\{onResetUi\} \/>/);
   const reset = settings.slice(settings.indexOf('function ResetUiButton'), settings.indexOf('function LayoutPane'));
-  assert.match(reset, /<AlertDialogTrigger asChild>[\s\S]*RotateCcw[\s\S]*settings\.reset\.button/);
+  assert.match(reset, /<AlertDialogTrigger asChild>[\s\S]*RotateCcw[\s\S]*settings\.restoreDefaults/);
   assert.match(reset, /<AlertDialogCancel>\{t\('common\.cancel'\)\}<\/AlertDialogCancel>/);
   assert.match(reset, /<AlertDialogAction[^>]*onClick=\{onReset\}>\{t\('settings\.reset\.confirm'\)\}<\/AlertDialogAction>/);
   assert.match(reset, /settings\.reset\.body/);
@@ -309,7 +309,7 @@ test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream)
     assert.doesNotMatch(view, new RegExp(`\\b${mock}\\b`), `Chat uses no ${mock}`);
   }
   const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
-  assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Engine'/);
+  assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine'/);
   assert.match(settings, /<AccountPane \/>[\s\S]*<IntegrationsPane \/>[\s\S]*<PrivacyPane[\s\S]*<DataPane \/>[\s\S]*<EnginePane \/>/);
 });
 

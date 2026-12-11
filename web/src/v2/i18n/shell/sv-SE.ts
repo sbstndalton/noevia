@@ -113,4 +113,6 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.signOutFailed": "Det gick inte att logga ut. Försök igen.",
   "rail.searchChatsFailed": "Kunde inte söka i chattarna. Försök igen.",
   "shell.nav.ai": "AI",
+  "settingsPage.providers": "Leverantörer",
+  "settingsPage.environments": "Miljöer",
 };

@@ -113,4 +113,6 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.signOutFailed": "Não foi possível sair. Tente novamente.",
   "rail.searchChatsFailed": "Não foi possível pesquisar os chats. Tente novamente.",
   "shell.nav.ai": "IA",
+  "settingsPage.providers": "Provedores",
+  "settingsPage.environments": "Ambientes",
 };
